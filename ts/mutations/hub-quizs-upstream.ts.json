@@ -1,0 +1,28 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/hub-turn.contract.test.ts",
+    "-t",
+    "pi：交差成功|记下的 TurnRunner.run",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "V01 TS 的 Quizs 上游连接错又不扣信",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "quizsTransient || (loose && !overloaded && TRANSIENT.search(error) !== null)",
+      "new": "(loose && !overloaded && TRANSIENT.search(error) !== null)"
+    },
+    {
+      "name": "V02 TS 认的字面量放宽成 UPSTREAM",
+      "file": "ts/packages/hub/src/constants.ts",
+      "old": "export const QUIZS_UPSTREAM_CONNECTION = \"UPSTREAM_CONNECTION\";",
+      "new": "export const QUIZS_UPSTREAM_CONNECTION = \"UPSTREAM\";"
+    }
+  ]
+}

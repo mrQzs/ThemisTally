@@ -7354,6 +7354,53 @@ def test_a_quizs_overload_is_held_as_an_overload_not_a_rate_limit(tmp_path, monk
     assert session.get("throttles") == 1 and "overloads" not in session  # 过载与限流各算各的
 
 
+def test_a_quizs_upstream_connection_error_is_held_as_a_transient(tmp_path, monkeypatch):
+    # 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应，退出码 4、error_class UPSTREAM_CONNECTION）原来
+    # 直接标 failed、写阻塞信给站主（11-20 T063 的终审、T062 的一审各一次）。归第 158 轮的临时报错一类：5、10、20 分钟扣信，
+    # 第 4 次才交给站主、计数清零；别的退出码 4（例如格式错）照旧不扣
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, dict(BARE_COORDINATOR, adapter="quizs", provider="deepseek",
+                                                      model="deepseek-flash", tools=["read", "grep", "find", "ls"]))
+    newline = chr(10)
+    inputs = tmp_path / "inputs"
+    (inputs / ".agent").mkdir(parents=True)
+    (inputs / ".agent" / "letter.md").write_text("开工", encoding="utf-8")
+    fake = tmp_path / "fake_quizs.py"
+    fake.write_text(newline.join([
+        "import json",
+        "print(json.dumps({'manifest_ref': 'a' * 64, 'files': 1, 'bytes': 6, 'skipped': []}))",
+        ""]), encoding="utf-8")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(fake)]))
+    init = {"type": "init", "tools": [{"name": name} for name in ("find", "grep", "ls", "read")]}
+
+    def result(error_class):
+        return {"type": "result", "exit_code": 4, "error_class": error_class, "actual_model": "deepseek-flash",
+                "thinking": {"requested": "high", "mapped": "high", "effective": None}, "final_text": ""}
+
+    upstream = result(kh.QUIZS_UPSTREAM_CONNECTION)
+    outputs = [[init, upstream], [init, upstream], [init, upstream], [init, upstream], [init, result("UPSTREAM")]]
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        out.write((newline.join(json.dumps(event, ensure_ascii=False) for event in outputs.pop(0)) + newline).encode("utf-8"))
+        return {"exit_code": 0, "timed_out": False, "wall_seconds": 1.0}
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+    seen = []
+    for _ in range(5):
+        before = int(time.time())
+        turn = runner.run(kh.COORDINATOR, "T001", tmp_path, "角色", "输入", inputs=inputs)
+        until = turn.get("rate_limited_until")
+        seen.append((None if until is None else round((until - before) / 300) * 300, turn.get("hold_reason"), turn["api_error"]))
+    shown = "quizs 退出码 4（UPSTREAM_CONNECTION）"
+    assert seen[:3] == [(300, kh.TRANSIENT_HOLD_REASON, shown), (600, kh.TRANSIENT_HOLD_REASON, shown),
+                        (1200, kh.TRANSIENT_HOLD_REASON, shown)]
+    assert seen[3][:2] == (None, None) and "内核已经连着扣信重试过 3 次" in seen[3][2]  # 第 4 次交给站主
+    assert seen[4] == (None, None, "quizs 退出码 4（UPSTREAM）")  # 同是上游错、不是连接错的不扣
+    session = hub.agent_record(kh.COORDINATOR)["sessions"]["T001"]
+    assert "transients" not in session and "overloads" not in session
+
+
 def test_a_quizs_role_falls_back_to_pi_when_its_certificate_runs_out(tmp_path, monkeypatch):
     # 第 143 轮：quizs 岗位的资格证书最长 24 小时、要天天重新认证；文件没设、证书读不出或撑不完这一回合时，
     # 这一回合退回名册写的替补（pi），开新会话，result.json 记下原因；证书撑得住就照常走 quizs

@@ -1,0 +1,30 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "quizs_upstream_connection"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "U01 Quizs 的上游连接错又不扣信，直接交给站主",
+      "file": "scripts/kit_hub.py",
+      "old": "quizs_transient or loose and not overloaded",
+      "new": "loose and not overloaded"
+    },
+    {
+      "name": "U02 认的字面量放宽成 UPSTREAM，别的上游错也被扣信",
+      "file": "scripts/kit_hub.py",
+      "old": "QUIZS_UPSTREAM_CONNECTION = \"UPSTREAM_CONNECTION\"",
+      "new": "QUIZS_UPSTREAM_CONNECTION = \"UPSTREAM\""
+    }
+  ]
+}

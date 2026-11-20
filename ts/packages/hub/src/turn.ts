@@ -28,7 +28,7 @@ import {
 import {
   CLAUDE_SETTINGS, CLAUDE_WORKER_ENV, DELIVER_TOOL, DEPENDENCY_DIRS, INPUTS_INDEX, MAX_INLINE_PROMPT, ROSTER, type RosterSpec, STRUCTURED_TOOL,
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_ROLES,
-  EXIT_BLOCKED, QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS, QUIZS_REPO_VIEW_ROLES, QUIZS_STATE_DIR, QUIZS_TURN_BUDGETS, QUIZS_TURN_PLAN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_TOOL_PREVIEW, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_INDEX, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS, THROTTLE_MAX_HOLDS, TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_OVERLOADED, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET, TOOL_SCHEMA_FILE,
+  EXIT_BLOCKED, QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS, QUIZS_REPO_VIEW_ROLES, QUIZS_STATE_DIR, QUIZS_TURN_BUDGETS, QUIZS_TURN_PLAN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_TOOL_PREVIEW, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_INDEX, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS, THROTTLE_MAX_HOLDS, TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_OVERLOADED, QUIZS_UPSTREAM_CONNECTION, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET, TOOL_SCHEMA_FILE,
 } from "./constants.ts";
 import { boundSpec, hubBindings } from "./bindings.ts";
 import { DELIVERY_SHA256, deliveredOutput, deliveryProblem, interfaceProblem, toolSchema, workerEnv, workerFileProblem } from "./delivery.ts";
@@ -257,6 +257,8 @@ export class TurnRunner {
     const error = pyTruthy(apiError) ? pyStrValue(apiError) : "";
     // 第 181 轮：Quizs 回报的提供方过载归第 179 轮的过载一类（同样从 5 分钟起加倍，扣信不写信给站主），不按限流扣
     const quizsOverloaded = quizs && pyGet(audit, "rate_limited_until") === null && error.includes(QUIZS_OVERLOADED);
+    // 第 202 轮：Quizs 回报的上游连接错归第 158 轮的临时报错一类（扣信 5 分钟起加倍，连着 3 次再交站主），与过载各算各的
+    const quizsTransient = quizs && pyGet(audit, "rate_limited_until") === null && !quizsOverloaded && error.includes(QUIZS_UPSTREAM_CONNECTION);
     // quizs 退出码 3 带了 retry_at 的，审计已经给出解除时刻（第 137 轮），不再走限流正则
     const throttled = !quizsOverloaded && !claude && pyGet(audit, "rate_limited_until") === null && THROTTLE.search(error) !== null;
     if (throttled) {
@@ -277,7 +279,7 @@ export class TurnRunner {
     const overloaded = quizsOverloaded || (loose && OVERLOAD.search(error) !== null);
     const seconds = (): number => this.sources.seconds();
     holdInterfaceError(current, audit, "overloads", overloaded, OVERLOAD_MAX_HOLDS, OVERLOAD_HOLD_REASON, "过载", seconds);
-    holdInterfaceError(current, audit, "transients", loose && !overloaded && TRANSIENT.search(error) !== null, TRANSIENT_MAX_HOLDS, TRANSIENT_HOLD_REASON, "临时报错", seconds);
+    holdInterfaceError(current, audit, "transients", quizsTransient || (loose && !overloaded && TRANSIENT.search(error) !== null), TRANSIENT_MAX_HOLDS, TRANSIENT_HOLD_REASON, "临时报错", seconds);
     if (pyTruthy(pyGet(audit, "api_error"))) outputError = `模型接口报错（环境问题，不是工人的输出问题）：${pyStrValue(pyItem(audit, "api_error"))}`;
     else if (!pyTruthy(pyItem(audit, "violations"))) {
       [output, outputError] = pyTruthy(pyGet(audit, "delivery_error")) ? [null, pyStrValue(pyGet(audit, "delivery_error"))]

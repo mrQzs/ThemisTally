@@ -3425,6 +3425,37 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 hub-worker-rules-t063.py（2 条）、hub-gate-pitfall-fileurl.py（1 条）、hub-gate-pitfall-fileurl.ts（1 条）；第 189 轮的 hub-worker-rules.py、第 197 轮的 hub-gate-pitfall-remount.py 照跑（同一个文件、同一张表）。新写 4 条、旧的 5 条全部抓住。
 - **检查**：锚点 250 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 438 过；hub-prompt 契约 21 过（Python、Node、Bun 三边）。
 
+### 第 202 轮：Quizs 回报的上游连接错（UPSTREAM_CONNECTION）归临时报错一类，扣信重试，不再停下来等站主（候选 #84）
+
+- **起因**：
+  - 11-20 两次，审核端在 Quizs + MiniMax 上的回合都以退出码 4、error_class UPSTREAM_CONNECTION 结束：04:40 T063 的终审，06:30 T062 的一审。
+  - 两次的事件流都是前几次请求 HTTP 200、协议完整，最后一次请求发出去没拿到任何响应（没有状态码、0 字节，等了二三十秒）。
+  - 内核把阶段标成 failed，写阻塞信给站主。站主看过事件流，只能回一句“照原样重做”，重做都过了（T063 终审 417 秒）。
+  - 原因：
+    - Quizs 只对 529 过载在回合里等着重发，连接错直接交回；
+    - 内核第 158 轮的临时报错扣信又特意不认 quizs（`loose = not quizs`），怕 QUIZS_PERMIT_HELD 一类说明里带的 500 被正则误判。
+  - 候选 #84 定的是“再出现一次就做内核那半边”，第二次在 06:30 出现。
+- **改法**（Python 与 TS 两份）：
+  - 新常量 QUIZS_UPSTREAM_CONNECTION（就是 error_class 的字面量）。
+  - quizs 回合的 api_error 带它、还没有解除时刻、又不是过载时，归第 158 轮的临时报错一类：5、10、20 分钟扣信，扣信不写信；连着 3 次还不好才交站主，计数随之清零。
+  - 只认这个 error_class，不放宽成宽正则；同是上游错的 UPSTREAM（例如没带 provider_code 的）照旧不扣。
+  - 扣信的判定与 pi、claude 的临时报错合在同一次 hold_interface_error 里：这个函数“没撞上就清零”，分两次调用会让计数永远从 1 起。原式子整段留在新式子里（hub-k4 两份变异锚在上面）。
+- **测试**：
+  - test_kit_hub 新增 `test_a_quizs_upstream_connection_error_is_held_as_a_transient`：
+    - 假 Quizs 连着回 4 次 UPSTREAM_CONNECTION：前三次扣信 300、600、1200 秒，扣信理由是临时报错；
+    - 第 4 次交站主，api_error 注明“内核已经连着扣信重试过 3 次”；
+    - 再回一次 UPSTREAM 不扣；
+    - 会话里不留计数。
+  - hub-turn 契约的重放名单加这一条，TS 照同一场景跑。
+- **变异**：新写 hub-quizs-upstream 两份。
+  - py 2 条：去掉 quizs 这一支；字面量放宽成 UPSTREAM。
+  - ts 2 条：同样两种。
+  - 锚在同一段代码上的 hub-k4.py、第 181 轮的 hub-quizs-overload.py 照跑。
+  - 结果：新写 4 条、hub-k4 10 条、hub-quizs-overload 4 条，全部抓住。
+- **检查**：锚点 252 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 439 过；hub-turn 契约 10 过（新用例在 TS 上重放）。
+- **同期**：审核端当天先后改绑 pi 上的 DeepSeek（pi 的 deepseek 入口密钥失效，401）与 Quizs 上的 GLM（临时），用户原话“没问题 角色不跟模型绑定”。本轮改的是内核对 quizs 错误的归类，与绑到哪个提供方无关。
+- **没做**：Quizs 侧对“没拿到任何响应”的请求在回合里重发一次（可能多计一次费用）。内核扣信重做已经够用，Quizs 那半边再看。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

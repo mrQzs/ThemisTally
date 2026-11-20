@@ -652,6 +652,10 @@ QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT"
 #: 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量。Quizs 按限流交回
 #: （退出码 3，没有解除时刻），原来走限流退避、写信给站主说“撞上模型接口的额度限制”（11-16 22:09 T047 的一审）；现在归过载一类
 QUIZS_OVERLOADED = "overloaded_error"
+#: 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应：没有 HTTP 状态、0 字节），api_error 里带这个
+#: error_class。11-20 T063 的终审、T062 的一审各撞上一次，前几次请求都是 200；原来阶段直接标 failed、写阻塞信给站主，站主
+#: 只能回“照原样重做”。现在归第 158 轮的临时报错一类扣信重试
+QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION"
 #: 第 142 轮：quizs 排队超时＝提供方的并发名额被占（Quizs 对一个提供方账户只开 1 个名额；结果不明的请求一直占着，要站主核实后释放）
 QUIZS_PERMIT_HELD = (
     "quizs 退出码 5（QUEUE_TIMEOUT）：提供方的并发名额被占着。要么另一个 quizs 回合正在用（等它结束即可）；"
@@ -2854,6 +2858,9 @@ class TurnRunner:
         error = str(audit.get("api_error") or "")
         # 第 181 轮：Quizs 回报的提供方过载归第 179 轮的过载一类（同样从 5 分钟起加倍，扣信不写信给站主），不按限流扣
         quizs_overloaded = quizs and audit.get("rate_limited_until") is None and QUIZS_OVERLOADED in error
+        # 第 202 轮：Quizs 回报的上游连接错归第 158 轮的临时报错一类（扣信 5 分钟起加倍，连着 3 次再交站主），与过载各算各的
+        quizs_transient = (quizs and audit.get("rate_limited_until") is None and not quizs_overloaded
+                           and QUIZS_UPSTREAM_CONNECTION in error)
         # quizs 退出码 3 带了 retry_at 的，审计已经给出解除时刻（第 137 轮），不再走限流正则
         throttled = (not quizs_overloaded and spec["adapter"] != "claude" and audit.get("rate_limited_until") is None
                      and bool(THROTTLE_RE.search(error)))
@@ -2874,7 +2881,8 @@ class TurnRunner:
         loose = not quizs and audit.get("rate_limited_until") is None
         overloaded = quizs_overloaded or (loose and bool(OVERLOAD_RE.search(error)))
         hold_interface_error(session, audit, "overloads", overloaded, OVERLOAD_MAX_HOLDS, OVERLOAD_HOLD_REASON, "过载")
-        hold_interface_error(session, audit, "transients", loose and not overloaded and bool(TRANSIENT_RE.search(error)),
+        hold_interface_error(session, audit, "transients",
+                             quizs_transient or loose and not overloaded and bool(TRANSIENT_RE.search(error)),
                              TRANSIENT_MAX_HOLDS, TRANSIENT_HOLD_REASON, "临时报错")
         if audit.get("api_error"):
             output_error = "模型接口报错（环境问题，不是工人的输出问题）：%s" % audit["api_error"]
