@@ -21,6 +21,7 @@ import { ShellWindow, useShellWindowRoute } from './shellpages/ShellWindow';
 import { ThemePrefProvider } from './shellpages/themePref';
 import { shellAppearanceNow, shellBridgeInstance, shellOnAppearance } from './shellpages/shellBridge';
 import { hostGetAppearance, hostOnAppearance, hostSaveTheme } from './live/hostSettings';
+import { startAttemptNotices } from './live/attemptNotices';
 
 // 外观的当前取值与它的来源：宿主（服务窗口）优先，其次外壳桥（设置、首启、服务状态窗口）；
 // 同步读与订阅按同一个来源走，免得两种桥同时在时收到重复广播。
@@ -172,6 +173,9 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
       alive = false;
     };
   }, [route.query]);
+
+  // attempt 状态变化经宿主弹系统通知：真实模式且有宿主能力时才订阅事件流；卸载时退订并复位。
+  useEffect(() => startAttemptNotices(), []);
 
   const offline = state === 'disconnected';
   const routeKey = `${route.pageId}|${route.segments.join('/')}|${route.query}`;

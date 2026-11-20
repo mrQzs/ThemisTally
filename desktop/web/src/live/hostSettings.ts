@@ -16,6 +16,7 @@ interface HostBridge {
   getAppearance?: () => unknown;
   onAppearance?: (listener: (appearance: ShellAppearance) => void) => unknown;
   saveTheme?: (pref: ThemePref) => HostEnvelope | Promise<HostEnvelope>;
+  notify?: (kind: string) => Promise<HostEnvelope> | HostEnvelope;
 }
 
 function hostBridge(): HostBridge | null {
@@ -80,6 +81,26 @@ export function hostSaveTheme(pref: ThemePref): Promise<HostEnvelope> | null {
   if (typeof save !== 'function') return null;
   try {
     return Promise.resolve(save(pref));
+  } catch {
+    return null;
+  }
+}
+
+// 系统通知的两种 kind（外壳只认这两个，其余回 bad-kind）。
+export type NoticeKind = 'attempt-finished' | 'awaiting-review';
+
+/** 有没有这个能力：只判断，不调用。 */
+export function hostHasNotify(): boolean {
+  return typeof hostBridge()?.notify === 'function';
+}
+
+/** 调一次：只转交 kind 一个实参，信封原样（不拆）。没有这个能力、调用同步抛错回 null；
+ * 返回的 Promise 原样交回（不吞拒绝——吞拒绝是调用方的事）。 */
+export function hostNotify(kind: NoticeKind): Promise<HostEnvelope> | null {
+  const notify = hostBridge()?.notify;
+  if (typeof notify !== 'function') return null;
+  try {
+    return Promise.resolve(notify(kind));
   } catch {
     return null;
   }
