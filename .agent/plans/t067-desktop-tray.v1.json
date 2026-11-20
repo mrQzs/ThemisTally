@@ -1,0 +1,330 @@
+{
+  "schema_version": 1,
+  "task_id": "t067-desktop-tray",
+  "plan_version": 1,
+  "title": "系统托盘：关掉服务窗口缩到托盘、服务继续跑，托盘菜单 [显示窗口] [退出]",
+  "repository": "ThemisTally",
+  "base_sha": "1db19c8d058f5866f2cc872f76f939dbffbb34bf",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "provider": "cc-switch-step-fun",
+    "model": "step-5-preview",
+    "thinking": "high",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/shell/main.js",
+      "desktop/shell/package.json",
+      "desktop/shell/README.md",
+      "tests/test_gate_t064_baseline.py"
+    ],
+    "allowed_new_files": [
+      "desktop/shell/src/tray.js",
+      "desktop/shell/tests/tray.test.js"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t067_*.py",
+      "desktop/web/**",
+      "ts/**",
+      "docs/**",
+      "desktop/shell/package-lock.json",
+      "desktop/shell/preload.js",
+      "desktop/shell/shell-preload.js",
+      "desktop/shell/src/args.js",
+      "desktop/shell/src/control.js",
+      "desktop/shell/src/core.js",
+      "desktop/shell/src/detect.js",
+      "desktop/shell/src/handshake.js",
+      "desktop/shell/src/host.js",
+      "desktop/shell/src/hostcheck.js",
+      "desktop/shell/src/hostrelay.js",
+      "desktop/shell/src/ipc.js",
+      "desktop/shell/src/launch.js",
+      "desktop/shell/src/python.js",
+      "desktop/shell/src/service.js",
+      "desktop/shell/src/serviceflow.js",
+      "desktop/shell/src/settings.js",
+      "desktop/shell/src/shellapi.js",
+      "desktop/shell/src/shellipc.js",
+      "desktop/shell/src/shellprotocol.js",
+      "desktop/shell/src/window.js"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/shell",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "# pass [1-9]\\d*"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t067_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 3780,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "纯模块 `src/tray.js` 在位，导出 `trayTooltip` 与 `closeAction`，不 require electron、不含任何禁词；`trayTooltip(\"demo\")` 逐字是 `Themis Tally — demo`（U+2014，两侧各一空格），空名/非字符串退回 `Themis Tally`；`closeAction` 只有 `{quitting:false,current:true,gone:false}` 回 `\"hide\"`，其余回 `\"allow\"`",
+      "evidence": [
+        "V01",
+        "G01",
+        "review"
+      ],
+      "intent": "托盘提示与「关窗是隐藏还是放行」两处判定可单测、可复审（不靠真 Electron 窗口）"
+    },
+    {
+      "id": "D02",
+      "text": "新测试文件 `desktop/shell/tests/tray.test.js` 在位并写进 `package.json` 的 `scripts.test`（`--test-reporter=tap` 仍在文件清单之前，既有 23 份测试文件一个没删）",
+      "evidence": [
+        "V01",
+        "R01",
+        "review"
+      ],
+      "intent": "T035 S02 与 T026 S02 的「scripts.test 显式列出 tests/ 下每一个 *.test.js」继续成立，新判定有回归保护"
+    },
+    {
+      "id": "D03",
+      "text": "用户关掉服务窗口只隐藏——`close` 监听挂在 `trackWindow` 成功之后，判定经 `closeAction`，判成 hide 就 `preventDefault()` + `hide()`；外壳自己关服务窗口的四条路（意外退出三处先置 `serviceGone = true`、切换先置 `serviceWindow = null`、加载失败那次在挂监听之前、退出流程 `quitting` 为真）逐条放行",
+      "evidence": [
+        "G01",
+        "review"
+      ],
+      "intent": "关窗不再结束服务，且不会把外壳自己关窗的路径误拦成隐藏（否则留下活着的孤儿窗口）"
+    },
+    {
+      "id": "D04",
+      "text": "托盘只建一个——`onRunning` 里服务窗口就位后、`tray === null` 时建一次，图标 `assets/icon-32.png`、菜单两项 [显示窗口] 与 [退出]、单击图标等同 [显示窗口]；提示文字每次 `onRunning` 按本 run 的仓库名（取不到用 id）更新，切换仓库后跟着换；`before-quit` 只注册一次；带参数分支不建托盘",
+      "evidence": [
+        "G01",
+        "review"
+      ],
+      "intent": "托盘常驻、退出入口唯一，切换仓库不产生第二个 Tray"
+    },
+    {
+      "id": "D05",
+      "text": "[显示窗口] 与 second-instance 共用同一段逻辑（`showMainWindow()`，紧挨 `second-instance` 注册之后定义）：先取活着的 `serviceWindow`、其次活着的 `shellWin`，最小化的先 `restore()` 再 `show()` 再 `focus()`；T064 S07 的「second-instance 之后 1800 字」窗口里能看到 restore、focus、serviceWindow、shellWin",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "隐藏着的窗口能被唤回来（T064 的单实例与本片的托盘共用一条路）"
+    },
+    {
+      "id": "D06",
+      "text": "退出流程挂在 `before-quit` 上——每次先 `preventDefault()`，`if (quitting) return;`，置 `quitting = true`，销毁托盘，关活着的服务窗口（走既有 `tracked.closed` 收尾：先关设置窗口、再 `flow.stop()`、服务以 0 退出才 `app.exit(0)`），否则关活着的 `shellWin`（走 L446-452 的 `app.exit(0)`），两个都不在就什么都不做；`app.exit(0)`/`app.exit(1)`/`app.exit(code)` 的字面量照留",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "Electron 的默认退出不会抢在 `await flow.stop()` 之前结束进程（T060 复审记过的同类竞争），退出码规则不变"
+    },
+    {
+      "id": "D07",
+      "text": "托盘在三个位置销毁——`before-quit` 里、意外退出的兜底 `app.exit(1)` 之前、切换失败 `app.exit(1)` 之前（各加一行 `if (tray !== null) tray.destroy();`）",
+      "evidence": [
+        "G01",
+        "review"
+      ],
+      "intent": "不留孤儿托盘图标"
+    },
+    {
+      "id": "D08",
+      "text": "设置窗口关闭时只有在服务窗口可见时才 `focus()`（L182 加 `isVisible()` 判断），T060 S03 的 `serviceWindow.focus(` 形状仍匹配",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "用户把服务窗口隐藏到托盘后，关设置窗口不会把隐藏的窗口弹出来"
+    },
+    {
+      "id": "D09",
+      "text": "`main.js` 的形状约束全部照旧——`new BrowserWindow` 1 处；`runShell(` 原文 1 处（新注释里不许出现这两个记号）；`registerShellIpc(` 在 `runShellPage` 原文 1 次；`createHost(` 2 次；`ipcMain.on` 3 处；发 `SERVICE_STATE_CHANNEL` 的订阅回调 1 个；剥注释后 `requestSingleInstanceLock`、`\"second-instance\"` 各 1 次；`.abort()`、`.stop()`、`服务没有以 0 正常退出`、`app.exit(0)` 四个 needle 照留；`settingsWin.close()` 在 `flow.stop()` 之前；T030 的接线标记一个不少；`desktop/shell/src/**` 与新测试文件里没有禁词、没有 `require(\"electron\")`、没有 `ipcMain.on`/`ipcRenderer.send`",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "本片只在既有形状上加东西，不破坏 T025/T026/T030/T033/T035/T060/T061/T064 钉着的接线"
+    },
+    {
+      "id": "D10",
+      "text": "README 与实际行为一致——六处句子按 Behavior contract 改、新增「## 托盘」一节与第 8 条冒烟；「外壳页在本片就位」全文件只在一行；退出码表 0 那行仍有「第二份」、1 那行仍有「服务状态页」与「切换」且没有「服务意外退出」；冒烟第 4 条的既有 needle 一个没删；L68 不动",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "站主能照 README 冒烟托盘，T064 S10/T035 S05/T039 S06 的 README 断言继续成立"
+    },
+    {
+      "id": "D11",
+      "text": "旧门禁只改了一处——`tests/test_gate_t064_baseline.py` 的 L515（连带 L506 docstring 与 L40 模块头的描述文字）；T060 S05 L399 与 T033 L356 的提示语、过渡断言、前端两条（过渡）用例一条没动、没删、没弱化",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "回归保护强度不降，只把「托盘仍没有」这句过时的话改掉"
+    },
+    {
+      "id": "D12",
+      "text": "所有修改都在 Scope 的允许集合内；`desktop/shell/package.json` 只改了 `scripts.test`，`devDependencies` 与 `package-lock.json` 一字不动，`desktop/web/**` 与 `ts/**` 一个字没改",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "候选补丁可被独立复跑（依赖清单与锁文件不动）"
+    },
+    {
+      "id": "D13",
+      "text": "站主冒烟要留意的三条风险只作提示、不进 DoD 也不设门禁——隐藏窗口后页面计时器可能被节流（影响 T066 的通知）、凭据小窗的父窗口被隐藏时的表现、托盘提示长度上限",
+      "evidence": [
+        "review"
+      ],
+      "intent": "本片的 DoD 只覆盖仓库内可验证的行为，仓库外的观察留给站主冒烟"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 2,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 4800,
+    "cost_budget": null
+  }
+}
