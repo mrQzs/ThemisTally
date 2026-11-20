@@ -1,0 +1,353 @@
+{
+  "schema_version": 1,
+  "task_id": "t069-desktop-titlebar-theme-poll",
+  "plan_version": 1,
+  "title": "标题栏主题按钮显示实际生效的暗/亮；日志检索轮询遇到不合法的回应按失败收尾",
+  "repository": "ThemisTally",
+  "base_sha": "409f37234680fe9b402aaf577963e49e28baa6b9",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "provider": "cc-switch-step-fun",
+    "model": "step-5-preview",
+    "thinking": "high",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/shell/TitleBar.tsx",
+      "desktop/web/src/pages/readonly2/common-readers.ts",
+      "desktop/web/tests/shell-titlebar.test.tsx",
+      "desktop/web/tests/live-readers.test.ts",
+      "tests/test_gate_t006_baseline.py",
+      "tests/test_gate_t012_baseline.py"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/shell/useResolvedTheme.ts",
+      "desktop/web/tests/shell-resolved-theme.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t069_*.py",
+      "desktop/web/src/shell/theme.ts",
+      "desktop/web/src/App.tsx",
+      "desktop/web/src/icons/frame.tsx",
+      "desktop/web/src/styles/tokens.css",
+      "desktop/web/vite.config.ts",
+      "desktop/web/src/shellpages/**",
+      "desktop/web/tests/shellpages-*",
+      "desktop/web/tests/cleanup2-*",
+      "desktop/shell/**",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in",
+        "build",
+        "tsc --noEmit && vite build"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 3600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t069_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 3960,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "标题栏触发钮的名称、提示与图标显示**实际生效**的主题（暗 → 「主题：暗」+ MoonIcon，亮 → 「主题：亮」+ SunIcon），菜单三项与单选勾仍按偏好（跟随系统时带勾的仍是「跟随系统」）",
+      "evidence": [
+        "V01",
+        "V03"
+      ],
+      "intent": "设计交接 handoff.md:217 定的是显示实际生效的那一个，偏好只是「怎么决定的」"
+    },
+    {
+      "id": "D02",
+      "text": "偏好是跟随系统时按 `(prefers-color-scheme: light)` 解析并订阅其变化；偏好改成暗/亮或组件卸载时退订；偏好不是跟随系统时一次都不订阅；没有可调用的 matchMedia 时按暗、不抛错",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "系统切换时按钮要跟着变，退订要干净，否则会漏更新或泄漏监听"
+    },
+    {
+      "id": "D03",
+      "text": "`matchMedia` 只出现在新增的 `desktop/web/src/shell/useResolvedTheme.ts` 一个文件里；`theme.ts`、`TitleBar.tsx`、`App.tsx`、`icons/frame.tsx`、`tokens.css` 一个字不改；T006 的 D14 只对那一个文件豁免「不能用 matchMedia」一条，其余守卫（`role=status`、另外三个禁用接口、W4）照旧",
+      "evidence": [
+        "V03",
+        "G01"
+      ],
+      "intent": "本片只放开一处窄口子，别顺手把整个守卫拆了"
+    },
+    {
+      "id": "D04",
+      "text": "pollJob 收到 200 但正文不是作业对象（非 null 对象且 state 是字符串）时，立即交回固定失败信封「ERROR: 检索作业的查询回应不合法」并停止（Promise 兑现、计时器归零、不再发第二次查询）；其余路径不变（非 200 立即停、未知 state 1000 毫秒后再查、终态交回信封或四句旧文案）",
+      "evidence": [
+        "V01",
+        "V03"
+      ],
+      "intent": "这两处是「日志页停在正在检索…」和「每秒一直查」的根因"
+    },
+    {
+      "id": "D05",
+      "text": "`common-readers.ts` 的 `export` 仍恰好两个、四句旧文案逐字保留、setTimeout 链与 1000 不变、全文避开 T059 的禁字（连注释）",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "新文案与新注释不能把既有门禁的写法钉死碰坏"
+    },
+    {
+      "id": "D06",
+      "text": "包内测试全绿（`npm test`）且类型检查与构建通过（`npm run build`）",
+      "evidence": [
+        "V01",
+        "V02"
+      ],
+      "intent": "钩子的类型与订阅写法要真的能编译、真的能跑"
+    },
+    {
+      "id": "D07",
+      "text": "被本片推翻的旧断言逐处按「兼容性」一节改到位（T006 `:1440`、`:1561`、D14 豁免、两条 docstring；T012 `:3088`；`shell-titlebar.test.tsx:70` 与 `:61`），其余旧断言一条不动；点名 pytest（t006/t012/t059/t034/t063/t062）全绿",
+      "evidence": [
+        "V03",
+        "R01"
+      ],
+      "intent": "本片放开的只是这两处行为，别的门禁强度不因它下降"
+    },
+    {
+      "id": "D08",
+      "text": "T012 的过渡用例 `test_transitional_d08_theme_sync_through_app` 不退役、只改 `:3088` 的期望值，用例结构与其它断言一字未动",
+      "evidence": [
+        "V03",
+        "R01"
+      ],
+      "intent": "它的退役条件是「接真实外壳那一片」，与本片无关"
+    },
+    {
+      "id": "D09",
+      "text": "新行为都有包内用例钉住——解析钩子的六种情况（系统亮/系统暗/系统切换/偏好改暗/偏好改亮/卸载/无 matchMedia）与 pollJob 的两条新用例（正文为 null、正文没有 state）",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "过了检查不是目标，这些行为各自有独立证据才算数"
+    },
+    {
+      "id": "D10",
+      "text": "本片新门禁 `tests/test_gate_t069_baseline.py` 在候选上通过（该文件由门禁端写，执行端不许碰）",
+      "evidence": [
+        "G01"
+      ],
+      "intent": "新旧两套门禁一起把本片的两处行为钉住"
+    },
+    {
+      "id": "D11",
+      "text": "全套回归门禁（t001–t067，含 T006/T012/T059/T063/T032/T062/T034）全绿",
+      "evidence": [
+        "R01"
+      ],
+      "intent": "本次只改主题显示与轮询收尾，别顺手碰坏别的片"
+    },
+    {
+      "id": "D12",
+      "text": "所有修改都在允许集合内（`TitleBar.tsx`、`common-readers.ts`、`shell-titlebar.test.tsx`、`live-readers.test.ts`、`test_gate_t006_baseline.py`、`test_gate_t012_baseline.py`，新增 `useResolvedTheme.ts` 与 `shell-resolved-theme.test.tsx`），没有改依赖与锁文件、没有碰禁改路径、没有退役任何既有断言",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "本片的边界是八个文件，不越"
+    },
+    {
+      "id": "D13",
+      "text": "站主真窗口冒烟三段通过（设置里主题选跟随系统时标题栏按钮显示「主题：暗」或「主题：亮」且与当时系统偏好一致、菜单里打勾的仍是「跟随系统」；主题选亮/选暗时按钮照旧）——**这条的运行期证据在仓库外**，由站主落地后跑真窗口冒烟；候选里没有这份证据，验收按「静态门禁 + 站主冒烟」判",
+      "evidence": [
+        "review"
+      ],
+      "intent": "jsdom 没有媒体查询，真实系统偏好下的显示只能靠真窗口证明"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 2700,
+    "max_wall_seconds_total": 8100,
+    "cost_budget": null
+  }
+}
