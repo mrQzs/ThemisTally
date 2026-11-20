@@ -83,8 +83,12 @@ function terminalMessage(state: string): string {
   return 'ERROR: 检索作业没有交回结果';
 }
 
+// 查询回 200 但正文不是作业对象时的固定文案（不是服务错误，是终态失败：不再查、不重试）。
+const INVALID_JOB_BODY = 'ERROR: 检索作业的查询回应不合法';
+
 // 查作业：单条 setTimeout 链，每 1000 毫秒一次，不设次数上限（服务的 180 秒时限保证作业会到终态）。
-// 查询不是 200 一律立即停（503 是作业表满、401 是会话失效，都不当暂时的）；拿不到回应就 reject。
+// 查询不是 200 一律立即停（503 是作业表满、401 是会话失效，都不当暂时的）；拿不到回应就 reject；
+// 200 的正文不是作业对象也立即停（不是暂时的，再查也还是同一份不合法正文）。
 function pollJob(client: LiveClient, path: string, command: string[]): Promise<Envelope<SearchData>> {
   return new Promise<Envelope<SearchData>>((resolve, reject) => {
     const query = (): void => {
@@ -93,14 +97,19 @@ function pollJob(client: LiveClient, path: string, command: string[]): Promise<E
           resolve(failureEnvelope(command, replyMessages(reply.status, reply.body)));
           return;
         }
-        const job = reply.body as { state?: unknown; envelope?: unknown };
-        const state = String(job.state);
+        const body = reply.body as { state?: unknown; envelope?: unknown } | null;
+        const isJobBody = typeof body === 'object' && body !== null && typeof body.state === 'string';
+        if (!isJobBody) {
+          resolve(failureEnvelope(command, [INVALID_JOB_BODY]));
+          return;
+        }
+        const state = body.state;
         if (state !== 'succeeded' && state !== 'failed' && state !== 'cancelled' && state !== 'timed_out') {
           setTimeout(query, 1000);
           return;
         }
-        resolve(isEnvelope(job.envelope)
-          ? (job.envelope as Envelope<SearchData>)
+        resolve(isEnvelope(body.envelope)
+          ? (body.envelope as Envelope<SearchData>)
           : failureEnvelope(command, [terminalMessage(state)]));
       }, reject);
     };

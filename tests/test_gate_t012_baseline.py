@@ -3085,7 +3085,7 @@ describe('D08 主题经 App 与标题栏同步', () => {
     await settle();
     expect(document.documentElement.getAttribute('data-theme')).toBe('system');
     expect(checkedTheme(), '设置页分段跟着变').toBe('跟随系统');
-    expect(themeTrigger().getAttribute('aria-label')).toBe('主题：跟随系统');
+    expect(themeTrigger().getAttribute('aria-label')).toBe('主题：暗');
     expect(spies.saveSettings.mock.calls.length, '标题栏的选择不经设置页保存').toBe(1);
   });
 

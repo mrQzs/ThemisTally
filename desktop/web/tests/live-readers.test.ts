@@ -290,6 +290,72 @@ describe('searchLogs 真实模式：建作业与查询的报错', () => {
     expect(log.getRaw.length, '查询不是 200 就立即停，不再查').toBe(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('查询回 200 但正文是 null：固定信封逐字「ERROR: 检索作业的查询回应不合法」，之后不再查', async () => {
+    inject({
+      create: { status: 201, body: jobOf('queued', null) },
+      polls: [{ status: 200, body: null }],
+    });
+    const pending = searchLogs('q1', null, 3);
+    await drain();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({
+      ok: false,
+      exit_code: null,
+      data: null,
+      output: [],
+      messages: ['ERROR: 检索作业的查询回应不合法'],
+      command: ['logs', 'search', 'q1', '--max', '3'],
+      elapsed_ms: 0,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(log.getRaw.length, '正文不合法就立即停，不再查').toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('查询回 200 但正文没有 state 键：同样固定信封收尾，之后不再查', async () => {
+    inject({
+      create: { status: 201, body: jobOf('queued', null) },
+      polls: [{ status: 200, body: envelopeOf(['ERROR: 服务返回 HTTP 200']) }],
+    });
+    const pending = searchLogs('q1', null, 3);
+    await drain();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({
+      ok: false,
+      exit_code: null,
+      data: null,
+      output: [],
+      messages: ['ERROR: 检索作业的查询回应不合法'],
+      command: ['logs', 'search', 'q1', '--max', '3'],
+      elapsed_ms: 0,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(log.getRaw.length).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('查询回 200 但 state 不是字符串（数字 5）：同样固定信封收尾，之后不再查', async () => {
+    inject({
+      create: { status: 201, body: jobOf('queued', null) },
+      polls: [{ status: 200, body: jobOf(5 as unknown as string, null) }],
+    });
+    const pending = searchLogs('q1', null, 3);
+    await drain();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({
+      ok: false,
+      exit_code: null,
+      data: null,
+      output: [],
+      messages: ['ERROR: 检索作业的查询回应不合法'],
+      command: ['logs', 'search', 'q1', '--max', '3'],
+      elapsed_ms: 0,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(log.getRaw.length).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('searchLogs 真实模式：断线往外抛', () => {

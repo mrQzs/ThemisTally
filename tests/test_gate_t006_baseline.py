@@ -1437,7 +1437,7 @@ describe('D05 主题', () => {
     await mountApp('#/overview');
     const steps = [
       { pick: '亮', theme: 'light', label: '主题：亮', checked: 1 },
-      { pick: '跟随系统', theme: 'system', label: '主题：跟随系统', checked: 0 },
+      { pick: '跟随系统', theme: 'system', label: '主题：暗', checked: 0 },
       { pick: '暗', theme: null, label: '主题：暗', checked: 2 },
     ];
     for (const step of steps) {
@@ -1558,7 +1558,7 @@ describe('S3 Logo 与图标', () => {
     const menu = openMenu(repoTrigger());
     sameShape(menuItems(menu)[2].querySelector('svg'), 'folder-plus');
     key('Escape');
-    for (const [pick, name] of [['亮', 'sun'], ['跟随系统', 'monitor']]) {
+    for (const [pick, name] of [['亮', 'sun'], ['跟随系统', 'moon']]) {
       fireEvent.click(menuItems(openMenu(themeTrigger())).find((i) => textOf(i) === pick) as HTMLElement);
       sameShape(themeTrigger().querySelector('svg'), name);
     }
@@ -3364,14 +3364,18 @@ def new_source_files():
 
 def test_d14_new_sources_guards():
     """D14 / 公共约定：新增与改写的源码不渲染 role=status（整页只留 Toast 的那一个），不调用 matchMedia、scrollIntoView、
-    ResizeObserver、IntersectionObserver；字符串与行注释里不写十六进制颜色和颜色函数（W4 的坑，夹具 JSON 不扫）。"""
+    ResizeObserver、IntersectionObserver；字符串与行注释里不写十六进制颜色和颜色函数（W4 的坑，夹具 JSON 不扫）。
+    站主 2026-11-20 为 T069 放开一处窄口子：src/shell/useResolvedTheme.ts 是唯一可以调 matchMedia 的源码——标题栏触发钮
+    要按 (prefers-color-scheme: light) 解析实际生效的主题；只滤掉这一个文件这一条，其余守卫照旧。"""
     need_dir(f"{SRC_REL}/shell")
     problems = []
     for path in new_source_files():
         label = path.relative_to(WEB).as_posix()
         text = _read(path)
-        problems += source_rule_problems(label, text)
-        problems += w4_literal_problems(label, text)
+        found = source_rule_problems(label, text) + w4_literal_problems(label, text)
+        if label == "src/shell/useResolvedTheme.ts":
+            found = [p for p in found if p != f"{label}：不能用 matchMedia"]
+        problems += found
     fail_if(problems, "新源码的守卫")
 
 
@@ -3952,12 +3956,12 @@ def test_d02_probe_titlebar_and_menus(pipeline):
 
 def test_d05_probe_theme(pipeline):
     """P5 / D05：缺省无 data-theme；经菜单选亮、跟随系统、暗，data-theme 依次 light、system、去掉；html 与 body 其余属性不变、无内联样式、
-    不写存储；触发钮名称随偏好变；applyTheme 是写入口；偏好跨路由保持。"""
+    不写存储；触发钮名称随实际生效的主题变；applyTheme 是写入口；偏好跨路由保持。"""
     assert_probe_group(pipeline, "titlebar", "D05 主题")
 
 
 def test_d02_probe_logo_and_icons(pipeline):
-    """S3（渲染级）/ D02：Logo 的 path 与画布逐字相同；9 个 Tab 图标、仓库切换的两个图标、主题三态图标、刷新图标、添加仓库图标
+    """S3（渲染级）/ D02：Logo 的 path 与画布逐字相同；9 个 Tab 图标、仓库切换的两个图标、主题图标暗亮两态（跟随系统按实际生效的那一个）、刷新图标、添加仓库图标
     的元素与属性和 Main 画布、组件板一致。"""
     assert_probe_group(pipeline, "titlebar", "S3 Logo 与图标")
 

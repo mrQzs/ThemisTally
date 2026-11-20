@@ -4,13 +4,14 @@
 import { useState } from 'react';
 import { Button, IconButton, ConnectionPill, Dialog, Banner } from '../components';
 import { ChevronDownIcon } from '../icons';
-import { FolderOpenIcon, FolderPlusIcon, MoonIcon, SunIcon, MonitorIcon } from '../icons/frame';
+import { FolderOpenIcon, FolderPlusIcon, MoonIcon, SunIcon } from '../icons/frame';
 import { Logo } from './Logo';
 import { ShellMenu, type ShellMenuItem } from './ShellMenu';
 import { SHELL_PID, SHELL_STARTED_AT, SHELL_RECENT_REPOS, shellStreamText } from '../mock/shell';
 import { useShellConnection } from './useShellConnection';
 import { hostAddRepo, hostListRepos, hostSwitchRepo, type HostRepo } from '../live/hostRepos';
 import type { ThemePref } from './theme';
+import { useResolvedTheme } from './useResolvedTheme';
 import './TitleBar.css';
 
 export interface TitleBarProps {
@@ -84,15 +85,12 @@ export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
     { kind: 'radio', id: 'dark', label: '暗', checked: theme === 'dark' },
   ];
 
-  const themeLabel = theme === 'dark' ? '暗' : theme === 'light' ? '亮' : '跟随系统';
+  // 触发钮的名称、提示与图标显示**实际生效**的主题：偏好是跟随系统时按系统的亮暗解析（设计交接
+  // handoff.md:217 的口径）；菜单三项与单选勾仍按**偏好**（themeItems 不改）。
+  const resolvedTheme = useResolvedTheme(theme);
+  const themeLabel = resolvedTheme === 'dark' ? '暗' : '亮';
   const themeIcon =
-    theme === 'dark' ? (
-      <MoonIcon width={16} height={16} />
-    ) : theme === 'light' ? (
-      <SunIcon width={16} height={16} />
-    ) : (
-      <MonitorIcon width={16} height={16} />
-    );
+    resolvedTheme === 'dark' ? <MoonIcon width={16} height={16} /> : <SunIcon width={16} height={16} />;
 
   const closeSwitchDialog = () => {
     setSwitchTarget(null);

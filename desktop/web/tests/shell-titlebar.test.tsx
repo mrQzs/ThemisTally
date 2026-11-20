@@ -58,7 +58,7 @@ describe('标题栏', () => {
     expect(onThemeChange).toHaveBeenCalledWith('light');
   });
 
-  it('触发钮名称随偏好变；Esc 后焦点回触发钮', () => {
+  it('触发钮名称随实际生效的主题变；Esc 后焦点回触发钮', () => {
     const { getByLabelText, rerender } = render(
       <TitleBar theme="light" onThemeChange={() => {}} repoName="demo-repo" />,
     );
@@ -67,7 +67,7 @@ describe('标题栏', () => {
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
     expect(document.activeElement).toBe(trigger);
     rerender(<TitleBar theme="system" onThemeChange={() => {}} repoName="demo-repo" />);
-    expect(getByLabelText('主题：跟随系统')).toBeTruthy();
+    expect(getByLabelText('主题：暗')).toBeTruthy();
   });
 
   it('offline 时连接胶囊 disconnected', () => {
