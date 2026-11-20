@@ -37,8 +37,7 @@ live-transport.test.ts 只有 18 条用例，所以本文件的失败落在「�
 - frame：PageFrame 直测——合成失败信封只列 messages 不写「命令（…）返回退出码」（两种模式都适用）、
   夹具形状的信封照旧、夹具模式横幅里 [重新连接] 仍禁用、真实模式可点且断线刷新失败保留旧数据、
   不向 Tab 栏上报 error（D06、D04）。
-- shell：TitleBar 仓库菜单——真实模式只列当前仓库名一项（radio 选中）、夹具模式照旧列 SHELL_RECENT_REPOS、
-  「添加仓库…」两模式都保留禁用（D05、D04）。
+- shell：TitleBar 仓库菜单——真实模式按宿主给的清单列出全部仓库（current 那项 radio 选中）、「添加仓库…」可点；宿主不可用或清单拿不到时退回只列当前仓库名一项并把「添加仓库…」禁用（不带「第二阶段接入」）；夹具模式照旧列 SHELL_RECENT_REPOS、「添加仓库…」禁用带「第二阶段接入」（D05、D04）。
 - pillrows（过渡）：真实模式胶囊浮层三行（pid、启动于、事件流）都是「—」、夹具模式照旧——
   SSE 片（事件流）会推翻「事件流=—」，届时退役本条。
 - transport：先建客户端、后设 window.themisHost 时 reauth 恰好被调 1 次且信封是「ERROR: 会话已失效」、
@@ -950,7 +949,7 @@ describe('PageFrame 的离线与 [重新连接]（T034 第四节 (a)(c)）', () 
 
 PROBE_SHELL = r"""
 import * as React from 'react';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TitleBar } from '../src/shell/TitleBar';
 import { SHELL_RECENT_REPOS } from '../src/mock/shell';
@@ -981,6 +980,7 @@ afterEach(() => {
   setConnectionState('connected');
   setLiveClientForTests(undefined);
   window.location.hash = '';
+  delete (window as any).themisHost;
 });
 
 describe('标题栏的仓库菜单（T034 第三节）', () => {
@@ -999,7 +999,32 @@ describe('标题栏的仓库菜单（T034 第三节）', () => {
     expect((disabled && disabled.textContent) || '').toContain('第二阶段接入');
   });
 
-  it('真实模式：只列当前仓库名一项（radio 且选中），「添加仓库…」照旧禁用', () => {
+  it('真实模式：列出宿主给的仓库、当前项选中，「添加仓库…」可点', async () => {
+    (window as any).themisHost = {
+      listRepos: async () => ({ ok: true, repos: [{ id: 'live-repo', name: 'live-repo', current: true }, { id: 'other', name: 'other-repo', current: false }] }),
+      switchRepo: async () => ({ ok: true }),
+      addRepo: async () => ({ ok: false, reason: 'cancelled' }),
+    };
+    setLiveClientForTests(fakeClient);
+    const { container } = render(
+      <TitleBar theme="dark" onThemeChange={() => undefined} repoName="live-repo" />,
+    );
+    const menu = openRepoMenu(container);
+    await waitFor(() => expect(radios(container).length).toBe(2));
+    const items = radios(container);
+    expect(items.length).toBe(2);
+    expect((items[0].textContent || '')).toContain('live-repo');
+    expect((items[1].textContent || '')).toContain('other-repo');
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[1].getAttribute('aria-checked')).toBe('false');
+    const add = menu.querySelector('[data-id="add-repo"]') as HTMLElement;
+    expect(add.getAttribute('role')).toBe('menuitem');
+    expect(add.hasAttribute('aria-disabled')).toBe(false);
+    expect((add.textContent || '')).not.toContain('第二阶段接入');
+  });
+
+  it('真实模式：宿主不可用时只列当前仓库名一项，「添加仓库…」禁用', () => {
+    delete (window as any).themisHost;
     setLiveClientForTests(fakeClient);
     const { container } = render(
       <TitleBar theme="dark" onThemeChange={() => undefined} repoName="live-repo" />,
@@ -1011,7 +1036,7 @@ describe('标题栏的仓库菜单（T034 第三节）', () => {
     expect(items[0].getAttribute('aria-checked')).toBe('true');
     const disabled = menu.querySelector('[aria-disabled="true"]') as HTMLElement;
     expect((disabled && disabled.textContent) || '').toContain('添加仓库');
-    expect((disabled && disabled.textContent) || '').toContain('第二阶段接入');
+    expect((disabled && disabled.textContent) || '').not.toContain('第二阶段接入');
   });
 });
 """
