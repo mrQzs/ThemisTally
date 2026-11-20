@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "task_id": "t066-desktop-attempt-notify",
+  "plan_version": 1,
+  "title": "系统通知：attempt 结束、等待验收时，前端经宿主弹系统通知",
+  "repository": "ThemisTally",
+  "base_sha": "3e7d34faa3aacd727913be15f87542c61cc13f33",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "provider": "cc-switch-step-fun",
+    "model": "step-5-preview",
+    "thinking": "high",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/live/hostSettings.ts",
+      "desktop/web/src/App.tsx"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/live/attemptNotices.ts",
+      "desktop/web/tests/attempt-notices*.test.ts",
+      "desktop/web/tests/attempt-notices*.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t066_*.py",
+      "desktop/shell/**",
+      "ts/**",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "desktop/web/vite.config.ts",
+      "desktop/web/scripts/**",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/mock/**",
+      "desktop/web/src/domain/**",
+      "desktop/web/src/shellpages/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "check:contract"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "契约检查：通过"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t066_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 3780,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "宿主通知入口就位——`hostHasNotify()` 只判断不调用；`hostNotify(kind)` 只转交 `kind` 一个实参、信封原样、没有能力或同步抛错回 `null`；T060 S06 与 T063 S05 的记号照旧",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "宿主读取点只能有一个，且没有能力时页面不受影响"
+    },
+    {
+      "id": "D02",
+      "text": "判定表正确——变成 `NEEDS_REVIEW` 发 `awaiting-review`；从 `PREPARING`/`PREPARED`/`RUNNING`/`COLLECTING` 离开、且新状态不在该集合也不在 `NEEDS_REVIEW` 时发 `attempt-finished`；四个进行中状态之间互变不发",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "把「进行中→进行中」误判成「已结束」是最容易犯的错"
+    },
+    {
+      "id": "D03",
+      "text": "第一份 status 不发、中途第一次出现的 attempt 不发、同一状态只发一次（去重按最近一次见到的状态）",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "打开窗口时已经存在的状态不算新事"
+    },
+    {
+      "id": "D04",
+      "text": "只在没有焦点时发；被焦点压下的那次仍更新记录、焦点离开后不补发",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "用户正看着页面时不打扰，也不攒着事后补弹"
+    },
+    {
+      "id": "D05",
+      "text": "宿主不在、调用抛错、Promise 被拒、回 `ok:false` 都不抛到页面、不留未处理的 rejection",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "通知失败不能影响页面"
+    },
+    {
+      "id": "D06",
+      "text": "夹具模式与没有 `notify` 的宿主下一个订阅都不建、不读 `getStatus`、不调宿主；真实模式且有 `notify` 时才订阅；设置外壳窗口（挂 `ServiceApp` 但没有宿主）不订阅",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "别给连不上的窗口建一条永远重连的事件流"
+    },
+    {
+      "id": "D07",
+      "text": "断线重连后的 snapshot 照常与记录比、断线期间变了的发一次；停止后再启动从头开始；停止函数可重复调用",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "断线与重启都不能丢通知或重复通知"
+    },
+    {
+      "id": "D08",
+      "text": "`App.tsx` 只多一个 import 与一个 `useEffect`；既有渲染与 T063 的外观接线照旧；`App.tsx` 里没有 `themisHost`/`themisShell`/`liveClient`/`data-theme`/`data-density`",
+      "evidence": [
+        "V01",
+        "V02",
+        "R01"
+      ],
+      "intent": "接线要小，别把根组件的既有约束碰歪"
+    },
+    {
+      "id": "D09",
+      "text": "类型检查与构建通过（`npm run build` 含 `tsc --noEmit`），新增行为都有用例，契约检查通过",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03"
+      ],
+      "intent": "过了检查不是目标，行为各自有独立证据才算数"
+    },
+    {
+      "id": "D10",
+      "text": "所有修改都在允许集合内；没有改既有测试文件、没有退役任何过渡断言、没有加依赖、没有碰 `desktop/shell/**` 与 `ts/**`",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "本片放开的只是「前端能弹通知」"
+    },
+    {
+      "id": "D11",
+      "text": "站主落地后的真窗口冒烟通过——在冒烟克隆里造一个 attempt，状态从 RUNNING 改成 NEEDS_REVIEW：窗口没焦点时主进程记到一次通知、有焦点时一次都没有",
+      "evidence": [
+        "review"
+      ],
+      "intent": "jsdom 里没有真正的系统通知，只能靠真窗口验"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 2,
+    "max_wall_seconds_per_attempt": 1800,
+    "max_wall_seconds_total": 3600,
+    "cost_budget": null
+  }
+}
