@@ -37,8 +37,8 @@
   ``serviceWindow = null`` → ``flow.stop()`` → ``flow.reset()`` → 开 ``SHELL_START_URL`` → 关设置
   窗口与旧服务窗口」，首次启动页开不出来写一行 ``ERROR:`` 并以 1 退出；``chooseDirectory`` 的
   父窗口补 ``serviceWindow`` 一级（``chooseFile`` / ``confirmExternal`` 不动）。
-- ``desktop/shell/README.md``：第 5 行不再把单实例与多仓库切换列进「仍没有」（「托盘」与「外壳页
-  在本片就位」留着）；宿主接口一节首句「十二个函数」并加三行；``createHost`` 建的改成「十个函数」；
+- ``desktop/shell/README.md``：第 5 行不再把单实例与多仓库切换列进「仍没有」（「外壳页在本片就位」
+  留着；本片做了托盘，不再列进「仍没有」）；宿主接口一节首句「十二个函数」并加三行；``createHost`` 建的改成「十个函数」；
   退出码表补 0/1 两种新情形；冒烟加单实例与切换两条。
 
 基线（9da7f2a3）上这些记号与行为都不存在，所以失败落在「记号不在」「探针子进程退出码非 0」这类
@@ -503,16 +503,16 @@ def test_s09_main_switch_orchestration():
 
 
 def test_s10_readme():
-    """S10 / D09：README——第 5 行不再把单实例与多仓库切换列进「仍没有」（托盘与「外壳页在本片
-    就位」留着）；宿主接口首句「十二个函数」并加三行；createHost 一节「十个函数」；退出码表补
-    0/1 两种新情形；冒烟加单实例与切换两条。"""
+    """S10 / D09：README——第 5 行不再把单实例与多仓库切换列进「仍没有」（「外壳页在本片就位」留着；
+    本片做了托盘，不再列进「仍没有」）；宿主接口首句「十二个函数」并加三行；createHost 一节「十个函数」；
+    退出码表补 0/1 两种新情形；冒烟加单实例与切换两条。"""
     text = _shell_read("README.md")
     lines = text.split("\n")
     frame = [line for line in lines if "外壳页在本片就位" in line]
     assert frame, "「外壳页在本片就位」那句要留着（T030/T035/T039/T060 的 needle）"
     assert len(frame) == 1, "「外壳页在本片就位」只在一句里"
     frame_line = frame[0]
-    assert "托盘" in frame_line, "「托盘」仍要列在「仍没有」里"
+    assert "托盘仍没有" not in frame_line, "本片做了托盘，不许再说「托盘仍没有」"
     assert "单实例" not in frame_line, "本片做了单实例，不许再列进「仍没有」"
     assert "多仓库切换" not in frame_line, "本片做了多仓库切换，不许再列进「仍没有」"
     assert "十二个函数" in text, "宿主接口一节的首句要改成「十二个函数」"

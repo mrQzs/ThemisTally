@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { app, BrowserWindow, session, Menu, ipcMain, shell, dialog, Notification, protocol, nativeTheme } = require("electron");
+const { app, BrowserWindow, session, Menu, Tray, ipcMain, shell, dialog, Notification, protocol, nativeTheme, nativeImage } = require("electron");
 const { runShell } = require("./src/core.js");
 const { partitionName, backgroundFor, webPreferences, mainWebPreferences, isServiceUrl, trackWindow } = require("./src/window.js");
 const { createHost } = require("./src/host.js");
@@ -21,6 +21,7 @@ const { createSettingsStore, appearanceOf } = require("./src/settings.js");
 const { createServiceFlow } = require("./src/serviceflow.js");
 const { createHostRelay } = require("./src/hostrelay.js");
 const { SHELL_START_URL, SHELL_STATUS_URL } = require("./src/shellprotocol.js");
+const { trayTooltip, closeAction } = require("./src/tray.js");
 
 Menu.setApplicationMenu(null);
 
@@ -53,19 +54,28 @@ async function runShellPage() {
     app.exit(0);
     return;
   }
-  // 拿到锁：第二份被拉起时聚焦还活着的那一个窗口（优先服务窗口，其次外壳页窗口），先 restore 再 focus
+  // 拿到锁：第二份被拉起时聚焦还活着的那一个窗口（优先服务窗口，其次外壳页窗口）
   app.on("second-instance", () => {
+    showMainWindow();
+  });
+  // 系统托盘：只在外壳页分支建，服务窗口第一次打开时建一个、全程只有一个（切换仓库不重建）
+  let tray = null;
+  // 退出收尾进行中：置真之后关服务窗口一律放行——before-quit 自己关它，不走隐藏
+  let quitting = false;
+  // 把隐藏或最小化的窗口还原、显示、聚焦：单实例的 second-instance 与托盘 [显示窗口] 共用这一段。
+  // 先取还活着的服务窗口，没有才取还活着的外壳页窗口，两个都不在就什么都不做
+  function showMainWindow() {
     const target =
       serviceWindow !== null && !serviceWindow.isDestroyed()
         ? serviceWindow
         : shellWin !== null && !shellWin.isDestroyed()
           ? shellWin
           : null;
-    if (target !== null) {
-      if (target.isMinimized()) target.restore();
-      target.focus();
-    }
-  });
+    if (target === null) return;
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
+  }
   const root = path.join(__dirname, "..", "web", "dist");
   if (!fs.existsSync(path.join(root, "index.html"))) {
     process.stderr.write(`ERROR: 找不到外壳页产物 index.html：${path.join(root, "index.html")}\n`);
@@ -178,10 +188,46 @@ async function runShellPage() {
     settingsWin = opened;
     opened.once("closed", () => {
       if (settingsWin === opened) settingsWin = null;
-      // 关掉设置窗口：应用不退出、服务不停，焦点回到服务窗口
-      if (serviceWindow !== null && !serviceWindow.isDestroyed()) serviceWindow.focus();
+      // 关掉设置窗口：应用不退出、服务不停，焦点回到服务窗口（用户把它隐藏到托盘时不弹出来）
+      if (serviceWindow !== null && !serviceWindow.isDestroyed() && serviceWindow.isVisible()) serviceWindow.focus();
     });
     return opened;
+  }
+
+  // 托盘：全程只有一个，服务窗口第一次打开时建，之后每次起服务只把提示文字换成新仓库名。
+  // 退出收尾（app.quit() 与托盘 [退出] 都走它）只在这一处注册一次
+  function ensureTray(name) {
+    if (tray === null) {
+      tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "assets", "icon-32.png")));
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          { label: "显示窗口", click: () => showMainWindow() },
+          { label: "退出", click: () => app.quit() },
+        ]),
+      );
+      tray.on("click", () => showMainWindow());
+      app.on("before-quit", (event) => {
+        // 每次都拦：不拦的话 Electron 的默认退出会抢在 await flow.stop() 之前结束进程
+        event.preventDefault();
+        // 第二次及以后的 before-quit 什么都不做，防止收尾重入
+        if (quitting) return;
+        quitting = true;
+        if (tray !== null) {
+          tray.destroy();
+          tray = null;
+        }
+        // 服务窗口活着就关它：放行这次关闭，走 tracked.closed 那一段既成的收尾
+        // （先关设置窗口、再 flow.stop()、服务以 0 退出才 app.exit(0)）
+        if (serviceWindow !== null && !serviceWindow.isDestroyed()) {
+          serviceWindow.close();
+          return;
+        }
+        // 服务窗口不在就关外壳页窗口：它的 closed 兑现 userClosedShell，走既有的 app.exit(0)
+        if (shellWin !== null && !shellWin.isDestroyed()) shellWin.close();
+        // 两个都不在就什么都不做：另一条收尾已经在跑，且以 app.exit 结束
+      });
+    }
+    tray.setToolTip(trayTooltip(name));
   }
 
   // 握手成功后开服务窗口：控制令牌只经 onRunning 的实参进 createHost 的闭包，不进状态、不进事件
@@ -280,10 +326,21 @@ async function runShellPage() {
         if (!opened.isDestroyed()) opened.close();
         throw new Error("服务窗口加载失败");
       }
+      // 用户关掉服务窗口只是隐藏到托盘：窗口不销毁、服务继续跑、设置窗口与外壳页的状态都不变。
+      // 外壳自己关服务窗口的那几条路天然放行——意外退出先置 serviceGone、切换仓库先清
+      // serviceWindow、退出收尾先置 quitting；加载失败那一次在挂这个监听之前就关完了
+      opened.on("close", (event) => {
+        if (closeAction({ quitting, current: serviceWindow === opened, gone: serviceGone }) !== "hide") return;
+        event.preventDefault();
+        opened.hide();
+      });
       closedByShell = true;
       if (shellWin !== null && !shellWin.isDestroyed()) shellWin.close();
+      // 托盘就位：全程一个，提示文字每次起服务都按本 run 的仓库名更新（取不到条目名就用仓库 id）
+      ensureTray(entry === null ? repo : entry.name);
 
-      // 用户关掉服务窗口就结束服务：以 0 退出才让应用以 0 退出（与带参数那条路同一套规则）
+      // 服务窗口真的关掉（退出收尾关的那一次，或被外壳自己关掉）才结束服务：
+      // 以 0 退出才让应用以 0 退出（与带参数那条路同一套规则）
       tracked.closed.then(async () => {
         // 只看当前这一个服务窗口：重启之后旧窗口迟到的 closed 不改新 run 的状态、不触退出码
         if (serviceWindow !== opened) return;
@@ -330,6 +387,7 @@ async function runShellPage() {
         // 这里没有新窗口顶上，关窗次序照旧：先关设置窗口、再关服务窗口、最后退出
         if (settingsWin !== null && !settingsWin.isDestroyed()) settingsWin.close();
         if (!serviceWindow.isDestroyed()) serviceWindow.close();
+        if (tray !== null) tray.destroy();
         app.exit(1);
       },
     );
@@ -357,6 +415,7 @@ async function runShellPage() {
       } catch {
         // 切换后首次启动页开不出来：写一行 ERROR 并以 1 退出
         process.stderr.write("ERROR: 切换仓库后首次启动页开不出来\n");
+        if (tray !== null) tray.destroy();
         app.exit(1);
         return;
       }
