@@ -16,7 +16,7 @@ export default function SecretsPage() {
       isEmpty={isSecretsEmpty}
       empty={{ title: '还没有要检查的凭据变量' }}
     >
-      {(data) => <SecretsView data={data} />}
+      {(data, reload) => <SecretsView data={data} reload={reload} />}
     </PageFrame>
   );
 }

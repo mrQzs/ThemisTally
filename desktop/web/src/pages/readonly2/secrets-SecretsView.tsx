@@ -1,11 +1,13 @@
 // 凭据页视图（合同 D01）：四列表格（没有「值」列）、表后一条不可关的 info 说明与「“来源”标签」小节。
 // 只显示每个环境变量在哪一层找到，从不显示值；遮蔽占位用 MaskedValue。
-import { useId, type ReactNode } from 'react';
-import { MaskedValue, isMaskedPlaceholder, Tag, Table, type TableColumn } from '../../components';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Button, MaskedValue, isMaskedPlaceholder, Tag, Table, type TableColumn } from '../../components';
 import { CircleXIcon } from '../../icons';
 import { SecretsIcon } from '../../icons/frame';
 import { DisabledAction } from '../../shell/DisabledAction';
 import type { SecretsData } from '../../api';
+import { liveClient } from '../../live/mode';
+import { canStartSecretEntry, runSecretEntry } from './secrets-entry';
 import { InfoNote } from './common-InfoNote';
 import { ExternalLinkIcon } from '../../icons';
 import { SOURCE_LEGEND, sourceTag, usedBySegments, type UsedByItem } from './secrets-logic';
@@ -77,20 +79,81 @@ function SourceCell({ source }: { source: string }) {
   );
 }
 
-export function SecretsView({ data }: { data: SecretsData }) {
+/** 结果短句超过 40 个字符就在代码里截断成前 40 字加「…」（不靠 CSS 省略号）。 */
+function shortResult(message: string): string {
+  return message.length > 40 ? message.slice(0, 40) + '…' : message;
+}
+
+export function SecretsView({ data, reload }: { data: SecretsData; reload?: () => Promise<void> }) {
   const legendId = useId();
+  const [enteringName, setEnteringName] = useState<string | null>(null);
+  const [result, setResult] = useState<{ name: string; message: string } | null>(null);
+  const ctrlRef = useRef<AbortController | null>(null);
+
+  // 卸载时给进行中的录入发停止信号：之后 runSecretEntry 不再发请求，本组件也不再 setState。
+  useEffect(() => () => { ctrlRef.current?.abort(); }, []);
+
+  const startEntry = (name: string): void => {
+    if (enteringName !== null) return;
+    setResult(null);
+    const ctrl = new AbortController();
+    ctrlRef.current = ctrl;
+    setEnteringName(name);
+    void runSecretEntry(name, ctrl.signal).then((outcome) => {
+      setEnteringName(null);
+      ctrlRef.current = null;
+      setResult({ name, message: outcome.message });
+      // 只在轮询到终态后重取清单（让「来源」列反映新状态）；error 不开窗/非 201 等不重取。
+      if (outcome.kind !== 'error') void reload?.();
+    });
+  };
+
+  // 禁用入口的提示三选一：夹具模式（没有服务连接）缺省「第二阶段接入」，其次遮蔽占位，最后是真实模式没有凭据窗口能力。
+  const disabledReason = (name: string): string => {
+    if (liveClient() === null) return '第二阶段接入';
+    if (isMaskedPlaceholder(name)) return '名字是遮蔽占位，不能录入';
+    return '当前环境没有凭据窗口能力';
+  };
+
+  const renderAction = (name: string): ReactNode => {
+    const icon = <ExternalLinkIcon width={14} height={14} />;
+    if (!canStartSecretEntry() || isMaskedPlaceholder(name)) {
+      return <DisabledAction label="录入…" variant="secondary" size="sm" icon={icon} reason={disabledReason(name)} />;
+    }
+    if (enteringName === name) {
+      return (
+        <Button variant="secondary" size="sm" loading loadingText="录入中…">
+          {icon}
+          录入…
+        </Button>
+      );
+    }
+    if (enteringName !== null) {
+      return (
+        <Button variant="secondary" size="sm" disabled>
+          {icon}
+          录入…
+        </Button>
+      );
+    }
+    return (
+      <Button variant="secondary" size="sm" onClick={() => startEntry(name)}>
+        {icon}
+        录入…
+      </Button>
+    );
+  };
+
   const rows: SecretRowView[] = data.secrets.map((s) => ({
     key: s.name,
     name: isMaskedPlaceholder(s.name) ? <MaskedValue>{s.name}</MaskedValue> : <span className="r2-mono">{s.name}</span>,
     usedBy: <UsedByCell used={s.used_by ?? []} />,
     source: <SourceCell source={s.source} />,
     action: (
-      <DisabledAction
-        label="录入…"
-        variant="secondary"
-        size="sm"
-        icon={<ExternalLinkIcon width={14} height={14} />}
-      />
+      <>
+        {renderAction(s.name)}
+        {result !== null && result.name === s.name ? <span>{shortResult(result.message)}</span> : null}
+      </>
     ),
   }));
 
