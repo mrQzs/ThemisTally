@@ -65,9 +65,10 @@ Windows 上 `.bin` 里是 `electron-fuses.cmd`；`verify` 不经 shell，用 `pr
 ## 站主冒烟条目
 
 1. 用 `dist/win-unpacked/Themis Tally.exe` 走首次启动页 → 选仓库、Python、kit → 启动 → 主窗口打开 →
-   改外观、切仓库正常 → 关窗口后以 0 退出。
+   改外观、切仓库正常 → 关服务窗口只隐藏到托盘，托盘 [退出] 后以 0 退出（T067 起）。
 2. 片 B 之后：kit 指向只装了 kit、没有 `ts/` 的仓库也能起服务（服务程序自带，不要求用户机器上有 Bun 与
-   装好的 `ts/`）；结束 `themis-ui.exe` 进程后回到服务状态页。
+   装好的 `ts/`）；结束 `themis-ui.exe` 进程后回到服务状态页。kit 自带 `ts/` 却没装依赖时，配置页显示内核的
+   “TS 实现没装好”，按提示在那个 kit 的 `ts/` 下装依赖。
 3. 只核安装包的产出与内容，不真装（站主不在这台机器上写注册表）。
 
 版本先保持 `0.0.0`；`publish: null` + `--publish never`，不装 electron-updater、不生成 `app-update.yml`。

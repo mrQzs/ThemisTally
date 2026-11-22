@@ -33,7 +33,7 @@ import { DirLock, type Hub, HubState, capLetters, holdLetters, keepPrevious, let
 import { spendCapProblem } from "./spend.ts";
 import { letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
 import { EXEC_LAND_RETRY_SECONDS, LandBusy, finishExec, runExec, runJev } from "./runexec.ts";
-import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, withSweepWindow } from "./sweep.ts";
+import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
 import { TurnRunner } from "./turn.ts";
 
@@ -876,10 +876,7 @@ export class Engine implements Landing {
       state = this.hub.loadState(); // 每次现读：预演一次要几分钟，别的 runner 这期间照常写
       const otherTs = pyItem(state.tasks(), other) as PyDict;
       if (!pyEq(pyGet(otherTs, "status"), "active")) continue; // 刚落地的这一片已经是 done
-      const rehearsed = await this.deps.rehearseLanding(this.hub, otherTs);
-      if (rehearsed === null) continue;
-      await this.hub.saveState(state);
-      if (!rehearsed[0]) await rehearsalLetter(this.hub, otherTs, rehearsed[1], `${main} 刚落地`);
+      await rehearseAndTell(this.hub, state, otherTs, `${main} 刚落地`, this.deps);
     }
   }
 

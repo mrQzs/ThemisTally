@@ -176,8 +176,8 @@
   {
    "name": "S39 预演没过附 14 行",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "      if (code !== 0) problem = `${summary}${LF}${tail(out, 15n)}`;",
-   "new": "      if (code !== 0) problem = `${summary}${LF}${tail(out, 14n)}`;"
+   "old": "      if (code !== 0) problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${tail(out, 15n)}`;",
+   "new": "      if (code !== 0) problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${tail(out, 14n)}`;"
   },
   {
    "name": "S40 预演的摘要取 2 行",
@@ -404,14 +404,14 @@
   {
    "name": "S92 预演前不存 state",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "    await hub.saveState(state);\n",
-   "new": ""
+   "old": "  await hub.saveState(state);\n  if (!rehearsed[0])",
+   "new": "  if (!rehearsed[0])"
   },
   {
    "name": "S93 预演没过不写信",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "    if (!rehearsed[0]) await rehearsalLetter(hub, ts, rehearsed[1], \"站主的提交之后\");\n",
-   "new": ""
+   "old": "  if (!rehearsed[0]) await rehearsalLetter(hub, ts, rehearsed[1], why);",
+   "new": "  if (!rehearsed[0]) void why;"
   },
   {
    "name": "S94 不是 active 也预演",

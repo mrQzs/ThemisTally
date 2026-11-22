@@ -1,0 +1,58 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/hub-sweep.contract.test.ts",
+    "-t",
+    "改状态的六个函数",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "R01 TS 预演过了不看是不是同一个候选",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "else if (pyGet(seen, \"ok\") === false && pyEq(pyGet(seen, \"run_dir\"), pyGet(pyItem(ts, \"rehearsal\"), \"run_dir\"))) {",
+      "new": "else if (pyGet(seen, \"ok\") === false) {"
+    },
+    {
+      "name": "R02 TS 上一次就过了也写信",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "else if (pyGet(seen, \"ok\") === false && ",
+      "new": "else if (pyGet(seen, \"ok\") !== null && "
+    },
+    {
+      "name": "R03 TS 通知写给站主",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "[\"to\", COORDINATOR]",
+      "new": "[\"to\", OWNER]"
+    },
+    {
+      "name": "R04 TS 不留预演全文",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "      keepSweepOutput(purePathStr(hub.taskDir(task), \"rehearsal.log\"), out);",
+      "new": "      void task;"
+    },
+    {
+      "name": "R05 TS 信里不给全文路径",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log",
+      "new": ""
+    },
+    {
+      "name": "R06 TS 上一次的末端写成这一次的",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "pyStrValue(pyItem(seen, \"head\"))",
+      "new": "pyStrValue(pyGet(pyItem(ts, \"rehearsal\"), \"head\"))"
+    },
+    {
+      "name": "R07 TS 站主提交之后不预演",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "    await rehearseAndTell(hub, state, ts, \"站主的提交之后\", deps);",
+      "new": "    void state;"
+    }
+  ]
+}

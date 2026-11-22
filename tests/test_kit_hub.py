@@ -5090,6 +5090,34 @@ def test_after_land_rehearses_the_other_active_candidates(tmp_path, monkeypatch)
     assert disk["T002"]["rehearsal"] == {"ok": False} and disk["T004"]["rehearsal"] == {"ok": True}
 
 
+def test_after_land_tells_the_coordinator_when_a_red_rehearsal_clears(tmp_path, monkeypatch):
+    # 第 205 轮（候选 #88）：别的主任务落地之后的预演，同一个候选上一次没过、这次过了，告诉协调人；上一次就是过的、
+    # 上一次红的是别的 attempt，都不写
+    hub = two_task_hub(tmp_path)
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "done"
+    state["tasks"]["T002"]["rehearsal"] = {"head": "a" * 40, "run_dir": "R2", "ok": False, "at": "x"}
+    state["tasks"]["T003"] = kh.new_task_state("T003", "y", "上一次就过了的一片", BASE, True)
+    state["tasks"]["T003"]["rehearsal"] = {"head": "a" * 40, "run_dir": "R3", "ok": True, "at": "x"}
+    state["tasks"]["T004"] = kh.new_task_state("T004", "z", "换了 attempt 的一片", BASE, True)
+    state["tasks"]["T004"]["rehearsal"] = {"head": "a" * 40, "run_dir": "R4-old", "ok": False, "at": "x"}
+    hub.save_state(state)
+
+    def rehearse(hub_, ts):
+        ts["rehearsal"] = {"head": "b" * 40, "run_dir": {"T002": "R2", "T003": "R3", "T004": "R4-new"}[ts["task"]], "ok": True,
+                           "at": "y"}
+        return True, "末端 %s 加上 attempt-002 的候选，全部门禁基准（1 份）：2 passed" % ("b" * 12)
+
+    monkeypatch.setattr(kh, "rehearse_landing", rehearse)
+    kh.Engine(hub, FakeRunner([])).after_land("T001")
+    told = [path.read_text(encoding="utf-8") for path in hub.unread(kh.COORDINATOR)]
+    assert len(told) == 1 and "task-id: T002" in told[0] and "type: 核验" in told[0] and hub.unread(kh.OWNER) == []
+    assert "T002 的候选在新末端上落地预演通过（上一次在末端 aaaaaaaaaaaa 上没过）：结项不再被预演挡着" in told[0]
+    assert "2 passed" in told[0]
+    assert {task: hub.load_state()["tasks"][task]["rehearsal"]["head"] for task in ("T002", "T003", "T004")} == dict.fromkeys(
+        ("T002", "T003", "T004"), "b" * 40)
+
+
 def test_after_land_reports_the_regression_to_the_owner(tmp_path, monkeypatch):
     hub = two_task_hub(tmp_path)
     state = hub.load_state()
@@ -5282,6 +5310,58 @@ def test_owner_commits_get_a_gate_sweep_and_rehearsals(tmp_path, monkeypatch):
     ok, _summary = kh.owner_sweep(hub)
     assert ok and len(hub.unread(kh.OWNER)) == count
     assert kh.read_owner_sweep(hub)["pending"] is True and kh.read_owner_sweep(hub)["since"] == tip
+
+
+def test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator(tmp_path, monkeypatch):
+    # 第 205 轮（候选 #88）：T068 在 11-22 18:39Z 的预演红在环境上，站主让协调人等新末端上的预演；20:16Z 过了只在 state 里
+    # 记一笔，协调人没人叫，结项一直等到 supervisor 空闲退出。同轮（候选 #87）：预演的全文留在任务目录，信里给路径
+    repo, hub, ts, run_dir = rehearsal_setup(tmp_path, monkeypatch)
+    state = hub.load_state()
+    state["tasks"]["T001"] = ts
+    hub.save_state(state)
+    rehearsals = []
+
+    def gates(path):
+        if "-hub-rehearse-" not in Path(path).name:
+            return 0, "3 passed", ["tests/test_gate_t001_baseline.py"]  # 站主提交之后的门禁回归
+        return rehearsals.pop(0)
+
+    monkeypatch.setattr(kh, "sweep_gates", gates)
+    red = (1, "\n".join(["FAILED tests/test_gate_t001_baseline.py::test_line_%02d" % n for n in range(1, 21)] + ["20 failed"]),
+           ["tests/test_gate_t001_baseline.py"])
+    green = (0, "2 passed", ["tests/test_gate_t001_baseline.py"])
+
+    def owner_commit(name, outcome):
+        rehearsals.append(outcome)
+        before = kh.git(["rev-parse", "HEAD"], repo).strip()
+        tip = land_on_main(repo, name, "x\n", "站主的一轮（%s）" % name)
+        kh.mark_owner_moved(hub, before, tip, ["git"])
+        assert kh.owner_sweep(hub)[0] and rehearsals == []
+        return tip
+
+    def letters(who):
+        return [path.read_text(encoding="utf-8") for path in hub.unread(who)]
+
+    first = owner_commit("a.txt", red)
+    owner = letters(kh.OWNER)
+    assert len(owner) == 1 and "T001 的候选落地预演没过（站主的提交之后）" in owner[0] and letters(kh.COORDINATOR) == []
+    log = (hub.task_dir("T001") / "rehearsal.log").read_text(encoding="utf-8")
+    assert log == red[1] and "test_line_01" not in owner[0]  # 信里只有最后 15 行，全文在任务目录
+    assert "全文在 .agent/mailbox/tasks/T001/rehearsal.log" in owner[0]
+    owner_commit("b.txt", green)
+    told = letters(kh.COORDINATOR)
+    assert len(told) == 1 and "type: 核验" in told[0] and "task-id: T001" in told[0] and len(letters(kh.OWNER)) == 1
+    assert "T001 的候选在新末端上落地预演通过（上一次在末端 %s 上没过）" % first[:12] in told[0]
+    assert (hub.task_dir("T001") / "rehearsal.log").read_text(encoding="utf-8") == "2 passed"
+    owner_commit("c.txt", green)  # 上一次就是过的：不再写
+    assert len(letters(kh.COORDINATOR)) == 1
+    owner_commit("d.txt", red)
+    shutil.copytree(run_dir, run_dir.with_name("attempt-003"))  # 换了 attempt：上一次红的是别的候选
+    state = hub.load_state()
+    state["tasks"]["T001"]["exec"]["run_dir"] = str(run_dir.with_name("attempt-003"))
+    hub.save_state(state)
+    owner_commit("e.txt", green)
+    assert len(letters(kh.COORDINATOR)) == 1 and len(letters(kh.OWNER)) == 2
 
 
 def test_landing_waits_for_a_background_gate_sweep(tmp_path, monkeypatch):

@@ -5444,10 +5444,13 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
             tree = git(["write-tree"], path).strip()
             with heavy_lane(hub, "落地预演", ts["task"]):
                 code, out, tests = sweep_gates(path)
+            # 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时
+            # worktree 跑完就删，站主只能把同样的内容另合一棵树单跑来猜原因
+            keep_sweep_output(hub.task_dir(ts["task"]) / "rehearsal.log", out)
             summary = "末端 %s 加上 %s 的候选，全部门禁基准（%d 份）：%s" % (
                 head[:12], run_dir.name, len(tests), tail(out, 1).strip() or "没有输出")
             if code != 0:
-                problem = summary + "\n" + tail(out, 15)
+                problem = "%s\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\n%s" % (summary, ts["task"], tail(out, 15))
     ok = problem is None
     ts["rehearsal"] = {"head": head, "run_dir": str(run_dir), "ok": ok, "at": utc_now()}
     if ok:
@@ -5465,6 +5468,31 @@ def rehearsal_letter(hub: Hub, ts: Dict[str, Any], summary: str, why: str) -> No
                  "提交": "无", "验证": summary[:1500], "偏离": "无",
                  "需协调人决定": "请站主处理：收窄写得太宽的门禁断言，或者协调哪一片返工；处理完之前别结项",
                  "证据": ".agent/mailbox/ledger/state.json（%s 的 rehearsal）" % ts["task"]})
+
+
+def rehearsal_cleared_letter(hub: Hub, ts: Dict[str, Any], summary: str, before: str) -> None:
+    """同一个候选上一次的落地预演没过、这次在新末端上过了：写信告诉协调人（第 205 轮，候选 #88）。结项一直被那次预演挡着
+    （allowed_moves 不给“通过”），挡的东西没了要有人说一声。"""
+    hub.deliver({"from": KERNEL, "to": COORDINATOR, "task-id": ts["task"], "in-reply-to": "none", "type": "核验"},
+                {"摘要": "%s 的候选在新末端上落地预演通过（上一次在末端 %s 上没过）：结项不再被预演挡着" % (ts["task"], before[:12]),
+                 "提交": "无", "验证": summary[:1500], "偏离": "无",
+                 "需协调人决定": "站主为上一次的预演另有安排（返工、改门禁）的照站主的；没有的，其余各关都过了就照内核提示给执行端发“通过”结项",
+                 "证据": ".agent/mailbox/ledger/state.json（%s 的 rehearsal）" % ts["task"]})
+
+
+def rehearse_and_tell(hub: Hub, state: Dict[str, Any], ts: Dict[str, Any], why: str) -> None:
+    """后台的落地预演（站主提交之后、别的主任务落地之后）：预演了就存 state，没过写信给站主；同一个候选上一次没过、这次过了，
+    写信告诉协调人（第 205 轮，候选 #88）：T068 在 11-22 18:39Z 的预演红在环境上，站主让协调人等新末端上的预演，20:16Z 过了
+    却谁也没叫，supervisor 空转到 21:38Z 空闲退出。"""
+    seen = dict(ts.get("rehearsal") or {})
+    rehearsed = rehearse_landing(hub, ts)
+    if rehearsed is None:
+        return
+    hub.save_state(state)
+    if not rehearsed[0]:
+        rehearsal_letter(hub, ts, rehearsed[1], why)
+    elif seen.get("ok") is False and seen.get("run_dir") == ts["rehearsal"].get("run_dir"):
+        rehearsal_cleared_letter(hub, ts, rehearsed[1], seen["head"])
 
 
 def owner_sweep_path(hub: Hub) -> Path:
@@ -5584,12 +5612,7 @@ def owner_sweep_run(hub: Hub, marker: Dict[str, Any]) -> Tuple[bool, str]:
         ts = state["tasks"][task]
         if ts.get("status") != "active":
             continue
-        rehearsed = rehearse_landing(hub, ts)
-        if rehearsed is None:
-            continue
-        hub.save_state(state)
-        if not rehearsed[0]:
-            rehearsal_letter(hub, ts, rehearsed[1], "站主的提交之后")
+        rehearse_and_tell(hub, state, ts, "站主的提交之后")
     return code == 0, summary
 
 
@@ -7183,12 +7206,7 @@ class Engine:
             other_ts = state["tasks"][other]
             if other_ts.get("status") != "active":
                 continue  # 刚落地的这一片已经是 done
-            rehearsed = rehearse_landing(self.hub, other_ts)
-            if rehearsed is None:
-                continue
-            self.hub.save_state(state)
-            if not rehearsed[0]:
-                rehearsal_letter(self.hub, other_ts, rehearsed[1], "%s 刚落地" % main)
+            rehearse_and_tell(self.hub, state, other_ts, "%s 刚落地" % main)
 
 
 # ---------------------------------------------------------------------------

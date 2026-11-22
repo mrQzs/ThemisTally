@@ -23,14 +23,14 @@ import { pathArg } from "@themis/dispatcher/evidence";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { TS_STAMP, readKernelImpl } from "@themis/dispatcher/kernel-impl";
 import { depsDigest } from "../../../tools/stamp-install.mjs";
-import { KERNEL, OWNER } from "./constants.ts";
+import { COORDINATOR, KERNEL, OWNER } from "./constants.ts";
 import { tail } from "./contract.ts";
 import { emptyCommit, pySliceHead } from "./exec.ts";
 import { attemptBase } from "./gatepost.ts";
 import { withHeavyLane } from "./heavy.ts";
 import { git, hubImpl } from "./kernel.ts";
 import { landedMeanwhile, landingChain, onBranch } from "./land.ts";
-import { DirLock, type Hub } from "./mailbox.ts";
+import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { REGRESSION_SECONDS_PER_GATE } from "./prompt.ts";
 import { KERNEL_IMPL_PATH, kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
 import { type ExecDeps, REAL_EXEC_DEPS, execMarks, runMerged, scratchWorktree } from "./runexec.ts";
@@ -229,8 +229,11 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
       tree = pyStrip(git(["write-tree"], path));
       const [code, out, tests] = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => deps.sweepGates(path, deps.sweepSeconds), deps);
       ranTests = tests;
+      // 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时 worktree 跑完就删
+      const task = pyStrValue(pyItem(ts, "task"));
+      keepSweepOutput(purePathStr(hub.taskDir(task), "rehearsal.log"), out);
       summary =`末端 ${short(tip)} 加上 ${purePathName(runDir)} 的候选，全部门禁基准（${tests.length} 份）：${pyStrip(tail(out, 1n)) || "没有输出"}`;
-      if (code !== 0) problem = `${summary}${LF}${tail(out, 15n)}`;
+      if (code !== 0) problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${tail(out, 15n)}`;
     }
   }, deps);
   const ok = problem === null;
@@ -251,6 +254,36 @@ export async function rehearsalLetter(hub: Hub, ts: PyDict, summary: string, why
     ["摘要", `${task} 的候选落地预演没过（${why}）：现在结项，integrate 会在末端上红`], ["提交", "无"], ["验证", head(summary, 1500)], ["偏离", "无"],
     ["需协调人决定", "请站主处理：收窄写得太宽的门禁断言，或者协调哪一片返工；处理完之前别结项"], ["证据", `.agent/mailbox/ledger/state.json（${task} 的 rehearsal）`],
   ]));
+}
+
+/**
+ * 同一个候选上一次的落地预演没过、这次在新末端上过了：写信告诉协调人（第 205 轮，候选 #88）。结项一直被那次预演挡着（allowed_moves 不给
+ * “通过”），挡的东西没了要有人说一声。
+ */
+export async function rehearsalClearedLetter(hub: Hub, ts: PyDict, summary: string, before: string): Promise<void> {
+  const task = pyStrValue(pyItem(ts, "task"));
+  await hub.deliver(new Map([["from", KERNEL], ["to", COORDINATOR], ["task-id", task], ["in-reply-to", "none"], ["type", "核验"]]), new Map<string, PyValue>([
+    ["摘要", `${task} 的候选在新末端上落地预演通过（上一次在末端 ${short(before)} 上没过）：结项不再被预演挡着`], ["提交", "无"], ["验证", head(summary, 1500)],
+    ["偏离", "无"], ["需协调人决定", "站主为上一次的预演另有安排（返工、改门禁）的照站主的；没有的，其余各关都过了就照内核提示给执行端发“通过”结项"],
+    ["证据", `.agent/mailbox/ledger/state.json（${task} 的 rehearsal）`],
+  ]));
+}
+
+/**
+ * 后台的落地预演（站主提交之后、别的主任务落地之后）：预演了就存 state，没过写信给站主；同一个候选上一次没过、这次过了，写信告诉协调人
+ * （第 205 轮，候选 #88）。T068 在 11-22 18:39Z 的预演红在环境上，站主让协调人等新末端上的预演，20:16Z 过了却谁也没叫，supervisor 空转到
+ * 21:38Z 空闲退出。
+ */
+export async function rehearseAndTell(hub: Hub, state: HubState, ts: PyDict, why: string,
+  deps: Pick<SweepDeps, "rehearseLanding"> = REAL_SWEEP_DEPS): Promise<void> {
+  const seen = new Map(or(pyGet(ts, "rehearsal"), new Map()) as PyDict);
+  const rehearsed = await deps.rehearseLanding(hub, ts);
+  if (rehearsed === null) return;
+  await hub.saveState(state);
+  if (!rehearsed[0]) await rehearsalLetter(hub, ts, rehearsed[1], why);
+  else if (pyGet(seen, "ok") === false && pyEq(pyGet(seen, "run_dir"), pyGet(pyItem(ts, "rehearsal"), "run_dir"))) {
+    await rehearsalClearedLetter(hub, ts, rehearsed[1], pyStrValue(pyItem(seen, "head")));
+  }
 }
 
 export const ownerSweepPath = (hub: Hub): string => purePathStr(hub.root, "ledger", "owner-sweep.json");
@@ -382,10 +415,7 @@ export async function ownerSweepRun(hub: Hub, marker: PyDict, deps: SweepDeps = 
     const state = hub.loadState(); // 每次现读：预演一次要几分钟，runner 这期间照常写
     const ts = pyItem(state.tasks(), task) as PyDict;
     if (pyGet(ts, "status") !== "active") continue;
-    const rehearsed = await deps.rehearseLanding(hub, ts);
-    if (rehearsed === null) continue;
-    await hub.saveState(state);
-    if (!rehearsed[0]) await rehearsalLetter(hub, ts, rehearsed[1], "站主的提交之后");
+    await rehearseAndTell(hub, state, ts, "站主的提交之后", deps);
   }
   return [code === 0, summary];
 }

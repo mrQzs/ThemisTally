@@ -768,16 +768,16 @@
    "new": "      void otherTs;"
   },
   {
-   "name": "L07 预演没过不写信",
+   "name": "L07 落地之后不预演别的候选",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "      if (!rehearsed[0]) await rehearsalLetter(this.hub, otherTs, rehearsed[1], `${main} 刚落地`);",
-   "new": "      void rehearsed;"
+   "old": "      await rehearseAndTell(this.hub, state, otherTs, `${main} 刚落地`, this.deps);",
+   "new": "      void otherTs;"
   },
   {
    "name": "L08 预演之后不存状态",
-   "file": "ts/packages/hub/src/engine.ts",
-   "old": "      if (rehearsed === null) continue;\n      await this.hub.saveState(state);",
-   "new": "      if (rehearsed === null) continue;"
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "  await hub.saveState(state);\n  if (!rehearsed[0])",
+   "new": "  if (!rehearsed[0])"
   },
   {
    "name": "Q01 续接不看工作目录",

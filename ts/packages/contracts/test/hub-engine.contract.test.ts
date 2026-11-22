@@ -39,6 +39,7 @@ const TESTS = [
   "test_a_timed_out_turn_does_not_use_up_the_format_retry", "test_a_timed_out_voided_turn_is_resumed_not_restarted",
   "test_a_voided_or_rate_limited_redelivery_reports_the_first_check_too", "test_a_voided_turn_that_did_not_time_out_gets_no_resume_hint",
   "test_after_land_rehearses_the_other_active_candidates", "test_after_land_reports_the_regression_to_the_owner",
+  "test_after_land_tells_the_coordinator_when_a_red_rehearsal_clears",
   "test_background_sweeps_hold_off_other_landings_while_they_run", "test_candidate_defects_go_to_the_final_review_which_cannot_pass_them",
   "test_contract_block_or_executor_conflict_can_send_the_work_upstream", "test_coordinator_api_error_is_not_retried",
   "test_coordinator_letters_pass_the_guard_before_delivery", "test_each_turn_reads_its_own_copy_and_the_copy_is_gone_afterwards",
@@ -138,7 +139,7 @@ describe("第 ⑤i1 片：pytest 的场景（样例只有 tests/test_kit_hub.py 
     const all = samples();
     expect(shortOf(tally(all.map((item) => item.fn)), {
       "Engine.after_delivery": 4,
-      "Engine.after_land": 6,
+      "Engine.after_land": 7,
       "Engine.auto_jev": 5,
       "Engine.escalate": 3,
       "Engine.handle_pass": 2,

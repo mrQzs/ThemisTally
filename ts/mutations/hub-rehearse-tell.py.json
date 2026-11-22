@@ -1,0 +1,78 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "clears_after_a_red_one or red_rehearsal_clears"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "P01 预演过了不看是不是同一个候选",
+      "file": "scripts/kit_hub.py",
+      "old": "elif seen.get(\"ok\") is False and seen.get(\"run_dir\") == ts[\"rehearsal\"].get(\"run_dir\"):",
+      "new": "elif seen.get(\"ok\") is False:"
+    },
+    {
+      "name": "P02 上一次就过了也写信",
+      "file": "scripts/kit_hub.py",
+      "old": "elif seen.get(\"ok\") is False and",
+      "new": "elif seen.get(\"ok\") is not None and"
+    },
+    {
+      "name": "P03 过了写成给站主的阻塞信",
+      "file": "scripts/kit_hub.py",
+      "old": "rehearsal_cleared_letter(hub, ts, rehearsed[1], seen[\"head\"])",
+      "new": "rehearsal_letter(hub, ts, rehearsed[1], seen[\"head\"])"
+    },
+    {
+      "name": "P04 预演之后不存 state",
+      "file": "scripts/kit_hub.py",
+      "old": "    hub.save_state(state)\n    if not rehearsed[0]:",
+      "new": "    if not rehearsed[0]:"
+    },
+    {
+      "name": "P05 没过不写信给站主",
+      "file": "scripts/kit_hub.py",
+      "old": "        rehearsal_letter(hub, ts, rehearsed[1], why)",
+      "new": "        pass"
+    },
+    {
+      "name": "P06 不留预演全文",
+      "file": "scripts/kit_hub.py",
+      "old": "            keep_sweep_output(hub.task_dir(ts[\"task\"]) / \"rehearsal.log\", out)",
+      "new": "            pass"
+    },
+    {
+      "name": "P07 信里不给全文路径",
+      "file": "scripts/kit_hub.py",
+      "old": "problem = \"%s\\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\\n%s\" % (summary, ts[\"task\"], tail(out, 15))",
+      "new": "problem = \"%s\\n%s\" % (summary, tail(out, 15))"
+    },
+    {
+      "name": "P08 上一次的末端写成这一次的",
+      "file": "scripts/kit_hub.py",
+      "old": "rehearsal_cleared_letter(hub, ts, rehearsed[1], seen[\"head\"])",
+      "new": "rehearsal_cleared_letter(hub, ts, rehearsed[1], ts[\"rehearsal\"][\"head\"])"
+    },
+    {
+      "name": "P09 落地之后不预演别的候选",
+      "file": "scripts/kit_hub.py",
+      "old": "            rehearse_and_tell(self.hub, state, other_ts, \"%s 刚落地\" % main)",
+      "new": "            pass"
+    },
+    {
+      "name": "P10 站主提交之后不预演",
+      "file": "scripts/kit_hub.py",
+      "old": "        rehearse_and_tell(hub, state, ts, \"站主的提交之后\")",
+      "new": "        pass"
+    }
+  ]
+}
