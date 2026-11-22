@@ -662,6 +662,14 @@ QUIZS_PERMIT_HELD = (
     "要么之前有一次请求结果不明（例如 DeepSeek 回了 500 或连接中途断开），Quizs 不判定它已结束，名额一直占着，之后的回合都会排队超时。"
     "站主处理：在信箱目录下运行 quizs permits list --provider-state-dir quizs-state 看占着的是哪一条；状态是 unknown_remote 的，"
     "先到 DeepSeek 后台核实那次请求已经结束，再运行 quizs permits release --provider-state-dir quizs-state --attempt-id <那一条的 attempt_id> --confirm-terminal 释放")
+#: 第 204 轮（候选 #86）：排队超时之后问 Quizs（live status --provider-state-dir）这一档的名额被谁占着。占着的里头有已退出进程
+#: 留下的、去掉它们本来有空位，就是被孤儿名额堵住了：有替补的岗位记歇息标记（这么多秒内直接用替补）、按临时报错扣信，重办时走替补。
+#: 11-20 MiniMax 那一档 4 个名额全被这种占满（11-16 一次被取消、11-20 三次断线），之后每个 MiniMax 回合都排队 180 秒后失败
+QUIZS_PERMIT_ORPHANED = (
+    "quizs 排队超时：这一档的并发名额被已退出进程留下的结果不明请求占着（容量 %d、占用 %d、其中已退出 %d），之后 %d 分钟改用替补。"
+    "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir quizs-state，"
+    "对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir quizs-state --attempt-id <attempt_id> --confirm-terminal")
+QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_STATUS_TIMEOUT = 3600, 30
 QUIZS_LIVE_FILES = (("--live-plan", "QUIZS_LIVE_PLAN"), ("--provider-profile", "QUIZS_PROVIDER_PROFILE"), ("--qualification", "QUIZS_QUALIFICATION"))
 #: 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
 #: 另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现
@@ -2190,18 +2198,54 @@ def quizs_live_plan(path: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]
     return plan, None
 
 
-def quizs_down(now: int, state_dir: Optional[Path], provider: str) -> Optional[str]:
-    """第 150 轮：这个提供方的 quizs 刚才自己没起来、还在歇着时的原因；没有标记、标记读不出或已经到点是 None。"""
-    if state_dir is None:
-        return None
+def quizs_down_mark(path: Path, now: int) -> Optional[Tuple[int, str]]:
+    """歇息标记（第 150 轮）还没到点时交回（到点的纪元秒, 原因）；没有、读不出或已经到点是 None。"""
     try:
-        mark = json.loads((state_dir / (QUIZS_DOWN_FILE % provider)).read_text(encoding="utf-8"))
+        mark = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     until, reason = (mark.get("until"), mark.get("reason")) if isinstance(mark, dict) else (None, None)
     if not isinstance(until, int) or isinstance(until, bool) or not isinstance(reason, str) or now >= until:
         return None
-    return "quizs 刚才自己没起来（%s），到纪元秒 %d 为止用替补" % (reason, until)
+    return until, reason
+
+
+def quizs_down(now: int, state_dir: Optional[Path], provider: str) -> Optional[str]:
+    """第 150 轮：这个提供方的 quizs 刚才自己没起来、还在歇着时的原因；没有标记、标记读不出或已经到点是 None。"""
+    mark = None if state_dir is None else quizs_down_mark(state_dir / (QUIZS_DOWN_FILE % provider), now)
+    return None if mark is None else "quizs 刚才自己没起来（%s），到纪元秒 %d 为止用替补" % (mark[1], mark[0])
+
+
+def quizs_resting(state_dir: Path, now: int) -> List[str]:
+    """第 204 轮：status 的“Quizs 改用替补”一行：还没到点的歇息标记，每个提供方一条（到点的 UTC 时刻与原因的头一句）。"""
+    shown = []
+    for path in sorted(state_dir.glob(QUIZS_DOWN_FILE % "*")) if state_dir.is_dir() else []:
+        mark = quizs_down_mark(path, now)
+        if mark is not None:
+            at = _dt.datetime.fromtimestamp(mark[0], _dt.timezone.utc).strftime("%H:%M:%SZ")
+            shown.append("%s 到 %s（%s）" % (path.name[len("down-"):-len(".json")], at, mark[1].split("。")[0][:100]))
+    return shown
+
+
+def quizs_orphan_block(hub_root: Path, provider: str) -> Optional[Dict[str, int]]:
+    """第 204 轮：这个提供方的名额是不是被已退出进程的请求堵住了。Quizs 的 live status 报出的 permits 里有已退出的（orphaned），
+    去掉它们之后占用小于容量，交回 {capacity, occupied, orphaned}；不是这样、或查不到（没有 live 文件、Quizs 不认这个选项、
+    命令出错、输出读不出）都是 None，调用方照旧按名额被占处理。"""
+    files, _problem = quizs_live_files(hub_root, provider)
+    if files is None:
+        return None
+    code, out, _err = pd.run_capture(resolve_quizs_command() + [
+        "live", "status", "--live-dir", str(Path(files["--qualification"]).parent),
+        "--provider-state-dir", str(hub_root / QUIZS_STATE_DIR)], timeout=QUIZS_STATUS_TIMEOUT)
+    lines = [line for line in jsonl_lines(out) if line.strip()]
+    try:
+        permits = json.loads(lines[-1]).get("permits") if code == 0 and lines else None
+    except (ValueError, AttributeError):
+        permits = None
+    counts = {key: permits.get(key) for key in ("capacity", "occupied", "orphaned")} if isinstance(permits, dict) else {}
+    if not counts or not all(isinstance(value, int) and not isinstance(value, bool) for value in counts.values()):
+        return None
+    return counts if counts["orphaned"] > 0 and counts["occupied"] - counts["orphaned"] < counts["capacity"] else None
 
 
 def quizs_unready(now: int, timeout: int, state_dir: Optional[Path], provider: str) -> Optional[str]:
@@ -2856,11 +2900,23 @@ class TurnRunner:
             audit["effort_effective"] = ",".join(audit.get("effective_levels") or []) or None
         output, output_error = None, None
         error = str(audit.get("api_error") or "")
+        # 第 156 轮：有没有替补看叠上配置中心绑定之后的名册（配置里绑到 quizs 的岗位，替补写在绑定里）
+        substitute = bound_spec(agent, bindings.get(str(ROSTER[agent].get("role")))).get("fallback")
+        # 第 204 轮（候选 #86）：排队超时又有替补时问 Quizs 名额被谁占着；被已退出进程的请求堵住就换成说明这件事的报错、记一小时
+        # 的歇息标记（下面 turn.finished 之前那一段照第 150 轮写），按临时报错扣信，重办时走替补
+        orphans = (quizs_orphan_block(self.hub.root, str(spec["provider"]))
+                   if quizs and error == QUIZS_PERMIT_HELD and substitute else None)
+        if orphans is not None:
+            audit["api_error"] = error = QUIZS_PERMIT_ORPHANED % (
+                orphans["capacity"], orphans["occupied"], orphans["orphaned"], QUIZS_ORPHAN_DOWN_SECONDS // 60)
+            audit["quizs_down"], audit["quizs_down_seconds"] = True, QUIZS_ORPHAN_DOWN_SECONDS
+            self.hub.append_event("quizs.permits_orphaned", agent=agent, session_key=session_key, provider=spec["provider"],
+                                  rest_seconds=audit["quizs_down_seconds"], **orphans)
         # 第 181 轮：Quizs 回报的提供方过载归第 179 轮的过载一类（同样从 5 分钟起加倍，扣信不写信给站主），不按限流扣
         quizs_overloaded = quizs and audit.get("rate_limited_until") is None and QUIZS_OVERLOADED in error
         # 第 202 轮：Quizs 回报的上游连接错归第 158 轮的临时报错一类（扣信 5 分钟起加倍，连着 3 次再交站主），与过载各算各的
         quizs_transient = (quizs and audit.get("rate_limited_until") is None and not quizs_overloaded
-                           and QUIZS_UPSTREAM_CONNECTION in error)
+                           and (QUIZS_UPSTREAM_CONNECTION in error or orphans is not None))
         # quizs 退出码 3 带了 retry_at 的，审计已经给出解除时刻（第 137 轮），不再走限流正则
         throttled = (not quizs_overloaded and spec["adapter"] != "claude" and audit.get("rate_limited_until") is None
                      and bool(THROTTLE_RE.search(error)))
@@ -2924,12 +2980,12 @@ class TurnRunner:
         if fallback is not None:
             summary["quizs_fallback"] = fallback
         pd.write_json(turn_dir / "result.json", summary, exclusive=True)
-        # 第 156 轮：有没有替补看叠上配置中心绑定之后的名册（配置里绑到 quizs 的岗位，替补写在绑定里）；标记按提供方记
-        substitute = bound_spec(agent, bindings.get(str(ROSTER[agent].get("role")))).get("fallback")
+        # 标记按提供方记（第 156 轮）；被孤儿名额堵住的歇一小时（第 204 轮），别的配置类问题歇 15 分钟
         down = quizs and audit.get("quizs_down") is True and bool(substitute)
         if down:  # 第 150 轮：记下标记，调用方（协调人回合）当场换替补重办
             pd.write_json(self.hub.root / QUIZS_STATE_DIR / (QUIZS_DOWN_FILE % spec["provider"]),
-                          {"until": int(time.time()) + QUIZS_DOWN_SECONDS, "reason": audit["api_error"]})
+                          {"until": int(time.time()) + int(audit.get("quizs_down_seconds") or QUIZS_DOWN_SECONDS),
+                           "reason": audit["api_error"]})
         self.hub.append_event("turn.finished", turn_id=turn_id, agent=agent, session_key=session_key,
                               exit_code=summary["exit_code"], timed_out=summary["timed_out"],
                               violations=len(audit["violations"]), output_ok=output is not None,
@@ -7622,6 +7678,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         "、".join(executing) or "无"))
     queue = lane_queue(hub)
     print("重活车道：%s%s" % (heavy_holder(hub) or "空", "；排队 %d 份：%s" % (len(queue), "、".join(queue)) if queue else ""))
+    resting = quizs_resting(hub.root / QUIZS_STATE_DIR, int(time.time()))
+    if resting:  # 第 204 轮
+        print("Quizs 改用替补：" + "；".join(resting))
     stuck = jev_stuck(hub)
     if stuck is not None:  # 第 191 轮
         print("JEV：自 %s 起连续 %d 次无意见（%s），最近一次 %s%s" % (

@@ -27,7 +27,7 @@ import {
 } from "./audit.ts";
 import {
   CLAUDE_SETTINGS, CLAUDE_WORKER_ENV, DELIVER_TOOL, DEPENDENCY_DIRS, INPUTS_INDEX, MAX_INLINE_PROMPT, ROSTER, type RosterSpec, STRUCTURED_TOOL,
-  QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_ROLES,
+  QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_ROLES, QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_PERMIT_HELD, QUIZS_PERMIT_ORPHANED,
   EXIT_BLOCKED, QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS, QUIZS_REPO_VIEW_ROLES, QUIZS_STATE_DIR, QUIZS_TURN_BUDGETS, QUIZS_TURN_PLAN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_TOOL_PREVIEW, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_INDEX, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS, THROTTLE_MAX_HOLDS, TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_OVERLOADED, QUIZS_UPSTREAM_CONNECTION, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET, TOOL_SCHEMA_FILE,
 } from "./constants.ts";
 import { boundSpec, hubBindings } from "./bindings.ts";
@@ -35,7 +35,7 @@ import { DELIVERY_SHA256, deliveredOutput, deliveryProblem, interfaceProblem, to
 import { HubError } from "./errors.ts";
 import { DELIVER_EXTENSION, GUARD_EXTENSION, HUB_SHA256, hubImpl } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
-import { auditQuizsStream, effectiveSpec, quizsLiveFiles, quizsLivePlan, quizsSnapshot, quizsWorktreeArgs, resolveQuizsCommand } from "./quizs.ts";
+import { auditQuizsStream, effectiveSpec, quizsLiveFiles, quizsLivePlan, quizsOrphanBlock, quizsSnapshot, quizsWorktreeArgs, resolveQuizsCommand } from "./quizs.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -254,11 +254,28 @@ export class TurnRunner {
     let output: PyValue = null;
     let outputError: string | null = null;
     const apiError = pyGet(audit, "api_error");
-    const error = pyTruthy(apiError) ? pyStrValue(apiError) : "";
+    let error = pyTruthy(apiError) ? pyStrValue(apiError) : "";
+    // 第 156 轮：有没有替补看叠上配置中心绑定之后的名册（配置里绑到 quizs 的岗位，替补写在绑定里）
+    const substitute = boundSpec(agent, bindings.get(String((ROSTER[agent] as RosterSpec).role))).fallback;
+    // 第 204 轮（候选 #86）：排队超时又有替补时问 Quizs 名额被谁占着；被已退出进程的请求堵住就换成说明这件事的报错、记一小时
+    // 的歇息标记（下面 turn.finished 之前那一段照第 150 轮写），按临时报错扣信，重办时走替补
+    // 没有替补：名册里没写，或写成 null（Python 的 bool(substitute) 两种都算没有）
+    const hasSubstitute = (substitute ?? null) !== null;
+    const orphans = quizs && error === QUIZS_PERMIT_HELD && hasSubstitute ? await quizsOrphanBlock(this.hub.root, spec.provider as string) : null;
+    if (orphans !== null) {
+      error = QUIZS_PERMIT_ORPHANED.replace("%d", String(orphans.get("capacity"))).replace("%d", String(orphans.get("occupied")))
+        .replace("%d", String(orphans.get("orphaned"))).replace("%d", String(Math.floor(QUIZS_ORPHAN_DOWN_SECONDS / 60)));
+      audit.set("api_error", error);
+      audit.set("quizs_down", true);
+      audit.set("quizs_down_seconds", BigInt(QUIZS_ORPHAN_DOWN_SECONDS));
+      await this.hub.appendEvent("quizs.permits_orphaned", [["agent", agent], ["session_key", sessionKey], ["provider", spec.provider as string],
+        ["rest_seconds", pyGet(audit, "quizs_down_seconds")], ...[...orphans.entries()]]);
+    }
     // 第 181 轮：Quizs 回报的提供方过载归第 179 轮的过载一类（同样从 5 分钟起加倍，扣信不写信给站主），不按限流扣
     const quizsOverloaded = quizs && pyGet(audit, "rate_limited_until") === null && error.includes(QUIZS_OVERLOADED);
     // 第 202 轮：Quizs 回报的上游连接错归第 158 轮的临时报错一类（扣信 5 分钟起加倍，连着 3 次再交站主），与过载各算各的
-    const quizsTransient = quizs && pyGet(audit, "rate_limited_until") === null && !quizsOverloaded && error.includes(QUIZS_UPSTREAM_CONNECTION);
+    const quizsTransient = quizs && pyGet(audit, "rate_limited_until") === null && !quizsOverloaded
+      && (error.includes(QUIZS_UPSTREAM_CONNECTION) || orphans !== null);
     // quizs 退出码 3 带了 retry_at 的，审计已经给出解除时刻（第 137 轮），不再走限流正则
     const throttled = !quizsOverloaded && !claude && pyGet(audit, "rate_limited_until") === null && THROTTLE.search(error) !== null;
     if (throttled) {
@@ -315,12 +332,13 @@ export class TurnRunner {
     ]);
     if (fallback !== null) summary.set("quizs_fallback", fallback);
     writeJson(join(turnDir, "result.json"), summary, true);
-    // 第 156 轮：有没有替补看叠上配置中心绑定之后的名册（配置里绑到 quizs 的岗位，替补写在绑定里）；标记按提供方记
-    const substitute = boundSpec(agent, bindings.get(String((ROSTER[agent] as RosterSpec).role))).fallback;
-    const down = quizs && pyGet(audit, "quizs_down") === true && substitute !== undefined;
+    // 标记按提供方记（第 156 轮）；被孤儿名额堵住的歇一小时（第 204 轮），别的配置类问题歇 15 分钟
+    const down = quizs && pyGet(audit, "quizs_down") === true && hasSubstitute;
     if (down) { // 第 150 轮：记下标记，调用方（协调人回合）当场换替补重办
+      const rest = pyGet(audit, "quizs_down_seconds");
       writeJson(join(this.hub.root, QUIZS_STATE_DIR, QUIZS_DOWN_FILE.replace("%s", spec.provider as string)),
-        new Map<string, PyValue>([["until", BigInt(this.sources.seconds() + QUIZS_DOWN_SECONDS)], ["reason", pyGet(audit, "api_error")]]));
+        new Map<string, PyValue>([["until", BigInt(this.sources.seconds()) + (typeof rest === "bigint" && rest !== 0n ? rest : BigInt(QUIZS_DOWN_SECONDS))],
+          ["reason", pyGet(audit, "api_error")]]));
     }
     await this.hub.appendEvent("turn.finished", [["turn_id", turnId], ["agent", agent], ["session_key", sessionKey],
       ["exit_code", pyItem(summary, "exit_code")], ["timed_out", pyItem(summary, "timed_out")], ["violations", BigInt(pyLenValue(pyItem(audit, "violations")))],

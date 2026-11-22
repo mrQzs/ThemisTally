@@ -53,8 +53,8 @@
   {
    "name": "P07 读标记不分提供方",
    "file": "scripts/kit_hub.py",
-   "old": "        mark = json.loads((state_dir / (QUIZS_DOWN_FILE % provider)).read_text(encoding=\"utf-8\"))",
-   "new": "        mark = json.loads((state_dir / (QUIZS_DOWN_FILE % \"deepseek\")).read_text(encoding=\"utf-8\"))"
+   "old": "quizs_down_mark(state_dir / (QUIZS_DOWN_FILE % provider), now)",
+   "new": "quizs_down_mark(state_dir / (QUIZS_DOWN_FILE % \"deepseek\"), now)"
   },
   {
    "name": "P08 记标记不分提供方",

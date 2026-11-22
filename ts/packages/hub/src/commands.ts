@@ -20,7 +20,7 @@ import { getState } from "@themis/dispatcher/status";
 import { Repo } from "@themis/dispatcher/repo";
 import { bumpContractVersion } from "./accept.ts";
 import {
-  COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, ROSTER, STAGE_ORDER, STAGE_WORKER,
+  COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, QUIZS_STATE_DIR, ROSTER, STAGE_ORDER, STAGE_WORKER,
 } from "./constants.ts";
 import { answersQuestion, contractPaths } from "./contract.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, releaseDependents } from "./engine.ts";
@@ -32,6 +32,7 @@ import { landingBlockers } from "./land.ts";
 import { letterErrors, stageOf } from "./letters.ts";
 import { DirLock, Hub, dirLockAlive } from "./mailbox.ts";
 import { budgetUsage } from "./prompt.ts";
+import { quizsResting } from "./quizs.ts";
 import { runnerLock } from "./requeue.ts";
 import { checkSpendCap, describeSpendCap, turnMetrics } from "./spend.ts";
 import { execMarks, jevStuck } from "./runexec.ts";
@@ -658,6 +659,8 @@ export function cmdStatus(args: CommandArgs, out: CommandOut = new PyOut(), deps
     + `在跑的执行端：${executing.join("、") || "无"}`);
   const queue = laneQueue(hub, deps);
   out.print(`重活车道：${heavyHolder(hub, deps) || "空"}${queue.length ? `；排队 ${queue.length} 份：${queue.join("、")}` : ""}`);
+  const resting = quizsResting(purePathStr(hub.root, QUIZS_STATE_DIR), Math.floor(Date.now() / 1000));
+  if (resting.length > 0) out.print(`Quizs 改用替补：${resting.join("；")}`); // 第 204 轮
   const stuck = jevStuck(hub);
   if (stuck !== null) { // 第 191 轮
     const detail = stuck.get("detail") as string;

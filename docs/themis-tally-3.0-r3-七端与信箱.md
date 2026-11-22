@@ -3475,6 +3475,30 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 hub-worker-rules-t066.py、hub-gate-pitfall-negative.py、hub-gate-pitfall-negative.ts，各 1 条；第 201 轮的 hub-worker-rules-t063.py、hub-gate-pitfall-fileurl.py、hub-gate-pitfall-fileurl.ts 照跑（同一个文件、同一张表）。新写 3 条、旧的 4 条全部抓住。
 - **检查**：锚点 253 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 439 过；hub-prompt 契约 21 过（Python、Node、Bun 三边）。变基到第 202 轮与 T062、T066、T067、T069 落地之后的主线上，内核测试、类型检查与 hub-prompt 契约重跑一遍再合入。
 
+### 第 204 轮：Quizs 排队超时时问名额被谁占着，被已退出进程的请求堵住就歇一小时、走替补；status 列出改用替补的提供方（候选 #86）
+
+- **起因**（11-20 至 11-22）：
+  - 11-20 Quizs 的 MiniMax 那一档（容量 4）4 个名额全被 unknown_remote 占满：11-16 一次审核回合被时限取消，11-20 三次上游断线。发请求的进程早已退出，Quizs 照设计不按时间释放，要运营方在服务商后台核实后 `permits release --confirm-terminal`。
+  - 之后每个 MiniMax 回合都排队 180 秒后 QUEUE_TIMEOUT。内核把它报成“名额被占着”，阶段 failed、写阻塞信给站主。T067 一审因此失败，审核端临时改绑 GLM，与门禁同一家。
+  - 11-16 那一个从当天起就让 MiniMax 实际并发只剩 3，内核的 status 与阻塞信都不提，没人发现。
+  - 11-22 用户定“按时间判断，直接释放”，站主放掉 4 个、审核端换回 MiniMax；同日合同端也迁到 Quizs MiniMax，暴露面更大。
+- **改法**（Python 与 TS 两份）：
+  - quizs 回合以 QUEUE_TIMEOUT 失败、这个岗位又有替补时，内核跑一次 `quizs live status --live-dir <这一家的 live 目录> --provider-state-dir <信箱的 quizs-state>`（Quizs M14 起报 permits：容量、占用、其中属于已退出 worker 的 orphaned）。
+  - 占着的里头有已退出的、去掉它们之后本来有空位，就是被孤儿名额堵住了：
+    - 报错换成 QUIZS_PERMIT_ORPHANED，写明容量、占用、已退出的个数，以及站主核实后逐条 release 的命令；
+    - 记这个提供方的歇息标记，歇一小时（QUIZS_ORPHAN_DOWN_SECONDS），这一小时里直接用替补；别的配置类问题照旧歇 15 分钟；
+    - 按第 158 轮的临时报错扣信，重办时走替补；
+    - 账本记 quizs.permits_orphaned（岗位、会话、提供方、歇多少秒、三个数）；歇多少秒取自写进标记的那个值，三边重放比账本时连它一起比。
+  - 查不到（没有 live 文件、Quizs 不认这个选项、命令出错、输出读不出）、真被活着的回合占满、或岗位没有替补时，照旧报名额被占。
+  - `kit_hub.py status` 在重活车道之后加一行“Quizs 改用替补”：还没到点的歇息标记，每个提供方一条（到点的 UTC 时刻与原因的头一句），只读几个小文件、不起子进程。
+  - quizs_down 读标记那一段抽成 quizs_down_mark，status 那一行共用。
+- **测试**：
+  - test_kit_hub 新增 `test_a_queue_timeout_held_by_gone_workers_falls_back_for_an_hour`：假 quizs 放在用例仓库里、照旁边的文件回 permits，名额库目录不是信箱的 quizs-state 就按用法错退出（三边重放比不到传给它的参数，这样传错目录也会改变结果）；标记的到点时刻用回合前后两个秒数夹成区间；被孤儿堵住时报错、扣信、一小时标记、账本事件、传给 live status 的参数都核；歇着时走替补；活着的占满、Quizs 用法错、没有替补三种照旧。它进 hub-turn 契约的重放名单，Node、Bun 照样重放。
+  - 新增 `test_status_lists_the_quizs_providers_resting_on_their_substitute`：没到点的列出、到点的不列、没有就不打这一行；它进 hub 命令契约的采样名单（TESTS，cmd_status 下限 5 → 7），status 照样三边重放。
+  - TS 判“有没有替补”原来写 `substitute !== undefined`，名册里写成 null 的替补会被当成有（Python 的 bool() 当成没有）；新用例最后一段把替补写成 None，hub-turn 契约的三边重放当场抓住。改成 null 与没写一样算没有，第 150 轮记标记那一处一并用它。
+- **变异**：新写 hub-quizs-orphans.py（8 条）、hub-quizs-orphans.ts（8 条，含“null 当成有替补”）、hub-quizs-resting.ts（2 条）；第 156 轮 hub-k2 里“读标记不分提供方”的 P07、K05 锚点挪到 quizs_down_mark 那一行，hub-k2t 的 T04“替补只看名册”挪到算替补的那一行；第 202 轮的 hub-quizs-upstream 两份照跑（同一段扣信判定）。新写 18 条全部抓住，挪锚点的 3 条、第 202 轮的 4 条也全部抓住。第一遍漏了 4 条：两条 TS 的（歇 15 分钟、名额库目录传错）三边重放比不到，改成账本事件带“歇多少秒”、假 quizs 只认 quizs-state；两条 status 的是用例没进 hub 命令契约的采样名单。
+- **检查**：锚点 258 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 442 过；hub-turn 契约 10 过、hub 命令契约 3 过（Python、Node、Bun 三边）。变基到 T070 落地之后的主线上再重跑内核测试与两份契约，然后合入。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

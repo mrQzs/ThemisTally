@@ -33,8 +33,8 @@
   {
    "name": "T04 替补只看名册",
    "file": "ts/packages/hub/src/turn.ts",
-   "old": "    const down = quizs && pyGet(audit, \"quizs_down\") === true && substitute !== undefined;",
-   "new": "    const down = quizs && pyGet(audit, \"quizs_down\") === true && (ROSTER[agent] as RosterSpec).fallback !== undefined;"
+   "old": "const substitute = boundSpec(agent, bindings.get(String((ROSTER[agent] as RosterSpec).role))).fallback;",
+   "new": "const substitute = (ROSTER[agent] as RosterSpec).fallback;"
   },
   {
    "name": "T05 不带 live 文件",

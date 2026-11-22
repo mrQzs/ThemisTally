@@ -1,0 +1,66 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "queue_timeout_held_by_gone_workers or resting_on_their_substitute"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "O01 只看有没有已退出的，不管去掉之后有没有空位",
+      "file": "scripts/kit_hub.py",
+      "old": "return counts if counts[\"orphaned\"] > 0 and counts[\"occupied\"] - counts[\"orphaned\"] < counts[\"capacity\"] else None",
+      "new": "return counts if counts[\"orphaned\"] > 0 else None"
+    },
+    {
+      "name": "O02 没有替补的岗位也去问",
+      "file": "scripts/kit_hub.py",
+      "old": "if quizs and error == QUIZS_PERMIT_HELD and substitute else None)",
+      "new": "if quizs and error == QUIZS_PERMIT_HELD else None)"
+    },
+    {
+      "name": "O03 孤儿名额只歇 15 分钟",
+      "file": "scripts/kit_hub.py",
+      "old": "audit[\"quizs_down\"], audit[\"quizs_down_seconds\"] = True, QUIZS_ORPHAN_DOWN_SECONDS",
+      "new": "audit[\"quizs_down\"], audit[\"quizs_down_seconds\"] = True, QUIZS_DOWN_SECONDS"
+    },
+    {
+      "name": "O04 被孤儿名额堵住时不扣信",
+      "file": "scripts/kit_hub.py",
+      "old": "and (QUIZS_UPSTREAM_CONNECTION in error or orphans is not None))",
+      "new": "and QUIZS_UPSTREAM_CONNECTION in error)"
+    },
+    {
+      "name": "O05 账本不记 quizs.permits_orphaned",
+      "file": "scripts/kit_hub.py",
+      "old": "self.hub.append_event(\"quizs.permits_orphaned\", agent=agent",
+      "new": "self.hub.append_event(\"quizs.permits\", agent=agent"
+    },
+    {
+      "name": "O06 status 的原因不截头一句",
+      "file": "scripts/kit_hub.py",
+      "old": "mark[1].split(\"。\")[0][:100]",
+      "new": "mark[1][:100]"
+    },
+    {
+      "name": "O07 名额库目录传成信箱根",
+      "file": "scripts/kit_hub.py",
+      "old": "\"--provider-state-dir\", str(hub_root / QUIZS_STATE_DIR)], timeout=QUIZS_STATUS_TIMEOUT)",
+      "new": "\"--provider-state-dir\", str(hub_root)], timeout=QUIZS_STATUS_TIMEOUT)"
+    },
+    {
+      "name": "O08 写标记时不看 quizs_down_seconds",
+      "file": "scripts/kit_hub.py",
+      "old": "int(audit.get(\"quizs_down_seconds\") or QUIZS_DOWN_SECONDS)",
+      "new": "QUIZS_DOWN_SECONDS"
+    }
+  ]
+}

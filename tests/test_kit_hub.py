@@ -7407,6 +7407,105 @@ def test_a_quizs_upstream_connection_error_is_held_as_a_transient(tmp_path, monk
     assert "transients" not in session and "overloads" not in session
 
 
+def test_a_queue_timeout_held_by_gone_workers_falls_back_for_an_hour(tmp_path, monkeypatch):
+    # 第 204 轮（候选 #86）：quizs 排队超时（退出码 5、QUEUE_TIMEOUT）原来一律报“名额被占着”、阶段 failed、交给站主。11-20 MiniMax
+    # 那一档 4 个名额全被已退出进程留下的 unknown_remote 占满，之后每个回合排队 180 秒后失败，要站主核实释放才通。现在排队超时又有
+    # 替补时问 Quizs（live status --provider-state-dir）：占着的里头有已退出的、去掉它们本来有空位，就换成说明这件事的报错、记一小时
+    # 的歇息标记、按临时报错扣信，账本记 quizs.permits_orphaned，status 列出来；真被活着的回合占满、Quizs 不认这个选项、没有替补时照旧
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    coordinator = dict(BARE_COORDINATOR, adapter="quizs", provider="deepseek", fallback={"adapter": "pi", "provider": "dsf"})
+    monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, coordinator)
+    newline = chr(10)
+    for name, file in (("QUIZS_LIVE_PLAN", "plan.json"), ("QUIZS_PROVIDER_PROFILE", "profile.json"), ("QUIZS_QUALIFICATION", "qualification.json")):
+        monkeypatch.setenv(name, str(tmp_path / file))
+    (tmp_path / "plan.json").write_text(json.dumps({"plan_id": "p"}), encoding="utf-8")
+    (tmp_path / "qualification.json").write_text(json.dumps({"expires_at_ms": (int(time.time()) + 86400) * 1000}), encoding="utf-8")
+    # 假 quizs 放在用例的仓库里（重放时随调用当时的快照放回）：live status 照旁边 permits.json 回 permits，写成 refuse、或名额库
+    # 目录不是信箱的 quizs-state 就按用法错退出（三边重放比不到传给它的参数，这样传错目录也会改变结果）
+    fake = tmp_path / "fake_quizs.py"
+    fake.write_text(newline.join([
+        "import json, sys",
+        "from pathlib import Path",
+        "here = Path(sys.argv[0]).parent",
+        "(here / 'argv.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')",
+        "text = (here / 'permits.json').read_text(encoding='utf-8')",
+        "args = sys.argv[1:]",
+        "state = args[args.index('--provider-state-dir') + 1] if '--provider-state-dir' in args else ''",
+        "if args[:2] != ['live', 'status'] or text == 'refuse' or Path(state).name != 'quizs-state':",
+        "    print(json.dumps({'type': 'result', 'exit_code': 2, 'error_class': 'USAGE'}))",
+        "    sys.exit(2)",
+        "print(json.dumps({'schema_version': 'quizs.live-status.v1', 'state': 'ready', 'permits': json.loads(text)}))",
+        ""]), encoding="utf-8")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(fake)]))
+    permits, argv = tmp_path / "permits.json", tmp_path / "argv.json"
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        if "worker" in cmd:
+            event = {"type": "result", "exit_code": 5, "error_class": "QUEUE_TIMEOUT", "actual_model": "deepseek-flash",
+                     "usage": None, "thinking": None, "final_text": ""}
+        else:
+            event = {"type": "message_end", "message": {"role": "assistant", "provider": "dsf", "model": "deepseek-flash",
+                     "stopReason": "stop", "content": [{"type": "text", "text": "好"}]}}
+        out.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + bytes([10]))
+        return {"exit_code": 0, "timed_out": False, "wall_seconds": 1.0}
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+    state = hub.root / kh.QUIZS_STATE_DIR
+    mark_file = state / (kh.QUIZS_DOWN_FILE % "deepseek")
+    permits.write_text(json.dumps({"capacity": 4, "occupied": 4, "orphaned": 4}), encoding="utf-8")
+    before = int(time.time())
+    blocked = runner.run(kh.COORDINATOR, "T001", tmp_path, "角色", "输入")
+    after = int(time.time())
+    shown = kh.QUIZS_PERMIT_ORPHANED % (4, 4, 4, 60)
+    assert blocked["api_error"] == shown and blocked["quizs_down"] is True and blocked["hold_reason"] == kh.TRANSIENT_HOLD_REASON
+    assert json.loads(argv.read_text(encoding="utf-8")) == ["live", "status", "--live-dir", str(tmp_path), "--provider-state-dir", str(state)]
+    mark = json.loads(mark_file.read_text(encoding="utf-8"))
+    assert mark["reason"] == shown and before + kh.QUIZS_ORPHAN_DOWN_SECONDS <= mark["until"] <= after + kh.QUIZS_ORPHAN_DOWN_SECONDS
+    events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines() if "quizs.permits_orphaned" in line]
+    assert [(e["provider"], e["capacity"], e["occupied"], e["orphaned"], e["rest_seconds"], e["session_key"]) for e in events] == [
+        ("deepseek", 4, 4, 4, kh.QUIZS_ORPHAN_DOWN_SECONDS, "T001")]
+    # 歇着的这一小时直接用替补（不再排队），status 那一行列出这一档到几点、为什么
+    resting = runner.run(kh.COORDINATOR, "T001", tmp_path, "角色", "输入")
+    assert resting["quizs_fallback"] == "quizs 刚才自己没起来（%s），到纪元秒 %d 为止用替补" % (shown, mark["until"])
+    at = kh._dt.datetime.fromtimestamp(mark["until"], kh._dt.timezone.utc).strftime("%H:%M:%SZ")
+    assert kh.quizs_resting(state, before) == ["deepseek 到 %s（%s）" % (at, shown.split("。")[0])]
+    assert kh.quizs_resting(state, mark["until"]) == []
+    # 真被活着的回合占满（去掉已退出的也没有空位）、Quizs 不认这个选项：照旧报名额被占、不扣信、不记标记
+    for answer in ({"capacity": 4, "occupied": 4, "orphaned": 0}, {"capacity": 2, "occupied": 3, "orphaned": 1}, "refuse"):
+        mark_file.unlink(missing_ok=True)
+        permits.write_text(answer if isinstance(answer, str) else json.dumps(answer), encoding="utf-8")
+        held = runner.run(kh.COORDINATOR, "T001", tmp_path, "角色", "输入")
+        assert held["api_error"] == kh.QUIZS_PERMIT_HELD and held.get("hold_reason") is None and not mark_file.exists(), answer
+    # 没有替补的岗位不去问（问了也没处退）
+    monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, dict(coordinator, fallback=None))
+    permits.write_text(json.dumps({"capacity": 4, "occupied": 4, "orphaned": 4}), encoding="utf-8")
+    argv.unlink()
+    alone = runner.run(kh.COORDINATOR, "T001", tmp_path, "角色", "输入")
+    assert alone["api_error"] == kh.QUIZS_PERMIT_HELD and not argv.exists() and not mark_file.exists()
+
+
+def test_status_lists_the_quizs_providers_resting_on_their_substitute(tmp_path, capsys):
+    # 第 204 轮：还没到点的歇息标记（第 150 轮的配置类问题歇 15 分钟、第 204 轮的孤儿名额歇一小时）status 列一行“Quizs 改用替补”，
+    # 每个提供方一条（到点的 UTC 时刻与原因的头一句）；到点的不列，一条都没有就不打这一行
+    import argparse
+    repo, _head = git_repo(tmp_path)
+    hub = kh.Hub(repo)
+    hub.ensure()
+    state = hub.root / kh.QUIZS_STATE_DIR
+    state.mkdir(parents=True, exist_ok=True)
+    until = int(time.time()) + 3600
+    reason = kh.QUIZS_PERMIT_ORPHANED % (4, 4, 4, 60)
+    (state / (kh.QUIZS_DOWN_FILE % "minimax")).write_text(json.dumps({"until": until, "reason": reason}), encoding="utf-8")
+    (state / (kh.QUIZS_DOWN_FILE % "glm")).write_text(json.dumps({"until": until - 7200, "reason": "quizs 退出码 2（USAGE）"}), encoding="utf-8")
+    kh.cmd_status(argparse.Namespace(repo=str(repo), json=False))
+    at = kh._dt.datetime.fromtimestamp(until, kh._dt.timezone.utc).strftime("%H:%M:%SZ")
+    assert "Quizs 改用替补：minimax 到 %s（%s）%s" % (at, reason.split("。")[0], chr(10)) in capsys.readouterr().out
+    (state / (kh.QUIZS_DOWN_FILE % "minimax")).unlink()
+    kh.cmd_status(argparse.Namespace(repo=str(repo), json=False))
+    assert "Quizs 改用替补" not in capsys.readouterr().out
+
+
 def test_a_quizs_role_falls_back_to_pi_when_its_certificate_runs_out(tmp_path, monkeypatch):
     # 第 143 轮：quizs 岗位的资格证书最长 24 小时、要天天重新认证；文件没设、证书读不出或撑不完这一回合时，
     # 这一回合退回名册写的替补（pi），开新会话，result.json 记下原因；证书撑得住就照常走 quizs

@@ -12,14 +12,14 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { type SuperviseResult, runSupervised } from "@themis/base/supervise";
 import { writeJson } from "@themis/dispatcher/evidence";
 import { runCapture } from "@themis/dispatcher/pi-cli";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
   EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CERT_MARGIN, QUIZS_DOWN_FILE, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_LIVE_FILES, QUIZS_OUTPUT_CUT, QUIZS_OVERLOADED, QUIZS_PERMIT_HELD,
   QUIZS_FORMAT_NOTE, QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_PROFILE_IDS, QUIZS_SCHEMA_NOTES, QUIZS_STATE_DIR,
   QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_JOB_FILE, QUIZS_JOB_LIMITS, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_FILE,
-  QUIZS_OUTPUT_LIMITS, QUIZS_PREPARE_TIMEOUT, QUIZS_PROFILE_FILE, QUIZS_WORKTREE_LIMITS, QUIZS_WORKTREE_ROLES,
+  QUIZS_OUTPUT_LIMITS, QUIZS_PREPARE_TIMEOUT, QUIZS_PROFILE_FILE, QUIZS_STATUS_TIMEOUT, QUIZS_WORKTREE_LIMITS, QUIZS_WORKTREE_ROLES,
   ROSTER, THROTTLE_RESET_MARGIN,
   type RosterSpec,
 } from "./constants.ts";
@@ -90,19 +90,70 @@ export function quizsLivePlan(path: string): [PyDict | null, string | null] {
   return [plan, null];
 }
 
-/** 第 150 轮：这个提供方的 quizs 刚才自己没起来、还在歇着时的原因；没有标记、标记读不出或已经到点是 null。 */
-export function quizsDown(now: number, stateDir: string | null, provider: string): string | null {
-  if (stateDir === null) return null;
+/** 歇息标记（第 150 轮）还没到点时交回（到点的纪元秒, 原因）；没有、读不出或已经到点是 null。 */
+export function quizsDownMark(path: string, now: number): [bigint, string] | null {
   let mark: PyValue;
   try {
-    mark = loads(readFileSync(join(stateDir, QUIZS_DOWN_FILE.replace("%s", provider)), "utf-8"));
+    mark = loads(readFileSync(path, "utf-8"));
   } catch (error) {
     if (!(error instanceof PyJsonError) && !(error instanceof Error && "code" in error)) throw error;
     return null;
   }
   const [until, reason] = mark instanceof Map ? [pyGet(mark, "until"), pyGet(mark, "reason")] : [null, null];
   if (typeof until !== "bigint" || typeof reason !== "string" || BigInt(now) >= until) return null;
-  return `quizs 刚才自己没起来（${reason}），到纪元秒 ${until} 为止用替补`;
+  return [until, reason];
+}
+
+/** 第 150 轮：这个提供方的 quizs 刚才自己没起来、还在歇着时的原因；没有标记、标记读不出或已经到点是 null。 */
+export function quizsDown(now: number, stateDir: string | null, provider: string): string | null {
+  const mark = stateDir === null ? null : quizsDownMark(join(stateDir, QUIZS_DOWN_FILE.replace("%s", provider)), now);
+  return mark === null ? null : `quizs 刚才自己没起来（${mark[1]}），到纪元秒 ${mark[0]} 为止用替补`;
+}
+
+/** 第 204 轮：status 的“Quizs 改用替补”一行：还没到点的歇息标记，每个提供方一条（到点的 UTC 时刻与原因的头一句）。 */
+export function quizsResting(stateDir: string, now: number): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(stateDir).filter((name) => name.startsWith("down-") && name.endsWith(".json")).sort();
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error)) throw error;
+    return [];
+  }
+  const shown: string[] = [];
+  for (const name of names) {
+    const mark = quizsDownMark(join(stateDir, name), now);
+    if (mark === null) continue;
+    const at = `${new Date(Number(mark[0]) * 1000).toISOString().slice(11, 19)}Z`;
+    shown.push(`${name.slice("down-".length, -".json".length)} 到 ${at}（${[...(mark[1].split("。")[0] as string)].slice(0, 100).join("")}）`);
+  }
+  return shown;
+}
+
+/** 第 204 轮：这个提供方的名额是不是被已退出进程的请求堵住了。Quizs 的 live status 报出的 permits 里有已退出的（orphaned），
+ *  去掉它们之后占用小于容量，交回 {capacity, occupied, orphaned}；不是这样、或查不到（没有 live 文件、Quizs 不认这个选项、
+ *  命令出错、输出读不出）都是 null，调用方照旧按名额被占处理。 */
+export async function quizsOrphanBlock(hubRoot: string, provider: string): Promise<Map<string, bigint> | null> {
+  const [files] = quizsLiveFiles(hubRoot, provider);
+  if (files === null) return null;
+  const [code, out] = await runCapture([...resolveQuizsCommand(), "live", "status", "--live-dir", dirname(files.get("--qualification") as string),
+    "--provider-state-dir", join(hubRoot, QUIZS_STATE_DIR)], { timeout: QUIZS_STATUS_TIMEOUT });
+  const lines = jsonlLines(out).filter((line) => pyStrip(line) !== "");
+  let permits: PyValue = null;
+  try {
+    const last = code === 0 && lines.length > 0 ? loads(lines[lines.length - 1] as string) : null;
+    permits = last instanceof Map ? pyGet(last, "permits") : null;
+  } catch (error) {
+    if (!(error instanceof PyJsonError)) throw error;
+  }
+  if (!(permits instanceof Map)) return null;
+  const counts = new Map<string, bigint>();
+  for (const key of ["capacity", "occupied", "orphaned"]) {
+    const value = pyGet(permits, key);
+    if (typeof value !== "bigint") return null;
+    counts.set(key, value);
+  }
+  const [capacity, occupied, orphaned] = ["capacity", "occupied", "orphaned"].map((key) => counts.get(key) as bigint) as [bigint, bigint, bigint];
+  return orphaned > 0n && occupied - orphaned < capacity ? counts : null;
 }
 
 /** 第 143 轮：quizs 回合起不了的原因（命令没设，这个提供方没有 live 文件，证书读不出或撑不完这一回合，live plan 读不出，

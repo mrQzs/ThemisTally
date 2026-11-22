@@ -299,6 +299,14 @@ export const QUIZS_PERMIT_HELD = "quizs 退出码 5（QUEUE_TIMEOUT）：提供�
   + "要么之前有一次请求结果不明（例如 DeepSeek 回了 500 或连接中途断开），Quizs 不判定它已结束，名额一直占着，之后的回合都会排队超时。"
   + "站主处理：在信箱目录下运行 quizs permits list --provider-state-dir quizs-state 看占着的是哪一条；状态是 unknown_remote 的，"
   + "先到 DeepSeek 后台核实那次请求已经结束，再运行 quizs permits release --provider-state-dir quizs-state --attempt-id <那一条的 attempt_id> --confirm-terminal 释放";
+/** 第 204 轮（候选 #86）：排队超时之后问 Quizs（live status --provider-state-dir）这一档的名额被谁占着。占着的里头有已退出进程留下的、
+ *  去掉它们本来有空位，就是被孤儿名额堵住了：有替补的岗位记歇息标记（这么多秒内直接用替补）、按临时报错扣信，重办时走替补。
+ *  11-20 MiniMax 那一档 4 个名额全被这种占满（11-16 一次被取消、11-20 三次断线），之后每个 MiniMax 回合都排队 180 秒后失败。 */
+export const QUIZS_PERMIT_ORPHANED = "quizs 排队超时：这一档的并发名额被已退出进程留下的结果不明请求占着（容量 %d、占用 %d、其中已退出 %d），之后 %d 分钟改用替补。"
+  + "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir quizs-state，"
+  + "对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir quizs-state --attempt-id <attempt_id> --confirm-terminal";
+export const QUIZS_ORPHAN_DOWN_SECONDS = 3600;
+export const QUIZS_STATUS_TIMEOUT = 30;
 /** 第 141 轮：真实请求要的三份文件（Quizs 的 live plan、提供方档案与资格证书）由环境给路径；测试与 fake 提供方都不设。 */
 export const QUIZS_LIVE_FILES: readonly (readonly [string, string])[] = [
   ["--live-plan", "QUIZS_LIVE_PLAN"], ["--provider-profile", "QUIZS_PROVIDER_PROFILE"], ["--qualification", "QUIZS_QUALIFICATION"],

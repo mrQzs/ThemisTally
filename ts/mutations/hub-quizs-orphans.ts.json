@@ -1,0 +1,64 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/hub-turn.contract.test.ts",
+    "-t",
+    "pi：交差成功|记下的 TurnRunner.run",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "R01 TS 只看有没有已退出的",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "return orphaned > 0n && occupied - orphaned < capacity ? counts : null;",
+      "new": "return orphaned > 0n ? counts : null;"
+    },
+    {
+      "name": "R02 TS 没有替补的岗位也去问",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "const orphans = quizs && error === QUIZS_PERMIT_HELD && hasSubstitute ?",
+      "new": "const orphans = quizs && error === QUIZS_PERMIT_HELD ?"
+    },
+    {
+      "name": "R08 TS 把名册里写成 null 的替补当成有替补",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "const hasSubstitute = (substitute ?? null) !== null;",
+      "new": "const hasSubstitute = substitute !== undefined;"
+    },
+    {
+      "name": "R03 TS 孤儿名额只歇 15 分钟",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "audit.set(\"quizs_down_seconds\", BigInt(QUIZS_ORPHAN_DOWN_SECONDS));",
+      "new": "audit.set(\"quizs_down_seconds\", BigInt(QUIZS_DOWN_SECONDS));"
+    },
+    {
+      "name": "R04 TS 被孤儿名额堵住时不扣信",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "&& (error.includes(QUIZS_UPSTREAM_CONNECTION) || orphans !== null);",
+      "new": "&& error.includes(QUIZS_UPSTREAM_CONNECTION);"
+    },
+    {
+      "name": "R05 TS 账本事件改名",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "await this.hub.appendEvent(\"quizs.permits_orphaned\"",
+      "new": "await this.hub.appendEvent(\"quizs.permits\""
+    },
+    {
+      "name": "R06 TS 名额库目录传成信箱根",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "\"--provider-state-dir\", join(hubRoot, QUIZS_STATE_DIR)], { timeout: QUIZS_STATUS_TIMEOUT });",
+      "new": "\"--provider-state-dir\", hubRoot], { timeout: QUIZS_STATUS_TIMEOUT });"
+    },
+    {
+      "name": "R07 TS 报错里的分钟数写成秒数",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": ".replace(\"%d\", String(Math.floor(QUIZS_ORPHAN_DOWN_SECONDS / 60)));",
+      "new": ".replace(\"%d\", String(QUIZS_ORPHAN_DOWN_SECONDS));"
+    }
+  ]
+}

@@ -39,8 +39,8 @@
   {
    "name": "K05 读标记不分提供方",
    "file": "ts/packages/hub/src/quizs.ts",
-   "old": "    mark = loads(readFileSync(join(stateDir, QUIZS_DOWN_FILE.replace(\"%s\", provider)), \"utf-8\"));",
-   "new": "    mark = loads(readFileSync(join(stateDir, QUIZS_DOWN_FILE.replace(\"%s\", \"deepseek\")), \"utf-8\"));"
+   "old": "quizsDownMark(join(stateDir, QUIZS_DOWN_FILE.replace(\"%s\", provider)), now)",
+   "new": "quizsDownMark(join(stateDir, QUIZS_DOWN_FILE.replace(\"%s\", \"deepseek\")), now)"
   },
   {
    "name": "K06 不查 QUIZS_CMD",
