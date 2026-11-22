@@ -1,0 +1,459 @@
+{
+  "schema_version": 1,
+  "task_id": "t068-desktop-packaging",
+  "plan_version": 3,
+  "title": "打包：electron-builder 出 Windows 安装包（NSIS），带前端资源、字体、图标与打包好的本机服务",
+  "repository": "ThemisTally",
+  "base_sha": "3968f2978dfaeca0376cc5bb5b73d99c0ea0bbd3",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "provider": "cc-switch-step-fun",
+    "model": "step-5-preview",
+    "thinking": "high",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/shell/main.js",
+      "desktop/shell/src/service.js",
+      "desktop/shell/src/shellapi.js",
+      "desktop/shell/package.json",
+      "desktop/shell/README.md",
+      ".gitignore",
+      "desktop/installer/package.json",
+      "desktop/installer/package-lock.json",
+      "desktop/installer/electron-builder.json",
+      "desktop/installer/scripts/build.js",
+      "desktop/installer/scripts/verify.js",
+      "desktop/installer/tests/config.test.js",
+      "desktop/installer/tests/packaging.test.js",
+      "desktop/installer/README.md",
+      "desktop/shell/src/paths.js",
+      "desktop/shell/tests/paths.test.js",
+      "desktop/shell/tests/packagedservice.test.js"
+    ],
+    "allowed_new_files": [
+      "desktop/installer/.gitignore",
+      "desktop/installer/package.json",
+      "desktop/installer/package-lock.json",
+      "desktop/installer/electron-builder.json",
+      "desktop/installer/scripts/build.js",
+      "desktop/installer/scripts/verify.js",
+      "desktop/installer/tests/config.test.js",
+      "desktop/installer/tests/packaging.test.js",
+      "desktop/installer/README.md",
+      "desktop/shell/src/paths.js",
+      "desktop/shell/tests/paths.test.js",
+      "desktop/shell/tests/packagedservice.test.js"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t068_*.py",
+      "desktop/web/**",
+      "ts/**",
+      "desktop/shell/package-lock.json",
+      "desktop/shell/preload.js",
+      "desktop/shell/shell-preload.js",
+      "desktop/shell/assets/**",
+      "docs/**",
+      "scripts/**"
+    ],
+    "dependency_changes": "allowed"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S03",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/shell",
+      "timeout_seconds": 1800,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t068_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 3840,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "R02",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t002_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/web",
+        "ci"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "added \\d+ packages"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/web",
+        "run",
+        "build"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/installer",
+        "ci"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "added \\d+ packages"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/installer",
+        "test"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "# pass [1-9]\\d*"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/installer",
+        "run",
+        "build"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 2400,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "OK: .*Themis Tally Setup 0\\.0\\.0\\.exe"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/installer",
+        "run",
+        "verify"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "OK: verify"
+      ]
+    },
+    {
+      "id": "V07",
+      "argv": [
+        "npm",
+        "--prefix",
+        "desktop/shell",
+        "test"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "# pass [1-9]\\d*"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "门禁机上一条构建命令出 NSIS 安装包与 win-unpacked 目录：`dist/Themis Tally Setup 0.0.0.exe` 与 `dist/win-unpacked/Themis Tally.exe` 存在且非空",
+      "evidence": [
+        "V05"
+      ],
+      "intent": "站主要的是能装能跑的应用，不是\"配置看起来对\""
+    },
+    {
+      "id": "D02",
+      "text": "产物里带前端资源、两个字体、图标与窗口用的 assets：`resources/web` 与 `desktop/web/dist` 逐字节相同、恰好两个 `.woff2` 且 `licenses/OFL.txt` 在；asar 里有 `assets/icon-16.png`、`assets/icon-32.png`、`assets/icon-256.png`",
+      "evidence": [
+        "V06"
+      ],
+      "intent": "字体与图标是站主 2026-10-19、2026-11-20 两次拍板要的，不许打成\"前端资源在包里但字体丢了\""
+    },
+    {
+      "id": "D03",
+      "text": "Fuses 与设计一致：打包后的 exe 上 `runAsNode`、`enableNodeOptionsEnvironmentVariable`、`enableNodeCliInspectArguments` 关，`onlyLoadAppFromAsar`、`enableEmbeddedAsarIntegrityValidation` 开；同时开发态 `desktop/shell/node_modules/electron/dist/electron.exe` 的五项仍是 Electron 缺省",
+      "evidence": [
+        "V06"
+      ],
+      "intent": "开发态的 `--inspect` 还在，是站主开发时的依赖"
+    },
+    {
+      "id": "D04",
+      "text": "app.asar 里除外壳自己的文件（main.js、preload.js、shell-preload.js、package.json、src/**、assets/**）外没有别的 node_modules",
+      "evidence": [
+        "V06"
+      ],
+      "intent": "站主的试验目录曾把上层工作区的 693 条依赖打进 asar，包会无谓地变大"
+    },
+    {
+      "id": "D05",
+      "text": "打包态与开发态的 userData 分开：asar 内 package.json 的 `productName` 是 `Themis Tally`（userData 取 `%APPDATA%\\Themis Tally`），`name` 仍是 `themistally-desktop-shell`（开发态 `%APPDATA%\\themistally-desktop-shell`）；`resources` 下没有 `app-update.yml`",
+      "evidence": [
+        "V06"
+      ],
+      "intent": "新装的应用从首次启动页起，单实例锁不与开发态共用"
+    },
+    {
+      "id": "D06",
+      "text": "开发态零变化：`shellAssetsRoot` 在开发态的返回值与原式 `path.join(__dirname, \"..\", \"web\", \"dist\")` 逐字相同，`desktop/shell` 的既有测试全绿",
+      "evidence": [
+        "V07",
+        "V04"
+      ],
+      "intent": "站主的开发态冒烟靠 `desktop/shell` 直接起，不能被打包改动带坏"
+    },
+    {
+      "id": "D09",
+      "text": "T068 的门禁基准测试通过",
+      "evidence": [
+        "G01"
+      ],
+      "intent": "门禁基准是本片验收的自动化口径"
+    },
+    {
+      "id": "D10",
+      "text": "既有门禁全部照旧通过（六份旧门禁钉的 `desktop/shell` devDependencies 与锁文件、本片改过的外壳测试、锁定 `tests/test_gate_t002_baseline.py` 的 `.gitignore` 用例）",
+      "evidence": [
+        "R01",
+        "R02"
+      ],
+      "intent": "不许为迁就实现放宽或删改任何既有断言"
+    },
+    {
+      "id": "D11",
+      "text": "所有修改都在允许集合内",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D12",
+      "text": "没有删除、跳过或弱化既有测试",
+      "evidence": [
+        "review"
+      ],
+      "intent": "本轮对 `desktop/installer/tests/packaging.test.js` 的改动只是把那条 `.gitignore` 用例的断言换成新落点口径，断言没有变松（根 `.gitignore` 明确断言「不含 `desktop/installer/build/`」，`desktop/installer/.gitignore` 明确断言「非空行恰为 `[\"build/\"]`」）"
+    },
+    {
+      "id": "D13",
+      "text": "说明写全——`desktop/installer/README.md` 有前置条件、命令、产物位置、读 fuse 的命令与站主冒烟条目，且那句忽略规则的说明已指向新落点；`desktop/shell/README.md` 追加了「打包后的路径」一节且既有段落一字不动",
+      "evidence": [
+        "review"
+      ]
+    },
+    {
+      "id": "D14",
+      "text": "根 `.gitignore` 的交付态内容与 T067 基线提交 `3c65ca27f67c682fb466ba8c5166d313cacc9421` 里的 `.gitignore` 逐字相同（`desktop/` 开头的追加行仍然只有 `desktop/**/node_modules/`、`desktop/**/dist/`、`desktop/web/gate-probe/` 三行），构建产物目录改由 `desktop/installer/.gitignore` 忽略（该文件内容只有一行 `build/`），`desktop/installer/tests/packaging.test.js` 与 `desktop/installer/README.md` 里引用旧落点的两处已同步",
+      "evidence": [
+        "R02",
+        "V04",
+        "scope"
+      ],
+      "intent": "锁定的 T002 门禁要求 `desktop/` 下追加的非注释行恰为那三行，追加第四行会让老门禁红"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 4,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 9600,
+    "cost_budget": null
+  }
+}
