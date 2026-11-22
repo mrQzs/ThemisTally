@@ -1,0 +1,24 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "worker_rules_from_t066"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "W01 审核端没有“否定断言在基线上红要看红在哪一句”的规矩",
+      "file": "scripts/hub/worker.md",
+      "old": "被扫文件在基线上已经含这个词，这条断言红的原因就不对",
+      "new": "这条断言照常算基线上该红"
+    }
+  ]
+}

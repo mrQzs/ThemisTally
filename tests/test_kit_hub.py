@@ -714,6 +714,12 @@ def test_worker_rules_from_t063():
     assert "命令找不到" in audit and "命令找不到" not in contract + gate
 
 
+def test_worker_rules_from_t066():
+    # 第 203 轮：T066 门禁 S01 的否定断言用裸子串，基线上红的原因不对（被扫文件本来就含这个词），一审没挡（候选 #85）
+    contract, gate, audit = (kh.role_prompt(agent) for agent in ("contract-glm", "gate-sonnet", "audit-sonnet"))
+    assert "被扫文件在基线上已经含这个词" in audit and "被扫文件在基线上已经含这个词" not in contract + gate
+
+
 def test_first_review_report_must_map_every_dod(tmp_path, monkeypatch):
     _repo, _head, hub, ts, _plans, _calls = gate_setup(tmp_path, monkeypatch)
     problems = kh.dod_coverage_problems(hub, ts, "| D01 | test_a | assert x |\n| D11 | 只能人工审阅 |")
@@ -8425,6 +8431,8 @@ def test_the_gate_hotfix_turn_carries_the_executors_words(engine_env):
     assert "放在触发请求的那次点击之前" in prompt and "换值再点之后才改成 failed" in prompt
     # 第 201 轮：T063 的单位探针用 import.meta.url 读文件，这套 Windows + vitest 下一读就抛 TypeError（候选 #83）
     assert "按 process.cwd() 拼路径" in prompt and "T063 的 probe:units" in prompt
+    # 第 203 轮：T066 门禁 S01 用裸子串 themisShell，误伤 hostSettings.ts 里合法的 import 路径（候选 #85）
+    assert "不要用裸子串" in prompt and "T066 的 S01" in prompt
     post = kh.turn_prompt(hub, ts, "gate-sonnet", "T001-6-gate-post", [], hub.repo)
     assert "## 门禁测试撞过的坑" in post and "热修补：执行端说" not in post
     del ts["hotfix"]

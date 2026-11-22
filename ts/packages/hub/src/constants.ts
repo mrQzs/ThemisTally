@@ -231,6 +231,8 @@ export const GATE_PITFALLS: readonly string[] = [
   "探针要改假服务的答案（作业状态、返回的信封）时，放在触发请求的那次点击之前：作业库重新创建之后会立刻（0 毫秒）查一次，新作业当场落定、轮询随即停止，点击之后才改的答案永远查不到；合同不许改作业库的查询节奏时更要如此（T057 的 (h) 换值再点之后才改成 failed，执行端只好改 jobStore 的查询节奏来迁就）。",
   // 第 201 轮：T063 的单位探针用 new URL(…, import.meta.url) 读 Table.css，这套 Windows + vitest 下一读就抛 TypeError（候选 #83）
   "探针读仓库里的文件时按 process.cwd() 拼路径（探针在 desktop/web 下跑，例如 path.resolve(process.cwd(), 'src/components/Table.css')），不要用 new URL('…', import.meta.url)：这套 Windows + vitest 下 import.meta.url 不是 file: 地址，readFileSync 读之前就抛 TypeError（The URL must be of scheme file）。这一步在基线上常常跑不到，交付前照上面“放一份最小的桩文件让夹具完整走一遍”那条把探针跑一遍（T063 的 probe:units 就红在这里，执行端 1800 秒用满、白扣一次 attempt）。",
+  // 第 203 轮：T066 门禁 S01 用裸子串 "themisShell" not in text，hostSettings.ts 里 T063 留下的合法 import 路径也含这个词（候选 #85）
+  "否定断言（不许读 window.X、不许调某个接口）照既有门禁的正则写，例如 window\\s*\\.\\s*themisShell，不要用裸子串：被扫的文件里合法的 import 路径、类型名、注释都可能含这个词。交付前拿基线上的被扫文件试一遍这条断言：基线上的文件已经含这个词时，裸子串在基线上就红，红的却不是“本片还没做”，任何正确的实现也过不了（T066 的 S01 把 hostSettings.ts 里 import type { ShellAppearance } from '../shellpages/themisShell' 判成违规，执行端举证合同矛盾，多走一轮门禁热修补）。",
 ];
 /** 第 38 轮：pi 的模型接口限流时扣信退避（秒），连着限流太多次就照旧按接口报错交给站主。 */
 export const THROTTLE_BACKOFF_SECONDS = 300;

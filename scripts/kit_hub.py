@@ -4494,6 +4494,11 @@ GATE_PITFALLS = (
     "不是 file: 地址，readFileSync 读之前就抛 TypeError（The URL must be of scheme file）。这一步在基线上常常跑不到，"
     "交付前照上面“放一份最小的桩文件让夹具完整走一遍”那条把探针跑一遍（T063 的 probe:units 就红在这里，执行端 1800 秒"
     "用满、白扣一次 attempt）。",
+    # 第 203 轮：T066 门禁 S01 用裸子串 "themisShell" not in text，hostSettings.ts 里 T063 留下的合法 import 路径也含这个词（候选 #85）
+    "否定断言（不许读 window.X、不许调某个接口）照既有门禁的正则写，例如 window\\s*\\.\\s*themisShell，不要用裸子串：被扫的文件里"
+    "合法的 import 路径、类型名、注释都可能含这个词。交付前拿基线上的被扫文件试一遍这条断言：基线上的文件已经含这个词时，"
+    "裸子串在基线上就红，红的却不是“本片还没做”，任何正确的实现也过不了（T066 的 S01 把 hostSettings.ts 里 import type "
+    "{ ShellAppearance } from '../shellpages/themisShell' 判成违规，执行端举证合同矛盾，多走一轮门禁热修补）。",
 )
 
 

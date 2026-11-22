@@ -3456,6 +3456,25 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **同期**：审核端当天先后改绑 pi 上的 DeepSeek（pi 的 deepseek 入口密钥失效，401）与 Quizs 上的 GLM（临时），用户原话“没问题 角色不跟模型绑定”。本轮改的是内核对 quizs 错误的归类，与绑到哪个提供方无关。
 - **没做**：Quizs 侧对“没拿到任何响应”的请求在回合里重发一次（可能多计一次费用）。内核扣信重做已经够用，Quizs 那半边再看。
 
+### 第 203 轮：门禁的否定断言照既有门禁的正则写，不用裸子串；一审看否定断言在基线上红在哪一句（候选 #85）
+
+- **起因**（11-20 T066 attempt-001）：
+  - 门禁 G01 只红 test_s01_hostsettings_notify_api 一条。它要证明 hostSettings.ts 不读 window.themisShell，写的是裸子串 `"themisShell" not in text`。
+  - hostSettings.ts 里早有 T063 留下的合法写法 `import type { ShellAppearance } from '../shellpages/themisShell'`。这条断言在基线上就红，任何正确的实现也过不了。
+  - T060 的 S06、T063 的 S05 对同一约束用的是正则（window 与 themisShell 之间只许有空白和一个点），这次的门禁没照着写。
+  - 基线上它本来就“该红”，红的却是这一句，不是“本片还没做”，基线检查与一审都放了过去。
+  - 执行端照规矩举证合同矛盾、没有绕过，自报 partial。站主在候选上跑真窗口冒烟 smoke66，12/12 全过，实现写完了。之后内核自动起门禁热修补，合同只剩 1 次 attempt。
+- **改法**：
+  - GATE_PITFALLS 加一条（Python 与 TS 两份）：否定断言（不许读 window.X、不许调某个接口）照既有门禁的正则写（例如 T060 S06 那条），不用裸子串。
+    - 原因：被扫文件里合法的 import 路径、类型名、注释都可能含这个词。
+    - 交付前拿基线上的被扫文件试一遍这条断言：文件里已经含这个词时，裸子串在基线上就红，红的原因不对。
+  - scripts/hub/worker.md 审核端一审一条：否定断言在基线上红时，看红在哪一句。被扫文件在基线上已经含这个词，就退回门禁端改成精确的正则。
+- **测试**：
+  - test_kit_hub 新增 `test_worker_rules_from_t066`：一审的新规矩只在审核端的提示里。
+  - 门禁热修补回合的提示用例加一句断言（新坑的关键句与“T066 的 S01”）；hub-prompt 契约三边重放。
+- **变异**：新写 hub-worker-rules-t066.py、hub-gate-pitfall-negative.py、hub-gate-pitfall-negative.ts，各 1 条；第 201 轮的 hub-worker-rules-t063.py、hub-gate-pitfall-fileurl.py、hub-gate-pitfall-fileurl.ts 照跑（同一个文件、同一张表）。新写 3 条、旧的 4 条全部抓住。
+- **检查**：锚点 253 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 439 过；hub-prompt 契约 21 过（Python、Node、Bun 三边）。变基到第 202 轮与 T062、T066、T067、T069 落地之后的主线上，内核测试、类型检查与 hub-prompt 契约重跑一遍再合入。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**
