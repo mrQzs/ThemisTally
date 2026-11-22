@@ -4,8 +4,8 @@ const path = require("node:path");
 const { applyPatch, addRepo, addTranscriptDir, appearanceOf, selectRepo: selectRepoSettings } = require("./settings.js");
 const { checkRepo, probePython, probeKit, detectPython, detectKit } = require("./detect.js");
 const { isExternalUrl } = require("./hostcheck.js");
-// 起服务的命令形状只此一处：外壳页与带参数那条路用同一个 serviceCommand
-const { serviceCommand } = require("./service.js");
+// 起服务的命令形状只此一处：外壳页与带参数那条路用同一个 serviceCommand；打包态走 packagedServiceCommand
+const { serviceCommand, packagedServiceCommand, serviceEnv } = require("./service.js");
 
 const HOMEPAGE = "https://github.com/mrQzs/ThemisTally";
 const KIT_SCRIPT = path.join("scripts", "pi_dispatch.py");
@@ -42,6 +42,8 @@ function createShellApi(options) {
   // 服务控制器与外壳页产物根：都没有注入时 startService 回 no-service（探针不注入新项也不能红）
   const service = opts.service || null;
   const assets = typeof opts.assets === "string" ? opts.assets : "";
+  // 打包态自带的本机服务程序（片 B）：空串或未给时视作没有，起服务的路与开发态逐字相同
+  const serviceExe = typeof opts.serviceExe === "string" ? opts.serviceExe : "";
   // 外观变化回调：saveSettings 写盘成功且 theme/density 变了才调一次；不注入就不调
   const onAppearanceChange = typeof opts.onAppearanceChange === "function" ? opts.onAppearanceChange : null;
   // 仓库操作回调：建好时同步调一次，把 listRepos/selectRepo 两个内部函数交出去（不进返回对象、不进外壳 IPC）
@@ -286,12 +288,25 @@ function createShellApi(options) {
     const kitDir = external.length > 0 ? external : entry.path;
     const kit = await probe.probeKit(python.path, kitDir);
     if (!kit || !kit.ok) return { ok: false, reason: "kit-missing" };
+    const transcripts = source.transcriptDirs.map((item) => item.path);
+    // 打包态自带本机服务程序（片 B）：直接起它，只带 --pyargs-b64；Python 与 kernel 仍是用户选定的那两个
+    if (serviceExe.length > 0) {
+      const command = packagedServiceCommand({
+        exe: serviceExe,
+        python: python.path,
+        kernel: path.join(kitDir, "scripts", "pi_dispatch.py"),
+        repo: entry.path,
+        assets,
+        transcripts,
+      });
+      return service.start({ repo: entry.id, command, env: serviceEnv(process.env) });
+    }
     const command = serviceCommand({
       python: [python.path],
       kit: kitDir,
       repo: entry.path,
       assets,
-      transcripts: source.transcriptDirs.map((item) => item.path),
+      transcripts,
     });
     return service.start({ repo: entry.id, command, env: process.env });
   }

@@ -22,6 +22,7 @@ const { createServiceFlow } = require("./src/serviceflow.js");
 const { createHostRelay } = require("./src/hostrelay.js");
 const { SHELL_START_URL, SHELL_STATUS_URL } = require("./src/shellprotocol.js");
 const { trayTooltip, closeAction } = require("./src/tray.js");
+const { shellAssetsRoot, serviceProgramPath } = require("./src/paths.js");
 
 Menu.setApplicationMenu(null);
 
@@ -76,7 +77,7 @@ async function runShellPage() {
     target.show();
     target.focus();
   }
-  const root = path.join(__dirname, "..", "web", "dist");
+  const root = shellAssetsRoot({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, dirname: __dirname });
   if (!fs.existsSync(path.join(root, "index.html"))) {
     process.stderr.write(`ERROR: 找不到外壳页产物 index.html：${path.join(root, "index.html")}\n`);
     app.exit(1);
@@ -435,6 +436,8 @@ async function runShellPage() {
     },
     service: flow,
     assets: root,
+    // 打包态自带的本机服务程序（片 B）：开发态是空串，起服务的路逐字不变
+    serviceExe: serviceProgramPath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
     // 外观变化：更新主进程持有的当前外观，并当场广播给还开着的窗口——服务窗口收宿主事件，
     // 外壳页窗口与设置窗口各收外壳事件；每个窗口发之前自己判 isDestroyed()
     onAppearanceChange: (appearance) => {

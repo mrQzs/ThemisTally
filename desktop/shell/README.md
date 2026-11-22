@@ -243,3 +243,14 @@ Electron 本体没有 postinstall，第一次运行才下载；自动化测试�
 - 凭据窗口：`webPreferences(另一个分区)`——十键、**没有** `preload`，也不该有：它只装服务给的一次性 HTML 表单。
 
 控制令牌与引导地址只留在主进程内存，不写日志、不写磁盘、不进页面；带令牌的控制请求只发往 `127.0.0.1`。
+
+## 打包后的路径
+
+外壳自己的文件与它要用的资源，在开发态和打包态落在不同位置（`src/paths.js` 的 `shellAssetsRoot` 按 `app.isPackaged` 分流）：
+
+- 开发态（`npm start` 或 `desktop/shell` 直接起）：外壳页产物在 `desktop/web/dist`，由 `path.join(__dirname, "..", "web", "dist")` 得出——和 T067 及以前的写法逐字相同。
+- 打包态（`desktop/installer` 出的安装包 / win-unpacked）：`main.js`、`preload.js`、`shell-preload.js`、`package.json`、`src/**`、`assets/**` 在 `resources/app.asar` 里；前端产物在 asar 之外的 `resources/web`（服务是另一个进程，读不了 asar），即 `path.join(process.resourcesPath, "web")`。
+- 打包态的本机服务程序（T068 片 B）：`resources/service/themis-ui.exe`，即 `path.join(process.resourcesPath, "service", "themis-ui.exe")`；外壳拿到的是 `[exe, "--pyargs-b64", <base64>]` 三段参数，pyargs 与 `pi_dispatch.py ui` 转交给 TS 的那一份一致（恰好 8 个键）。开发态没有这个程序，`serviceProgramPath` 返回空串，起服务仍走 Python 起 `pi_dispatch.py` 那条路。
+- 打包态的 userData 是 `%APPDATA%\Themis Tally`（asar 内 `package.json` 的 `productName`），与开发态的 `%APPDATA%\themistally-desktop-shell` 分开：单实例锁不共用，新装的应用从首次启动页起。
+
+打包与产物的验证见 `desktop/installer/README.md`。

@@ -20,6 +20,51 @@ function serviceCommand(options) {
   return argv;
 }
 
+// 片 B：打包态外壳直接起 resources/service/themis-ui.exe，参数只有 --pyargs-b64 一个；
+// pyargs 的形状照 scripts/pi_dispatch.py 的 cmd_ui（ts/packages/contracts/schemas/pyargs-v1.schema.json 的 ui 一支）。
+function packagedServiceCommand(options) {
+  const { exe, python, kernel, repo, assets, transcripts } = options;
+  const pyargs = {
+    command: ["ui"],
+    repo,
+    desktop: true,
+    assets,
+    transcript: transcripts || [],
+    idle_timeout: null,
+    python,
+    kernel,
+  };
+  return [exe, "--pyargs-b64", Buffer.from(JSON.stringify(pyargs), "utf8").toString("base64")];
+}
+
+// 片 B：起本机服务程序前加工环境，照 scripts/pi_dispatch.py 的 handoff_env——六个运行时注入变量
+// （不区分大小写）换名成 THEMIS_PARENT_ 前缀，原名清单放进 THEMIS_PARENT_NAMES；Windows 上另设
+// NoDefaultCurrentDirectoryInExePath。最后删掉 BUN_BE_BUN：带着它，Bun 编出的程序会表现成 bun CLI。
+const RUNTIME_ENV_DROP = ["BUN_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "BUN_INSPECT", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY"];
+const PARENT_ENV_PREFIX = "THEMIS_PARENT_";
+const PARENT_NAMES_ENV = "THEMIS_PARENT_NAMES";
+const EXE_SEARCH_GUARD = "NoDefaultCurrentDirectoryInExePath";
+const BUN_BE_BUN = "BUN_BE_BUN";
+
+function serviceEnv(source) {
+  const input = source || {};
+  const drop = new Set(RUNTIME_ENV_DROP.map((name) => name.toUpperCase()));
+  const renamed = [];
+  const env = {};
+  for (const name of Object.keys(input)) {
+    if (drop.has(name.toUpperCase())) {
+      renamed.push(name);
+      env[PARENT_ENV_PREFIX + name] = input[name];
+      continue;
+    }
+    env[name] = input[name];
+  }
+  if (renamed.length > 0) env[PARENT_NAMES_ENV] = renamed.join(",");
+  if (process.platform === "win32") env[EXE_SEARCH_GUARD] = "1";
+  delete env[BUN_BE_BUN];
+  return env;
+}
+
 function defaultSpawn(command, args, options) {
   return spawn(command[0], command.slice(1), options);
 }
@@ -145,4 +190,4 @@ function stopService(child, options) {
   });
 }
 
-module.exports = { serviceCommand, startService, stopService };
+module.exports = { serviceCommand, packagedServiceCommand, serviceEnv, startService, stopService };

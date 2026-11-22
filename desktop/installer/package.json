@@ -1,0 +1,17 @@
+{
+  "name": "themistally-desktop-installer",
+  "private": true,
+  "version": "0.0.0",
+  "type": "commonjs",
+  "description": "Themis Tally 桌面端打包：electron-builder 出 Windows NSIS 安装包与 win-unpacked（只放构建期依赖，运行期依赖仍归 desktop/shell）",
+  "scripts": {
+    "test": "node --test --test-reporter=tap tests/config.test.js tests/packaging.test.js",
+    "build": "node scripts/build.js",
+    "verify": "node scripts/verify.js"
+  },
+  "devDependencies": {
+    "electron-builder": "26.18.0",
+    "@electron/fuses": "1.8.0",
+    "@electron/asar": "3.4.1"
+  }
+}

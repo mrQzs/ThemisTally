@@ -1,0 +1,27 @@
+{
+  "appId": "com.themistally.desktop",
+  "productName": "Themis Tally",
+  "extraMetadata": { "productName": "Themis Tally" },
+  "asar": true,
+  "npmRebuild": false,
+  "publish": null,
+  "electronVersion": "44.9.0",
+  "electronDist": "../shell/node_modules/electron/dist",
+  "directories": { "app": "build/app", "output": "dist" },
+  "files": ["**/*", "!node_modules/**/*", "!tests/**", "!README.md", "!package-lock.json"],
+  "extraResources": [
+    { "from": "../web/dist", "to": "web" },
+    { "from": "build/service/themis-ui.exe", "to": "service/themis-ui.exe" }
+  ],
+  "win": {
+    "target": [{ "target": "nsis", "arch": ["x64"] }],
+    "icon": "../shell/assets/icon-256.png"
+  },
+  "electronFuses": {
+    "runAsNode": false,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "enableNodeCliInspectArguments": false,
+    "onlyLoadAppFromAsar": true,
+    "enableEmbeddedAsarIntegrityValidation": true
+  }
+}
