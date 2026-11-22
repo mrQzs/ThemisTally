@@ -47,8 +47,8 @@ Bun 单文件程序带进包里，打包态的外壳直接起它（参数、握�
 - `dist/win-unpacked/resources/web`：前端产物（不进 asar：服务是另一个进程，读不了 asar）。
 - `dist/win-unpacked/resources/service/themis-ui.exe`：片 B 编出的本机服务程序。
 
-`build/` 与 `dist/` 都是本机产物，不提交（`.gitignore` 里 `desktop/installer/build/`，`dist/` 由既有的
-`desktop/**/dist/` 覆盖）。
+`build/` 与 `dist/` 都是本机产物，不提交（原来在 `.gitignore` 里 `desktop/installer/build/`，现在由
+`desktop/installer/.gitignore` 忽略 `build/`；`dist/` 由既有的 `desktop/**/dist/` 覆盖）。
 
 ## 读 fuse
 

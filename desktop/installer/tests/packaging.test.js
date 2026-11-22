@@ -110,11 +110,15 @@ test("verify.js：产物、asar、前端资源、fuse 与片 B 三项的记号�
   assert.ok(!text.includes(SHELL_TRUE), "verify.js 不经 shell");
 });
 
-test(".gitignore：暂存目录不提交，原有的两条 desktop 忽略还在", () => {
+test("暂存目录由 installer 自己的 .gitignore 忽略，根 .gitignore 不含它、原有两条 desktop 忽略还在", () => {
   const lines = fs.readFileSync(path.join(REPO_ROOT, ".gitignore"), "utf8").split("\n").map((line) => line.trim());
-  for (const needle of ["desktop/installer/build/", "desktop/**/node_modules/", "desktop/**/dist/"]) {
-    assert.ok(lines.includes(needle), `.gitignore 要包含这一行：${needle}`);
+  for (const needle of ["desktop/**/node_modules/", "desktop/**/dist/"]) {
+    assert.ok(lines.includes(needle), `根 .gitignore 要包含这一行：${needle}`);
   }
+  assert.ok(!lines.includes("desktop/installer/build/"), "根 .gitignore 不包含 desktop/installer/build/（改由 desktop/installer/.gitignore 管）");
+  const installerIgnores = fs.readFileSync(path.join(INSTALLER, ".gitignore"), "utf8").split("\n")
+    .map((line) => line.trim()).filter((line) => line.length > 0);
+  assert.deepEqual(installerIgnores, ["build/"], `desktop/installer/.gitignore 的非空行要恰好是 ["build/"]，实际是 ${JSON.stringify(installerIgnores)}`);
 });
 
 test("desktop/shell 的 scripts.test 点名单 B 新增的两个测试文件", () => {

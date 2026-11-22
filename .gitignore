@@ -15,8 +15,6 @@ __pycache__/
 desktop/**/node_modules/
 desktop/**/dist/
 desktop/web/gate-probe/
-# 桌面端打包（T068）：构建暂存目录不提交（dist/ 已由上面的 desktop/**/dist/ 覆盖）
-desktop/installer/build/
 
 # TS 工作区（TS 迁移第一步）：依赖与构建产物不提交，锁文件 ts/bun.lock 提交
 ts/**/node_modules/
