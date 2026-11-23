@@ -16,7 +16,7 @@ import { pyDecodeUtf8Replace } from "@themis/base/pyio";
 import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { pathMkdir } from "@themis/base/pyos";
 import { purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
-import { cmpCodePoints, codePoints, pyStrip } from "@themis/base/pyre";
+import { cmpCodePoints, codePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
 import { type SuperviseOptions, type SuperviseResult, runSupervised } from "@themis/base/supervise";
 import { pathArg } from "@themis/dispatcher/evidence";
@@ -56,6 +56,8 @@ export type SweepResult = [number, string, string[]];
 /** 用例当时换掉、契约照记录注入的内层调用与时限；缺省是真的。 */
 export interface SweepDeps extends ExecDeps {
   readonly sweepGates: (path: string, seconds: number) => SweepResult | Promise<SweepResult>;
+  /** 第 208 轮：kit_hub.rerun_failed_gates，预演红了单跑红的那几条（交回退出码与输出）。 */
+  readonly rerunGates: (path: string, ids: readonly string[], seconds: number) => [number, string] | Promise<[number, string]>;
   readonly rehearseLanding: (hub: Hub, ts: PyDict) => [boolean, string] | null | Promise<[boolean, string] | null>;
   /** pd.find_bun(kernel_env())。 */
   readonly findBun: (env: Map<string, string>) => string | null;
@@ -74,6 +76,7 @@ export interface SweepDeps extends ExecDeps {
 export const REAL_SWEEP_DEPS: SweepDeps = {
   ...REAL_EXEC_DEPS,
   sweepGates: (path, seconds) => sweepGates(path, seconds),
+  rerunGates: (path, ids, seconds) => rerunFailedGates(path, ids, seconds),
   rehearseLanding: (hub, ts) => rehearseLanding(hub, ts),
   findBun: (env) => findBunOnPath(Object.fromEntries(env)),
   readKernelImpl: () => readKernelImpl(KERNEL_IMPL_PATH),
@@ -165,6 +168,38 @@ export async function sweepGates(path: string, seconds = SWEEP_SECONDS): Promise
   }
 }
 
+/** 第 208 轮（候选 #87②）：落地预演红了，红的用例不超过这么多条就在同一棵树上单跑一遍。 */
+export const REHEARSAL_RERUN_LIMIT = 40;
+
+/** kit_hub.failed_gate_ids：门禁输出（-rfE 的简报）里 FAILED、ERROR 那几行的用例编号，按出现次序去重；只认像编号的（带 :: 或以 .py 结尾）。 */
+export function failedGateIds(out: string): string[] {
+  const ids: string[] = [];
+  for (const line of pySplitlines(out)) {
+    const words = pyStrip(line).split(" ");
+    const id = words[1];
+    if (id !== undefined && (words[0] === "FAILED" || words[0] === "ERROR") && (id.includes("::") || id.endsWith(".py")) && !ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/** kit_hub.rerun_failed_gates：在 path 里只跑这几条门禁用例；交回（退出码, 输出）。超时同 sweepGates，整棵树一起结束。 */
+export async function rerunFailedGates(path: string, ids: readonly string[], seconds = SWEEP_SECONDS): Promise<[number, string]> {
+  const dir = mkdtempSync(join(tmpdir(), "themis-rerun-"));
+  try {
+    const out = join(dir, "output");
+    const result = await runSupervised([...kernelPytest(), "-q", "-rfE", ...ids], {
+      cwd: path, env: [...kernelPytestEnv()], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: seconds, grace: 0, handleSignals: false,
+    });
+    if (result.timed_out) return [-1, `超过 ${pyPercentD(seconds)} 秒没有跑完`];
+    if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);
+    return [result.exit_code as number, pyDecodeUtf8Replace(readFileSync(out))];
+  } finally {
+    await removeTempDir(dir);
+  }
+}
+
 /**
  * 门禁基准的全文每次覆盖写一份（第 133 轮）。记录与信只留最后 15 行：站主扫描在临时 worktree 里红过两次，git 自己的报错都在被截掉的
  * 那段里。上级目录由 writeTextAtomic 建。
@@ -209,6 +244,8 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
   let summary = "";
   let tree = "";
   let ranTests: string[] = [];
+  let flaky = false;
+  let rerunCount = 0;
   await scratchWorktree(hub, "rehearse", tip, async (path) => {
     for (const sha of commits) {
       if (onBranch(hub, sha, path) || emptyCommit(hub, sha as string)) continue;
@@ -227,18 +264,34 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
     if (problem === null) {
       // 拼好就取（git apply --3way 把候选也写进了索引）：门禁在这个 worktree 里跑，跑完的索引不一定还是这棵树
       tree = pyStrip(git(["write-tree"], path));
-      const [code, out, tests] = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => deps.sweepGates(path, deps.sweepSeconds), deps);
+      const [code, out, tests, ids, rerun] = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => {
+        const [gateCode, gateOut, gateTests] = await deps.sweepGates(path, deps.sweepSeconds);
+        // 第 208 轮（候选 #87②）：T068 与 T071 的预演都红在环境上（T071 那次 13 条都是 esbuild 读 %TEMP% 撞上占用），红的不多就当场单跑
+        const failed = gateCode > 0 ? failedGateIds(gateOut) : [];
+        const again = failed.length > 0 && failed.length <= REHEARSAL_RERUN_LIMIT ? await deps.rerunGates(path, failed, deps.sweepSeconds) : null;
+        return [gateCode, gateOut, gateTests, failed, again] as const;
+      }, deps);
       ranTests = tests;
       // 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时 worktree 跑完就删
       const task = pyStrValue(pyItem(ts, "task"));
-      keepSweepOutput(purePathStr(hub.taskDir(task), "rehearsal.log"), out);
+      const log = rerun === null ? out : `${out}${LF}=== 红的 ${ids.length} 条单跑 ===${LF}${rerun[1]}`;
+      keepSweepOutput(purePathStr(hub.taskDir(task), "rehearsal.log"), log);
       summary =`末端 ${short(tip)} 加上 ${purePathName(runDir)} 的候选，全部门禁基准（${tests.length} 份）：${pyStrip(tail(out, 1n)) || "没有输出"}`;
-      if (code !== 0) problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${tail(out, 15n)}`;
+      flaky = rerun !== null && rerun[0] === 0;
+      rerunCount = ids.length;
+      if (flaky) {
+        summary += `；红的 ${ids.length} 条在同一棵树上单跑全部通过：一过性的，多半是环境问题（合入之后照跑回归）`;
+      } else if (code !== 0) {
+        const again = rerun === null ? "" : `红的 ${ids.length} 条单跑：${pyStrip(tail(rerun[1], 1n)) || "没有输出"}${LF}`;
+        problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${again}${tail(out, 15n)}`;
+      }
     }
   }, deps);
   const ok = problem === null;
   const record = new Map<string, PyValue>([["head", tip], ["run_dir", runDir], ["ok", ok], ["at", utcNow()]]);
-  if (ok) {
+  if (ok && flaky) {
+    record.set("rerun", BigInt(rerunCount)); // 不记树：一过性的红不算这棵树过了，结项之后照跑合入后回归（第 171 轮那一步）
+  } else if (ok) {
     record.set("tree", tree);
     record.set("tests", [...ranTests]); // 第 172 轮：结项时只豁免跑的正是这些文件的回归检查
   }

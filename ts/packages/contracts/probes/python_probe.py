@@ -1824,15 +1824,16 @@ def _recorded_error(exc):
 #: rework_added_files 与决策端的 Session、load_locked_batteries，Session 换成一个类，它的 ask 记成一次内层调用）
 FLOW_INNER = ("run_pd", "contract_requirements", "budget_problems", "revalidate_contract", "worktree_root", "rework_added_files", "Session",
               "load_locked_batteries", "_running_attempts",  # ⑤h1：landing_blockers 调的调度器 _running_attempts
-              "sweep_gates", "rehearse_landing", "find_bun", "read_kernel_impl", "ts_install_if_stale")  # ⑤h2
+              "sweep_gates", "rehearse_landing", "find_bun", "read_kernel_impl", "ts_install_if_stale",  # ⑤h2
+              "rerun_failed_gates")  # 第 208 轮：预演红了单跑红的那几条
 #: ⑤f：用例没换、也照记录注入的（themistally-15 定的，⑤f 设计稿第 3、10 节）：白盒测试那一次 run_supervised 只在 accept_gate_post 里录，
 #: mkdtemp 在建 worktree 的两个函数里录
 FLOW_ALWAYS = {"accept_gate_post": ("run_supervised",), "apply_candidate": ("mkdtemp",), "ensure_worktree": ("mkdtemp",),
                "run_exec": ("mkdtemp",),  # ⑤g2：rebase_candidate 的临时 worktree
                "landing_blockers": ("pid_alive",),  # ⑤h1：执行标记记的是采样进程的 pid，重放时它已经不在
                # ⑤h2：门禁基准不在重放里真跑（真跑放在手写场景），临时 worktree 照记录建
-               "regression_sweep": ("sweep_gates", "mkdtemp"), "rehearse_landing": ("sweep_gates", "mkdtemp"),
-               "owner_sweep": ("sweep_gates", "mkdtemp")}
+               "regression_sweep": ("sweep_gates", "mkdtemp"), "rehearse_landing": ("sweep_gates", "mkdtemp", "rerun_failed_gates"),
+               "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates")}  # 第 208 轮：单跑同门禁基准，照记录注入
 #: ⑤h2：没有 ts 参数的流程函数（重放与比较时 ts 记成 None）
 FLOW_NO_TS = ("owner_sweep", "mark_owner_moved", "ts_install_if_stale")
 #: ⑤h2：内层名与它换掉的属性名不同的（ts_install_if_stale 的 runner：重放时 runner 为 None，走 pd.run_supervised）
@@ -1860,7 +1861,7 @@ FLOW_I_FUNCTIONS = ("land", "release_dependents", "requeue_interrupted", "requeu
 FLOW_INNER_I = ("role_prompt", "ensure_worktree", "apply_candidate", "seed_whitebox", "run_exec", "run_jev", "finalize", "tidy_finished",
                 "regression_sweep", "Engine.verify_delivery", "Engine.auto_jev",
                 "release_held")  # ⑤i2：4778 的 hold_until_called 换掉它，step 每一步先调
-FLOW_ALWAYS_I = ("mkdtemp", "run_supervised", "sweep_gates", "pid_alive")
+FLOW_ALWAYS_I = ("mkdtemp", "run_supervised", "sweep_gates", "pid_alive", "rerun_failed_gates")  # 第 208 轮加单跑
 #: ⑤j1：站主命令。参数只有一个 Namespace，记成仓库与 Namespace 的各键（去掉 func）；调用期间另记读到的标准输入与写出的 stdout、stderr。
 #: 照 ⑤i 的流程函数记（钉时刻、注入用例换掉的内层函数与 FLOW_ALWAYS_I）
 FLOW_J1 = ("cmd_init", "cmd_task_new", "cmd_task_close", "cmd_task_rebase", "cmd_task_after", "cmd_task_unstick", "cmd_task_budget", "cmd_task_cap",
@@ -2394,6 +2395,8 @@ def _flow_inner_call(name, args, kwargs):
         return {"fn": name, "pid": args[0]}
     if name == "sweep_gates":  # ⑤h2：比在哪个目录跑
         return {"fn": name, "path": str(args[0])}
+    if name == "rerun_failed_gates":  # 第 208 轮：比目录与单跑的用例
+        return {"fn": name, "path": str(args[0]), "ids": list(args[1])}
     if name == "find_bun":
         return {"fn": name, "env": _env_check(args[0] if args else kwargs.get("env"), kit_hub.kernel_env())}
     if name == "read_kernel_impl":  # 内核目录下的选择文件，不带参数

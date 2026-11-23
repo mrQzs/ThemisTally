@@ -23,7 +23,7 @@ const valueOf = (result: ProbeResult | undefined): PyValue => fromTagged(result?
 
 const TESTS = [
   "test_a_failed_ts_reinstall_writes_to_the_owner", "test_a_fresh_attempt_after_a_gate_hotfix_lands_without_the_old_rework_chain",
-  "test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator",
+  "test_a_red_rehearsal_reruns_the_failed_gates_alone", "test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator",
   "test_after_land_rehearses_the_other_active_candidates", "test_after_land_reports_the_regression_to_the_owner",
   "test_background_sweeps_hold_off_other_landings_while_they_run", "test_exclusive_marks_an_owner_sweep_only_when_head_moves",
   "test_exec_delivery_carries_the_rehearsal_and_warns_the_owner", "test_landing_rehearsal_catches_a_gate_that_a_meanwhile_commit_breaks",
@@ -93,12 +93,13 @@ describe("第 ⑤h2 片：pytest 的场景（样例只有 tests/test_kit_hub.py 
   it("改状态的六个函数：放回调用当时的快照、照记录注入后三边重放，交回值、ts、文件、账本、git 状态都与当时的结果相同", () => {
     const all = samples().filter((item) => FLOW.includes(item.fn));
     const counts = Object.fromEntries(FLOW.map((fn) => [fn, all.filter((item) => item.fn === fn).length]));
-    expect(shortOf(counts, { regression_sweep: 2, rehearse_landing: 15, rehearsal_letter: 2, mark_owner_moved: 12, owner_sweep: 11, ts_install_if_stale: 7 }), "各函数的顶层调用次数：低于下限的").toEqual([]);
+    expect(shortOf(counts, { regression_sweep: 2, rehearse_landing: 20, rehearsal_letter: 2, mark_owner_moved: 12, owner_sweep: 11, ts_install_if_stale: 7 }), "各函数的顶层调用次数：低于下限的").toEqual([]);
     expect(all.filter((item) => item.skip !== null).map((item) => [item.test, item.fn, item.skip]), "采样器标的 skip").toEqual([]);
     const inner = all.flatMap((item) => item.request["inner"] as { fn: string }[]);
     const injected = Object.fromEntries([...new Set(inner.map((entry) => entry.fn))].sort().map((fn) => [fn, inner.filter((entry) => entry.fn === fn).length]));
     expect(shortOf(injected, {
-      find_bun: 4, mkdtemp: 16, read_kernel_impl: 6, rehearse_landing: 1, sweep_gates: 14, ts_install_if_stale: 1, ts_runner: 3, worktree_root: 15,
+      find_bun: 4, mkdtemp: 16, read_kernel_impl: 6, rehearse_landing: 1, rerun_failed_gates: 3, sweep_gates: 14, ts_install_if_stale: 1, ts_runner: 3,
+      worktree_root: 15,
     }), "注入的内层调用：低于下限的").toEqual([]);
     replay(all);
   }, 1_800_000);

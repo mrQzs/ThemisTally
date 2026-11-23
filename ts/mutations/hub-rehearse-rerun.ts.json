@@ -1,0 +1,76 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/hub-sweep.contract.test.ts",
+    "-t",
+    "改状态的六个函数",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "T01 TS 红了不单跑",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "const again = failed.length > 0 && failed.length <= REHEARSAL_RERUN_LIMIT ? await deps.rerunGates(path, failed, deps.sweepSeconds) : null;",
+      "new": "const again = null;"
+    },
+    {
+      "name": "T02 TS 红的超过 40 条也单跑",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "failed.length <= REHEARSAL_RERUN_LIMIT ?",
+      "new": "failed.length <= 1000 ?"
+    },
+    {
+      "name": "T03 TS 单跑过了也记树",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  if (ok && flaky) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T04 TS 单跑过了仍算没过",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "      if (flaky) {",
+      "new": "      if (false) {"
+    },
+    {
+      "name": "T05 TS 用例编号不去重",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": " && !ids.includes(id)) {",
+      "new": ") {"
+    },
+    {
+      "name": "T06 TS 不像编号的也算",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "(id.includes(\"::\") || id.endsWith(\".py\"))",
+      "new": "true"
+    },
+    {
+      "name": "T07 TS ERROR 行不算",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "(words[0] === \"FAILED\" || words[0] === \"ERROR\")",
+      "new": "words[0] === \"FAILED\""
+    },
+    {
+      "name": "T08 TS 单跑的结果不进信",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "const again = rerun === null ? \"\" :",
+      "new": "const again = true ? \"\" :"
+    },
+    {
+      "name": "T09 TS 全文不带单跑输出",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "const log = rerun === null ? out :",
+      "new": "const log = true ? out :"
+    },
+    {
+      "name": "T10 TS 单跑的条数不记",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "record.set(\"rerun\", BigInt(rerunCount));",
+      "new": "record.set(\"rerun\", 0n);"
+    }
+  ]
+}

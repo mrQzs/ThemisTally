@@ -33,8 +33,8 @@
     {
       "name": "R04 TS 不留预演全文",
       "file": "ts/packages/hub/src/sweep.ts",
-      "old": "      keepSweepOutput(purePathStr(hub.taskDir(task), \"rehearsal.log\"), out);",
-      "new": "      void task;"
+      "old": "      keepSweepOutput(purePathStr(hub.taskDir(task), \"rehearsal.log\"), log);",
+      "new": "      void log;"
     },
     {
       "name": "R05 TS 信里不给全文路径",

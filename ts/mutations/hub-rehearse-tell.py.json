@@ -47,14 +47,14 @@
     {
       "name": "P06 不留预演全文",
       "file": "scripts/kit_hub.py",
-      "old": "            keep_sweep_output(hub.task_dir(ts[\"task\"]) / \"rehearsal.log\", out)",
+      "old": "            keep_sweep_output(hub.task_dir(ts[\"task\"]) / \"rehearsal.log\", log)",
       "new": "            pass"
     },
     {
       "name": "P07 信里不给全文路径",
       "file": "scripts/kit_hub.py",
-      "old": "problem = \"%s\\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\\n%s\" % (summary, ts[\"task\"], tail(out, 15))",
-      "new": "problem = \"%s\\n%s\" % (summary, tail(out, 15))"
+      "old": "\"%s\\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\\n%s%s\" % (summary, ts[\"task\"], again,",
+      "new": "\"%s\\n%s%s\" % (summary, again,"
     },
     {
       "name": "P08 上一次的末端写成这一次的",

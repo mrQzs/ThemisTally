@@ -1,0 +1,84 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "reruns_the_failed_gates_alone or clears_after_a_red_one"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "Q01 红了不单跑",
+      "file": "scripts/kit_hub.py",
+      "old": "rerun = rerun_failed_gates(path, ids) if 0 < len(ids) <= REHEARSAL_RERUN_LIMIT else None",
+      "new": "rerun = None"
+    },
+    {
+      "name": "Q02 红的超过 40 条也单跑",
+      "file": "scripts/kit_hub.py",
+      "old": "if 0 < len(ids) <= REHEARSAL_RERUN_LIMIT else None",
+      "new": "if 0 < len(ids) else None"
+    },
+    {
+      "name": "Q03 恰好 40 条不单跑",
+      "file": "scripts/kit_hub.py",
+      "old": "0 < len(ids) <= REHEARSAL_RERUN_LIMIT",
+      "new": "0 < len(ids) < REHEARSAL_RERUN_LIMIT"
+    },
+    {
+      "name": "Q04 单跑过了也记树",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ok and flaky:",
+      "new": "    if False:"
+    },
+    {
+      "name": "Q05 单跑过了仍算没过",
+      "file": "scripts/kit_hub.py",
+      "old": "            if flaky:",
+      "new": "            if False:"
+    },
+    {
+      "name": "Q06 用例编号不去重",
+      "file": "scripts/kit_hub.py",
+      "old": "                and words[1] not in ids):",
+      "new": "                and True):"
+    },
+    {
+      "name": "Q07 不像编号的也算",
+      "file": "scripts/kit_hub.py",
+      "old": "(\"::\" in words[1] or words[1].endswith(\".py\"))",
+      "new": "True"
+    },
+    {
+      "name": "Q08 ERROR 行不算",
+      "file": "scripts/kit_hub.py",
+      "old": "words[0] in (\"FAILED\", \"ERROR\")",
+      "new": "words[0] == \"FAILED\""
+    },
+    {
+      "name": "Q09 单跑的结果不进信",
+      "file": "scripts/kit_hub.py",
+      "old": "again = \"\" if rerun is None else",
+      "new": "again = \"\" if True else"
+    },
+    {
+      "name": "Q10 全文不带单跑输出",
+      "file": "scripts/kit_hub.py",
+      "old": "log = out if rerun is None else",
+      "new": "log = out if True else"
+    },
+    {
+      "name": "Q11 单跑的条数不记",
+      "file": "scripts/kit_hub.py",
+      "old": "ts[\"rehearsal\"][\"rerun\"] = len(ids)",
+      "new": "ts[\"rehearsal\"][\"rerun\"] = 0"
+    }
+  ]
+}

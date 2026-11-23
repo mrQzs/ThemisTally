@@ -944,6 +944,7 @@ function innerCall(name: string, args: readonly unknown[], toTagged: (value: PyV
   if (name === "_running_attempts") return { fn: name, repo: (args[0] as Repo).root }; // ⑤h1
   if (name === "pid_alive") return { fn: name, pid: args[0] };
   if (name === "sweep_gates") return { fn: name, path: args[0] }; // ⑤h2
+  if (name === "rerun_failed_gates") return { fn: name, path: args[0], ids: [...(args[1] as readonly string[])] }; // 第 208 轮：比目录与单跑的用例
   if (name === "find_bun") return { fn: name, env: envCheck([...(args[0] as Map<string, string>)], kernelEnv()) };
   if (name === "read_kernel_impl") return { fn: name, args: 0 };
   if (name === "ts_install_if_stale") return { fn: name, repo: (args[0] as Hub).repo };
@@ -1000,6 +1001,7 @@ function injectorSync(name: string, queue: InnerEntry[], roots: readonly string[
     if (name === "spawn_runner") return Number(value) as never; // ⑤j2：退出码是 number
     if (name === "run_supervised" || name === "ts_runner") return superviseResult(value as PyDict) as never;
     if (name === "sweep_gates") return [Number((value as PyValue[])[0]), (value as PyValue[])[1], (value as PyValue[])[2]] as never; // ⑤h2：退出码是 number
+    if (name === "rerun_failed_gates") return [Number((value as PyValue[])[0]), (value as PyValue[])[1]] as never; // 第 208 轮：同上
     return (name === "run_pd" ? [Number((value as PyValue[])[0]), (value as PyValue[])[1]] : value) as never;
   };
 }
@@ -1638,6 +1640,7 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
     ...execDeps, // land_wait 照 ⑤g2 只管 EXEC_LAND_WAIT_SECONDS；后台回归的三个时限各有各的键，同 python_probe.py
     landLockWaitSeconds: typeof request["land_lock_wait"] === "number" ? request["land_lock_wait"] : LAND_WAIT_SECONDS,
     sweepGates: replaced.has("sweep_gates") ? inject("sweep_gates") : REAL_SWEEP_DEPS.sweepGates,
+    rerunGates: replaced.has("rerun_failed_gates") ? inject("rerun_failed_gates") : REAL_SWEEP_DEPS.rerunGates, // 第 208 轮
     rehearseLanding: replaced.has("rehearse_landing") ? inject("rehearse_landing") : (h, t) => rehearseLanding(h, t, sweepDeps),
     findBun: replaced.has("find_bun") ? injectSync("find_bun") : REAL_SWEEP_DEPS.findBun,
     readKernelImpl: replaced.has("read_kernel_impl") ? injectSync("read_kernel_impl") : REAL_SWEEP_DEPS.readKernelImpl,

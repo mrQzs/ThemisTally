@@ -5312,6 +5312,51 @@ def test_owner_commits_get_a_gate_sweep_and_rehearsals(tmp_path, monkeypatch):
     assert kh.read_owner_sweep(hub)["pending"] is True and kh.read_owner_sweep(hub)["since"] == tip
 
 
+def test_a_red_rehearsal_reruns_the_failed_gates_alone(tmp_path, monkeypatch):
+    # 第 208 轮（候选 #87②）：T068（11-22 18:39Z）与 T071（11-23 00:57Z）的预演都红在环境上，T071 那次的全文里 13 条都是
+    # esbuild 读 %TEMP% 撞上“文件被另一个进程占用”，站主单跑一过就过。红的不多就当场在同一棵树上单跑；全过算通过但不记树
+    repo, hub, ts, run_dir = rehearsal_setup(tmp_path, monkeypatch)
+    red = "\n".join(["FAILED tests/test_gate_t001_baseline.py::test_a - AssertionError: x", "FAILED tests/test_gate_t002_baseline.py::test_b",
+                     "ERROR tests/test_gate_t003_baseline.py - ImportError", "FAILED tests/test_gate_t001_baseline.py::test_a - again",
+                     "FAILED 第 1 行（不像用例编号）", "3 failed, 9 passed, 1 error in 5.00s"])
+    monkeypatch.setattr(kh, "sweep_gates", lambda path: (1, red, ["tests/test_gate_t001_baseline.py"]))
+    reruns, outcomes = [], [(0, "3 passed in 2.00s"), (1, "1 failed, 2 passed in 2.00s")]
+
+    def rerun(path, ids):
+        assert "-hub-rehearse-" in Path(path).name  # 同一棵树
+        reruns.append(list(ids))
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(kh, "rerun_failed_gates", rerun)
+    land_on_main(repo, "a.txt", "x\n", "并行的一片先落地")
+    ok, summary = kh.rehearse_landing(hub, ts)
+    assert reruns == [["tests/test_gate_t001_baseline.py::test_a", "tests/test_gate_t002_baseline.py::test_b",
+                       "tests/test_gate_t003_baseline.py"]]
+    assert ok and summary.endswith("：3 failed, 9 passed, 1 error in 5.00s；红的 3 条在同一棵树上单跑全部通过：一过性的，多半是环境问题"
+                                   "（合入之后照跑回归）")
+    assert ts["rehearsal"]["ok"] is True and ts["rehearsal"]["rerun"] == 3
+    assert "tree" not in ts["rehearsal"] and "tests" not in ts["rehearsal"]  # 结项之后照跑合入后回归
+    log = (hub.task_dir("T001") / "rehearsal.log").read_text(encoding="utf-8")
+    assert log == red + "\n=== 红的 3 条单跑 ===\n3 passed in 2.00s"
+    land_on_main(repo, "b.txt", "x\n", "又一片先落地")
+    ok, problem = kh.rehearse_landing(hub, ts)  # 单跑也红：照旧没过，信里先写单跑的结果
+    lines = problem.split("\n")
+    assert not ok and len(reruns) == 2 and lines[1:3] == ["全文在 .agent/mailbox/tasks/T001/rehearsal.log", "红的 3 条单跑：1 failed, 2 passed in 2.00s"]
+    assert ts["rehearsal"]["ok"] is False and "rerun" not in ts["rehearsal"]
+    monkeypatch.setattr(kh, "sweep_gates", lambda path: (-1, "超过 2400 秒没有跑完", ["tests/test_gate_t001_baseline.py"]))
+    land_on_main(repo, "c.txt", "x\n", "第三片")
+    assert kh.rehearse_landing(hub, ts)[0] is False and len(reruns) == 2  # 超时：没有简报，不单跑
+    many = "\n".join("FAILED tests/test_gate_t001_baseline.py::test_%02d" % n for n in range(41))
+    monkeypatch.setattr(kh, "sweep_gates", lambda path: (1, many, ["tests/test_gate_t001_baseline.py"]))
+    land_on_main(repo, "d.txt", "x\n", "第四片")
+    assert kh.rehearse_landing(hub, ts)[0] is False and len(reruns) == 2  # 红的超过 40 条：不像一过性的，不单跑
+    forty = "\n".join("FAILED tests/test_gate_t001_baseline.py::test_%02d" % n for n in range(40))
+    monkeypatch.setattr(kh, "sweep_gates", lambda path: (1, forty, ["tests/test_gate_t001_baseline.py"]))
+    outcomes.append((0, "40 passed"))
+    land_on_main(repo, "e.txt", "x\n", "第五片")
+    assert kh.rehearse_landing(hub, ts)[0] is True and len(reruns[-1]) == 40  # 恰好 40 条照单跑
+
+
 def test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator(tmp_path, monkeypatch):
     # 第 205 轮（候选 #88）：T068 在 11-22 18:39Z 的预演红在环境上，站主让协调人等新末端上的预演；20:16Z 过了只在 state 里
     # 记一笔，协调人没人叫，结项一直等到 supervisor 空闲退出。同轮（候选 #87）：预演的全文留在任务目录，信里给路径
@@ -5327,6 +5372,7 @@ def test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator(tmp_path,
         return rehearsals.pop(0)
 
     monkeypatch.setattr(kh, "sweep_gates", gates)
+    monkeypatch.setattr(kh, "rerun_failed_gates", lambda path, ids: (1, "%d failed" % len(ids)))  # 第 208 轮：单跑也红，照旧算没过
     red = (1, "\n".join(["FAILED tests/test_gate_t001_baseline.py::test_line_%02d" % n for n in range(1, 21)] + ["20 failed"]),
            ["tests/test_gate_t001_baseline.py"])
     green = (0, "2 passed", ["tests/test_gate_t001_baseline.py"])
@@ -5346,8 +5392,8 @@ def test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator(tmp_path,
     owner = letters(kh.OWNER)
     assert len(owner) == 1 and "T001 的候选落地预演没过（站主的提交之后）" in owner[0] and letters(kh.COORDINATOR) == []
     log = (hub.task_dir("T001") / "rehearsal.log").read_text(encoding="utf-8")
-    assert log == red[1] and "test_line_01" not in owner[0]  # 信里只有最后 15 行，全文在任务目录
-    assert "全文在 .agent/mailbox/tasks/T001/rehearsal.log" in owner[0]
+    assert log == red[1] + "\n=== 红的 20 条单跑 ===\n20 failed" and "test_line_01" not in owner[0]  # 信里只有最后 15 行
+    assert "全文在 .agent/mailbox/tasks/T001/rehearsal.log" in owner[0] and "红的 20 条单跑：20 failed" in owner[0]
     owner_commit("b.txt", green)
     told = letters(kh.COORDINATOR)
     assert len(told) == 1 and "type: 核验" in told[0] and "task-id: T001" in told[0] and len(letters(kh.OWNER)) == 1

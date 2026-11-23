@@ -68,8 +68,8 @@
   {
    "name": "S13 超时的退出码不是 -1",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "    if (result.timed_out) return [-1, ",
-   "new": "    if (result.timed_out) return [124, "
+   "old": "    if (result.timed_out) return [-1, `超过 ${pyPercentD(limit)} 秒没有跑完`, tests];",
+   "new": "    if (result.timed_out) return [124, `超过 ${pyPercentD(limit)} 秒没有跑完`, tests];"
   },
   {
    "name": "S14 超时的文字",
@@ -176,8 +176,8 @@
   {
    "name": "S39 预演没过附 14 行",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "      if (code !== 0) problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${tail(out, 15n)}`;",
-   "new": "      if (code !== 0) problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${tail(out, 14n)}`;"
+   "old": "        problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${again}${tail(out, 15n)}`;",
+   "new": "        problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${again}${tail(out, 14n)}`;"
   },
   {
    "name": "S40 预演的摘要取 2 行",

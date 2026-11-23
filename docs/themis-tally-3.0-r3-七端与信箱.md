@@ -3541,6 +3541,21 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：gate-memo.py 新增 G12–G16（构建从不照上一遍、不看 dist、不看时限、失败也记、不记 dist），G06 的锚点随那一行挪到新的列表上；共 16 条。
 - **检查**：锚点 262 份规格、失效 0；变异清单与源码卫生的元测试 5 条；test_gate_memo 5 过；变异 gate-memo.py 16/16 抓住。实测：在 kdev-181 工作树的 stash 提交上新起 worktree 跑全部门禁基准（70 份），1292 passed in 1001 秒（11-22 的基线 1085 秒，省 84 秒），缓存记录里构建命中 21、真跑 3，整套 npm test 命中 45、真跑 2；没有一份门禁因为照用构建而判错。
 
+### 第 208 轮：落地预演红了，红的用例不超过 40 条就当场在同一棵树上单跑；全过算通过但不记树（候选 #87 第二步）
+
+- **起因**：
+  - 11-22 18:39Z T068 在末端 3bf0d350 上的预演红了 17 条 desktop/web 探针，站主把同样的内容另合一棵树单跑其中一条就过（第 205 轮之前没有全文，只能这样猜）。
+  - 11-23 00:57Z T071 在末端 f55db338 上的预演红了 13 条（t024、t027、t031、t032）。第 205 轮留下的全文里 22 处都是 esbuild 加载 vite.config.ts 时 `Cannot read directory "../../../../..": The process cannot access the file because it is being used by another process`，那一级正是 %TEMP%（临时 worktree 在 %TEMP%/2/pi-worktrees 下）；同一末端上不带候选的站主回归 00:38Z 是过的。没有一条红在断言内容上，可预演判了没过，结项要等末端再动、再预演，每次拖一个多小时。把 worktree 挪出 %TEMP% 要改 dispatch.config.json（候选 #89，等用户同意）。
+- **改法**（Python 与 TS 两份）：
+  - rehearse_landing 跑完全部门禁基准，退出码大于 0 时从简报里取 FAILED、ERROR 那几行的用例编号（failed_gate_ids：只认带 :: 或以 .py 结尾的，按出现次序去重）；有、且不超过 REHEARSAL_RERUN_LIMIT（40）条，就在同一个 worktree、同一次重活车道里单跑它们（rerun_failed_gates，时限 SWEEP_SECONDS）。超时（没有简报）、红的超过 40 条都不单跑。
+  - 单跑全过：预演算通过，摘要后面接“红的 N 条在同一棵树上单跑全部通过：一过性的，多半是环境问题（合入之后照跑回归）”，ts["rehearsal"] 记 rerun 条数、**不记 tree 与 tests**，所以第 171 轮“落地的树与预演的树相同就不再跑合入后回归”不生效，结项之后照跑一遍全量，用例之间互相污染这类真问题还兜得住。
+  - 单跑也红：照旧没过；信里“全文在 …”那一行之后先写“红的 N 条单跑：<单跑的最后一行>”，再接最后 15 行。
+  - 全文（rehearsal.log）在门禁输出之后接上“=== 红的 N 条单跑 ===”与单跑的输出。
+  - 契约探针：rerun_failed_gates 与 sweep_gates 一样照记录注入（Python 的 FLOW_INNER、rehearse_landing 与 owner_sweep 的 FLOW_ALWAYS、FLOW_ALWAYS_I，比目录与用例编号；TS 的 SweepDeps 加 rerunGates）。
+- **测试**：新增 `test_a_red_rehearsal_reruns_the_failed_gates_alone`（单跑全过算通过、不记树、全文接上单跑；单跑也红照旧没过、信里先写单跑结果；超时、41 条不单跑，恰好 40 条照单跑；去重、ERROR 行、不像编号的行），进后台回归契约的采样名单（rehearse_landing 下限 15 → 20，rerun_failed_gates 注入下限 3）。第 205 轮那条用例换上单跑也红的替身，全文的断言跟着改。
+- **变异**：新写 hub-rehearse-rerun.py（11 条）、hub-rehearse-rerun.ts（10 条）；挪位 9 条：第 171 轮 hub-rehearsed-tree 的 P01、P02、S01、S02（`if ok:` 成了 `elif ok:`），第 205 轮 hub-rehearse-tell 的 P06、P07、R04（全文与信的那两行），⑤h2 的 S13（锚点与新写的单跑函数撞成两处，改锚整句）与 S39。
+- **检查**：锚点 264 份规格、失效 0（挪位之前的锚点核对列出这一轮弄失效的 9 条，就是上面挪的那些）；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 445 过；后台回归契约（采样 + 场景）22 过、引擎契约 24 过、runner 场景与 step 契约 26 过（Python、Node、Bun 三边）；变异 hub-rehearse-rerun.py 11/11、hub-rehearse-rerun.ts 10/10、hub-rehearsed-tree.py 8/8、hub-rehearsed-tree.ts 7/7（整份照跑）、hub-rehearse-tell 的 P06、P07、R04 3/3、hub-h2 的 S13、S39 2/2，全部抓住。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

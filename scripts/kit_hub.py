@@ -5343,6 +5343,32 @@ def sweep_gates(path: Path) -> Tuple[int, str, List[str]]:
         return -1, "超过 %d 秒没有跑完" % limit, tests
 
 
+#: 第 208 轮（候选 #87②）：落地预演红了，红的用例不超过这么多条就在同一棵树上单跑一遍
+REHEARSAL_RERUN_LIMIT = 40
+
+
+def failed_gate_ids(out: str) -> List[str]:
+    """门禁输出（-rfE 的简报）里 FAILED、ERROR 那几行的用例编号，按出现次序去重；只认像编号的（带 :: 或以 .py 结尾）。"""
+    ids: List[str] = []
+    for line in out.splitlines():
+        words = line.strip().split(" ")
+        if (len(words) > 1 and words[0] in ("FAILED", "ERROR") and ("::" in words[1] or words[1].endswith(".py"))
+                and words[1] not in ids):
+            ids.append(words[1])
+    return ids
+
+
+def rerun_failed_gates(path: Path, ids: List[str]) -> Tuple[int, str]:
+    """在 path 里只跑这几条门禁用例（第 208 轮）；返回（退出码, 输出）。时限是 SWEEP_SECONDS。"""
+    try:
+        proc = subprocess.run(KERNEL_PYTEST + ["-q", "-rfE"] + ids, cwd=str(path), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SWEEP_SECONDS,
+                              env=kernel_pytest_env())
+        return proc.returncode, proc.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return -1, "超过 %d 秒没有跑完" % SWEEP_SECONDS
+
+
 def keep_sweep_output(path: Path, out: str) -> None:
     """第 133 轮：门禁基准的全文每次覆盖写一份。记录与信只留最后 15 行：站主扫描在临时 worktree 里红过两次，
     git 自己的报错都在被截掉的那段里，原因只能猜（themistally-15 建议）。上级目录由 write_text_atomic 建。"""
@@ -5419,7 +5445,7 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
         return None
     commits = [sha for sha in [ts["oracle"].get("sha")] + [link["commit"] for link in landing_chain(hub, ts, run_dir)]
                if sha]
-    problem = None
+    problem, flaky = None, False
     with scratch_worktree(hub, "rehearse", head) as path:
         for sha in commits:
             if on_branch(hub, sha, path) or empty_commit(hub, sha):
@@ -5444,16 +5470,28 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
             tree = git(["write-tree"], path).strip()
             with heavy_lane(hub, "落地预演", ts["task"]):
                 code, out, tests = sweep_gates(path)
+                # 第 208 轮（候选 #87②）：T068（11-22 18:39Z）与 T071（11-23 00:57Z）的预演都红在环境上，T071 那次的全文里
+                # 13 条都是 esbuild 读 %TEMP% 撞上“文件被另一个进程占用”，站主把同样的内容单跑一过就过。红的不多就当场单跑
+                ids = failed_gate_ids(out) if code > 0 else []
+                rerun = rerun_failed_gates(path, ids) if 0 < len(ids) <= REHEARSAL_RERUN_LIMIT else None
             # 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时
             # worktree 跑完就删，站主只能把同样的内容另合一棵树单跑来猜原因
-            keep_sweep_output(hub.task_dir(ts["task"]) / "rehearsal.log", out)
+            log = out if rerun is None else "%s\n=== 红的 %d 条单跑 ===\n%s" % (out, len(ids), rerun[1])
+            keep_sweep_output(hub.task_dir(ts["task"]) / "rehearsal.log", log)
             summary = "末端 %s 加上 %s 的候选，全部门禁基准（%d 份）：%s" % (
                 head[:12], run_dir.name, len(tests), tail(out, 1).strip() or "没有输出")
-            if code != 0:
-                problem = "%s\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\n%s" % (summary, ts["task"], tail(out, 15))
+            flaky = rerun is not None and rerun[0] == 0
+            if flaky:
+                summary += "；红的 %d 条在同一棵树上单跑全部通过：一过性的，多半是环境问题（合入之后照跑回归）" % len(ids)
+            elif code != 0:
+                again = "" if rerun is None else "红的 %d 条单跑：%s\n" % (len(ids), tail(rerun[1], 1).strip() or "没有输出")
+                problem = "%s\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\n%s%s" % (summary, ts["task"], again,
+                                                                                 tail(out, 15))
     ok = problem is None
     ts["rehearsal"] = {"head": head, "run_dir": str(run_dir), "ok": ok, "at": utc_now()}
-    if ok:
+    if ok and flaky:
+        ts["rehearsal"]["rerun"] = len(ids)  # 不记树：一过性的红不算这棵树过了，结项之后照跑合入后回归（第 171 轮那一步）
+    elif ok:
         ts["rehearsal"]["tree"] = tree
         ts["rehearsal"]["tests"] = tests  # 第 172 轮：结项时只豁免跑的正是这些文件的回归检查
     hub.append_event("landing.rehearsed", task=ts["task"], head=head, run_dir=str(run_dir), ok=ok)

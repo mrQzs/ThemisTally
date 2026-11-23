@@ -17,14 +17,14 @@
     {
       "name": "P01 预演过了也不记树",
       "file": "scripts/kit_hub.py",
-      "old": "    if ok:\n        ts[\"rehearsal\"][\"tree\"] = tree",
-      "new": "    if False:\n        ts[\"rehearsal\"][\"tree\"] = tree"
+      "old": "    elif ok:\n        ts[\"rehearsal\"][\"tree\"] = tree",
+      "new": "    elif False:\n        ts[\"rehearsal\"][\"tree\"] = tree"
     },
     {
       "name": "P02 预演没过也记树",
       "file": "scripts/kit_hub.py",
-      "old": "    if ok:\n        ts[\"rehearsal\"][\"tree\"] = tree",
-      "new": "    if True:\n        ts[\"rehearsal\"][\"tree\"] = tree"
+      "old": "    elif ok:\n        ts[\"rehearsal\"][\"tree\"] = tree",
+      "new": "    elif True:\n        ts[\"rehearsal\"][\"tree\"] = tree"
     },
     {
       "name": "P03 预演记的是末端的树（不含候选补丁）",
