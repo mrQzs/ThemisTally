@@ -3569,6 +3569,19 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：锚在搬走代码上的 12 条改指新文件（hub-k2 的 P03、P04、P05、P06、P16 与 K02、K03、K04、K11，hub-gate-quizs 的 P02、P04，hub-gate-quizs-turn 的 T02），旧文件里一条也没留。
 - **检查**：锚点 264 份规格、失效 0（挪位之前列出的就是上面 12 条）；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 445 过、调度器测试 54 过、内核实现 186 过、项目源码 4 过；契约（Python、Node、Bun 三边）prompt 与 turn 31 过、step 与命令 6 过、后台回归 22 过、引擎 24 过、runner 场景 23 过；挪位的变异 hub-k2.py 5/5、hub-gate-quizs.py 2/2、hub-k2.ts 4/4、hub-gate-quizs-turn.ts 1/1，全部抓住。调度器的 package.json 加了导出，落地后照常 `bun install --frozen-lockfile` 刷新装好戳记。
 
+### 第 210 轮：Quizs 执行端的事件流摘要（执行端迁 Quizs 阶段 D2）
+
+- **起因**：阶段 D 设计（11-23）第 3、4 节：执行端在 Quizs 上跑时，collect 要从 Quizs 的事件流写出与 pi 同样的 events-summary.json（summary、gates、status、logs、review-draft 与 hub 的执行端都读它），执行报告照旧由 extract_report 从最后的回答里取。这一轮只写摘要与最后回答的选法，接进 run 与 collect 是 D4。
+- **改法**（Python 与 TS 两份，三边逐字一致）：
+  - 新的 summarize_quizs_events：Python 在 pi_dispatch.py 新的“Quizs 的事件流摘要”一节（紧挨 pi 的摘要），TS 是 `@themis/dispatcher/events-quizs`（package.json 加导出）。键、键序与值的类型同 summarize_events，末尾加 `carrier: "quizs"` 与 quizs 一块；按字节逐行解析照旧（TS 复用 events.ts 的 splitBytes、blankBytes、parseLine，改成导出）。
+  - 各键的来历：terminal_event 与 complete 看 result；final_stop_reason 退出 0 是 stop、provider_code 为 OUTPUT_TOKEN_LIMIT 是 length（hub 与下一次执行说明的截断提示照旧认得）、其余是 error_class；final_error 是“类别，原因”，脱敏；实际模型是 message_end.model 加 result.actual_model（模型不符时 Quizs 在 message_end 之前就结束回合）配上请求的提供方；思考档位取 result.thinking.effective（StepFun 不回报，thinking_evidence 写 Quizs 的说明）；工具错误是 effect 为 failed 的 tool_error 加被拒批次里的每个调用；重试取 retry 事件；用量照 hub 的换算，缺了写 0；费用未知；按命令文字查的几项为空；歧义与自定解读跑在 message_delta 的文字上，最后一条助手消息的正文照旧不算歧义；session_header 为 null（Quizs 没有 session 事件）。
+  - 问题在 pi 那三条（空流、解析不了、最后一行截断）之外加：没有 result、`quizs 退出码 N（类别，原因）`、模型不符、档位不符、最后回答里的文本工具调用、init 里执行端没要的工具、隔离没恢复。
+  - quizs 一块：exit_code、stop_reason、error_class、reason、cancel_source、deadline_reached、thinking、physical_attempts、按原因的被拒调用、schema 与格式退回的次数、request_in_flight_at_end、isolation {state, source}、usage_unknown_attempts、usage_source、command_evidence（digest_only）、warnings（Quizs 当场退回执行报告的记录，带头三条原因）。request_in_flight_at_end：最后一个请求发出去了却没答完（Quizs 写了 protocol_completed 为 false、没有 HTTP 错误码的 transport：截止、CTRL_BREAK、断线），或者事件流断在它后面、没有 result；429、529 这类错误码算答完，有 result 而没有 transport 的没发出去。信箱里的真实回合核对过：截止与 UPSTREAM_CONNECTION 的 transport 状态码为 null，限流的是 429、529。
+  - 最后的回答：退出 0 取 result.final_text，失败取最后一段 message_delta 的文字（格式失败、截止时也救得回报告），extract_report 不动。
+  - Quizs 写的错误原因下沉：quizs_error_reason 与 QUIZS_OUTPUT_CUT、QUIZS_OVERLOADED 搬进“Quizs 载体”（TS 的 `@themis/dispatcher/quizs`）；kit_hub 以 `from pi_dispatch import …` 取到，@themis/hub/constants 再导出，hub 的回合审计一字不变，hub 的契约探针与 test_kit_hub 不改。
+- **变异**：新写 exec-quizs-d2.ts（15 条：TS 7、Python 8，跑新契约，全部抓住，都是断言失败）；锚在搬走代码上的 5 条改指新文件（hub-d2 的 Q03、Q04，hub-quizs-overload 的 Q02、Q05 与 P02）。
+- **检查**：锚点 265 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条、schemas 6 条、常量表 1 条；test_dispatch、test_kit_hub、test_kernel_impl 合计 685 过；契约（Python、Node、Bun 三边）events-quizs 6（手写场景 38 个、种子流 240 份、信箱里的真实回合 6 份）、events 14、collect 46、run 57、hub-turn 10、hub-state 14。hub-turn 与另外九份契约并行跑时 pytest 重放撞上 node 探针启动超时（机器忙），单跑全过。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

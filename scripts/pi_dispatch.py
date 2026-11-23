@@ -3652,6 +3652,270 @@ def extract_report(final_text: str, run_dir: Path) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Quizs 的事件流摘要（第 210 轮，执行端迁 Quizs 阶段 D2；TS 那一份是 @themis/dispatcher/events-quizs）
+# ---------------------------------------------------------------------------
+
+#: 第 210 轮：Quizs 的 tool_call 只带参数的摘要（arguments_digest），没有命令原文：pi 摘要里按命令文字查的几项（shell_commands 到
+#: temp_dirs_without_cleanup）在 Quizs 的摘要里都是空的，quizs 一块记下证据只有摘要；G2 照旧靠主仓库的指纹
+QUIZS_COMMAND_EVIDENCE = "digest_only"
+#: 第 210 轮：提供方回报了思考档位，Quizs 才写 result.thinking.effective（StepFun 不回报）
+QUIZS_THINKING_UNREPORTED = ("not_reported：Quizs 的 result.thinking.effective 为空（提供方不回报思考档位），只能确认请求的级别与"
+                             " Quizs 照提供方档案映射的级别（result.thinking.mapped）")
+#: 第 210 轮：Quizs 当场退回执行报告的记录（final_schema_rejected 的 action、final_format_rejected）写进 quizs.warnings，带上头三条原因
+QUIZS_REPORT_SCHEMA_NOTES = {"repair": "执行报告的 JSON 不合 schema，quizs 在回合里退回修了一次：%s",
+                             "deliver": "执行报告的 JSON 修过仍不合 schema（或来不及修），quizs 原样交回：%s"}
+QUIZS_REPORT_FORMAT_NOTE = "执行报告的 JSON 解析不了，quizs 在回合里退回修了一次：%s"
+#: 第 210 轮：请求之后见到其中任何一个，提供方就答完了这个请求（transport 另看 _quizs_answered）。Quizs 一个回合里的请求一个接一个发
+QUIZS_RESPONSE_EVENTS = ("message_start", "usage", "provider_response", "retry")
+
+
+def _quizs_int(value: Any) -> Optional[int]:
+    """Quizs 事件里的退出码与计数：是整数（布尔不算）才认，别的当没有。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _quizs_answered(event: Dict[str, Any]) -> bool:
+    """这条 transport 说明提供方答完了：SSE 正常收尾，或者回了 HTTP 错误码（429、529 之类）。请求发出之后被截止、CTRL_BREAK 取消或者
+    断线时，Quizs 也写一条 transport（protocol_completed 为 false，没有状态码或者是 200）：那个请求结果不明，名额记成 unknown_remote。"""
+    status = event.get("http_status")
+    return event.get("protocol_completed") is True or (isinstance(status, int) and not isinstance(status, bool) and status >= 400)
+
+
+def _quizs_rejection_errors(event: Dict[str, Any]) -> str:
+    """Quizs 退回执行报告时写明的头三条原因（各截 300 字），用分号连起来、脱敏。"""
+    errors = event.get("errors") if isinstance(event.get("errors"), list) else []
+    return redact_secrets("；".join(str(error)[:300] for error in errors[:3]))
+
+
+def summarize_quizs_events(events_path: Path, executor: Dict[str, Any], plan_text: str = "") -> Tuple[Dict[str, Any], str]:
+    """解析 Quizs 执行端的 JSONL 事件流，交回（摘要, 最后的回答）。摘要的键、键序与值的类型同 summarize_events，末尾加
+    carrier 与 quizs 一块（阶段 D 设计第 3 节）；按命令文字查的几项都是空的（见 QUIZS_COMMAND_EVIDENCE）。
+
+    最后的回答（第 4 节）：退出 0 取 result.final_text；失败时 Quizs 把它清空，改取最后一段 message_delta 的文字（Quizs 每条助手
+    消息至多一段 message_delta、带整段文字），格式失败或截止时也救得回执行报告。歧义与自定解读照 summarize_events 的匹配跑在
+    message_delta 的文字上（Quizs 不给思考文本），最后一条助手消息的正文照旧不算歧义的提及。
+    executor：执行端要求的 provider、model、thinking；有 tools 列表时，init 里多出来的工具记成问题。plan_text 同 summarize_events。
+    """
+    data = events_path.read_bytes() if events_path.exists() else b""
+    lines = data.split(b"\n")
+    counts: Dict[str, int] = {}
+    parse_errors: List[int] = []
+    domain_words = ambiguity_domain_words(plan_text)
+    provider = str(executor.get("provider"))
+    listed = executor.get("tools")
+    wanted = {name for name in listed if isinstance(name, str)} if isinstance(listed, list) else None
+    unexpected: List[str] = []
+    end_models: List[Any] = []
+    tool_counts: Dict[str, int] = {}
+    tool_errors = 0
+    rejected: Dict[str, int] = {}
+    retries: List[Dict[str, Any]] = []
+    schema_rejections: Dict[str, int] = {}
+    format_rejections = 0
+    warnings: List[str] = []
+    mentions: List[Dict[str, Any]] = []
+    interpretations: List[Dict[str, Any]] = []
+    last_text = ""
+    flight: Optional[str] = None
+    result: Optional[Dict[str, Any]] = None
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            event = json.loads(raw.rstrip(b"\r").decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            parse_errors.append(number)
+            continue
+        if not isinstance(event, dict):
+            parse_errors.append(number)
+            continue
+        kind = str(event.get("type"))
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind == "request":
+            flight = "waiting"  # 可能还在排队，也可能已经发出去
+        elif kind in QUIZS_RESPONSE_EVENTS or (kind == "transport" and _quizs_answered(event)):
+            flight = None
+        elif kind == "transport":
+            flight = "unanswered"
+        if kind == "init" and wanted is not None:
+            for tool in event.get("tools") if isinstance(event.get("tools"), list) else []:
+                name = tool.get("name") if isinstance(tool, dict) else None
+                if not (isinstance(name, str) and name in wanted) and str(name) not in unexpected:
+                    unexpected.append(str(name))
+        elif kind == "message_delta" and isinstance(event.get("text"), str):
+            # 记在它所属的那条助手消息名下：这条消息的 message_end 还在后面
+            message = {"content": event["text"]}
+            for item in ambiguity_mentions(message, number, domain_words):
+                item["message"] = len(end_models)
+                mentions.append(item)
+            for item in interpretation_mentions(message, number):
+                item["message"] = len(end_models)
+                interpretations.append(item)
+            last_text = event["text"]
+        elif kind == "message_end":
+            end_models.append(event.get("model"))
+        elif kind == "tool_call":
+            name = str(event.get("name"))
+            tool_counts[name] = tool_counts.get(name, 0) + 1
+        elif kind == "tool_error" and event.get("effect_status") == "failed":
+            tool_errors += 1  # 同一批里没跑的调用（not_started）不算
+        elif kind == "tool_batch_rejected":
+            for call in event.get("calls") if isinstance(event.get("calls"), list) else []:
+                tool_errors += 1
+                reason = str(call.get("reason")) if isinstance(call, dict) else "None"
+                rejected[reason] = rejected.get(reason, 0) + 1
+        elif kind == "retry":
+            retries.append({"attempt": event.get("next_attempt_no"), "error": redact_secrets(str(event.get("reason", "")))[:300],
+                            "wait_ms": event.get("wait_ms")})
+        elif kind == "final_schema_rejected":
+            action = str(event.get("action"))
+            schema_rejections[action] = schema_rejections.get(action, 0) + 1
+            if action in QUIZS_REPORT_SCHEMA_NOTES:
+                warnings.append(QUIZS_REPORT_SCHEMA_NOTES[action] % _quizs_rejection_errors(event))
+        elif kind == "final_format_rejected":
+            format_rejections += 1
+            warnings.append(QUIZS_REPORT_FORMAT_NOTE % _quizs_rejection_errors(event))
+        elif kind == "result":
+            result = event
+
+    truncated = bool(data) and not data.endswith(b"\n")
+    outcome = result if result is not None else {}
+    exit_code = _quizs_int(outcome.get("exit_code"))
+    error_class = outcome.get("error_class") if isinstance(outcome.get("error_class"), str) else None
+    reason = quizs_error_reason(outcome)
+    shown = "%s，%s" % (error_class, reason) if reason else str(error_class)
+    failed = result is not None and exit_code != 0
+    if result is None:
+        stop_reason = None
+    elif exit_code == 0:
+        stop_reason = "stop"
+    elif reason == QUIZS_OUTPUT_CUT:
+        stop_reason = "length"  # hub 与下一次执行说明的截断提示认这个值（pi 的 stopReason 也是它）
+    else:
+        stop_reason = error_class
+    final_text = outcome["final_text"] if exit_code == 0 and isinstance(outcome.get("final_text"), str) else last_text
+    assistant = len(end_models)
+    mentions = [m for m in mentions if not (m["message"] == assistant - 1 and m["kind"] == "text")]
+    requested = (executor.get("provider"), executor.get("model"))
+    # 每条消息的模型配上请求的提供方；模型不符时 Quizs 在 message_end 之前就结束回合，那个模型只在 result.actual_model 里
+    reported = outcome.get("actual_model")
+    models = end_models + [reported] if reported else end_models
+    actual = sorted({(provider, str(model)) for model in models})
+    response_models = sorted({str(model) for model in models if model})
+    model_match = bool(actual) and all(pair == requested for pair in actual)
+    thinking = outcome.get("thinking") if isinstance(outcome.get("thinking"), dict) else None
+    effective = thinking.get("effective") if thinking is not None else None
+    levels = [str(effective)] if effective else []
+    requested_thinking = executor.get("thinking")
+    usage = outcome.get("usage") if isinstance(outcome.get("usage"), dict) else {}
+    total_input = _quizs_int(usage.get("total_input"))
+    cache_read, cache_write, output = (_quizs_int(usage.get(key)) or 0 for key in ("cache_read", "cache_write", "output"))
+    if total_input is None:
+        tokens = {key: 0 for key in USAGE_KEYS}
+    else:  # 同 hub 的回合审计：total_input 含缓存读写
+        tokens = {"input": total_input - cache_read - cache_write, "output": output, "cacheRead": cache_read,
+                  "cacheWrite": cache_write, "totalTokens": total_input + output}
+    details = outcome.get("error_details") if isinstance(outcome.get("error_details"), dict) else {}
+    if details.get("isolation_state") == "isolation_unrestored" or details.get("worktree_handoff_allowed") is False:
+        isolation = {"state": "unrestored", "source": "result"}
+    elif result is not None:
+        isolation = {"state": "restored", "source": "result"}
+    else:
+        isolation = {"state": "unknown", "source": None}
+    cancel_source = outcome.get("cancel_source") if isinstance(outcome.get("cancel_source"), str) else None
+    problems: List[str] = []
+    if not data:
+        problems.append("事件流为空")
+    if parse_errors:
+        problems.append("事件流有 %d 行无法解析" % len(parse_errors))
+    if truncated:
+        problems.append("事件流最后一行不完整（可能被截断）")
+    if result is None:
+        problems.append("没有 result 事件：quizs 没有交回结局（事件流可能被截断，或进程被中断）")
+    mismatched_levels = [level for level in levels if level != requested_thinking]
+    if mismatched_levels:
+        problems.append("提供商报告的思考级别 %s 与要求的 %s 不一致" % (mismatched_levels[0], requested_thinking))
+    if failed:
+        problems.append("quizs 退出码 %s（%s）" % (exit_code, redact_secrets(shown)[:300]))
+    textual_call = TEXTUAL_TOOL_CALL_RE.search(final_text)
+    if textual_call:
+        problems.append("最后的回答里有未执行的工具调用（%s）：模型把工具调用写成了文本，Quizs 没有执行，回合随之结束，运行没有做完"
+                        % textual_call.group(0))
+    if not model_match:
+        problems.append("实际模型 %s 与要求 %s 不一致或缺失" % ("、".join("%s/%s" % pair for pair in actual) or "无",
+                                                       "/".join(map(str, requested))))
+    if unexpected:
+        problems.append("quizs 给模型的工具里有执行端没要的 %s" % "、".join(unexpected))
+    if isolation["state"] == "unrestored":
+        problems.append("quizs 报告工作区的隔离没有恢复（isolation_unrestored）：工作区不能直接交出，先核对它的完整性标签")
+    summary = {
+        "lines": sum(1 for line in lines if line.strip()),
+        "event_counts": counts,
+        "parse_error_lines": parse_errors[:50],
+        "truncated": truncated,
+        "session_header": None,  # Quizs 没有 pi 的 session 事件
+        "terminal_event": "result" if result is not None else None,
+        "complete": result is not None,
+        "final_stop_reason": stop_reason,
+        "final_error": redact_secrets(shown) if failed else None,
+        "requested_model": {"provider": requested[0], "model": requested[1], "thinking": requested_thinking},
+        "actual_models": [{"provider": p, "model": m} for p, m in actual],
+        "response_models": response_models,
+        "provider_thinking_levels": levels,
+        "thinking_evidence": "provider_reported" if levels else QUIZS_THINKING_UNREPORTED,
+        "model_match": model_match,
+        "assistant_messages": assistant,
+        "tool_calls": tool_counts,
+        "tool_errors": tool_errors,
+        "auto_retries": retries,
+        "compactions": 0,
+        "system_prompt_sections": [],
+        "usage": tokens,
+        "cost": {"total": None, "status": "unknown", "unpriced_messages": assistant, "note": "Quizs 不回报费用；以提供商或套餐的账单为准"},
+        "stderr_flags": [],
+        "shell_commands": [],
+        "suspicious_commands": [],
+        "temp_path_uses": [],
+        "temp_path_use_count": 0,
+        "cache_dir_cleanups": [],
+        "outside_worktree_paths": [],
+        "own_run_paths": [],
+        "ambiguity_mention_count": len(mentions),
+        "ambiguity_domain_words": domain_words,
+        "ambiguity_mentions": mentions[:20],
+        "interpretation_mention_count": len(interpretations),
+        "interpretation_mentions": interpretations[:20],
+        "masked_exit_commands": [],
+        "temp_dirs_without_cleanup": [],
+        "problems": problems,
+        "ok": not problems,
+        "carrier": "quizs",
+        "quizs": {
+            "exit_code": exit_code,
+            "stop_reason": outcome.get("stop_reason") if isinstance(outcome.get("stop_reason"), str) else None,
+            "error_class": error_class,
+            "reason": reason or None,
+            "cancel_source": cancel_source,
+            "deadline_reached": cancel_source == "deadline",
+            "thinking": thinking,
+            "physical_attempts": _quizs_int(outcome.get("physical_attempts")),
+            "rejected_calls": rejected,
+            "schema_rejections": schema_rejections,
+            "format_rejections": format_rejections,
+            # 最后一个请求发出去了却没答完（Quizs 写了不完整的 transport），或者事件流断在它后面、没有 result：名额可能成了
+            # unknown_remote 的孤儿。有 result 而请求之后没有 transport 的没发出去（排队超时、派发之前就取消），不算
+            "request_in_flight_at_end": flight == "unanswered" or (flight == "waiting" and result is None),
+            "isolation": isolation,
+            "usage_unknown_attempts": _quizs_int(usage.get("unknown_attempts")),
+            "usage_source": "result" if total_input is not None else "unknown",
+            "command_evidence": QUIZS_COMMAND_EVIDENCE,
+            "warnings": warnings,
+        },
+    }
+    return summary, final_text
+
+
+# ---------------------------------------------------------------------------
 # 候选、范围与复审提示
 # ---------------------------------------------------------------------------
 
@@ -9057,6 +9321,7 @@ def find_bun(env: Optional[Dict[str, str]] = None) -> Optional[Path]:
 # ======================================================================================================================
 # Quizs 载体（第 209 轮，执行端迁 Quizs 阶段 C1，从 kit_hub 下沉；TS 那一份是 @themis/dispatcher/quizs）：信箱里各家的 live 文件、quizs 的
 # 命令、工作区模式的原生组件、缓存根与命令档案、代码块交付。kit_hub 照旧以同名取到；调度器的执行端分支（阶段 D）直接用这里。
+# 第 210 轮（阶段 D2）加上 Quizs 在 result 里写的错误原因：hub 的回合审计与执行端的事件流摘要共用。
 # ======================================================================================================================
 
 #: 第 137 轮：quizs 载体。命令取 QUIZS_CMD（JSON 的字符串列表），缺省是 PATH 里的 quizs；Quizs 的提供方状态放在信箱的 quizs-state 下。
@@ -9082,6 +9347,11 @@ ICACLS_EXE = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System
 QUIZS_LIVE_ROOT = "quizs-live"
 QUIZS_LIVE_NAMES = (("--live-plan", "plan.json"), ("--provider-profile", "profile.json"), ("--qualification", "qualification.json"))
 QUIZS_PROFILE_IDS = {"deepseek": "deepseek-api", "minimax": "minimax-m-plan", "stepfun": "stepfun-cn-step-plan", "glm": "glm-coding-plan"}
+#: 第 152 轮：Quizs 把“写到单次输出上限被截断”报成 UPSTREAM，error_details 的 provider_code 是这个字面量
+QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT"
+#: 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量。Quizs 按限流交回
+#: （退出码 3，没有解除时刻），原来走限流退避、写信给站主说“撞上模型接口的额度限制”（11-16 22:09 T047 的一审）；现在归过载一类
+QUIZS_OVERLOADED = "overloaded_error"
 
 
 def quizs_live_files(hub_root: Optional[Path], provider: str) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
@@ -9215,6 +9485,22 @@ def fenced_json(text: str) -> Optional[Dict[str, Any]]:
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
+
+
+def quizs_error_reason(result: Dict[str, Any]) -> str:
+    """第 152 轮：Quizs 在 result 的 error_details 里写的具体原因，都是 Quizs 自己的固定字面量：provider_code 的 OUTPUT_TOKEN_LIMIT
+    与 overloaded_error（第 181 轮）、format_reason（回应完整之后哪一项检查没过，可带出问题的工具名）、decoder_reason（流解码出的
+    毛病）。没有就是空串。"""
+    details = result.get("error_details")
+    if not isinstance(details, dict):
+        return ""
+    if details.get("provider_code") in (QUIZS_OUTPUT_CUT, QUIZS_OVERLOADED):
+        return details["provider_code"]
+    reason = details.get("format_reason") or details.get("decoder_reason")
+    if not isinstance(reason, str):
+        return ""
+    tool = details.get("tool_name")
+    return reason + ("，工具 %s" % tool if isinstance(tool, str) else "")
 
 
 def ts_launch_command(pyargs: Dict[str, Any], ts_root: Optional[Path] = None,

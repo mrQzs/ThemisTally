@@ -2,7 +2,8 @@
 // quizs_snapshot、audit_quizs_stream。交付是最后回答里的一个 json 代码块（Quizs 的 v1 交付：result 的 final_text 就是这段回答），
 // 内核再按岗位 schema 核验；输入目录交 quizs snapshot capture 冻成只读快照，建 git 树的事在 Quizs 里做一次。
 // 第 209 轮：live 文件、命令、工作区模式的原生组件与命令档案、代码块交付下沉到调度器（@themis/dispatcher/quizs），这里照旧以同名导出；
-// 命令（报 HubError）、命令档案（用内核的环境）与工作区参数（接门禁的预装）各留一层包装。
+// 命令（报 HubError）、命令档案（用内核的环境）与工作区参数（接门禁的预装）各留一层包装。第 210 轮：Quizs 写的错误原因（quizsErrorReason）
+// 也下沉过去，执行端的事件流摘要共用。
 import { findBunOnPath } from "@themis/base/native";
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
@@ -13,7 +14,7 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { type SuperviseResult, runSupervised } from "@themis/base/supervise";
 import { runCapture } from "@themis/dispatcher/pi-cli";
 import {
-  fencedJson, quizsCacheRoot, quizsCommandProfile as commandProfile, quizsLiveFiles, quizsLivePlan, quizsNativeDir,
+  fencedJson, quizsCacheRoot, quizsCommandProfile as commandProfile, quizsErrorReason, quizsLiveFiles, quizsLivePlan, quizsNativeDir,
   quizsWorktreeArgs as worktreeArgs, quizsWorktreeUnready, resolveQuizsCommand as quizsCommand,
 } from "@themis/dispatcher/quizs";
 import { DispatchError } from "@themis/dispatcher/repo";
@@ -21,7 +22,7 @@ import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync 
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CERT_MARGIN, QUIZS_DOWN_FILE, QUIZS_OUTPUT_CUT, QUIZS_OVERLOADED, QUIZS_PERMIT_HELD,
+  EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CERT_MARGIN, QUIZS_DOWN_FILE, QUIZS_OUTPUT_CUT, QUIZS_PERMIT_HELD,
   QUIZS_FORMAT_NOTE, QUIZS_SCHEMA_NOTES, QUIZS_STATE_DIR, QUIZS_PREPARE_TIMEOUT, QUIZS_STATUS_TIMEOUT, QUIZS_WORKTREE_ROLES,
   ROSTER, THROTTLE_RESET_MARGIN,
   type RosterSpec,
@@ -240,21 +241,6 @@ export async function quizsSnapshot(quizsCmd: readonly string[], sessionsDir: st
     return [null, `quizs 冻结不了这一回合的输入（snapshot capture 退出码 ${code}，${pyTruthy(reason) ? pyStrValue(reason) : "读不出结果"}），没有起这一回合`];
   }
   return [last.get("manifest_ref") as string, null];
-}
-
-/** 第 152 轮：Quizs 在 result 的 error_details 里写的具体原因，都是 Quizs 自己的固定字面量：provider_code 的 OUTPUT_TOKEN_LIMIT
- *  与 overloaded_error（第 181 轮）、format_reason（回应完整之后哪一项检查没过，可带出问题的工具名）、decoder_reason（流解码出的
- *  毛病）。没有就是空串。 */
-function quizsErrorReason(result: PyValue): string {
-  const details = pyGet(result, "error_details");
-  if (!(details instanceof Map)) return "";
-  const code = pyGet(details, "provider_code");
-  if (code === QUIZS_OUTPUT_CUT || code === QUIZS_OVERLOADED) return code;
-  const reason = pyTruthy(pyGet(details, "format_reason")) ? pyGet(details, "format_reason") : pyGet(details, "decoder_reason");
-  if (typeof reason !== "string") return "";
-  const tool = pyGet(details, "tool_name");
-  const named = typeof tool === "string";
-  return named ? `${reason}，工具 ${tool}` : reason;
 }
 
 /**

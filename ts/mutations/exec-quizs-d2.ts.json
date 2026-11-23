@@ -1,0 +1,104 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/events-quizs.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "D01 失败的回合也取 result.final_text（救不回执行报告）",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "const finalText = exitCode === 0n && typeof finalValue === \"string\" ? finalValue : lastText;",
+      "new": "const finalText = typeof finalValue === \"string\" ? finalValue : lastText;"
+    },
+    {
+      "name": "D02 写到输出上限不报 length（截断提示认不出）",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "exitCode === 0n ? \"stop\" : reason === QUIZS_OUTPUT_CUT ? \"length\" : errorClass;",
+      "new": "exitCode === 0n ? \"stop\" : errorClass;"
+    },
+    {
+      "name": "D03 最后一条助手消息算错一条，报告里的歧义照样计入",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "item.get(\"message\") === BigInt(assistant - 1)",
+      "new": "item.get(\"message\") === BigInt(assistant)"
+    },
+    {
+      "name": "D04 用量的 input 不扣缓存写",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "[\"input\", totalInput - cacheRead - cacheWrite]",
+      "new": "[\"input\", totalInput - cacheRead]"
+    },
+    {
+      "name": "D05 截止、断线停在半路的请求不算在途（只认事件流断掉的）",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "[\"request_in_flight_at_end\", flight === \"unanswered\" || (flight === \"waiting\" && result === null)],",
+      "new": "[\"request_in_flight_at_end\", flight === \"waiting\" && result === null],"
+    },
+    {
+      "name": "D06 同一批里没跑的调用（not_started）也算工具错误",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "} else if (kind === \"tool_error\" && get(event, \"effect_status\") === \"failed\") {",
+      "new": "} else if (kind === \"tool_error\") {"
+    },
+    {
+      "name": "D07 实际模型只看 message_end，模型不符时 result.actual_model 里的那个丢了",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "const models = pyTruthy(reported) ? [...endModels, reported] : endModels;",
+      "new": "const models = endModels;"
+    },
+    {
+      "name": "P01 Python：失败的回合也取 result.final_text",
+      "file": "scripts/pi_dispatch.py",
+      "old": "final_text = outcome[\"final_text\"] if exit_code == 0 and isinstance(outcome.get(\"final_text\"), str) else last_text",
+      "new": "final_text = outcome[\"final_text\"] if isinstance(outcome.get(\"final_text\"), str) else last_text"
+    },
+    {
+      "name": "P02 Python：过载报成 length，写到输出上限的不报",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    elif reason == QUIZS_OUTPUT_CUT:",
+      "new": "    elif reason == QUIZS_OVERLOADED:"
+    },
+    {
+      "name": "P03 Python：被拒的调用不按原因记",
+      "file": "scripts/pi_dispatch.py",
+      "old": "reason = str(call.get(\"reason\")) if isinstance(call, dict) else \"None\"",
+      "new": "reason = \"None\""
+    },
+    {
+      "name": "P04 Python：隔离只看 isolation_state，worktree_handoff_allowed 为 false 不算",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if details.get(\"isolation_state\") == \"isolation_unrestored\" or details.get(\"worktree_handoff_allowed\") is False:",
+      "new": "if details.get(\"isolation_state\") == \"isolation_unrestored\":"
+    },
+    {
+      "name": "P05 Python：init 里没有名字的工具不算多出来",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if not (isinstance(name, str) and name in wanted) and str(name) not in unexpected:",
+      "new": "if isinstance(name, str) and name not in wanted and str(name) not in unexpected:"
+    },
+    {
+      "name": "P06 Python：错误原因不看 decoder_reason（第 210 轮下沉的 quizs_error_reason）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "reason = details.get(\"format_reason\") or details.get(\"decoder_reason\")",
+      "new": "reason = details.get(\"format_reason\")"
+    },
+    {
+      "name": "P07 Python：退回执行报告的原因列四条",
+      "file": "scripts/pi_dispatch.py",
+      "old": "return redact_secrets(\"；\".join(str(error)[:300] for error in errors[:3]))",
+      "new": "return redact_secrets(\"；\".join(str(error)[:300] for error in errors[:4]))"
+    },
+    {
+      "name": "P08 Python：回了 429、529 的请求也当在途（transport 只认 protocol_completed）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "return event.get(\"protocol_completed\") is True or (isinstance(status, int) and not isinstance(status, bool) and status >= 400)",
+      "new": "return event.get(\"protocol_completed\") is True"
+    }
+  ]
+}

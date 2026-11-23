@@ -164,7 +164,7 @@ export function interpretationMentions(message: PyDict, lineNo: number): PyDict[
 }
 
 /** data.split(b"\n")。 */
-function splitBytes(data: Buffer): Buffer[] {
+export function splitBytes(data: Buffer): Buffer[] {
   const parts: Buffer[] = [];
   let start = 0;
   for (let index = data.indexOf(10); index !== -1; index = data.indexOf(10, start)) {
@@ -176,7 +176,7 @@ function splitBytes(data: Buffer): Buffer[] {
 }
 
 /** bytes.strip() 之后为空：只认 ASCII 空白（空格与 0x09–0x0D）。 */
-const blankBytes = (raw: Buffer): boolean => raw.every((byte) => byte === 0x20 || (byte >= 0x09 && byte <= 0x0d));
+export const blankBytes = (raw: Buffer): boolean => raw.every((byte) => byte === 0x20 || (byte >= 0x09 && byte <= 0x0d));
 
 /** raw.rstrip(b"\r")。 */
 function rstripCr(raw: Buffer): Buffer {
@@ -526,7 +526,7 @@ export function summarizeEvents(eventsPath: string, workDir: string, executor: P
 }
 
 /** 一行事件：去掉行尾的 \r，严格按 UTF-8 解码再 json.loads；解不了为 undefined（记解析错误）。嵌套太深照 Python 抛出。 */
-function parseLine(raw: Buffer): PyValue | undefined {
+export function parseLine(raw: Buffer): PyValue | undefined {
   try {
     return loads(pyDecodeUtf8(rstripCr(raw)));
   } catch (error) {

@@ -252,11 +252,11 @@ export const OVERLOAD_HOLD_REASON = "模型接口过载";
 export const THROTTLE_RESET_OFFSET = 8 * 3600;
 export const THROTTLE_RESET_MARGIN = 60;
 export const THROTTLE_RESET_HORIZON = 86400;
-/** 第 209 轮：Quizs 载体的公用常量下沉到调度器（@themis/dispatcher/quizs），这里照旧以同名导出。 */
+/** 第 209 轮：Quizs 载体的公用常量下沉到调度器（@themis/dispatcher/quizs），这里照旧以同名导出；第 210 轮加上 Quizs 写的两个 provider_code。 */
 export {
   QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_JOB_FILE, QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES, QUIZS_LIVE_NAMES,
-  QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS, QUIZS_PROFILE_FILE,
-  QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS,
+  QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS, QUIZS_OVERLOADED,
+  QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS,
 } from "@themis/dispatcher/quizs";
 /** 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）。 */
 export const QUIZS_CERT_MARGIN = 60;
@@ -287,10 +287,6 @@ export const QUIZS_BEHAVIOR_ERRORS: Readonly<Record<string, string>> = {
   // 第 187 轮：工具结果整页进对话之后，读得太多会先撑满单次请求的输入上限（live plan 的 max_input_bytes）
   CONTEXT_BUDGET_EXCEEDED: "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时先用 grep、find 定位，只读要用的文件与段落，同一处不重复读，读够了就直接写 json 代码块",
 };
-/** 第 152 轮：Quizs 把“写到单次输出上限被截断”报成 UPSTREAM，error_details 的 provider_code 是这个字面量。 */
-export const QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT";
-/** 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量；归过载一类。 */
-export const QUIZS_OVERLOADED = "overloaded_error";
 /** 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应）的 error_class，api_error 里带它；归第 158 轮的临时报错一类扣信重试。 */
 export const QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION";
 /** 第 142 轮：quizs 排队超时＝提供方的并发名额被占（Quizs 对一个提供方账户只开 1 个名额；结果不明的请求一直占着，要站主核实后释放）。 */

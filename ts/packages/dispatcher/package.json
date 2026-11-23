@@ -16,6 +16,7 @@
     "./decisions-replay": "./src/decisions-replay.ts",
     "./doctor": "./src/doctor.ts",
     "./events": "./src/events.ts",
+    "./events-quizs": "./src/events-quizs.ts",
     "./evidence": "./src/evidence.ts",
     "./executor": "./src/executor.ts",
     "./executor-resolve": "./src/executor-resolve.ts",

@@ -36,12 +36,12 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import pi_dispatch as pd  # noqa: E402
-# 第 209 轮：Quizs 载体的公用件下沉到调度器（pi_dispatch 的“Quizs 载体”一节），这里照旧以同名取到
+# 第 209 轮：Quizs 载体的公用件下沉到调度器（pi_dispatch 的“Quizs 载体”一节），这里照旧以同名取到；第 210 轮加上 Quizs 写的错误原因
 from pi_dispatch import (  # noqa: E402
     QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_JOB_FILE, QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES,
-    QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS,
-    QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS, fenced_json, quizs_cache_root, quizs_live_files,
-    quizs_live_plan, quizs_native_dir, quizs_worktree_unready)
+    QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_FILE,
+    QUIZS_OUTPUT_LIMITS, QUIZS_OVERLOADED, QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS, fenced_json,
+    quizs_cache_root, quizs_error_reason, quizs_live_files, quizs_live_plan, quizs_native_dir, quizs_worktree_unready)
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_BLOCKED = 0, 1, 2, 3
 MAILBOX = Path(".agent") / "mailbox"
@@ -649,11 +649,6 @@ QUIZS_BEHAVIOR_ERRORS = {
     # 第 187 轮：工具结果整页进对话之后，读得太多会先撑满单次请求的输入上限（live plan 的 max_input_bytes）
     "CONTEXT_BUDGET_EXCEEDED": "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时先用 grep、find 定位，只读要用的文件与段落，同一处不重复读，读够了就直接写 json 代码块",
 }
-#: 第 152 轮：Quizs 把“写到单次输出上限被截断”报成 UPSTREAM，error_details 的 provider_code 是这个字面量
-QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT"
-#: 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量。Quizs 按限流交回
-#: （退出码 3，没有解除时刻），原来走限流退避、写信给站主说“撞上模型接口的额度限制”（11-16 22:09 T047 的一审）；现在归过载一类
-QUIZS_OVERLOADED = "overloaded_error"
 #: 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应：没有 HTTP 状态、0 字节），api_error 里带这个
 #: error_class。11-20 T063 的终审、T062 的一审各撞上一次，前几次请求都是 200；原来阶段直接标 failed、写阻塞信给站主，站主
 #: 只能回“照原样重做”。现在归第 158 轮的临时报错一类扣信重试
@@ -2370,22 +2365,6 @@ def quizs_snapshot(quizs_cmd: Sequence[str], sessions_dir: Path, inputs: Path, e
         reason = last.get("error_class") if isinstance(last, dict) else None
         return None, "quizs 冻结不了这一回合的输入（snapshot capture 退出码 %s，%s），没有起这一回合" % (code, reason or "读不出结果")
     return last["manifest_ref"], None
-
-
-def quizs_error_reason(result: Dict[str, Any]) -> str:
-    """第 152 轮：Quizs 在 result 的 error_details 里写的具体原因，都是 Quizs 自己的固定字面量：provider_code 的 OUTPUT_TOKEN_LIMIT
-    与 overloaded_error（第 181 轮）、format_reason（回应完整之后哪一项检查没过，可带出问题的工具名）、decoder_reason（流解码出的
-    毛病）。没有就是空串。"""
-    details = result.get("error_details")
-    if not isinstance(details, dict):
-        return ""
-    if details.get("provider_code") in (QUIZS_OUTPUT_CUT, QUIZS_OVERLOADED):
-        return details["provider_code"]
-    reason = details.get("format_reason") or details.get("decoder_reason")
-    if not isinstance(reason, str):
-        return ""
-    tool = details.get("tool_name")
-    return reason + ("，工具 %s" % tool if isinstance(tool, str) else "")
 
 
 def audit_quizs_stream(lines: Sequence[str], spec: Dict[str, Any]) -> Dict[str, Any]:

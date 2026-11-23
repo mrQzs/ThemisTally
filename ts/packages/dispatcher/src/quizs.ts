@@ -1,9 +1,10 @@
 // Quizs 载体的公用件（第 209 轮，执行端迁 Quizs 阶段 C1，从 hub 下沉；Python 那一份在 pi_dispatch.py 的“Quizs 载体”一节）：信箱里各家的
 // live 文件、quizs 的命令、工作区模式的原生组件、缓存根与命令档案、代码块交付。hub 经 @themis/hub/quizs 与 @themis/hub/constants 照旧取到
-// 同名的东西；调度器的执行端分支（阶段 D）直接用这里。
+// 同名的东西；调度器的执行端分支（阶段 D）直接用这里。第 210 轮（阶段 D2）加上 Quizs 在 result 里写的错误原因：hub 的回合审计与执行端的
+// 事件流摘要（events-quizs.ts）共用。
 import { utcNow } from "@themis/base/clock";
 import { findBunOnPath } from "@themis/base/native";
-import { pyGet, pyStrValue } from "@themis/base/pyfmt";
+import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
 import { osPathJoin, purePathParent, purePathStr } from "@themis/base/pypath";
 import { pyLower, pyStrip } from "@themis/base/pyre";
@@ -52,6 +53,10 @@ export const QUIZS_LIVE_NAMES: readonly (readonly [string, string])[] = [
   ["--live-plan", "plan.json"], ["--provider-profile", "profile.json"], ["--qualification", "qualification.json"],
 ];
 export const QUIZS_PROFILE_IDS: Readonly<Record<string, string>> = { deepseek: "deepseek-api", minimax: "minimax-m-plan", stepfun: "stepfun-cn-step-plan", glm: "glm-coding-plan" };
+/** 第 152 轮：Quizs 把“写到单次输出上限被截断”报成 UPSTREAM，error_details 的 provider_code 是这个字面量。 */
+export const QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT";
+/** 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量；归过载一类。 */
+export const QUIZS_OVERLOADED = "overloaded_error";
 
 function isFile(path: string): boolean {
   try {
@@ -209,4 +214,19 @@ export function fencedJson(text: string): PyDict | null {
     throw error;
   }
   return value instanceof Map ? value : null;
+}
+
+/** 第 152 轮：pi_dispatch.quizs_error_reason：Quizs 在 result 的 error_details 里写的具体原因，都是 Quizs 自己的固定字面量：provider_code 的
+ *  OUTPUT_TOKEN_LIMIT 与 overloaded_error（第 181 轮）、format_reason（回应完整之后哪一项检查没过，可带出问题的工具名）、decoder_reason（流解码
+ *  出的毛病）。没有就是空串。 */
+export function quizsErrorReason(result: PyValue): string {
+  const details = pyGet(result, "error_details");
+  if (!(details instanceof Map)) return "";
+  const code = pyGet(details, "provider_code");
+  if (code === QUIZS_OUTPUT_CUT || code === QUIZS_OVERLOADED) return code;
+  const reason = pyTruthy(pyGet(details, "format_reason")) ? pyGet(details, "format_reason") : pyGet(details, "decoder_reason");
+  if (typeof reason !== "string") return "";
+  const tool = pyGet(details, "tool_name");
+  const named = typeof tool === "string";
+  return named ? `${reason}，工具 ${tool}` : reason;
 }
