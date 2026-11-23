@@ -1,0 +1,52 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/roles-probe.contract.test.ts",
+    "-t",
+    "T071",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "R01 TS 库文件不在也带名额库",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "const store = isFile(purePathStr(stateDir, QUIZS_PERMIT_STORE)) ? [\"--provider-state-dir\", stateDir] : [];",
+      "new": "const store = [\"--provider-state-dir\", stateDir];"
+    },
+    {
+      "name": "R02 TS 只看名额库目录在不在",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "isFile(purePathStr(stateDir, QUIZS_PERMIT_STORE)) ?",
+      "new": "isDir(stateDir) ?"
+    },
+    {
+      "name": "R03 TS 排队不看是不是整数",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "if (typeof queued === \"bigint\" && queued > 0n)",
+      "new": "if (pyTruthy(queued ?? null))"
+    },
+    {
+      "name": "R04 TS 已退出不看是不是整数",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "if (typeof orphaned === \"bigint\" && orphaned > 0n)",
+      "new": "if (pyTruthy(orphaned ?? null))"
+    },
+    {
+      "name": "R05 TS 已占与容量对调",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "${text(permits.get(\"occupied\"))}/${text(permits.get(\"capacity\"))}",
+      "new": "${text(permits.get(\"capacity\"))}/${text(permits.get(\"occupied\"))}"
+    },
+    {
+      "name": "R06 TS 名额行不打",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "    if (permits) env.out.print(permits);",
+      "new": "    void permits;"
+    }
+  ]
+}

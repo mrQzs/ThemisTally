@@ -1393,6 +1393,8 @@ QUIZS_PROFILE_IDS = {"deepseek": "deepseek-api", "minimax": "minimax-m-plan", "s
 #: Quizs 两条只读命令（Quizs 的 M2，54f3438）输出的 schema_version、live status 的五种 state，每次的时限（秒）
 QUIZS_PROVIDERS_SCHEMA, QUIZS_LIVE_SCHEMA, QUIZS_TIMEOUT = "quizs.providers.v1", "quizs.live-status.v1", 30
 QUIZS_LIVE_STATES = ("ready", "expired", "build_mismatch", "invalid", "missing")
+#: T071 D1/D2：hub 的工人共用的名额库（信箱下的目录，同 kit_hub 的 QUIZS_STATE_DIR）与它的库文件名（Quizs M14）
+QUIZS_STATE_ROOT, QUIZS_PERMIT_STORE = "quizs-state", "provider-permits.sqlite"
 
 
 def quizs_command() -> List[str]:
@@ -1477,15 +1479,35 @@ def _quizs_provider_of(status: Dict[str, Any]) -> Optional[str]:
     return next((name for name, known in QUIZS_PROFILE_IDS.items() if known == profile_id), None)
 
 
+def _quizs_permits_line(permits: Any) -> Optional[str]:
+    """名额行（T071 D1/D2）：permits 是对象才有；已占与容量照打，排队与已退出只认真正的整数（bool 不算）且大于 0，别的一律当 0。"""
+    if not isinstance(permits, dict):
+        return None
+    counts = permits.get("counts")
+    queued = counts.get("queued") if isinstance(counts, dict) else None
+    orphaned = permits.get("orphaned")
+    line = "  名额：已占 %s/%s" % (permits.get("occupied"), permits.get("capacity"))
+    if isinstance(queued, int) and not isinstance(queued, bool) and queued > 0:
+        line += "；排队 %s" % queued
+    if isinstance(orphaned, int) and not isinstance(orphaned, bool) and orphaned > 0:
+        line += "；其中 %s 个的请求进程已退出" % orphaned
+    return line
+
+
 def _quizs_live(args: Any) -> int:
     _kc_, repo, config = _open(args)
     env, _removed = pd.child_env(config)
     command = quizs_command()
+    # T071 D1/D2：hub 的工人共用的名额库在信箱的 quizs-state 下。库文件在才带上它（Quizs M14 起 live status 报 permits）；
+    # 目录不在、是文件、里面没有库文件时 Quizs 都按用法错退出 2，那就照旧不带
+    state_dir = repo.root / ".agent" / "mailbox" / QUIZS_STATE_ROOT
+    store = ["--provider-state-dir", str(state_dir)] if (state_dir / QUIZS_PERMIT_STORE).is_file() else []
     rows = []
     for row in _quizs_live_sets(repo.root):
         status = None
         if row["live_dir"] is not None:
-            status, row["problem"] = _quizs_json(command, ["live", "status", "--live-dir", row["live_dir"]], env, QUIZS_LIVE_SCHEMA)
+            status, row["problem"] = _quizs_json(command, ["live", "status", "--live-dir", row["live_dir"]] + store, env,
+                                                 QUIZS_LIVE_SCHEMA)
         if status is not None and status.get("state") not in QUIZS_LIVE_STATES:
             status, row["problem"] = None, "quizs live status 给的 state 不认得：%s" % _shown(status.get("state"))
         if row["provider"] is None and status is not None:
@@ -1505,6 +1527,9 @@ def _quizs_live(args: Any) -> int:
                                   else status.get("problem"))
         if note:
             print("  %s" % note)
+        permits = _quizs_permits_line(status.get("permits"))
+        if permits:
+            print(permits)
     return EXIT_OK
 
 

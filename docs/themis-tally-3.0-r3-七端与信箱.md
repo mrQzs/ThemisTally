@@ -3514,6 +3514,22 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 hub-rehearse-tell.py（10 条）、hub-rehearse-tell.ts（7 条）；第 ⑤h2 片 hub-h2 的 S92（预演前不存 state）、S93（预演没过不写信）与第 ⑤i1 片 hub-i1 的 L07、L08 原来锚在被收拢掉的两段循环里，挪到 rehearseAndTell 与引擎调它的那一行（L07 改名“落地之后不预演别的候选”）。
 - **检查**：锚点 260 份规格、失效 0（第一遍的锚点核对抓到 ⑤h2 的 S39“预演没过附 14 行”锚在没过时那句 problem 上，挪到插了全文路径的新写法，单跑 1/1 抓住）；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 444 过；后台回归契约（采样 + 场景）22 过、引擎契约（采样 + 场景）24 过、runner 场景与 step 契约 26 过（Python、Node、Bun 三边）；变异 hub-rehearse-tell.py 10/10、hub-rehearse-tell.ts 7/7、hub-h2 的 S92、S93 2/2、hub-i1 的 L07、L08 2/2，全部抓住。
 
+### 第 206 轮：config quizs live 在信箱有名额库文件时带上 --provider-state-dir，文字输出多一行名额（T071 的内核部分，合同 D1/D2）
+
+- **起因**（11-22）：
+  - T071（Quizs 区块显示各家名额占用）的规划与合同把内核两份（scripts/kit_roles.py、ts/packages/config/src/roles-probe.ts）与它们的两份替身、契约用例写进了 D1/D2，可这几处是执行端的受保护路径（KIT_LOADED_FILES 与 KERNEL_TS_PROTECTED），执行端永远改不了。站主拍板：T071 只做执行端那 9 个文件，门禁不断言内核行为（T071 的基线开工合同之后挪不了）；内核这份由站主照合同 D1/D2 逐字直接改、单独合入。界面拿不到 permits 时显示“—”，两份谁先合入都成立。
+  - 站主 11-22 在 Quizs 主检出（f01126c）上按内核的调法实跑核实（ui/t071_facts.sh）：不给 --provider-state-dir 时输出里没有 permits；给的路径不存在、是普通文件、是存在的目录但里面没有 provider-permits.sqlite，三种都是退出码 2、USAGE（最后一种 Quizs 也不建库）；给 hub 的真名额库时 permits 是 {scope, capacity, registered, counts: {queued, held, dispatched, unknown_remote}, occupied, orphaned}，计数是整数；live status 不改名额数据，但以读写方式打开库，库文件的修改时刻会变。
+- **改法**（Python 与 TS 两份，逐字一致）：
+  - `config quizs live` 只在 `<仓库>/.agent/mailbox/quizs-state/provider-permits.sqlite` 是文件时，给每一套 live 文件的 live status 加上 `--provider-state-dir <那个目录>`（参数次序同 hub）；否则参数与以前逐字相同。新常量 QUIZS_STATE_ROOT、QUIZS_PERMIT_STORE。
+  - `--json` 的行照旧整份带出 status，permits 原样在里面。
+  - 文字输出：permits 是对象时，在头行与 note 之后多一行“  名额：已占 {occupied}/{capacity}”（两个值照 Python 的 str 打）；counts.queued 是真正的整数（bool 不算；TS 是 pyjson 的 bigint）且大于 0 时追加“；排队 N”；orphaned 同样判断，追加“；其中 N 个的请求进程已退出”。permits 不是对象（缺键、null）没有这一行。
+  - 两处替身改成取 `--live-dir` 后面的那个值（原来取最后一个参数，带上名额库之后会取错）：tests/test_kit_roles.py 的 FAKE_QUIZS、ts/packages/contracts/test/fake-cli.ts 的假 pi。
+- **测试**：
+  - test_kit_roles 新增 `test_live_brings_the_permit_store_only_when_its_file_is_there`：名额库目录不在、是文件、库文件那个名字是目录、目录在但没有库文件，四种都不带参数、文字里没有名额行；库文件在时每套都带上（参数逐字），permits 原样进 --json，文字的名额行覆盖只有已占、排队加已退出、只有排队、counts 不是对象、已占是 True 而排队是 True 与已退出是 1.5（当 0）、permits 为 null（没有这一行）。
+  - roles-probe 契约新增三个场景（Python、Node、Bun 三边逐字比，假 pi 收到的参数也比）：库文件在（含 counts 不是对象、小数 1.0 照原样打成 1.0、排队 2.0 与 false 当 0），只有目录、quizs-state 是文件（断言假 pi 没收到 --provider-state-dir）。场景加 permitStore、expectLog、lacksLog 三个可选字段。
+- **变异**：新写 config-quizs-permits.py（8 条）、config-quizs-permits.ts（6 条）。
+- **检查**：锚点 260 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；kit_roles 测试 101 过（155 个子用例）；roles-probe 契约 22 过（Python、Node、Bun 三边，假 pi 收到的参数也逐字比）；变异 config-quizs-permits.py 8/8、config-quizs-permits.ts 6/6，全部抓住。第一遍“quizs-state 是个文件”那个场景的 expect 写成带引号的片段，runReads 拿二次编码的 JSON 去找、永远对不上，场景与 TS 变异的基线红了一次（实现没错），改成文字输出那一行后重跑全过。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

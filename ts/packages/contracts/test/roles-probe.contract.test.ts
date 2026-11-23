@@ -144,6 +144,14 @@ interface Scenario {
   readonly localScript?: boolean;
   /** 信箱 quizs-live/ 下要建的目录（config quizs live 的一套一个）。 */
   readonly liveDirs?: readonly string[];
+  /**
+   * T071 D1/D2：信箱 quizs-state 的样子——file：目录里有 provider-permits.sqlite（内核才带 --provider-state-dir）；empty：只有目录；
+   * plain：quizs-state 本身是个文件。不给就没有。
+   */
+  readonly permitStore?: "file" | "empty" | "plain";
+  /** 假 pi 收到的参数（Python 那一边的记录）里必须有（expectLog）、不能有（lacksLog）的片段：T071 带不带 --provider-state-dir。 */
+  readonly expectLog?: readonly string[];
+  readonly lacksLog?: readonly string[];
 }
 
 // --- 假 quizs 的回答（r3 第 165 轮）：QUIZS_CMD 指向 fake-pi.mjs，它按 providers list 与 live status 的目录名回答 -----------------
@@ -162,6 +170,11 @@ const PROVIDERS = {
 const liveStatus = (state: string, extra: Record<string, unknown> = {}): Reply => ({
   out: JSON.stringify({ schema_version: "quizs.live-status.v1", live_dir: "x", build_id: "b1", now_ms: 5, state, problem: null, missing: [], profile: null, plan: null, certificate: null, ...extra }),
 });
+/** T071：Quizs M14 的 live status 带 --provider-state-dir 时多出的 permits（形状照站主 11-22 在 hub 的真名额库上实跑核实的）。 */
+const permits = (occupied: number, capacity: number, counts: Record<string, number>, orphaned: number): Record<string, unknown> =>
+  ({ scope: "s".repeat(64), capacity, registered: true, counts, occupied, orphaned });
+/** ready 的回答，permits 照给的 JSON 文本原样放进去。 */
+const rawPermits = (raw: string): Reply => ({ out: (liveStatus("ready", { permits: "@permits@" }).out as string).replace('"@permits@"', raw) });
 
 const READS = [probe("pi"), probe("pi", true), probe("cc"), probe("cc", true), models("pi"), models("pi", true), doctor(), doctor(null, true)];
 
@@ -302,6 +315,47 @@ const SCENARIOS: readonly Scenario[] = [
     commands: [quizs("providers"), quizs("live"), quizs("live", true)],
     expect: ["quizs providers list 失败（退出码 127）", "quizs live status 失败（退出码 127）"],
   },
+  {
+    name: "Quizs（T071）：名额库文件在，live status 带上 --provider-state-dir；permits 原样进 --json，文字多一行名额（排队、已退出只认整数）",
+    spec: {
+      ...GOOD,
+      "live:glm": liveStatus("ready", { permits: permits(1, 4, { queued: 0, held: 1, dispatched: 0, unknown_remote: 0 }, 0) }),
+      "live:minimax": liveStatus("ready", { permits: permits(4, 4, { queued: 2, held: 0, dispatched: 0, unknown_remote: 4 }, 3) }),
+      "live:stepfun": liveStatus("ready", { permits: permits(2, 2, { queued: 1, held: 2, dispatched: 0, unknown_remote: 0 }, 0) }),
+      "live:zz-null": liveStatus("ready", { permits: null }),
+      // 不是整数的排队、已退出当 0，已占与容量照打（bool 照 Python 的 str 打成 True）
+      "live:zz-odd": liveStatus("ready", { permits: { capacity: "4", occupied: true, counts: "x", orphaned: 1.5 } }),
+      // 小数照原样的 JSON 文本给（JSON.stringify 写不出 1.0）：容量打成 1.0，排队 2.0 不是整数、false 不是整数，都当 0
+      "live:zz-float": rawPermits('{"capacity": 1.0, "occupied": 0, "counts": {"queued": 2.0}, "orphaned": false}'),
+    },
+    env: QUIZS,
+    liveDirs: ["glm", "minimax", "stepfun", "zz-null", "zz-odd", "zz-float"],
+    permitStore: "file",
+    commands: [quizs("live"), quizs("live", true)],
+    expect: ["  名额：已占 1/4", "  名额：已占 4/4；排队 2；其中 3 个的请求进程已退出", "  名额：已占 2/2；排队 1", "  名额：已占 True/4", "  名额：已占 0/1.0"],
+    expectLog: ["--provider-state-dir"],
+  },
+  {
+    name: "Quizs（T071）：quizs-state 只有目录、没有库文件，不带 --provider-state-dir",
+    spec: { ...GOOD, "live:glm": liveStatus("ready") },
+    env: QUIZS,
+    liveDirs: ["glm"],
+    permitStore: "empty",
+    commands: [quizs("live"), quizs("live", true)],
+    expect: ["glm        mailbox  ready"],
+    lacksLog: ["--provider-state-dir"],
+  },
+  {
+    name: "Quizs（T071）：quizs-state 是个文件，不带 --provider-state-dir",
+    spec: { ...GOOD, "live:glm": liveStatus("ready") },
+    env: QUIZS,
+    liveDirs: ["glm"],
+    permitStore: "plain",
+    // expect 比的是 JSON.stringify 过的步骤，--json 那一步的引号都转义过：拿文字输出那一行
+    commands: [quizs("live"), quizs("live", true)],
+    expect: ["glm        mailbox  ready"],
+    lacksLog: ["--provider-state-dir"],
+  },
 ];
 
 interface StepResult {
@@ -315,6 +369,10 @@ function runReads(scenario: Scenario, index: number): void {
   writeRecord(repo, "t-probe", 1, RECORD);
   writeRecord(repo, "t-bad", 1, { ...RECORD, thinking: 3 });
   for (const name of scenario.liveDirs ?? []) mkdirSync(join(repo, ".agent", "mailbox", "quizs-live", name), { recursive: true });
+  const stateDir = join(repo, ".agent", "mailbox", "quizs-state");
+  if (scenario.permitStore === "plain") writeFileSync(stateDir, "不是目录");
+  if (scenario.permitStore === "empty" || scenario.permitStore === "file") mkdirSync(stateDir, { recursive: true });
+  if (scenario.permitStore === "file") writeFileSync(join(stateDir, "provider-permits.sqlite"), "");
   writeFileSync(join(BIN, "fake-pi.json"), JSON.stringify(scenario.spec));
   if (scenario.localScript) {
     copyFileSync(join(BIN, "fake-pi.mjs"), join(repo, "fake-pi.mjs"));
@@ -336,6 +394,8 @@ function runReads(scenario: Scenario, index: number): void {
     const python = results[0] as (typeof results)[number];
     const output = JSON.stringify(python.steps);
     for (const fragment of scenario.expect) expect(output, `${scenario.name}：${fragment}`).toContain(fragment);
+    for (const fragment of scenario.expectLog ?? []) expect(python.log, `${scenario.name}：假 pi 收到 ${fragment}`).toContain(fragment);
+    for (const fragment of scenario.lacksLog ?? []) expect(python.log, `${scenario.name}：假 pi 不该收到 ${fragment}`).not.toContain(fragment);
     for (const [position, other] of results.slice(1).entries()) {
       const differ = other.steps.findIndex((step, at) => JSON.stringify(step) !== JSON.stringify(python.steps[at]));
       expect(differ === -1 ? null : { runner: RUNNERS[position + 1], python: python.steps[differ], other: other.steps[differ] }, scenario.name).toEqual(null);

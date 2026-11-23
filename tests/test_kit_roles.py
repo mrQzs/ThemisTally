@@ -2087,7 +2087,7 @@ class HubRoles(RolesRepo):
 
 
 #: config quizs 的替身（r3 第 165 轮）：按参数从旁边的 quizs.json 取回答（providers list 取 "providers"，live status 取
-#: "live:<目录名>"），把收到的参数记进旁边的 quizs.log
+#: "live:<--live-dir 那个目录的名字>"；T071 起后面可能还跟着 --provider-state-dir，不能取最后一个参数），把收到的参数记进旁边的 quizs.log
 FAKE_QUIZS = """import json, sys
 from pathlib import Path
 here = Path(__file__).resolve().parent
@@ -2095,7 +2095,8 @@ args = sys.argv[1:]
 with open(here / "quizs.log", "a", encoding="utf-8") as handle:
     handle.write(json.dumps(args) + chr(10))
 spec = json.loads((here / "quizs.json").read_text(encoding="utf-8"))
-key = "providers" if args[:2] == ["providers", "list"] else "live:" + Path(args[-1]).name if args[:2] == ["live", "status"] else "other"
+live = "live:" + Path(args[args.index("--live-dir") + 1]).name if args[:2] == ["live", "status"] else "other"
+key = "providers" if args[:2] == ["providers", "list"] else live
 reply = spec.get(key) or {"code": 9}
 sys.stdout.write(reply.get("out", ""))
 sys.stderr.write(reply.get("err", ""))
@@ -2233,6 +2234,55 @@ class QuizsFacts(RolesRepo):
             self.assertEqual((row["source"], row["provider"], row["live_dir"], row["status"]), ("env", None, None, None))
             self.assertIn(needle, row["problem"])
         self.assertEqual(self.calls(), [])
+
+    def test_live_brings_the_permit_store_only_when_its_file_is_there(self):
+        # T071 D1/D2：Quizs M14 的 live status 给了 --provider-state-dir 才报 permits；名额库目录不在、是文件、里面没有库文件，
+        # Quizs 都按用法错退出 2，所以只在 provider-permits.sqlite 是文件时才带上。文字输出多一行名额
+        live = self.repo / ".agent" / "mailbox" / "quizs-live"
+        names = ("glm", "minimax", "stepfun", "zz-flat", "zz-null", "zz-odd")
+        for name in names:
+            (live / name).mkdir(parents=True)
+        self.spec({"live:" + name: self.status("ready") for name in names})
+        state = self.repo / ".agent" / "mailbox" / "quizs-state"
+        plain = [["live", "status", "--live-dir", str(live / name)] for name in names]
+
+        def run_both():
+            code, out, err = run_config(["quizs", "live", "--json"], self.repo)
+            self.assertEqual(code, 0, err)
+            code, text, err = run_config(["quizs", "live"], self.repo)
+            self.assertEqual(code, 0, err)
+            return json.loads(out)["live"], text.splitlines()
+
+        run_both()  # 名额库目录不在
+        state.write_text("不是目录", encoding="utf-8")
+        run_both()  # 是个文件
+        state.unlink()
+        (state / "provider-permits.sqlite").mkdir(parents=True)
+        run_both()  # 目录在，库文件那个名字却是个目录
+        (state / "provider-permits.sqlite").rmdir()
+        _rows, lines = run_both()  # 目录在、没有库文件
+        self.assertEqual(self.calls(), plain * 8)
+        self.assertFalse(any("名额" in line for line in lines))
+
+        def permits(occupied, capacity, counts, orphaned):
+            return {"scope": "s" * 64, "capacity": capacity, "registered": True, "counts": counts, "occupied": occupied,
+                    "orphaned": orphaned}
+
+        given = {"glm": permits(1, 4, {"queued": 0, "held": 1, "dispatched": 0, "unknown_remote": 0}, 0),
+                 "minimax": permits(4, 4, {"queued": 2, "held": 0, "dispatched": 0, "unknown_remote": 4}, 3),
+                 "stepfun": permits(2, 2, {"queued": 1, "held": 2, "dispatched": 0, "unknown_remote": 0}, 0),
+                 "zz-flat": {"capacity": 1, "occupied": 0, "counts": "x", "orphaned": "2"},
+                 "zz-null": None,
+                 "zz-odd": {"capacity": "4", "occupied": True, "counts": {"queued": True}, "orphaned": 1.5}}
+        self.spec({"live:" + name: self.status("ready", permits=value) for name, value in given.items()})
+        (state / "provider-permits.sqlite").write_bytes(b"")
+        rows, lines = run_both()
+        self.assertEqual(self.calls()[len(plain) * 8:], [args + ["--provider-state-dir", str(state)] for args in plain] * 2)
+        self.assertEqual([row["status"]["permits"] for row in rows], [given[name] for name in names])  # 原样带出
+        self.assertEqual([line for line in lines if line.startswith("  ")],
+                         ["  名额：已占 1/4", "  名额：已占 4/4；排队 2；其中 3 个的请求进程已退出", "  名额：已占 2/2；排队 1",
+                          "  名额：已占 0/1", "  名额：已占 True/4"])  # null 没有这一行；不是整数的排队、已退出当 0，已占与容量照打
+        self.assertEqual([line.split()[0] for line in lines if not line.startswith("  ")], list(names))
 
 
 if __name__ == "__main__":

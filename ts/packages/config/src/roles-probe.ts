@@ -367,6 +367,9 @@ const QUIZS_PROVIDERS_SCHEMA = "quizs.providers.v1";
 const QUIZS_LIVE_SCHEMA = "quizs.live-status.v1";
 const QUIZS_TIMEOUT = 30;
 const QUIZS_LIVE_STATES: readonly PyValue[] = ["ready", "expired", "build_mismatch", "invalid", "missing"];
+/** kit_roles 的 QUIZS_STATE_ROOT、QUIZS_PERMIT_STORE（T071 D1/D2）：hub 的工人共用的名额库目录（信箱下）与它的库文件名。 */
+const QUIZS_STATE_ROOT = "quizs-state";
+const QUIZS_PERMIT_STORE = "provider-permits.sqlite";
 
 /** json.loads(text)，except ValueError 时为 None（RecursionError 照抛，同 Python）。 */
 function loadsOrNone(text: string): PyValue {
@@ -431,6 +434,7 @@ interface LiveSet {
 }
 
 const isDir = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
 /** kit_roles._quizs_live_sets：信箱 quizs-live/ 下的每个目录，再加环境变量给的那一套。 */
 function quizsLiveSets(root: string): LiveSet[] {
@@ -454,15 +458,33 @@ function quizsProviderOf(status: PyDict): string | null {
   return QUIZS_PROFILE_IDS.find(([, known]) => known === id)?.[0] ?? null;
 }
 
+/**
+ * kit_roles._quizs_permits_line（T071 D1/D2）：permits 是对象才有这一行；已占与容量照打，排队与已退出只认真正的整数（pyjson 的 bigint，
+ * bool、小数都不算）且大于 0，别的一律当 0。
+ */
+function quizsPermitsLine(permits: PyValue | undefined): string | null {
+  if (!isDict(permits)) return null;
+  const counts = permits.get("counts");
+  const queued = isDict(counts) ? counts.get("queued") : null;
+  const orphaned = permits.get("orphaned");
+  let line = `  名额：已占 ${text(permits.get("occupied"))}/${text(permits.get("capacity"))}`;
+  if (typeof queued === "bigint" && queued > 0n) line += `；排队 ${text(queued)}`;
+  if (typeof orphaned === "bigint" && orphaned > 0n) line += `；其中 ${text(orphaned)} 个的请求进程已退出`;
+  return line;
+}
+
 async function quizsLive(env: RolesEnv): Promise<number> {
   const { ctx, config } = openChecked(env);
   const [childEnvironment] = childEnv(config);
   const command = quizsCommand();
+  // T071 D1/D2：库文件在才带上名额库（Quizs M14 起 live status 报 permits）；目录不在、是文件、里面没有库文件时 Quizs 都按用法错退出 2
+  const stateDir = purePathStr(ctx.repo.root, ".agent", "mailbox", QUIZS_STATE_ROOT);
+  const store = isFile(purePathStr(stateDir, QUIZS_PERMIT_STORE)) ? ["--provider-state-dir", stateDir] : [];
   const rows: PyDict[] = [];
   for (const set of quizsLiveSets(ctx.repo.root)) {
     let status: PyDict | null = null;
     let { provider, problem } = set;
-    if (set.live_dir !== null) [status, problem] = await quizsJson(command, ["live", "status", "--live-dir", set.live_dir], childEnvironment, QUIZS_LIVE_SCHEMA);
+    if (set.live_dir !== null) [status, problem] = await quizsJson(command, ["live", "status", "--live-dir", set.live_dir, ...store], childEnvironment, QUIZS_LIVE_SCHEMA);
     if (status !== null && !QUIZS_LIVE_STATES.includes(status.get("state") ?? null)) {
       problem = `quizs live status 给的 state 不认得：${shownValue(status.get("state"))}`;
       status = null;
@@ -483,6 +505,8 @@ async function quizsLive(env: RolesEnv): Promise<number> {
     const missing = status.get("missing");
     const note = row.get("problem") || (Array.isArray(missing) && missing.length ? `缺 ${missing.map((name) => text(name)).join("、")}` : status.get("problem") ?? null);
     if (pyTruthy(note ?? null)) env.out.print(`  ${text(note)}`);
+    const permits = quizsPermitsLine(status.get("permits"));
+    if (permits) env.out.print(permits);
   }
   return EXIT_OK;
 }

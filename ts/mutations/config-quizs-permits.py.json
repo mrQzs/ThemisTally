@@ -1,0 +1,66 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "permit_store_only_when or live_runs_live_status"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "P01 库文件不在也带名额库",
+      "file": "scripts/kit_roles.py",
+      "old": "store = [\"--provider-state-dir\", str(state_dir)] if (state_dir / QUIZS_PERMIT_STORE).is_file() else []",
+      "new": "store = [\"--provider-state-dir\", str(state_dir)]"
+    },
+    {
+      "name": "P02 只看名额库目录在不在",
+      "file": "scripts/kit_roles.py",
+      "old": "if (state_dir / QUIZS_PERMIT_STORE).is_file() else []",
+      "new": "if state_dir.is_dir() else []"
+    },
+    {
+      "name": "P03 名额库目录传成信箱根",
+      "file": "scripts/kit_roles.py",
+      "old": "store = [\"--provider-state-dir\", str(state_dir)] if",
+      "new": "store = [\"--provider-state-dir\", str(state_dir.parent)] if"
+    },
+    {
+      "name": "P04 排队不看是不是整数",
+      "file": "scripts/kit_roles.py",
+      "old": "if isinstance(queued, int) and not isinstance(queued, bool) and queued > 0:",
+      "new": "if queued:"
+    },
+    {
+      "name": "P05 已退出不看是不是整数",
+      "file": "scripts/kit_roles.py",
+      "old": "if isinstance(orphaned, int) and not isinstance(orphaned, bool) and orphaned > 0:",
+      "new": "if orphaned:"
+    },
+    {
+      "name": "P06 counts 不是对象也去取",
+      "file": "scripts/kit_roles.py",
+      "old": "queued = counts.get(\"queued\") if isinstance(counts, dict) else None",
+      "new": "queued = counts.get(\"queued\")"
+    },
+    {
+      "name": "P07 已占与容量对调",
+      "file": "scripts/kit_roles.py",
+      "old": "% (permits.get(\"occupied\"), permits.get(\"capacity\"))",
+      "new": "% (permits.get(\"capacity\"), permits.get(\"occupied\"))"
+    },
+    {
+      "name": "P08 名额行不打",
+      "file": "scripts/kit_roles.py",
+      "old": "            print(permits)",
+      "new": "            pass"
+    }
+  ]
+}
