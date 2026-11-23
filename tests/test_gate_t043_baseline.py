@@ -886,7 +886,7 @@ function wrapClassOf(table: Element): string {
 }
 
 describe('T043 Quizs 一块：ok 情景', () => {
-  it('三节都在、每个 section 带 h2、Quizs 在「就绪检查」之后；提供方档案表恰四列两行逐字；live 表恰六列两套就绪；两表容器是 rt-quizs-table 不是 rt-table', async () => {
+  it('三节都在、每个 section 带 h2、Quizs 在「就绪检查」之后；提供方档案表恰四列两行逐字；live 表恰七列两套就绪；两表容器是 rt-quizs-table 不是 rt-table', async () => {
     await mountApp('#/runtimes');
     expect(frame()!.getAttribute('data-page-state')).toBe('data');
     const r = needPageRoot();
@@ -906,7 +906,7 @@ describe('T043 Quizs 一块：ok 情景', () => {
     expect(textOf(deepseek['计费'])).toBe('预付余额');
     expect(rowsOf(pt).length).toBe(2);
     const lt = liveTable();
-    expect(headsOf(lt), 'live 套表恰好六列').toEqual(['提供方', '来源', '状态', '证书到期', '档案有效期', '下一步']);
+    expect(headsOf(lt), 'live 套表恰好七列').toEqual(['提供方', '来源', '状态', '名额', '证书到期', '档案有效期', '下一步']);
     const mailbox = rowByColumn(lt, '来源', '信箱');
     const fromEnv = rowByColumn(lt, '来源', '环境变量');
     for (const row of [mailbox, fromEnv]) {

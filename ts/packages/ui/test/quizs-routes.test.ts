@@ -35,7 +35,9 @@ const LIVE_JSON = JSON.stringify({
     { source: "mailbox", provider: "deepseek", live_dir: "/tmp/quizs-live/deepseek", problem: null,
       status: { state: "ready", problem: null, missing: ["plan.json", "profile.json", "qualification.json"],
         certificate: { issued_at_ms: 1789000000000, expires_at_ms: 1790000000000 },
-        profile: { id: "deepseek-api", valid_until: "2026-11-14T08:00:00.000Z" } } },
+        profile: { id: "deepseek-api", valid_until: "2026-11-14T08:00:00.000Z" },
+        permits: { scope: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", capacity: 4, registered: true,
+          counts: { queued: 2, held: 1, dispatched: 0, unknown_remote: 0 }, occupied: 3, orphaned: 1 } } },
     { source: "mailbox", provider: "minimax", live_dir: "/tmp/quizs-live/minimax", problem: "缺 plan.json",
       status: { state: "Ready", problem: "证书过期", missing: ["plan.json", "notes.txt"],
         certificate: { expires_at_ms: 1790000000000 },
@@ -160,6 +162,25 @@ describe("替身：两条 Quizs 读路由的 argv、信封与白名单", () => {
     expect(badStatus["state"], "越界的 state 应遮成 <redacted>").toBe("<redacted>");
     expect(badStatus["problem"]).toBe("证书过期");
     expect(badStatus["missing"]).toEqual(["plan.json", "<redacted>"]);
+  });
+
+  it("live 的 permits 透传：data.live[0].status.permits 存在，capacity/occupied/orphaned 与 counts 四项数字原样到达", async () => {
+    started = await startApp();
+    process.env["FAKE_KERNEL_JSON"] = LIVE_JSON;
+    const response = await started.get("/api/v1/quizs/live");
+    expect(response.status).toBe(200);
+    const live = rows((await envelopeOf(response))["data"], "live");
+    const status = (live[0] ?? {})["status"] as Record<string, unknown>;
+    const permits = status["permits"] as Record<string, unknown>;
+    expect(permits, "第一套 status 应带出 permits").toBeTruthy();
+    expect(Number(permits["capacity"])).toBe(4);
+    expect(Number(permits["occupied"])).toBe(3);
+    expect(Number(permits["orphaned"])).toBe(1);
+    const counts = permits["counts"] as Record<string, unknown>;
+    expect(Number(counts["queued"])).toBe(2);
+    expect(Number(counts["held"])).toBe(1);
+    expect(Number(counts["dispatched"])).toBe(0);
+    expect(Number(counts["unknown_remote"])).toBe(0);
   });
 
   it("内核退出非 0：回 200、ok 为假、exit_code 原样", async () => {

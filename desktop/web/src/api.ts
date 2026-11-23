@@ -256,12 +256,22 @@ export interface QuizsProvidersData {
 
 // Quizs live 一套的状态（data.live[].status）：null 表示这一套读不出状态（不解析 problem 的文字来判定）。
 // live_dir、plan.*、issued_at_ms、capabilities 服务未登记，这里一个都不写。
+// permits 也不在服务白名单里，照默认口径透传（数字原样），界面据此显示「名额」列。
 export interface QuizsLiveStatus {
   state: string;
   problem: string | null;
   missing: string[];
   certificate: { expires_at_ms: number | null } | null;
   profile: { valid_until: string | null } | null;
+  permits?: QuizsPermits | null;
+}
+
+// Quizs 名额（data.live[].status.permits）：已占/容量与排队、已退出的占用；scope 与 registered 界面不用，不写进类型。
+export interface QuizsPermits {
+  capacity: number;
+  occupied: number;
+  orphaned: number;
+  counts: { queued: number; held: number; dispatched: number; unknown_remote: number } | null;
 }
 export interface QuizsLiveRow {
   source: 'mailbox' | 'env';

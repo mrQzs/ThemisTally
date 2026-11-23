@@ -2,7 +2,7 @@
 // 文案是合同逐字表，测试照它断言；纯函数不碰 DOM、不引计时器，时刻一律经 components/RelativeTime 的
 // formatLocalUtc（本地加 UTC 的那串拼写只许出现在那一份文件里，本文件不自己拼）。
 import type { TagTone } from '../../components';
-import type { Envelope, QuizsLiveData, QuizsProvidersData } from '../../api';
+import type { Envelope, QuizsLiveData, QuizsPermits, QuizsProvidersData } from '../../api';
 import { formatLocalUtc } from '../../components/RelativeTime';
 
 /** 兜底占位符：字段为 null、缺键或不是预期形状时显示它。 */
@@ -90,4 +90,26 @@ export function providersUnavailable(env: Envelope<QuizsProvidersData>): boolean
 /** live 读失败：只在 live 套表的位置写读失败，提供方档案照常。 */
 export function liveUnavailable(env: Envelope<QuizsLiveData>): boolean {
   return !env.ok || env.data == null;
+}
+
+/**
+ * 名额列（D5）：permits 不是对象、或 occupied/capacity 不是非负整数时返回「—」与「名额：没有数据」；
+ * 否则 usage 是 `已占/容量`，queued 取 counts.queued、orphaned 取 permits.orphaned（都只认非负整数，否则 0），
+ * label 逐字「名额：已占 {occupied} 个，共 {capacity} 个」，queued>0 追加「；排队 {queued} 个」，
+ * orphaned>0 再追加「；其中 {orphaned} 个的请求进程已退出」（先排队、后已退出）。
+ */
+export function livePermits(permits: QuizsPermits | null | undefined): { usage: string; queued: number; orphaned: number; label: string } {
+  const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  const bad = { usage: DASH, queued: 0, orphaned: 0, label: '名额：没有数据' };
+  if (permits == null || typeof permits !== 'object') return bad;
+  const { capacity, occupied } = permits;
+  if (!nonNegInt(capacity) || !nonNegInt(occupied)) return bad;
+  const counts = permits.counts;
+  const queued = counts != null && typeof counts === 'object' && nonNegInt(counts.queued) ? counts.queued : 0;
+  const orphaned = nonNegInt(permits.orphaned) ? permits.orphaned : 0;
+  const usage = `${occupied}/${capacity}`;
+  let label = `名额：已占 ${occupied} 个，共 ${capacity} 个`;
+  if (queued > 0) label += `；排队 ${queued} 个`;
+  if (orphaned > 0) label += `；其中 ${orphaned} 个的请求进程已退出`;
+  return { usage, queued, orphaned, label };
 }

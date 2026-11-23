@@ -2,7 +2,7 @@
 // 两个信封整个收下：providers 或 live 任一读失败只在这一块里写出来，已登记与就绪检查照常。
 // 区块里没有任何按钮与复制入口；文案、标签色调与时刻的纯函数在 runtimes-quizs-logic，这里只负责摆。
 import type { ReactNode } from 'react';
-import type { Envelope, QuizsLiveData, QuizsProvidersData } from '../../api';
+import type { Envelope, QuizsLiveData, QuizsPermits, QuizsProvidersData } from '../../api';
 import { Table, Tag, type TableColumn } from '../../components';
 import { Section } from './common-Section';
 import {
@@ -10,6 +10,7 @@ import {
   formatIsoUtc,
   formatMsUtc,
   liveNextStep,
+  livePermits,
   liveSourceLabel,
   liveStateLabel,
   liveUnavailable,
@@ -39,6 +40,7 @@ interface LiveRowData {
   提供方: string;
   来源: string;
   状态: ReactNode;
+  名额: ReactNode;
   证书到期: string;
   档案有效期: string;
   下一步: string;
@@ -48,10 +50,28 @@ const LIVE_COLUMNS: readonly TableColumn<LiveRowData>[] = [
   { key: '提供方', header: '提供方' },
   { key: '来源', header: '来源' },
   { key: '状态', header: '状态' },
+  { key: '名额', header: '名额' },
   { key: '证书到期', header: '证书到期' },
   { key: '档案有效期', header: '档案有效期' },
   { key: '下一步', header: '下一步' },
 ];
+
+/** 名额格：usage、排队「排队 N」、已退出 warning Tag；整格可见内容包进带 aria-label 的 span（无障碍名称为 label 全文）。 */
+function permitsCell(permits: QuizsPermits | null | undefined): ReactNode {
+  const p = livePermits(permits);
+  return (
+    <span aria-label={p.label}>
+      {p.usage}
+      {p.queued > 0 ? ` 排队 ${p.queued}` : null}
+      {p.orphaned > 0 ? (
+        <>
+          {' '}
+          <Tag tone="warning">{p.orphaned} 个已退出</Tag>
+        </>
+      ) : null}
+    </span>
+  );
+}
 
 /** 退出码的写法：超时（504）一类信封的退出码是 null，那时写「没有返回退出码」。 */
 function exitCodeText(exitCode: number | null): string {
@@ -130,6 +150,7 @@ export function QuizsBlock({
               提供方: row.provider ?? DASH,
               来源: liveSourceLabel(row.source),
               状态: <Tag tone={state.tone}>{state.label}</Tag>,
+              名额: permitsCell(status?.permits),
               证书到期: formatMsUtc(status?.certificate?.expires_at_ms),
               档案有效期: formatIsoUtc(status?.profile?.valid_until),
               下一步: nextStepCell(

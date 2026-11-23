@@ -5,6 +5,7 @@ import {
   formatIsoUtc,
   formatMsUtc,
   liveNextStep,
+  livePermits,
   liveSourceLabel,
   liveStateLabel,
   liveUnavailable,
@@ -116,5 +117,36 @@ describe('providersUnavailable / liveUnavailable', () => {
     expect(liveUnavailable(okEnv({ live: [] }))).toBe(false);
     expect(liveUnavailable(okEnv(null))).toBe(true);
     expect(liveUnavailable(badEnv(['config', 'quizs', 'live', '--json'], null))).toBe(true);
+  });
+});
+
+describe('livePermits', () => {
+  const base = { capacity: 4, occupied: 2, orphaned: 0, counts: { queued: 0, held: 0, dispatched: 0, unknown_remote: 0 } };
+  const none = { usage: '—', queued: 0, orphaned: 0, label: '名额：没有数据' };
+
+  it('有名额无排队：usage 是 已占/容量，label 不带后缀', () => {
+    expect(livePermits(base)).toEqual({ usage: '2/4', queued: 0, orphaned: 0, label: '名额：已占 2 个，共 4 个' });
+  });
+
+  it('有排队：queued 取 counts.queued，label 追加「；排队 N 个」', () => {
+    expect(livePermits({ ...base, occupied: 3, counts: { queued: 2, held: 1, dispatched: 0, unknown_remote: 0 } }))
+      .toEqual({ usage: '3/4', queued: 2, orphaned: 0, label: '名额：已占 3 个，共 4 个；排队 2 个' });
+  });
+
+  it('有已退出：orphaned 取 permits.orphaned，label 在排队之后追加「；其中 N 个的请求进程已退出」', () => {
+    expect(livePermits({ ...base, occupied: 4, orphaned: 1, counts: { queued: 1, held: 0, dispatched: 0, unknown_remote: 0 } }))
+      .toEqual({ usage: '4/4', queued: 1, orphaned: 1, label: '名额：已占 4 个，共 4 个；排队 1 个；其中 1 个的请求进程已退出' });
+  });
+
+  it('缺 permits：usage 是「—」、label 是「名额：没有数据」', () => {
+    expect(livePermits(null)).toEqual(none);
+    expect(livePermits(undefined)).toEqual(none);
+  });
+
+  it('非整数兜底：occupied/capacity 是小数、负数、字符串、null 时 usage 是「—」', () => {
+    expect(livePermits({ ...base, capacity: 4.5 })).toEqual(none);
+    expect(livePermits({ ...base, occupied: -1 })).toEqual(none);
+    expect(livePermits({ ...base, occupied: '3' } as any)).toEqual(none);
+    expect(livePermits({ ...base, capacity: null } as any)).toEqual(none);
   });
 });

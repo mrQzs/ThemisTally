@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import App from '../src/App';
+import { QuizsBlock } from '../src/pages/readonly1/runtimes-QuizsBlock';
 import { setLiveClientForTests } from '../src/live/mode';
 import { formatLocalUtc } from '../src/components/RelativeTime';
 
@@ -121,7 +122,7 @@ function clientWith(over: Record<string, () => Promise<any>>): string[] {
 }
 
 describe('Quizs 一块：ok 情景', () => {
-  it('Quizs 在「就绪检查」之后；提供方档案表四列两行逐字；live 表六列两套就绪；容器类不用 rt-table', async () => {
+  it('Quizs 在「就绪检查」之后；提供方档案表四列两行逐字；live 表七列两套就绪；容器类不用 rt-table', async () => {
     await mount('#/runtimes');
     expect(frame().getAttribute('data-page-state')).toBe('data');
     const titles = qa(pageRoot(), 'section').map((s: any) => {
@@ -142,7 +143,7 @@ describe('Quizs 一块：ok 情景', () => {
     expect(text(deepseek['计费'])).toBe('预付余额');
     expect(rowsOf(pt).length).toBe(2);
     const lt = tableOf(quizsSection(), 'Quizs live 套');
-    expect(headsOf(lt)).toEqual(['提供方', '来源', '状态', '证书到期', '档案有效期', '下一步']);
+    expect(headsOf(lt)).toEqual(['提供方', '来源', '状态', '名额', '证书到期', '档案有效期', '下一步']);
     const mailbox = rowByColumn(lt, '来源', '信箱');
     const fromEnv = rowByColumn(lt, '来源', '环境变量');
     for (const row of [mailbox, fromEnv]) {
@@ -303,5 +304,57 @@ describe('Quizs 一块：broken 情景与注入的失败', () => {
     expect(frame().getAttribute('data-page-state')).toBe('error');
     expect(text(frame())).toContain('命令（config runtime list）返回退出码 6');
     expect(pageRoot()).toBeNull();
+  });
+});
+
+// 名额列（合同 D6）：直挂 QuizsBlock 的假数据——四种名额形状、名额格的无障碍名称与「整块没有按钮」。
+describe('Quizs 名额列：直挂 QuizsBlock', () => {
+  const okEnv = (data: unknown): any => ({ ok: true, exit_code: 0, data, output: [], messages: [], command: ['gate'], elapsed_ms: 0 });
+  const liveRow = (provider: string, permits: unknown): any => ({
+    source: 'mailbox', provider, problem: null,
+    status: permits === undefined
+      ? { state: 'ready', problem: null, missing: [], certificate: null, profile: null }
+      : { state: 'ready', problem: null, missing: [], certificate: null, profile: null, permits },
+  });
+  const block = (live: unknown[]): any =>
+    render(<QuizsBlock quizs={{ providers: okEnv({ providers: [] }), live: okEnv({ live }) }} />).container;
+
+  it('四种名额形状：有名额（usage 可见）、有排队、有已退出（warning Tag）、没有 permits 显示「—」', () => {
+    const c = block([
+      liveRow('plain', { capacity: 4, occupied: 2, orphaned: 0, counts: { queued: 0, held: 0, dispatched: 0, unknown_remote: 0 } }),
+      liveRow('queued', { capacity: 4, occupied: 2, orphaned: 0, counts: { queued: 3, held: 0, dispatched: 0, unknown_remote: 0 } }),
+      liveRow('busy', { capacity: 4, occupied: 4, orphaned: 1, counts: { queued: 1, held: 0, dispatched: 0, unknown_remote: 0 } }),
+      liveRow('none', undefined),
+    ]);
+    const lt = tableOf(c, 'Quizs live 套');
+    expect(headsOf(lt)).toEqual(['提供方', '来源', '状态', '名额', '证书到期', '档案有效期', '下一步']);
+    const plain = rowByColumn(lt, '提供方', 'plain');
+    expect(text(plain['名额'])).toBe('2/4');
+    expect(plain['名额'].querySelector('[data-tone]'), '没有已退出时名额格不应有 Tag').toBeNull();
+    const queued = rowByColumn(lt, '提供方', 'queued');
+    expect(text(queued['名额'])).toContain('2/4');
+    expect(text(queued['名额'])).toContain('排队 3');
+    expect(text(queued['名额'])).not.toContain('已退出');
+    const busy = rowByColumn(lt, '提供方', 'busy');
+    expect(text(busy['名额'])).toContain('4/4');
+    expect(text(busy['名额'])).toContain('排队 1');
+    const tag = busy['名额'].querySelector('[data-tone="warning"]');
+    expect(tag, '已退出应是 warning 色调的 Tag').toBeTruthy();
+    expect(text(tag)).toBe('1 个已退出');
+    const none = rowByColumn(lt, '提供方', 'none');
+    expect(text(none['名额'])).toBe('—');
+  });
+
+  it('名额格的无障碍名称等于 label 全文；整块没有按钮', () => {
+    const c = block([
+      liveRow('plain', { capacity: 4, occupied: 2, orphaned: 0, counts: { queued: 0, held: 0, dispatched: 0, unknown_remote: 0 } }),
+      liveRow('busy', { capacity: 4, occupied: 4, orphaned: 1, counts: { queued: 1, held: 0, dispatched: 0, unknown_remote: 0 } }),
+    ]);
+    const lt = tableOf(c, 'Quizs live 套');
+    expect(rowByColumn(lt, '提供方', 'plain')['名额'].querySelector('span[aria-label]')?.getAttribute('aria-label'))
+      .toBe('名额：已占 2 个，共 4 个');
+    expect(rowByColumn(lt, '提供方', 'busy')['名额'].querySelector('span[aria-label]')?.getAttribute('aria-label'))
+      .toBe('名额：已占 4 个，共 4 个；排队 1 个；其中 1 个的请求进程已退出');
+    expect(qa(c, 'button'), '整块没有按钮').toEqual([]);
   });
 });
