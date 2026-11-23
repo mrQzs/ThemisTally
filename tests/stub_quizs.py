@@ -16,7 +16,9 @@ worker turn …
       cutoff     第二次回应写到单次输出上限（退出 4，UPSTREAM，provider_code OUTPUT_TOKEN_LIMIT）
       queue      名额排队超时，没有回复（退出 5，QUEUE_TIMEOUT）
       startfail  Quizs 自己没起来（退出 2，USAGE）
-      hang       头一步之后挂住，等 CTRL_BREAK（第 D5 轮的信号场景）
+      hang       头一步之后挂住，等 CTRL_BREAK（第 213 轮的信号场景）
+      hardhang   头一步之后又发出一个请求，然后不理 CTRL_BREAK、一直挂着，等着被杀（没有 result）
+      unrestored 交了执行报告，但收尾时工作区的隔离没恢复（退出 7，ISOLATION_UNRESTORED）
     收到 SIGBREAK（Windows 上 runSupervised 超时先发 CTRL_BREAK）时照 Quizs 印 CANCELLED、cancel_source signal 的 result，退出 5。
 """
 import json
@@ -258,6 +260,13 @@ def worker_turn(flags, repeated):
         stream.answered(2, "length")
         return stream.result(4, "UPSTREAM_ERROR", "UPSTREAM", retry_at=None, error_details={"retry_at": None, "provider_code": "OUTPUT_TOKEN_LIMIT"})
     stream.step(1, "先读合同，再改 src/a.ts。", [("read", None), ("edit", edit)])
+    if scenario == "hardhang":
+        stream.request(2)
+        if hasattr(signal, "SIGBREAK"):
+            signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+        for _ in range(3000):
+            time.sleep(0.2)
+        return 0
     if scenario == "hang":
         for _ in range(3000):
             time.sleep(0.2)
@@ -274,6 +283,10 @@ def worker_turn(flags, repeated):
         stream.event("final_format_rejected", errors=["代码块外有文字"], **stream.ids(2))
         stream.step(3, rescued)
         return stream.result(4, "UPSTREAM_ERROR", "FINAL_OUTPUT_FORMAT", physical_attempts=3)
+    if scenario == "unrestored":
+        stream.step(2, report)
+        details = {"isolation_state": "isolation_unrestored", "worktree_handoff_allowed": False}
+        return stream.result(7, "INTERNAL_ERROR", "ISOLATION_UNRESTORED", error_details=details, **details)
     stream.step(2, report)
     return stream.result(0, "COMPLETED", None, final_text=report)
 

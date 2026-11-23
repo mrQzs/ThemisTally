@@ -21,7 +21,7 @@ import { compilePatterns, globRegexText, matches, patternError, reEscape } from 
 import { branchSubject, deriveContractJson, invisibleCharWarnings, validateContract } from "@themis/dispatcher/contract";
 import { validatePlan } from "@themis/dispatcher/contract-plan";
 import { ambiguityDomainWords, ambiguityMentions, extractReport, interpretationMentions, messageText, reviewHints, summarizeEvents } from "@themis/dispatcher/events";
-import { summarizeQuizsEvents } from "@themis/dispatcher/events-quizs";
+import { quizsIsolationVerdict, summarizeQuizsEvents } from "@themis/dispatcher/events-quizs";
 import { cacheDirCleanup, maskPaths, maskedExitMention, matchExcerpt, outsideMentions, pathForms, protectedMentions, tempDirWithoutCleanup } from "@themis/dispatcher/shell-scan";
 import { writeSummary } from "@themis/dispatcher/summary";
 import { kernelProtectedPaths } from "@themis/dispatcher/kernel-config";
@@ -747,6 +747,8 @@ const OPS: Record<string, (request: Request) => Result | Promise<Result>> = {
           const [summary, finalText] = summarizeQuizsEvents(text("events"), fromTagged(request["executor"] as Tagged) as PyDict, String(request["plan_text"] ?? ""), deadline);
           return { ok: true, summary: toTagged(summary), final_text: finalText };
         }
+        case "quizs_isolation_verdict": // 第 213 轮：隔离探针输出的读法
+          return { ok: true, value: quizsIsolationVerdict(request["code"] as number, text("out")) };
         case "extract_report":
           return { ok: true, value: toTagged(extractReport(text("text"), text("run_dir"))) };
         case "review_hints":

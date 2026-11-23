@@ -24,8 +24,9 @@ import { cmpCodePoints, codePoints } from "@themis/base/pyre";
 import { redactSecrets } from "@themis/base/secrets";
 import { pyEq } from "@themis/base/pyvalue";
 import { DECISIONS_RECORD, answerValue, latestByPoint } from "./decision-records.ts";
+import { quizsSummaryLines, quizsSummaryNotes } from "./events-quizs.ts";
 import { writeText } from "./evidence.ts";
-import { attemptExecutor, frozenExecutorClass, readRecords } from "./metrics.ts";
+import { attemptExecutor, carrierLabel, frozenExecutorClass, readRecords } from "./metrics.ts";
 import { type Repo, readJsonOr } from "./repo.ts";
 import { getState } from "./status.ts";
 
@@ -212,8 +213,9 @@ export function writeSummary(runDir: string, repo: Repo, context: SummaryContext
     `- 实际模型：${pyIter(get(events, "actual_models", [])).map((model) => `${s(get(model, "provider"))}/${s(get(model, "model"))}`).join(", ") || "无"}（一致：${yesNo(get(events, "model_match"))}）· 提供商回报的思考级别：${
       pyJoin(",", get(events, "provider_thinking_levels", [])) || "未回报（只能确认请求的级别；映射方式取决于协议）"
     }`,
-    `- Pi 退出码：${s(get(run, "exit_code"))} · 用时 ${s(get(run, "wall_seconds"))}s / 上限 ${s(get(run, "timeout_seconds"))}s · 超时：${yesNo(get(run, "timed_out"))} · 取消：${yesNo(get(run, "interrupted"))} · 残留进程：${s(get(run, "stray_processes"))}`,
+    `- ${carrierLabel(runDir)} 退出码：${s(get(run, "exit_code"))} · 用时 ${s(get(run, "wall_seconds"))}s / 上限 ${s(get(run, "timeout_seconds"))}s · 超时：${yesNo(get(run, "timed_out"))} · 取消：${yesNo(get(run, "interrupted"))} · 残留进程：${s(get(run, "stray_processes"))}`,
     `- 事件流：完整=${yesNo(get(events, "complete"))}（${s(get(events, "terminal_event"))}）· 行数 ${s(get(events, "lines"))} · 最终 stopReason=${s(get(events, "final_stop_reason"))} · 工具错误 ${s(get(events, "tool_errors"))} · 自动重试 ${pyLenValue(get(events, "auto_retries", []))} · 压缩 ${s(get(events, "compactions"))}`,
+    ...quizsSummaryLines(events),
     `- 用量：input ${s(get(usage, "input"))} / output ${s(get(usage, "output"))} / cacheRead ${s(get(usage, "cacheRead"))} / cacheWrite ${s(get(usage, "cacheWrite"))} · 费用 ${get(cost, "total") === null ? "未知" : s(get(cost, "total"))}（${s(get(cost, "status"))}）`,
     `- 执行报告：${s(get(report, "status"))}（执行器自述状态：${s(get(report, "executor_status"))}）`,
     `- 变更：${items(get(scope, "counts", new Map())).map(([key, value]) => s(key) + s(value)).join(" ")} · 越界 ${pyLenValue(get(scope, "violations", []))} · 警告 ${pyLenValue(get(scope, "warnings", []))}`,
@@ -359,6 +361,9 @@ export function writeSummary(runDir: string, repo: Repo, context: SummaryContext
     if (pyTruthy(declared)) notes.push(`${text}；报告列出了 interpretations / contract_conflicts / unresolved_questions，核对两者是否一致`);
     else attention.push(`${text}；报告的 interpretations、contract_conflicts 与 unresolved_questions 都为空：核对执行器是否自行选定了某种解释（全部摘录见 events-summary.json 的 ambiguity_mentions）`);
   }
+  const [quizsAttention, quizsNotes] = quizsSummaryNotes(events); // 第 213 轮：pi 的摘要两样都是空的
+  attention.push(...quizsAttention);
+  notes.push(...quizsNotes);
   const [decisionLines, decisionAttention] = decisionsSummary(runDir, context);
   attention.push(...decisionAttention);
   if (attention.length) lines.push("## 复审需要关注", "", ...attention.map((line) => `- ${line}`), "");

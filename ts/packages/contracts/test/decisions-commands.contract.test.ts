@@ -45,6 +45,29 @@ interface AttemptOptions {
   /** 事件文件的修改时间放到 5000 秒之前（静默很久）。 */
   readonly quietOld?: boolean;
   readonly started?: string;
+  /** 第 213 轮：Quizs 的 attempt（按角色、adapter quizs），事件是 Quizs 的：quiet 时最后一个非心跳事件在 5000 秒之前，busy 时在一小时之后；
+   *  心跳都是现在写的。 */
+  readonly quizs?: "quiet" | "busy";
+}
+
+/** Quizs 事件里的 at：三边用同一份。 */
+const QUIZS_AGO = new Date(Date.now() - 5_000_000).toISOString();
+const QUIZS_LATER = new Date(Date.now() + 3_600_000).toISOString();
+const QUIZS_NOW = new Date().toISOString();
+
+/** 一个 Quizs 执行端的事件尾部：文字取 message_delta，工具取 tool_call、出错的调用与被拒的调用，静默按最后一个非心跳事件算。 */
+function quizsEvents(kind: "quiet" | "busy"): string[] {
+  return [
+    { type: "init", at: QUIZS_AGO },
+    { type: "message_delta", text: "正在跑测试。", at: QUIZS_AGO },
+    { type: "tool_call", call_id: "c1", name: "bash", at: QUIZS_AGO },
+    { type: "tool_call", call_id: "c2", name: "read", at: QUIZS_AGO },
+    { type: "tool_error", call_id: "c2", name: "read", effect_status: "failed", at: QUIZS_AGO },
+    { type: "tool_batch_rejected", calls: [{ call_id: "c3", name: "grep", reason: "COMMAND_DENIED" }], at: QUIZS_AGO },
+    { type: "message_delta", text: "  ", at: kind === "quiet" ? QUIZS_AGO : QUIZS_LATER },
+    { type: "heartbeat", at: QUIZS_NOW },
+    { type: "heartbeat", at: QUIZS_NOW },
+  ].map((event) => JSON.stringify(event));
 }
 
 /** 一个运行中的 attempt：事件里有 assistant 文本、工具调用与一行坏 JSON；plan.md 有 Goal。 */
@@ -59,10 +82,11 @@ function runningAttempt(repo: string, options: AttemptOptions = {}): string {
     "{坏 JSON",
     JSON.stringify({ type: "message_end", message: { role: "assistant", content: "  " } }),
   ];
-  put(runDir, "events.jsonl", events.join(LF) + LF);
+  put(runDir, "events.jsonl", (options.quizs ? quizsEvents(options.quizs) : events).join(LF) + LF);
   put(runDir, "state.json", JSON.stringify({ state: "RUNNING", at: "2026-10-27T00:00:00Z" }));
   put(runDir, "plan.md", `# TASK: t1${LF}${LF}## Goal${LF}让测试通过。${LF}${LF}## Scope${LF}x${LF}`);
-  put(runDir, "meta.json", JSON.stringify({ task_id: "t1", attempt_no: 1 }));
+  put(runDir, "meta.json", JSON.stringify({ task_id: "t1", attempt_no: 1, ...(options.quizs ? { executor_binding: { adapter: "quizs" } } : {}) }));
+  if (options.quizs) put(runDir, "contract.json", JSON.stringify({ executor: { role: "execution", tools: ["read", "bash"] } }));
   if (options.started) put(runDir, "run-started.json", JSON.stringify({ started_at: options.started }));
   const when = Date.now() / 1000 + (options.quietOld ? -5000 : 3600);
   utimesSync(join(runDir, "events.jsonl"), when, when);
@@ -92,6 +116,8 @@ interface Scenario {
   readonly status: number;
   readonly text?: string | undefined;
   readonly absent?: string;
+  /** 发给端点的请求里要有的片段（照比较口径换过数字）。 */
+  readonly requests?: readonly string[];
 }
 
 async function runScenario(scenario: Scenario): Promise<void> {
@@ -106,7 +132,8 @@ async function runScenario(scenario: Scenario): Promise<void> {
       const shown = shownOf(result, { "<REPO>": repo });
       const record = join(runDir, "decisions.jsonl");
       // 有 run-started、静默很久时，运行秒数、静默秒数每秒都变：live 那列的秒数与 state 的哈希另外抹掉（state 本身在 requests 里比）
-      const running = (text: string): string => (scenario.attempt?.started || scenario.attempt?.quietOld ? text.replace(/live:([0-9]+t) [0-9]+s/gu, "live:$1 <N>s").replace(/"state_sha256": "[0-9a-f]+"/gu, `"state_sha256": "<H>"`) : text);
+      const changing = scenario.attempt?.started || scenario.attempt?.quietOld || scenario.attempt?.quizs === "quiet";
+      const running = (text: string): string => (changing ? text.replace(/live:([0-9]+t) [0-9]+s/gu, "live:$1 <N>s").replace(/"state_sha256": "[0-9a-f]+"/gu, `"state_sha256": "<H>"`) : text);
       results.push({
         status: shown.status,
         stdout: running(scrubNumbers(shown.stdout)),
@@ -123,6 +150,7 @@ async function runScenario(scenario: Scenario): Promise<void> {
   expect(first.status, JSON.stringify(first)).toBe(scenario.status);
   if (scenario.text) expect(first.stdout + first.stderr).toContain(scenario.text);
   if (scenario.absent) expect(first.stdout + first.stderr).not.toContain(scenario.absent);
+  for (const piece of scenario.requests ?? []) expect(first.requests).toContain(piece);
 }
 
 const status = (label: string, replies: readonly Reply[], json: boolean, expected: Partial<Scenario> = {}): Scenario => ({
@@ -147,6 +175,15 @@ const ASSESS: Scenario[] = [
   status("status --assess：run-health 没启用", [healthReply()], false, { config: { points: ["report-screen"] }, absent: "决策（run-health" }),
   status("status --assess：配置写错是用法错误", [healthReply()], false, { config: { mode: "loud" }, status: 2, text: "dispatch.config.json 的 decisions 无效" }),
   status("status --assess：运行了多久按 run-started 算", [healthReply()], false, { attempt: { started: "2026-10-01T00:00:00Z" }, text: "建议 keep_waiting" }),
+  // 第 213 轮：Quizs 的 attempt：心跳让文件的修改时间一直是新的，静默按最后一个非心跳事件的 at 算
+  status("status --assess（Quizs）：最后一个非心跳事件在 5000 秒之前、心跳一直在写：照它算静默，事实优先于模型", [healthReply()], false, {
+    attempt: { quizs: "quiet" }, text: "建议 prepare_next_contract（置信度 0.66）；<N> 秒没有新事件，事实优先于模型",
+    requests: ['"recent_output":"正在跑测试。"', '"recent_tools":[{"tool":"bash","error":false},{"tool":"read","error":true},{"tool":"grep","error":true}]',
+      '"tool_calls_recent":3'],
+  }),
+  status("status --assess（Quizs）：事件文件很久没改、最后一个非心跳事件在后头：不算静默", [healthReply()], false, {
+    attempt: { quizs: "busy", quietOld: true }, text: "建议 keep_waiting（置信度 0.66）", absent: "秒没有新事件",
+  }),
   wait("wait --assess：问一次，到时仍在运行", [healthReply()], { text: "再次运行 wait 继续等待" }),
   wait("wait --assess：on 模式、置信度达到阈值，提示一次", [healthReply("prepare_next_contract", 0.9)], {
     config: { mode: "on" }, text: "决策模型提示：建议 prepare_next_contract（连续 1 次）。运行不会被停止",

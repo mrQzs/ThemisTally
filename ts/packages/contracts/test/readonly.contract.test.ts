@@ -346,6 +346,32 @@ const CASES: Case[] = [
     check: (py) => expect(text(py)).toMatch(/live:0t \d+s/u),
   },
   {
+    name: "S08b RUNNING 的 live（Quizs，第 213 轮）：数 tool_call，空闲是上次 tool_call 之后的心跳数（40 个起提示），键照旧",
+    setup: (repo) => {
+      // 正文里转义过的 "type":"tool_call" 与 pi 的 tool_execution_end 都不算；第一次调用之前的心跳不算
+      const line = (value: unknown): string => JSON.stringify(value) + C(10);
+      const beats = (count: number): string => line({ seq: 0, type: "heartbeat" }).repeat(count);
+      const head = line({ seq: 1, type: "init" }) + beats(2) + line({ call_id: "c1", name: "read", type: "tool_call" }) +
+        line({ text: '"type":"tool_call"', type: "message_delta" }) + line({ type: "tool_execution_end" }) + line({ call_id: "c2", name: "bash", type: "tool_call" });
+      [41, 39].forEach((count, index) => {
+        const base = runs(repo, `quizs/attempt-00${index + 1}`);
+        put(base, "state.json", { state: "RUNNING" });
+        put(base, "meta.json", { task_id: "quizs", executor_binding: { adapter: "quizs" } });
+        put(base, "contract.json", { executor: { role: "execution", tools: ["read"] } });
+        put(base, "events.jsonl", head + beats(count));
+      });
+    },
+    ...status(null, true),
+    check: (py) => {
+      const rows = JSON.parse(text(py)) as { events_ok: string; live: Record<string, unknown> }[];
+      expect(rows.map((row) => row.live)).toEqual([
+        { tool_calls: 2, elapsed_seconds: null, deltas_since_last_tool: 41, long_idle: true },
+        { tool_calls: 2, elapsed_seconds: null, deltas_since_last_tool: 39, long_idle: false },
+      ]);
+      expect(rows.map((row) => row.events_ok)).toEqual(["live:2t 长时间没有工具调用（41 个心跳）", "live:2t"]);
+    },
+  },
+  {
     name: "S09 目标 task.vN：plan_version 按 Python 的 == 比较，1.0 等于 1，取编号最大的",
     setup: (repo) => {
       put(runs(repo, "delta/attempt-001"), "meta.json", { plan_version: 1 });

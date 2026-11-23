@@ -102,6 +102,12 @@ const wait = (label: string, files: Record<string, unknown>, timeout: number, st
 });
 
 const EVENTS = ['{"type":"tool_execution_end"}', '{"type":"message_update"}', '{"type":"tool_execution_end"}', '{"type":"message_update"}'].join(LF);
+/** 第 213 轮：Quizs 的执行端（按角色、adapter quizs）上次工具调用之后写了 41 个心跳（15 秒一个，过了 10 分钟）。 */
+const QUIZS_RUNNING = {
+  "state.json": state("RUNNING"), "meta.json": { task_id: "t1", executor_binding: { adapter: "quizs" } },
+  "contract.json": { executor: { role: "execution", tools: ["read"] } },
+  "events.jsonl": ['{"type":"heartbeat"}', '{"call_id":"c1","name":"read","type":"tool_call"}', ...Array<string>(41).fill('{"type":"heartbeat"}')].join(LF),
+};
 
 const SCENARIOS: Scenario[] = [
   mark("INTEGRATED，验收通过", () => ({ "state.json": state("PASS"), "verdicts/01.json": { verdict: "PASS" } }), { state: "INTEGRATED", ref: "abc123" }, 0),
@@ -194,6 +200,7 @@ const SCENARIOS: Scenario[] = [
 
   wait("已经结束", { "state.json": state("PASS"), "summary.md": "# 摘要" }, 5, 0),
   wait("还在跑，到时", { "state.json": state("RUNNING"), "events.jsonl": EVENTS }, 1, 3),
+  wait("还在跑（Quizs），到时：空闲按上次工具调用之后的心跳数", QUIZS_RUNNING, 1, 3),
   wait("PREPARED 没有开始", { "state.json": state("PREPARED") }, 1, 3),
   wait("状态未知", { "run.json": {} }, 1, 1),
   { ...wait("state.json 是数组：照 Python 崩", { "state.json": "[]" }, 5, 1), crash: true },
@@ -218,6 +225,7 @@ const TEXTS: Record<string, string> = {
   "工作树已经不在，保留的验收副本一并移除": "已移除验收副本：<WS>",
   "已经结束": "摘要：.agent/runs/t1/attempt-001/summary.md",
   "还在跑，到时": "· RUNNING · live:2t",
+  "还在跑（Quizs），到时：空闲按上次工具调用之后的心跳数": "· RUNNING · live:1t 长时间没有工具调用（41 个心跳）。再次运行 wait",
   "PREPARED 没有开始": "attempt 仍是 PREPARED",
   "状态未知": "无法确定 attempt 的状态（UNKNOWN）",
 };

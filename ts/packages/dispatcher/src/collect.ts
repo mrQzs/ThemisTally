@@ -15,12 +15,12 @@ import { pyEq } from "@themis/base/pyvalue";
 import { SHA_RE, mdSection } from "./contract.ts";
 import { DECISIONS_RECORD } from "./decision-records.ts";
 import { extractReport, reviewHints, summarizeEvents } from "./events.ts";
-import { quizsDeadlineStop, summarizeQuizsEvents } from "./events-quizs.ts";
+import { QUIZS_IN_FLIGHT_NOTE, quizsDeadlineStop, quizsInFlight, quizsProbeIsolation, summarizeQuizsEvents } from "./events-quizs.ts";
 import { loadAttempt, logEvent, pathArg, setState, sha256File, strArg, writeJson } from "./evidence.ts";
 import { plannerAttemptPublicationErrors } from "./gates.ts";
 import { diffRaw, ignoredInventory, mainRepoFingerprint, snapshotTree, treeFromPatch, unindexablePaths } from "./gitops.ts";
 import { extraProtectedPaths, plannerPaths, repoConfig } from "./kernel-config.ts";
-import { attemptAdapter, attemptExecutor } from "./metrics.ts";
+import { attemptAdapter, attemptExecutor, carrierLabel } from "./metrics.ts";
 import { DEPENDENCY_PATTERNS, PROTECTED_PATTERNS, SENSITIVE_PATTERNS, compilePatterns, hasControlChars, matches } from "./patterns.ts";
 import { expectsSettled } from "./pi-cli.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_OK, EXIT_USAGE, Repo, git, gitChecked, gitText, readJsonOr } from "./repo.ts";
@@ -320,6 +320,7 @@ export async function collect(
       planText: readTextOr(path.join(runDir, "plan.md")),
       protectedRoots: [repo.root],
     });
+  if (attemptAdapter(runDir) === "quizs") await quizsProbeIsolation(events, runInfo, workDir); // 第 213 轮：没有结局时，交候选之前问一次工作区的隔离
   writeJson(path.join(runDir, "events-summary.json"), events);
   writeJson(path.join(runDir, "report-status.json"), extractReport(finalText, runDir));
   let candidate: PyDict = new Map();
@@ -406,7 +407,7 @@ export async function cmdCollect(args: CollectArgs, out: PyOut, sessions: Sessio
   }
   const started = readJsonOr(path.join(runDir, "run-started.json"), new Map());
   const pid = recordedPid(runDir);
-  if (pidAlive(pid)) throw new DispatchError(`记录的 Pi 进程 ${String(pid)} 可能仍在运行；确认终止后再恢复。`);
+  if (pidAlive(pid)) throw new DispatchError(`记录的 ${carrierLabel(runDir)} 进程 ${String(pid)} 可能仍在运行；确认终止后再恢复。`);
   let runInfo = readJsonOr(path.join(runDir, "run.json"), null);
   if (runInfo === null) {
     runInfo = recoveredRunInfo(runDir, started);
@@ -420,6 +421,7 @@ export async function cmdCollect(args: CollectArgs, out: PyOut, sessions: Sessio
   const collected = await collect(repo, runDir, meta, contract, executor as PyDict, runInfo, sessions, summary);
   logEvent(runDir, "recovered_collection");
   out.print(`${collected}（恢复收集；事件可能不完整）`);
+  if (quizsInFlight(readJsonOr(path.join(runDir, "events-summary.json"), new Map()))) out.print(`NOTE  ${QUIZS_IN_FLIGHT_NOTE}`); // 第 213 轮
   return EXIT_OK;
 }
 
@@ -446,5 +448,6 @@ function recoveredRunInfo(runDir: string, started: PyValue): PyDict {
     ["wall_seconds", null], ["spawn_error", spawnError], ["expects_agent_settled", expects],
   ];
   for (const [key, value] of fields) info.set(key, value);
+  if (pyTruthy(info.get("spawn_error") ?? null) && attemptAdapter(runDir) === "quizs") info.set("spawn_error", "领取后调度器退出，未启动 quizs"); // 第 213 轮
   return info;
 }

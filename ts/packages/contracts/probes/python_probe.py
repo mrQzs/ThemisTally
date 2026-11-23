@@ -593,6 +593,8 @@ def op_events_call(request):
             summary, final_text = pi_dispatch.summarize_quizs_events(path("events"), from_tagged(request["executor"]),
                                                                      plan_text=request.get("plan_text", ""), deadline_ms=deadline)
             return {"ok": True, "summary": to_tagged(summary), "final_text": final_text}
+        if fn == "quizs_isolation_verdict":  # 第 213 轮：隔离探针输出的读法
+            return {"ok": True, "value": pi_dispatch.quizs_isolation_verdict(request["code"], request["out"])}
         if fn == "extract_report":
             return {"ok": True, "value": to_tagged(pi_dispatch.extract_report(request["text"], path("run_dir")))}
         if fn == "review_hints":

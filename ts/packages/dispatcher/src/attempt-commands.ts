@@ -17,6 +17,7 @@ import {
 import { DECISIONS_RECORD } from "./decision-records.ts";
 import { snapshotTree, treeDrift } from "./gitops.ts";
 import { repoConfig } from "./kernel-config.ts";
+import { attemptAdapter } from "./metrics.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, Repo, gitChecked, readJsonOr } from "./repo.ts";
 import { type DecisionSession, type HealthTracker, type SessionFactory, assessRun } from "./run-health.ts";
 import { getState, latestVerdict, liveFacts, liveText, resolveRunDir } from "./status.ts";
@@ -251,7 +252,7 @@ export async function cmdWait(args: WaitArgs, out: PyOut, sessions: SessionFacto
     }
     if (WAIT_ACTIVE_STATES.includes(state) || (state === "PREPARED" && elapsed < pyMin(60, timeout))) {
       if (elapsed >= timeout) {
-        const progress = state === "RUNNING" ? liveText(liveFacts(runDir)) : "";
+        const progress = state === "RUNNING" ? liveText(liveFacts(runDir), attemptAdapter(runDir)) : "";
         out.print(`仍在运行：${shown} · ${state}${progress ? ` · ${progress}` : ""}。再次运行 wait 继续等待。`);
         return EXIT_BLOCKED;
       }

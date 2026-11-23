@@ -19,6 +19,7 @@ import { runSupervised } from "@themis/base/supervise";
 import { ensureArgvSafe } from "./argv.ts";
 import { copyfile } from "./check-commands.ts";
 import { attemptProtectedPaths, collect } from "./collect.ts";
+import { QUIZS_IN_FLIGHT_NOTE, QUIZS_RELEASE_HINT, quizsInFlight } from "./events-quizs.ts";
 import { supervisedRecord } from "./command-runner.ts";
 import { logEvent, setState, sha256File, writeJson, writeText } from "./evidence.ts";
 import { ignoredInventory, mainRepoFingerprint } from "./gitops.ts";
@@ -60,13 +61,6 @@ export const QUIZS_REPORT_FIELDS: readonly string[] = [
   "task_id", "plan_version", "attempt_id", "executor_status", "summary", "changed_files", "self_checks", "dod", "contract_conflicts",
   "interpretations", "unresolved_questions", "limitations",
 ];
-/** 名额被已退出进程留下的结果不明请求占着时，站主怎么释放（同 hub 的 QUIZS_PERMIT_ORPHANED）。 */
-export const QUIZS_RELEASE_HINT = "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir "
-  + "quizs-state，对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir "
-  + "quizs-state --attempt-id <attempt_id> --confirm-terminal";
-/** 停下时最后一个请求还在途（截止或 CTRL_BREAK 打在请求中途）：run 跑完打这一条 NOTE。 */
-export const QUIZS_IN_FLIGHT_NOTE = "quizs 停下时最后一个请求还在途、结果不明：这一档的并发名额可能留成已退出进程的 unknown_remote，之后的回合"
-  + "会排队。" + QUIZS_RELEASE_HINT;
 /** 纪元时刻在 parseIsoUtc 的刻度上（0001-01-01 起的微秒数）。 */
 const EPOCH_MICROS = parseIsoUtc("1970-01-01T00:00:00Z") as bigint;
 
@@ -166,8 +160,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   out.print(`${finalState} ${attemptId}`);
   out.print(`Summary: ${path.join(runDir, "summary.md")}`);
   const events = readJsonOr(path.join(runDir, "events-summary.json"), new Map());
-  const block = pyGet(events, "quizs");
-  if (block instanceof Map && block.get("request_in_flight_at_end") === true) out.print(`NOTE  ${QUIZS_IN_FLIGHT_NOTE}`);
+  if (quizsInFlight(events)) out.print(`NOTE  ${QUIZS_IN_FLIGHT_NOTE}`);
   return finalState === "NEEDS_REVIEW" && pyTruthy(pyGet(events, "ok")) ? EXIT_OK : EXIT_FAIL;
 }
 

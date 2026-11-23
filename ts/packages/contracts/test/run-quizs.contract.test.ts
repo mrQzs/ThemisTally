@@ -4,7 +4,7 @@
 // 不去解析绑定，阶段 D 设计第 1 节），先用 Python 的 prepare 建好 attempt（三边相同），再跑同一条 run。quizs 一律是 tests/stub_quizs.py
 // （QUIZS_CMD 指向它），原生组件是两个空文件（QUIZS_NATIVE），不调真实的 Quizs，也不碰任何提供方。比退出码、标准输出与标准错误、
 // .agent/runs 下的全部证据：路径、时间、pid、用时与交给 Quizs 的截止换成占位符；重要的值另外直接断言。不写转义序列。
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { PYTHON, TS_CONTEXT, json, sha } from "./attempt-fixtures.ts";
@@ -33,6 +33,9 @@ const TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"];
 const PLAN_ID = "tt-stepfun-1795413130419";
 const REPORT_FIELDS = ["task_id", "plan_version", "attempt_id", "executor_status", "summary", "changed_files", "self_checks", "dod",
   "contract_conflicts", "interpretations", "unresolved_questions", "limitations"];
+const NO_RESULT = "没有 result 事件：quizs 没有交回结局（事件流可能被截断，或进程被中断）";
+/** 空的 worktree-runner.exe 起不来：两边的 run_capture 都记退出码 126（OSError），没有 isolation 那一行。 */
+const PROBE_UNKNOWN = "隔离探针没有给出结论（worktree-runner --isolation-status 退出码 126）：看不出工作区的隔离有没有恢复，交出之前先核对它的完整性标签";
 
 /** 一套 live 文件（续期脚本写的三个文件名；只有 stub 与预检看的键）。 */
 const LIVE: Record<string, Json> = {
@@ -78,6 +81,12 @@ interface Case {
   readonly shows?: Record<string, string | readonly string[]>;
   /** 交给 check 的是第一份实现的证据（路径换成占位符，没换时间与截止）。 */
   readonly check?: (raw: Record<string, string>, output: string) => void;
+  /** 第 213 轮：run 之后再跑的一步（各边照样比）：review 写复审骨架（门禁的机械部分与载体的字样）；recover 先把状态改回 RUNNING、
+   *  删掉 run.json（当作调度器在收集之前退出了），再 collect --recover。 */
+  readonly then?: "review" | "recover";
+  readonly thenStatus?: number;
+  /** then 那一步的输出与复审骨架里要有的文字。 */
+  readonly thenText?: string | readonly string[];
 }
 
 /** 照 run.contract 的口径换掉用时、pid、随机后缀与执行说明的哈希，再换掉交给 Quizs 的截止（各自取的时刻）。 */
@@ -87,8 +96,10 @@ function scrub(text: string): string {
     .replace(/"pid": [0-9]+/gu, '"pid": <PID>')
     .replace(/用时 [0-9]+ ms/gu, "用时 <MS> ms")
     .replace(/用时 [0-9]+[.][0-9]+s/gu, "用时 <S>s")
+    .replace(/用时 [0-9]+[.][0-9]+ s/gu, "用时 <S> s")
     .replace(new RegExp(`("--deadline",${LF} *")[0-9]+"`, "gu"), '$1<DEADLINE>"')
     .replace(/"deadline_ms": [0-9]+/gu, '"deadline_ms": <DEADLINE>')
+    .replace(/截止 [0-9]+ 毫秒/gu, "截止 <DEADLINE> 毫秒")
     .replace(/^[0-9]+$/gmu, "<PID>");
 }
 
@@ -153,6 +164,7 @@ function runCase(item: Case): void {
     };
     const argv = ["run", RUN_REL, ...(item.timeout === undefined ? [] : ["--timeout", String(item.timeout)])];
     const result = withEnv(env, () => runCommand(runner, at.repo, argv, { command: ["run"], run_dir: RUN_REL, timeout: item.timeout ?? null, context: TS_CONTEXT }));
+    const follow = item.then === undefined ? null : withEnv(env, () => followUp(item.then as "review" | "recover", runner, at, paths));
     const evidence = Object.fromEntries(Object.entries(snapshotDir(join(at.repo, ".agent", "runs"), paths)).map(([key, value]) => [key.replace("t1/attempt-001/", ""), value]));
     if (runner === "python") raw = evidence;
     // 截止各自取时刻、比之前换成占位符：这里核对每一边的 --deadline、run-started.json 与摘要里记的是同一个数
@@ -161,6 +173,7 @@ function runCase(item: Case): void {
     const deadline = started === null ? null : [argOf(started.command, "--deadline") === String(started.deadline_ms), summarized === started.deadline_ms];
     results.push({
       deadline,
+      follow,
       status: result.status,
       stdout: scrub(normalize(result.stdout.toString("utf8"), paths)),
       stderr: scrub(normalize(result.stderr.toString("utf8"), paths)),
@@ -188,7 +201,31 @@ function runCase(item: Case): void {
     expect(first.cache, "执行端的缓存根是 quizs-cache/exec").toBe(true);
     expect(first.deadline, "--deadline、run-started.json 与摘要的 quizs.deadline_ms 是同一个数").toEqual([true, true]);
   }
+  if (first.follow !== null) {
+    const shown = first.follow.stdout + first.follow.stderr + first.follow.review;
+    expect(first.follow.status, shown).toBe(item.thenStatus);
+    for (const wanted of typeof item.thenText === "string" ? [item.thenText] : item.thenText ?? []) expect(shown).toContain(wanted);
+  }
   item.check?.(raw, output);
+}
+
+/** run 之后的那一步（见 Case.then），交回退出码、输出与复审骨架（照比较口径换过）。 */
+function followUp(then: "review" | "recover", runner: Runner, at: At, paths: Record<string, string>): { status: number; stdout: string; stderr: string; review: string } {
+  let done;
+  if (then === "recover") {
+    put(at.runDir, "state.json", json({ state: "RUNNING", at: "2026-01-01T00:00:00Z" }));
+    rmSync(join(at.runDir, "run.json"));
+    done = runCommand(runner, at.repo, ["collect", RUN_REL, "--recover"], { command: ["collect"], run_dir: RUN_REL, recover: true, context: TS_CONTEXT });
+  } else {
+    done = runCommand(runner, at.repo, ["review-draft", RUN_REL], { command: ["review-draft"], run_dir: RUN_REL, out: null, force: false, context: TS_CONTEXT });
+  }
+  const review = join(at.repo, ".agent", "reviews", "t1", "attempt-001.md");
+  return {
+    status: done.status,
+    stdout: scrub(normalize(done.stdout.toString("utf8"), paths)),
+    stderr: scrub(normalize(done.stderr.toString("utf8"), paths)),
+    review: existsSync(review) ? scrub(normalize(readFileSync(review, "utf8"), paths)) : "",
+  };
 }
 
 /** argv 里旗标后面的那个值。 */
@@ -268,7 +305,14 @@ const CASES: Case[] = [
       "events-summary.json": ['"carrier": "quizs"', '"deadline_ms": <DEADLINE>'], "preflight/preflight.json": ['"ok": true', '"carrier": "quizs"'],
       "preflight/quizs-live-status.json": ['"exit_code": 0', '"state": "ready"'], "preflight/context-files.json": ['"carrier": "quizs"', '"scope": "worktree"'],
       "executor.json": '"provider": "stepfun"', "run.json": ['"exit_code": 0', '"timed_out": false'],
+      // 第 213 轮：摘要按载体称呼进程，加 quizs 的四行与参数摘要的备注；有 result、隔离已恢复，不跑探针（两个空的 .exe 跑了就会失败）
+      "summary.md": ["- quizs 退出码：0 · 用时 <S>s / 上限 1200s", "- quizs：退出码 0 · stop_reason COMPLETED · 错误 无 · 取消来源 无 · 到了截止：否（截止 <DEADLINE> 毫秒）",
+        "- quizs 的思考档位：要求 high · 映射 high · 生效 未回报 · 物理请求 2 次 · 用量不明的请求 0 次",
+        "- quizs 的退回：被拒的调用 无 · 执行报告 schema 退回 无 · 格式退回 0 次", "- 工作区隔离：restored（来源 result）· 结束时请求在途：否",
+        "Quizs 的事件流只记工具参数的摘要（command_evidence 是 digest_only）"],
     },
+    then: "review", thenStatus: 0,
+    thenText: ["- 运行（quizs）：退出码 0 · 用时 <S> s / 上限 1200 s · 正常结束", "- quizs：退出码 0 · stop_reason COMPLETED", "| G1 执行完整 | passed |"],
     check: checkOk,
   },
   {
@@ -315,6 +359,52 @@ const CASES: Case[] = [
   {
     label: "Quizs 自己没起来（退出 2）：INFRA_FAILURE", status: 1, state: "INFRA_FAILURE", scenario: "startfail", shows: { "stderr.log": "Quizs prototype: USAGE: Unsupported route" },
     check: (raw) => expect(parsed<Summary>(raw, "events-summary.json").final_stop_reason).toBe("USAGE"),
+  },
+  // --- 第 213 轮：信号、隔离与恢复收集（时限 12 秒：余量 5 秒，截止 E = 7 秒；预留 1 秒才过得了预检） ---
+  {
+    label: "挂住、接了 CTRL_BREAK：TIMEOUT，有 result（cancel_source signal），隔离照 result、不跑探针", status: 1, state: "TIMEOUT", scenario: "hang",
+    timeout: 12, live: { "plan.json": { final_response_reserve_ms: 1000 } }, text: ["RUNNING t1.v1.a001（时限 12s）", "TIMEOUT t1.v1.a001"],
+    shows: { "instruction.md": ["单轮时限：7 秒", "只剩 1 分钟时 Quizs 收回工具"], "run.json": ['"timed_out": true', '"ctrl_break": "sent"', '"exit_code": 5'],
+      "summary.md": ["- quizs 退出码：5", "- 工作区隔离：restored（来源 result）· 结束时请求在途：否"] },
+    check: (raw) => {
+      const summary = parsed<Summary>(raw, "events-summary.json");
+      expect([summary.problems, summary.quizs["cancel_source"], summary.quizs["isolation"]]).toEqual([
+        ["quizs 退出码 5（CANCELLED）"], "signal", { state: "restored", source: "result" }]);
+    },
+  },
+  {
+    label: "挂住、不理 CTRL_BREAK、被杀（没有 result）：空的 runner 上隔离探针确定失败（退出码 126），记成问题，G1 不过", status: 1, state: "TIMEOUT",
+    scenario: "hardhang", timeout: 12, live: { "plan.json": { final_response_reserve_ms: 1000 } },
+    text: ["TIMEOUT t1.v1.a001", "NOTE  quizs 停下时最后一个请求还在途、结果不明"],
+    shows: { "summary.md": ["- 工作区隔离：unknown（来源 probe，探针退出码 126）· 结束时请求在途：是", "## 复审需要关注", "quizs permits release --provider-state-dir quizs-state"] },
+    then: "review", thenStatus: 0,
+    thenText: ["- 运行（quizs）：退出码 ", "| G1 执行完整 | failed | 工具：不通过；运行超时；quizs 退出码为 ", "隔离探针没有给出结论（worktree-runner --isolation-status 退出码 126）"],
+    check: (raw) => {
+      const summary = parsed<Summary>(raw, "events-summary.json");
+      expect([summary.problems, summary.quizs["isolation"], summary.quizs["request_in_flight_at_end"], summary.ok]).toEqual([
+        [NO_RESULT, PROBE_UNKNOWN], { state: "unknown", source: "probe", exit_code: 126 }, true, false]);
+    },
+  },
+  {
+    label: "收尾时工作区的隔离没恢复（退出 7）：隔离问题，G1 不过；有 result，不跑探针", status: 1, state: "NEEDS_REVIEW", scenario: "unrestored",
+    shows: { "summary.md": ["- quizs：退出码 7 · stop_reason INTERNAL_ERROR · 错误 ISOLATION_UNRESTORED", "- 工作区隔离：unrestored（来源 result）"] },
+    then: "review", thenStatus: 0, thenText: ["| G1 执行完整 | failed | 工具：不通过；quizs 退出码为 7；", "quizs 报告工作区的隔离没有恢复（isolation_unrestored）"],
+    check: (raw) => {
+      const summary = parsed<Summary>(raw, "events-summary.json");
+      expect([summary.problems.length, summary.quizs["isolation"]]).toEqual([2, { state: "unrestored", source: "result" }]);
+    },
+  },
+  {
+    label: "调度器在收集之前退出：collect --recover 照 run-started.json 补 run.json（截止照带），没有结局就跑探针，打在途提示", status: 1,
+    state: "CANCELLED", scenario: "hardhang", timeout: 12, live: { "plan.json": { final_response_reserve_ms: 1000 } },
+    then: "recover", thenStatus: 0, thenText: ["CANCELLED（恢复收集；事件可能不完整）", "NOTE  quizs 停下时最后一个请求还在途、结果不明"],
+    shows: { "run.json": ['"recovered": true', '"interrupted": true', '"carrier": "quizs"'], "candidate.json.partial": '"tree"', "history.jsonl": '"event": "recovered_collection"' },
+    check: (raw) => {
+      const summary = parsed<Summary>(raw, "events-summary.json");
+      expect([summary.problems, summary.quizs["isolation"]]).toEqual([[NO_RESULT, PROBE_UNKNOWN], { state: "unknown", source: "probe", exit_code: 126 }]);
+      const run = parsed<{ timed_out: boolean; deadline_ms: number }>(raw, "run.json");
+      expect([run.timed_out, run.deadline_ms]).toEqual([false, parsed<Started>(raw, "run-started.json").deadline_ms]);
+    },
   },
   // --- 预检不过：留在 PREPARED，不领取 ---
   preflightFailed("live 文件过期（live status 报 expired）", "Quizs 的 live 文件现在不能用（live status 报 expired，QUALIFICATION_EXPIRED）",

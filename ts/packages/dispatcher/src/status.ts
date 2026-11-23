@@ -8,6 +8,7 @@ import { displayPath, firstLinkComponent, isLinkOrJunction, isWithin, pyResolve 
 import { D, PY_END, cmpCodePoints, codePoints, pyIntParse, pyRegex } from "@themis/base/pyre";
 import { DECISIONS_RECORD } from "./decision-records.ts";
 import { repoConfig } from "./kernel-config.ts";
+import { attemptAdapter } from "./metrics.ts";
 import { DispatchError, EXIT_OK, EXIT_USAGE, Repo, readJsonOr } from "./repo.ts";
 import { type SessionFactory, assessRun } from "./run-health.ts";
 
@@ -19,6 +20,8 @@ const LEADING_DIGITS_RE = pyRegex(`^(${D}+)`);
 
 /** pi_dispatch.LONG_THINKING_DELTAS。 */
 const LONG_THINKING_DELTAS = 6000;
+/** pi_dispatch.QUIZS_IDLE_HEARTBEATS（第 213 轮）：Quizs 上次工具调用之后的心跳达到这么多个就提示，15 秒一个，40 个是 10 分钟。 */
+const QUIZS_IDLE_HEARTBEATS = 40;
 
 function isDir(value: string): boolean {
   try {
@@ -219,6 +222,12 @@ export function liveFacts(runDir: string): PyDict {
     const begin = strptimeUtc(started);
     if (begin !== null) elapsed = BigInt(Math.trunc((Date.now() - begin) / 1000));
   }
+  if (attemptAdapter(runDir) === "quizs") { // 第 213 轮：数 tool_call 与它之后的心跳；键照旧（status-v1 的 live 只认这四个）
+    const calls = data.lastIndexOf(Buffer.from('"type":"tool_call"'));
+    const beats = countBytes(data, Buffer.from('"type":"heartbeat"'), calls >= 0 ? calls : 0);
+    return new Map<string, PyValue>([["tool_calls", BigInt(countBytes(data, Buffer.from('"type":"tool_call"')))], ["elapsed_seconds", elapsed],
+      ["deltas_since_last_tool", BigInt(beats)], ["long_idle", beats >= QUIZS_IDLE_HEARTBEATS]]);
+  }
   const marker = Buffer.from('"type":"tool_execution_end"');
   const lastTool = data.lastIndexOf(marker);
   const deltas = countBytes(data, Buffer.from('"type":"message_update"'), lastTool >= 0 ? lastTool : 0);
@@ -230,10 +239,11 @@ export function liveFacts(runDir: string): PyDict {
   ]);
 }
 
-/** pi_dispatch._live_text。 */
-export function liveText(facts: PyDict): string {
+/** pi_dispatch._live_text。第 213 轮：carrier 是 quizs 时，空闲数的是心跳（见 QUIZS_IDLE_HEARTBEATS），文字写“个心跳”；pi 一字不变。 */
+export function liveText(facts: PyDict, carrier = "pi"): string {
   const elapsed = facts.get("elapsed_seconds");
-  const quiet = facts.get("long_idle") ? ` 长时间没有工具调用（${String(facts.get("deltas_since_last_tool"))} 个增量）` : "";
+  const unit = carrier === "quizs" ? "心跳" : "增量";
+  const quiet = facts.get("long_idle") ? ` 长时间没有工具调用（${String(facts.get("deltas_since_last_tool"))} 个${unit}）` : "";
   return `live:${String(facts.get("tool_calls"))}t${elapsed !== null && elapsed !== undefined ? ` ${String(elapsed)}s` : ""}${quiet}`;
 }
 
@@ -319,7 +329,7 @@ export async function cmdStatus(args: StatusArgs, out: PyOut, sessions: SessionF
     if (row.get("state") !== "RUNNING") continue;
     const attempt = attempts[index] as string;
     const facts = liveFacts(attempt);
-    row.set("events_ok", liveText(facts));
+    row.set("events_ok", liveText(facts, attemptAdapter(attempt)));
     row.set("live", facts);
     if (args.assess) {
       const session = sessions === null ? null : sessions(repoConfig(repo), repo.agentDir, path.join(attempt, DECISIONS_RECORD), "run-health");

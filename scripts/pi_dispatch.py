@@ -3925,6 +3925,106 @@ def quizs_deadline_stop(summary: Dict[str, Any]) -> bool:
     return isinstance(block, dict) and block.get("deadline_reached") is True
 
 
+def quizs_in_flight(summary: Dict[str, Any]) -> bool:
+    """第 213 轮：Quizs 停下时最后一个请求还在途（摘要的 quizs.request_in_flight_at_end）：run 与 collect --recover 打释放名额的
+    NOTE，摘要把它列进复审需要关注。pi 的摘要总是 False。"""
+    block = summary.get("quizs")
+    return isinstance(block, dict) and block.get("request_in_flight_at_end") is True
+
+
+#: 第 213 轮：交候选之前问工作区隔离的只读探针（worktree-runner.exe --isolation-status --cwd）的时限（秒）；Quizs 自己等 5 秒
+QUIZS_ISOLATION_TIMEOUT = 30
+QUIZS_PROBE_UNRESTORED = ("隔离探针报告工作区的隔离没有恢复（worktree-runner --isolation-status 退出码 %s）：工作区不能直接交出，先修复"
+                          "（worktree-runner --repair-isolation）或核对它的完整性标签")
+QUIZS_PROBE_UNKNOWN = ("隔离探针没有给出结论（worktree-runner --isolation-status 退出码 %s）：看不出工作区的隔离有没有恢复，交出之前先核对"
+                       "它的完整性标签")
+#: 第 213 轮：摘要的备注：Quizs 的事件流没有命令原文，pi 摘要里按命令文字查的几项都是空的（见 QUIZS_COMMAND_EVIDENCE）
+QUIZS_DIGEST_NOTE = ("Quizs 的事件流只记工具参数的摘要（command_evidence 是 digest_only）：可疑命令、临时路径、工作副本外路径与掩盖退出码"
+                     "这几项都查不了，G2 只凭候选的范围与运行前后主仓库的指纹")
+
+
+def quizs_isolation_verdict(code: int, out: str) -> str:
+    """第 213 轮：隔离探针（worktree-runner --isolation-status）输出的读法，照 Quizs 自己的 nativeWorktreeIsolation：逐行读到第一行
+    读不出的为止，最后一条 isolation 说了算。它说 restored、退出码又是 0 才算恢复（restored）；说 restored 或 isolation_unrestored 的
+    其余情形是没恢复（unrestored）；没有这一条或状态不认得是没有结论（unknown：起不来、超时与 ISOLATION_STATE 错误都是这样）。"""
+    state = None
+    for raw in out.split("\n"):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            break  # 同 Quizs：读不出的一行之后都不算
+        if isinstance(event, dict) and event.get("type") == "isolation":
+            state = event.get("state")
+    if state not in ("restored", "isolation_unrestored"):
+        return "unknown"
+    return "restored" if code == 0 and state == "restored" else "unrestored"
+
+
+def quizs_probe_isolation(summary: Dict[str, Any], run_info: Dict[str, Any], work_dir: Path) -> None:
+    """第 213 轮（设计第 0 节最后一条）：事件流里没有 result（被杀、恢复收集）时工作区的隔离状态不明，交候选之前用这一轮的原生
+    runner 只读问一次（worktree-runner.exe --isolation-status --cwd <worktree>），按 quizs_isolation_verdict 读，结果记进摘要的
+    quizs.isolation（source probe）。没恢复与没有结论都记成问题，G1 不过。起进程之前就失败的（spawn_error）不问：Quizs 没碰过
+    工作区。"""
+    block = summary.get("quizs")
+    isolation = block.get("isolation") if isinstance(block, dict) else None
+    command = run_info.get("command")
+    if not isinstance(isolation, dict) or isolation.get("state") != "unknown" or run_info.get("spawn_error"):
+        return
+    if not isinstance(command, list) or "--worktree-runner" not in command[:-1]:
+        return
+    runner = command[command.index("--worktree-runner") + 1]
+    if not isinstance(runner, str):
+        return
+    code, out, _err = run_capture([runner, "--isolation-status", "--cwd", str(work_dir)], timeout=QUIZS_ISOLATION_TIMEOUT)
+    state = quizs_isolation_verdict(code, out)
+    block["isolation"] = {"state": state, "source": "probe", "exit_code": code}
+    if state == "unrestored":
+        summary["problems"].append(QUIZS_PROBE_UNRESTORED % code)
+    elif state == "unknown":
+        summary["problems"].append(QUIZS_PROBE_UNKNOWN % code)
+    summary["ok"] = not summary["problems"]
+
+
+def quizs_summary_lines(summary: Dict[str, Any]) -> List[str]:
+    """第 213 轮：摘要与复审骨架里 Quizs 一块的四行（退出与截止、思考档位与请求、退回与拒绝、隔离与在途）；pi 的摘要没有 quizs
+    一块，是空的。"""
+    block = summary.get("quizs")
+    if not isinstance(block, dict):
+        return []
+    shown = lambda value, empty="未记录": empty if value is None else str(value)  # noqa: E731
+    counted = lambda table: "、".join("%s %s" % pair for pair in table.items()) if isinstance(table, dict) and table else "无"  # noqa: E731
+    yes_no = lambda value: "是" if value else "否"  # noqa: E731
+    reason = "，%s" % block.get("reason") if block.get("reason") else ""
+    thinking = block.get("thinking") if isinstance(block.get("thinking"), dict) else {}
+    isolation = block.get("isolation") if isinstance(block.get("isolation"), dict) else {}
+    probe = "，探针退出码 %s" % isolation.get("exit_code") if "exit_code" in isolation else ""
+    return [
+        "- quizs：退出码 %s · stop_reason %s · 错误 %s · 取消来源 %s · 到了截止：%s（截止 %s 毫秒）" % (
+            shown(block.get("exit_code")), shown(block.get("stop_reason")), shown(block.get("error_class"), "无") + reason,
+            shown(block.get("cancel_source"), "无"), yes_no(block.get("deadline_reached")), shown(block.get("deadline_ms"))),
+        "- quizs 的思考档位：要求 %s · 映射 %s · 生效 %s · 物理请求 %s 次 · 用量不明的请求 %s 次" % (
+            shown(thinking.get("requested")), shown(thinking.get("mapped")), shown(thinking.get("effective"), "未回报"),
+            shown(block.get("physical_attempts")), shown(block.get("usage_unknown_attempts"))),
+        "- quizs 的退回：被拒的调用 %s · 执行报告 schema 退回 %s · 格式退回 %s 次" % (
+            counted(block.get("rejected_calls")), counted(block.get("schema_rejections")), shown(block.get("format_rejections"))),
+        "- 工作区隔离：%s（来源 %s%s）· 结束时请求在途：%s" % (
+            shown(isolation.get("state")), shown(isolation.get("source")), probe, yes_no(block.get("request_in_flight_at_end"))),
+    ]
+
+
+def quizs_summary_notes(summary: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """第 213 轮：摘要里 Quizs 的（复审需要关注, 备注）：请求在途时的释放步骤；证据只有参数摘要的说明与 Quizs 当场退回执行报告的
+    记录（quizs.warnings）。pi 的摘要两样都是空的。"""
+    block = summary.get("quizs")
+    if not isinstance(block, dict):
+        return [], []
+    warnings = block.get("warnings") if isinstance(block.get("warnings"), list) else []
+    return ([QUIZS_IN_FLIGHT_NOTE] if quizs_in_flight(summary) else []), [QUIZS_DIGEST_NOTE] + [str(item) for item in warnings]
+
+
 # ---------------------------------------------------------------------------
 # 候选、范围与复审提示
 # ---------------------------------------------------------------------------
@@ -4493,6 +4593,11 @@ def attempt_adapter(run_dir: Path) -> str:
     return "quizs" if role and isinstance(binding, dict) and binding.get("adapter") == "quizs" else "pi"
 
 
+def carrier_label(run_dir: Path) -> str:
+    """第 213 轮：G1、摘要与恢复收集里怎么称呼执行端的进程：pi 照旧写 Pi，Quizs 写 quizs。"""
+    return "quizs" if attempt_adapter(run_dir) == "quizs" else "Pi"
+
+
 def executor_source_text(run_dir: Path, meta: Dict[str, Any]) -> str:
     """摘要的“执行模型来源”一行（D5）；按现在的规则脱敏，旧规则下留下的副本也一样（闸二总复核 S2）。"""
     return redact_secrets(_executor_source_text(run_dir, meta))
@@ -4961,13 +5066,14 @@ def write_summary(run_dir: Path, repo: Repo) -> None:
             ", ".join("%s/%s" % (m.get("provider"), m.get("model")) for m in events.get("actual_models", [])) or "无",
             yes_no(events.get("model_match")),
             ",".join(events.get("provider_thinking_levels", [])) or "未回报（只能确认请求的级别；映射方式取决于协议）"),
-        "- Pi 退出码：%s · 用时 %ss / 上限 %ss · 超时：%s · 取消：%s · 残留进程：%s" % (
-            run.get("exit_code"), run.get("wall_seconds"), run.get("timeout_seconds"),
+        "- %s 退出码：%s · 用时 %ss / 上限 %ss · 超时：%s · 取消：%s · 残留进程：%s" % (
+            carrier_label(run_dir), run.get("exit_code"), run.get("wall_seconds"), run.get("timeout_seconds"),
             yes_no(run.get("timed_out")), yes_no(run.get("interrupted")), run.get("stray_processes")),
         "- 事件流：完整=%s（%s）· 行数 %s · 最终 stopReason=%s · 工具错误 %s · 自动重试 %s · 压缩 %s" % (
             yes_no(events.get("complete")), events.get("terminal_event"), events.get("lines"),
             events.get("final_stop_reason"), events.get("tool_errors"), len(events.get("auto_retries", [])),
             events.get("compactions")),
+    ] + quizs_summary_lines(events) + [
         "- 用量：input %s / output %s / cacheRead %s / cacheWrite %s · 费用 %s（%s）" % (
             usage.get("input"), usage.get("output"), usage.get("cacheRead"), usage.get("cacheWrite"),
             "未知" if cost.get("total") is None else cost.get("total"), cost.get("status")),
@@ -5114,6 +5220,9 @@ def write_summary(run_dir: Path, repo: Repo) -> None:
         else:
             attention.append(text + "；报告的 interpretations、contract_conflicts 与 unresolved_questions 都为空："
                              "核对执行器是否自行选定了某种解释（全部摘录见 events-summary.json 的 ambiguity_mentions）")
+    quizs_attention, quizs_notes = quizs_summary_notes(events)  # 第 213 轮：pi 的摘要两样都是空的
+    attention += quizs_attention
+    notes += quizs_notes
     decision_lines, decision_attention = _decisions_summary(run_dir)
     attention += decision_attention
     if attention:
@@ -5402,12 +5511,17 @@ def _run_health_state(run_dir: Path, tracker: Dict[str, Any]) -> Optional[Dict[s
         raw_lines = raw_lines[1:]  # 第一行多半是半截
     texts: List[str] = []
     tools: List[Dict[str, Any]] = []
+    quizs = attempt_adapter(run_dir) == "quizs"
+    quizs_events: List[Dict[str, Any]] = []
     for raw in raw_lines:
         try:
             event = json.loads(raw.decode("utf-8", "replace"))
         except ValueError:
             continue
         if not isinstance(event, dict):
+            continue
+        if quizs:  # 第 213 轮：Quizs 的事件另有读法（见 _quizs_health_parts）
+            quizs_events.append(event)
             continue
         kind = event.get("type")
         if kind == "message_end":
@@ -5418,6 +5532,7 @@ def _run_health_state(run_dir: Path, tracker: Dict[str, Any]) -> Optional[Dict[s
                     texts.append(body)
         elif kind == "tool_execution_end":
             tools.append({"tool": event.get("toolName"), "error": bool(event.get("isError"))})
+    quizs_at = _quizs_health_parts(quizs_events, texts, tools) if quizs else None
     recent = "\n".join(texts)[-DECISIONS_TAIL_CHARS:]
     fingerprint = hashlib.sha256(" ".join(recent.split()).encode("utf-8")).hexdigest()
     seen = list(tracker.get("seen", []))
@@ -5432,12 +5547,44 @@ def _run_health_state(run_dir: Path, tracker: Dict[str, Any]) -> Optional[Dict[s
             elapsed = int((_dt.datetime.now(_dt.timezone.utc) - begin).total_seconds())
         except ValueError:
             elapsed = None
-    quiet = max(0, int(now - stat.st_mtime))
+    quiet = max(0, int(now - (stat.st_mtime if quizs_at is None else quizs_at)))
     plan_md = read_text_or(run_dir / "plan.md")
     state = {"goal": (_md_section(plan_md, "Goal") or "").strip()[:1500], "recent_output": recent,
              "recent_tools": tools[-10:], "seconds_since_new_event": quiet, "seconds_running": elapsed,
              "tool_calls_recent": len(tools), "output_is_repeating": repeating}
     return {"state": state, "fingerprint": fingerprint, "seen": seen, "quiet": quiet, "repeating": repeating}
+
+
+def _quizs_health_parts(events: List[Dict[str, Any]], texts: List[str], tools: List[Dict[str, Any]]) -> Optional[float]:
+    """第 213 轮：Quizs 事件尾部的运行健康素材，填进 texts 与 tools，交回最后一个非心跳事件的 at（纪元秒，读不出是 None）。助手的
+    文字取 message_delta（一条消息一段整的）；工具取 tool_call，同一个 call_id 后来报了 tool_error 就记成出错，没有对应调用的
+    tool_error 与 tool_batch_rejected 里被拒的每个调用另记一条出错。静默按最后一个非心跳事件算：心跳让文件的修改时间一直是新的。"""
+    import kit_logs  # 惰性导入：kit_logs 在模块顶层导入本模块
+
+    epoch = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
+    calls: Dict[str, int] = {}
+    last_at: Optional[float] = None
+    for event in events:
+        kind = event.get("type")
+        moment = kit_logs._parse_iso(event.get("at")) if kind != "heartbeat" else None
+        if moment is not None:
+            last_at = (moment - epoch).total_seconds()
+        call_id = event.get("call_id")
+        if kind == "message_delta" and isinstance(event.get("text"), str) and event["text"].strip():
+            texts.append(event["text"])
+        elif kind == "tool_call":
+            if isinstance(call_id, str):
+                calls[call_id] = len(tools)
+            tools.append({"tool": event.get("name"), "error": False})
+        elif kind == "tool_error":
+            if isinstance(call_id, str) and call_id in calls:
+                tools[calls[call_id]]["error"] = True
+            else:
+                tools.append({"tool": event.get("name"), "error": True})
+        elif kind == "tool_batch_rejected":
+            for call in event.get("calls") if isinstance(event.get("calls"), list) else []:
+                tools.append({"tool": call.get("name") if isinstance(call, dict) else None, "error": True})
+    return last_at
 
 
 def assess_run(run_dir: Path, session, tracker: Dict[str, Any]) -> str:
@@ -6032,6 +6179,7 @@ def collect(repo: Repo, run_dir: Path, meta: Dict[str, Any], contract: Dict[str,
     if attempt_adapter(run_dir) == "quizs":  # 第 212 轮：Quizs 的事件流另有摘要（阶段 D4），其余照 pi 收
         events, final_text = summarize_quizs_events(run_dir / "events.jsonl", executor, read_text_or(run_dir / "plan.md"),
                                                     run_info.get("deadline_ms"))
+        quizs_probe_isolation(events, run_info, work_dir)  # 第 213 轮：没有结局时，交候选之前问一次工作区的隔离
     else:
         events, final_text = summarize_events(run_dir / "events.jsonl", work_dir, executor, run_dir / "stderr.log",
                                               expects_settled=run_info.get("expects_agent_settled"),
@@ -6116,7 +6264,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     pid_text = (run_dir / "pid.txt").read_text(encoding="utf-8").strip() if (run_dir / "pid.txt").exists() else ""
     pid = int(pid_text) if pid_text.isdigit() else None
     if pid_alive(pid):
-        raise DispatchError("记录的 Pi 进程 %s 可能仍在运行；确认终止后再恢复。" % pid)
+        raise DispatchError("记录的 %s 进程 %s 可能仍在运行；确认终止后再恢复。" % (carrier_label(run_dir), pid))
     run_info = read_json_or(run_dir / "run.json", None)
     if run_info is None:
         version_file = run_dir / "preflight" / "pi-version.txt"
@@ -6125,6 +6273,8 @@ def cmd_collect(args: argparse.Namespace) -> int:
                         ended_at=utc_now(), wall_seconds=None,
                         spawn_error=None if started else "领取后调度器退出，未启动 Pi",
                         expects_agent_settled=started.get("expects_agent_settled", _expects_settled(version_text)))
+        if run_info["spawn_error"] and attempt_adapter(run_dir) == "quizs":  # 第 213 轮
+            run_info["spawn_error"] = "领取后调度器退出，未启动 quizs"
         write_json(run_dir / "run.json", run_info, exclusive=True)
     executor = attempt_executor(run_dir, contract["executor"])
     for name in ("candidate.json", "changes.json", "scope.json", "candidate.patch"):
@@ -6134,6 +6284,8 @@ def cmd_collect(args: argparse.Namespace) -> int:
     state = collect(repo, run_dir, meta, contract, executor, run_info)
     log_event(run_dir, "recovered_collection")
     print("%s（恢复收集；事件可能不完整）" % state)
+    if quizs_in_flight(read_json_or(run_dir / "events-summary.json", {})):  # 第 213 轮
+        print("NOTE  %s" % QUIZS_IN_FLIGHT_NOTE)
     return EXIT_OK
 
 
@@ -6230,8 +6382,7 @@ def run_quizs(repo: Repo, run_dir: Path, meta: Dict[str, Any], contract: Dict[st
     print("%s %s" % (final_state, meta["attempt_id"]))
     print("Summary: %s" % (run_dir / "summary.md"))
     events = read_json_or(run_dir / "events-summary.json", {})
-    block = events.get("quizs")
-    if isinstance(block, dict) and block.get("request_in_flight_at_end") is True:
+    if quizs_in_flight(events):
         print("NOTE  %s" % QUIZS_IN_FLIGHT_NOTE)
     return EXIT_OK if final_state == "NEEDS_REVIEW" and events.get("ok") else EXIT_FAIL
 
@@ -7779,7 +7930,7 @@ def evaluate_gates(repo: Repo, run_dir: Path, meta: Dict[str, Any], contract: Di
     if run.get("interrupted"):
         fail("G1", "运行被取消或调度器中断")
     if run.get("exit_code") != 0:
-        fail("G1", "Pi 退出码为 %s" % run.get("exit_code"))
+        fail("G1", "%s 退出码为 %s" % (carrier_label(run_dir), run.get("exit_code")))
     for problem in events.get("problems", ["缺少事件摘要"]):
         fail("G1", problem)
     if events and not events.get("provider_thinking_levels"):
@@ -8209,9 +8360,9 @@ def cmd_review_draft(args: argparse.Namespace) -> int:
                                                  else "未通过", stat_lines[-1].strip() if stat_lines else "无改动"),
              "- 要求的执行模型：%s/%s · thinking %s" % (executor.get("provider"), executor.get("model"), executor.get("thinking")),
              "- 实际模型：%s；providerThinkingLevel：%s" % (actual, levels),
-             "- 运行：退出码 %s · 用时 %s s / 上限 %s s · %s · 工具错误 %s" % (
-                 run.get("exit_code"), run.get("wall_seconds"), budget.get("max_wall_seconds_per_attempt"), ending,
-                 events.get("tool_errors")),
+             "- 运行%s：退出码 %s · 用时 %s s / 上限 %s s · %s · 工具错误 %s" % (
+                 "（quizs）" if attempt_adapter(run_dir) == "quizs" else "", run.get("exit_code"), run.get("wall_seconds"),
+                 budget.get("max_wall_seconds_per_attempt"), ending, events.get("tool_errors"))] + quizs_summary_lines(events) + [
              "- token：输入 %s · 输出 %s · 缓存读 %s · 缓存写 %s；费用 %s" % (
                  usage.get("input"), usage.get("output"), usage.get("cacheRead"), usage.get("cacheWrite"), cost_text),
              "- 复审者：%s（规划/验收会话；中高风险写明独立复审者的工具与模型，换一家审查时写厂商）" % REVIEW_TODO, "",
@@ -8754,6 +8905,9 @@ def _format_cost(row: Dict[str, Any]) -> str:
 #: 超过 6000 的 4 次都是用时最长的运行（1200 秒以上），其中 2 次超时。原阈值 2000 在
 #: 大多数运行里都会出现，开跑两分钟的正常思考也会被提示。
 LONG_THINKING_DELTAS = 6000
+#: 第 213 轮：Quizs 执行端上次工具调用之后的心跳达到这么多个，同样提示“长时间没有工具调用”：心跳 15 秒一个（QUIZS_EXEC_HEARTBEAT），
+#: 40 个是 10 分钟
+QUIZS_IDLE_HEARTBEATS = 40
 
 
 def _live_facts(run_dir: Path) -> Dict[str, Any]:
@@ -8771,6 +8925,11 @@ def _live_facts(run_dir: Path) -> Dict[str, Any]:
             elapsed = int((_dt.datetime.now(_dt.timezone.utc) - begin).total_seconds())
         except ValueError:
             elapsed = None
+    if attempt_adapter(run_dir) == "quizs":  # 第 213 轮：数 tool_call 与它之后的心跳；键照旧（status-v1 的 live 只认这四个）
+        calls = data.rfind(b'"type":"tool_call"')
+        beats = (data[calls:] if calls >= 0 else data).count(b'"type":"heartbeat"')
+        return {"tool_calls": data.count(b'"type":"tool_call"'), "elapsed_seconds": elapsed, "deltas_since_last_tool": beats,
+                "long_idle": beats >= QUIZS_IDLE_HEARTBEATS}
     marker = b'"type":"tool_execution_end"'
     last_tool = data.rfind(marker)
     tail = data[last_tool:] if last_tool >= 0 else data
@@ -8785,12 +8944,14 @@ def _live_progress(run_dir: Path) -> Optional[str]:
     上次工具调用之后的消息增量事件很多时，另外提示“长时间没有工具调用”：执行器可能
     在长时间思考或输出，运行中无法干预，但可以据此预估是否会超时、准备下一版合同。
     """
-    return _live_text(_live_facts(run_dir))
+    return _live_text(_live_facts(run_dir), attempt_adapter(run_dir))
 
 
-def _live_text(facts: Dict[str, Any]) -> str:
+def _live_text(facts: Dict[str, Any], carrier: str = "pi") -> str:
+    """第 213 轮：carrier 是 quizs 时，空闲数的是心跳（见 QUIZS_IDLE_HEARTBEATS），文字写“个心跳”；pi 一字不变。"""
     elapsed = " %ds" % facts["elapsed_seconds"] if facts["elapsed_seconds"] is not None else ""
-    quiet = " 长时间没有工具调用（%d 个增量）" % facts["deltas_since_last_tool"] if facts["long_idle"] else ""
+    unit = "心跳" if carrier == "quizs" else "增量"
+    quiet = " 长时间没有工具调用（%d 个%s）" % (facts["deltas_since_last_tool"], unit) if facts["long_idle"] else ""
     return "live:%dt%s%s" % (facts["tool_calls"], elapsed, quiet)
 
 
@@ -8809,7 +8970,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     for row, attempt in zip(rows, attempts):
         if row["state"] == "RUNNING":
             facts = _live_facts(attempt)
-            row["events_ok"] = _live_text(facts)  # 现有字段照旧（文本形式）
+            row["events_ok"] = _live_text(facts, attempt_adapter(attempt))  # 现有字段照旧（文本形式）
             row["live"] = facts  # 3.0 桌面端 D7：同一份事实的结构化版本，只有运行中的行有
             if getattr(args, "assess", False):
                 session = decisions_session(repo.config(), repo.agent_dir, attempt / DECISIONS_RECORD, "run-health")

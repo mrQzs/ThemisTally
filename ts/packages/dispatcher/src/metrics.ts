@@ -87,6 +87,11 @@ export function attemptAdapter(runDir: string): string {
   return role && isDict(binding) && binding.get("adapter") === "quizs" ? "quizs" : "pi";
 }
 
+/** carrier_label（第 213 轮）：G1、摘要与恢复收集里怎么称呼执行端的进程：pi 照旧写 Pi，Quizs 写 quizs。 */
+export function carrierLabel(runDir: string): string {
+  return attemptAdapter(runDir) === "quizs" ? "quizs" : "Pi";
+}
+
 /** attempt_executor：executor.json；没有时用 meta 里版本记录的副本补 provider、model、thinking，其余取自合同；再没有用后备值。 */
 export function attemptExecutor(runDir: string, fallback: PyValue): PyValue {
   const executor = readJsonOr(path.join(runDir, "executor.json"), null);

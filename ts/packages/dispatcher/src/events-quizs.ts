@@ -3,14 +3,18 @@
 // 交给 extractReport。两边写出的 JSON 字节是契约：键的次序、int 与 float 之分、按码点排序与截断都照 Python。
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { pyReadBytes } from "@themis/base/pyio";
-import type { PyDict, PyValue } from "@themis/base/pyjson";
+import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
 import { pyExists } from "@themis/base/pypath";
 import { compilePy } from "@themis/base/pyregex";
 import { cmpCodePoints, codePoints } from "@themis/base/pyre";
 import { redactSecrets } from "@themis/base/secrets";
 import { EVENT_PATTERNS as P } from "./event-patterns.ts";
 import { USAGE_KEYS, ambiguityDomainWords, ambiguityMentions, blankBytes, interpretationMentions, parseLine, splitBytes } from "./events.ts";
+import { runCapture } from "./pi-cli.ts";
 import { QUIZS_OUTPUT_CUT, quizsErrorReason } from "./quizs.ts";
+
+const LF = String.fromCharCode(10);
+const CR = String.fromCharCode(13);
 
 /** 第 210 轮：Quizs 的 tool_call 只带参数的摘要（arguments_digest），没有命令原文：pi 摘要里按命令文字查的几项（shell_commands 到
  *  temp_dirs_without_cleanup）在 Quizs 的摘要里都是空的，quizs 一块记下证据只有摘要；G2 照旧靠主仓库的指纹。 */
@@ -292,4 +296,108 @@ export function summarizeQuizsEvents(eventsPath: string, executor: PyDict, planT
 export function quizsDeadlineStop(summary: PyDict): boolean {
   const block = summary.get("quizs");
   return block instanceof Map && block.get("deadline_reached") === true;
+}
+
+/** 名额被已退出进程留下的结果不明请求占着时，站主怎么释放（同 hub 的 QUIZS_PERMIT_ORPHANED；第 212 轮写在 run-quizs.ts，第 213 轮挪来）。 */
+export const QUIZS_RELEASE_HINT = "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir "
+  + "quizs-state，对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir "
+  + "quizs-state --attempt-id <attempt_id> --confirm-terminal";
+/** 停下时最后一个请求还在途（截止或 CTRL_BREAK 打在请求中途）：run 与 collect --recover 打这一条 NOTE，摘要列进复审需要关注。 */
+export const QUIZS_IN_FLIGHT_NOTE = "quizs 停下时最后一个请求还在途、结果不明：这一档的并发名额可能留成已退出进程的 unknown_remote，之后的回合"
+  + "会排队。" + QUIZS_RELEASE_HINT;
+/** 第 213 轮：交候选之前问工作区隔离的只读探针（worktree-runner.exe --isolation-status --cwd）的时限（秒）；Quizs 自己等 5 秒。 */
+export const QUIZS_ISOLATION_TIMEOUT = 30;
+export const QUIZS_PROBE_UNRESTORED = "隔离探针报告工作区的隔离没有恢复（worktree-runner --isolation-status 退出码 %s）：工作区不能直接交出，先修复"
+  + "（worktree-runner --repair-isolation）或核对它的完整性标签";
+export const QUIZS_PROBE_UNKNOWN = "隔离探针没有给出结论（worktree-runner --isolation-status 退出码 %s）：看不出工作区的隔离有没有恢复，交出之前先核对"
+  + "它的完整性标签";
+/** 第 213 轮：摘要的备注：Quizs 的事件流没有命令原文，pi 摘要里按命令文字查的几项都是空的（见 QUIZS_COMMAND_EVIDENCE）。 */
+export const QUIZS_DIGEST_NOTE = "Quizs 的事件流只记工具参数的摘要（command_evidence 是 digest_only）：可疑命令、临时路径、工作副本外路径与掩盖退出码"
+  + "这几项都查不了，G2 只凭候选的范围与运行前后主仓库的指纹";
+
+/** quizs_in_flight（第 213 轮）：Quizs 停下时最后一个请求还在途（摘要的 quizs.request_in_flight_at_end）。pi 的摘要总是 false。 */
+export function quizsInFlight(summary: PyValue): boolean {
+  const block = pyGet(summary, "quizs");
+  return block instanceof Map && block.get("request_in_flight_at_end") === true;
+}
+
+/**
+ * quizs_isolation_verdict（第 213 轮）：隔离探针（worktree-runner --isolation-status）输出的读法，照 Quizs 自己的 nativeWorktreeIsolation：
+ * 逐行读到第一行读不出的为止，最后一条 isolation 说了算。它说 restored、退出码又是 0 才算恢复（restored）；说 restored 或 isolation_unrestored
+ * 的其余情形是没恢复（unrestored）；没有这一条或状态不认得是没有结论（unknown：起不来、超时与 ISOLATION_STATE 错误都是这样）。
+ */
+export function quizsIsolationVerdict(code: number, out: string): string {
+  let state: PyValue = null;
+  for (const raw of out.split(LF)) {
+    const line = raw.endsWith(CR) ? raw.slice(0, -1) : raw;
+    if (!line) continue;
+    let event: PyValue;
+    try {
+      event = loads(line);
+    } catch (error) {
+      if (error instanceof PyJsonError && error.kind !== "RecursionError") break; // 同 Quizs：读不出的一行之后都不算
+      throw error;
+    }
+    if (event instanceof Map && event.get("type") === "isolation") state = event.get("state") ?? null;
+  }
+  if (state !== "restored" && state !== "isolation_unrestored") return "unknown";
+  return code === 0 && state === "restored" ? "restored" : "unrestored";
+}
+
+/**
+ * quizs_probe_isolation（第 213 轮，设计第 0 节最后一条）：事件流里没有 result（被杀、恢复收集）时工作区的隔离状态不明，交候选之前用这一轮
+ * 的原生 runner 只读问一次（worktree-runner.exe --isolation-status --cwd <worktree>），按 quizsIsolationVerdict 读，结果记进摘要的
+ * quizs.isolation（source probe）。没恢复与没有结论都记成问题，G1 不过。起进程之前就失败的不问。
+ */
+export async function quizsProbeIsolation(summary: PyDict, runInfo: PyValue, workDir: string): Promise<void> {
+  const block = summary.get("quizs");
+  const isolation = block instanceof Map ? (block.get("isolation") ?? null) : null;
+  const command = pyGet(runInfo, "command");
+  if (!(isolation instanceof Map) || isolation.get("state") !== "unknown" || pyTruthy(pyGet(runInfo, "spawn_error"))) return;
+  if (!Array.isArray(command) || !command.slice(0, -1).includes("--worktree-runner")) return;
+  const runner = command[command.indexOf("--worktree-runner") + 1];
+  if (typeof runner !== "string") return;
+  const [code, out] = await runCapture([runner, "--isolation-status", "--cwd", workDir], { timeout: QUIZS_ISOLATION_TIMEOUT });
+  const state = quizsIsolationVerdict(code, out);
+  (block as PyDict).set("isolation", record([["state", state], ["source", "probe"], ["exit_code", BigInt(code)]]));
+  const problems = summary.get("problems") as string[];
+  if (state === "unrestored") problems.push(QUIZS_PROBE_UNRESTORED.replace("%s", String(code)));
+  else if (state === "unknown") problems.push(QUIZS_PROBE_UNKNOWN.replace("%s", String(code)));
+  summary.set("ok", problems.length === 0);
+}
+
+/** quizs_summary_lines（第 213 轮）：摘要与复审骨架里 Quizs 一块的四行（退出与截止、思考档位与请求、退回与拒绝、隔离与在途）；pi 的摘要是空的。 */
+export function quizsSummaryLines(summary: PyValue): string[] {
+  const block = pyGet(summary, "quizs");
+  if (!(block instanceof Map)) return [];
+  const field = (table: PyDict, key: string): PyValue => table.get(key) ?? null;
+  const shown = (value: PyValue, empty = "未记录"): string => (value === null ? empty : pyStrValue(value));
+  const counted = (table: PyValue): string =>
+    table instanceof Map && table.size > 0 ? [...table].map(([key, value]) => `${pyStrValue(key)} ${pyStrValue(value)}`).join("、") : "无";
+  const yesNo = (value: PyValue): string => (pyTruthy(value) ? "是" : "否");
+  const reason = pyTruthy(field(block, "reason")) ? `，${pyStrValue(field(block, "reason"))}` : "";
+  const thinkingValue = field(block, "thinking");
+  const thinking: PyDict = thinkingValue instanceof Map ? thinkingValue : new Map();
+  const isolationValue = field(block, "isolation");
+  const isolation: PyDict = isolationValue instanceof Map ? isolationValue : new Map();
+  const probe = isolation.has("exit_code") ? `，探针退出码 ${pyStrValue(field(isolation, "exit_code"))}` : "";
+  return [
+    `- quizs：退出码 ${shown(field(block, "exit_code"))} · stop_reason ${shown(field(block, "stop_reason"))} · 错误 ${shown(field(block, "error_class"), "无")}${reason}` +
+      ` · 取消来源 ${shown(field(block, "cancel_source"), "无")} · 到了截止：${yesNo(field(block, "deadline_reached"))}（截止 ${shown(field(block, "deadline_ms"))} 毫秒）`,
+    `- quizs 的思考档位：要求 ${shown(field(thinking, "requested"))} · 映射 ${shown(field(thinking, "mapped"))} · 生效 ${shown(field(thinking, "effective"), "未回报")}` +
+      ` · 物理请求 ${shown(field(block, "physical_attempts"))} 次 · 用量不明的请求 ${shown(field(block, "usage_unknown_attempts"))} 次`,
+    `- quizs 的退回：被拒的调用 ${counted(field(block, "rejected_calls"))} · 执行报告 schema 退回 ${counted(field(block, "schema_rejections"))}` +
+      ` · 格式退回 ${shown(field(block, "format_rejections"))} 次`,
+    `- 工作区隔离：${shown(field(isolation, "state"))}（来源 ${shown(field(isolation, "source"))}${probe}）· 结束时请求在途：${yesNo(field(block, "request_in_flight_at_end"))}`,
+  ];
+}
+
+/** quizs_summary_notes（第 213 轮）：摘要里 Quizs 的 [复审需要关注, 备注]：请求在途时的释放步骤；证据只有参数摘要的说明与 Quizs 当场退回执行报告
+ *  的记录（quizs.warnings）。pi 的摘要两样都是空的。 */
+export function quizsSummaryNotes(summary: PyValue): [string[], string[]] {
+  const block = pyGet(summary, "quizs");
+  if (!(block instanceof Map)) return [[], []];
+  const listed = block.get("warnings");
+  const warnings = Array.isArray(listed) ? listed : [];
+  return [quizsInFlight(summary) ? [QUIZS_IN_FLIGHT_NOTE] : [], [QUIZS_DIGEST_NOTE, ...warnings.map((item) => pyStrValue(item))]];
 }

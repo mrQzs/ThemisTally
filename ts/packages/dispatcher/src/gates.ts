@@ -14,6 +14,7 @@ import { resolveCommit, verifyPlannerPublication } from "./contract-plan.ts";
 import { candidatePatchOk, pathArg, sha256File, strArg } from "./evidence.ts";
 import { BindingRecordError, bindingRecordRel, executorClass, loadBindingRecord } from "./executor.ts";
 import { effectiveAutocrlf, lineEndingsOnly, snapshotTree, treeDrift } from "./gitops.ts";
+import { carrierLabel } from "./metrics.ts";
 import { DispatchError, EXIT_BLOCKED, type Repo, readJsonOr } from "./repo.ts";
 import { getState, latestNumbered } from "./status.ts";
 
@@ -163,7 +164,7 @@ export function evaluateGates(repo: Repo, runDir: string, meta: PyValue, contrac
   if (!pyTruthy(run)) fail("G1", "缺少 run.json");
   if (pyTruthy(get(run, "timed_out"))) fail("G1", "运行超时");
   if (pyTruthy(get(run, "interrupted"))) fail("G1", "运行被取消或调度器中断");
-  if (!pyEq(get(run, "exit_code"), 0n)) fail("G1", `Pi 退出码为 ${s(get(run, "exit_code"))}`);
+  if (!pyEq(get(run, "exit_code"), 0n)) fail("G1", `${carrierLabel(runDir)} 退出码为 ${s(get(run, "exit_code"))}`);
   for (const problem of pyIter(get(events, "problems", ["缺少事件摘要"]))) fail("G1", problem);
   if (pyTruthy(events) && !pyTruthy(get(events, "provider_thinking_levels"))) {
     gate("G1").notes.push(`提供商未回报思考级别：只能确认请求的级别（${s(get(or(get(events, "requested_model"), new Map()), "thinking"))}）`);

@@ -1,0 +1,152 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/readonly.contract.test.ts",
+    "packages/contracts/test/decisions-commands.contract.test.ts",
+    "packages/contracts/test/events-quizs.contract.test.ts",
+    "packages/contracts/test/run-quizs.contract.test.ts",
+    "-t",
+    "S08b|（Quizs）|quizs_isolation_verdict|正常跑完|挂住|收尾时工作区|调度器在收集之前退出",
+    "--no-file-parallelism",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1200,
+  "mutations": [
+    {
+      "name": "T01 TS 的 live 从头数心跳（不从上次 tool_call 起）",
+      "file": "ts/packages/dispatcher/src/status.ts",
+      "old": "const beats = countBytes(data, Buffer.from('\"type\":\"heartbeat\"'), calls >= 0 ? calls : 0);",
+      "new": "const beats = countBytes(data, Buffer.from('\"type\":\"heartbeat\"'), 0);"
+    },
+    {
+      "name": "T02 TS 的 live 文字照旧写“个增量”",
+      "file": "ts/packages/dispatcher/src/status.ts",
+      "old": "const unit = carrier === \"quizs\" ? \"心跳\" : \"增量\";",
+      "new": "const unit = carrier === \"quizs\" ? \"增量\" : \"增量\";"
+    },
+    {
+      "name": "T03 TS 的运行健康照文件修改时间算静默（心跳让它一直是新的）",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "const quiet = Math.max(0, Math.trunc(now - (quizsAt ?? mtime)));",
+      "new": "const quiet = Math.max(0, Math.trunc(now - mtime));"
+    },
+    {
+      "name": "T04 TS 的运行健康不把报了 tool_error 的调用记成出错",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "if (index !== undefined) (tools[index] as PyDict).set(\"error\", true);",
+      "new": "if (index !== undefined) (tools[index] as PyDict).set(\"error\", false);"
+    },
+    {
+      "name": "T05 TS 隔离探针没给结论也当恢复了",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "  if (state !== \"restored\" && state !== \"isolation_unrestored\") return \"unknown\";",
+      "new": "  if (state !== \"restored\" && state !== \"isolation_unrestored\") return \"restored\";"
+    },
+    {
+      "name": "T06 TS 有结局（隔离已知）也跑探针",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "if (!(isolation instanceof Map) || isolation.get(\"state\") !== \"unknown\" || pyTruthy(pyGet(runInfo, \"spawn_error\"))) return;",
+      "new": "if (!(isolation instanceof Map) || pyTruthy(pyGet(runInfo, \"spawn_error\"))) return;"
+    },
+    {
+      "name": "T07 TS 的 G1、摘要与恢复收集一律称 Pi",
+      "file": "ts/packages/dispatcher/src/metrics.ts",
+      "old": "return attemptAdapter(runDir) === \"quizs\" ? \"quizs\" : \"Pi\";",
+      "new": "return attemptAdapter(runDir) === \"quizs\" ? \"Pi\" : \"Pi\";"
+    },
+    {
+      "name": "T08 TS 恢复收集不打请求在途的提示",
+      "file": "ts/packages/dispatcher/src/collect.ts",
+      "old": "if (quizsInFlight(readJsonOr(path.join(runDir, \"events-summary.json\"), new Map()))) out.print(",
+      "new": "if (false && quizsInFlight(readJsonOr(path.join(runDir, \"events-summary.json\"), new Map()))) out.print("
+    },
+    {
+      "name": "P01 Python 的 live 从头数心跳（不从上次 tool_call 起）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "beats = (data[calls:] if calls >= 0 else data).count(b'\"type\":\"heartbeat\"')",
+      "new": "beats = data.count(b'\"type\":\"heartbeat\"')"
+    },
+    {
+      "name": "P02 Python 的运行健康照文件修改时间算静默",
+      "file": "scripts/pi_dispatch.py",
+      "old": "quiet = max(0, int(now - (stat.st_mtime if quizs_at is None else quizs_at)))",
+      "new": "quiet = max(0, int(now - stat.st_mtime))"
+    },
+    {
+      "name": "P03 Python 的运行健康不收 message_delta 的文字",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if kind == \"message_delta\" and isinstance(event.get(\"text\"), str) and event[\"text\"].strip():",
+      "new": "if kind == \"message_end\" and isinstance(event.get(\"text\"), str) and event[\"text\"].strip():"
+    },
+    {
+      "name": "P04 Python 隔离探针没给结论也当恢复了",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if state not in (\"restored\", \"isolation_unrestored\"):\n        return \"unknown\"",
+      "new": "    if state not in (\"restored\", \"isolation_unrestored\"):\n        return \"restored\""
+    },
+    {
+      "name": "P05 Python 有结局（隔离已知）也跑探针",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if not isinstance(isolation, dict) or isolation.get(\"state\") != \"unknown\" or run_info.get(\"spawn_error\"):",
+      "new": "if not isinstance(isolation, dict) or run_info.get(\"spawn_error\"):"
+    },
+    {
+      "name": "P06 Python 的 G1、摘要与恢复收集一律称 Pi",
+      "file": "scripts/pi_dispatch.py",
+      "old": "return \"quizs\" if attempt_adapter(run_dir) == \"quizs\" else \"Pi\"",
+      "new": "return \"Pi\" if attempt_adapter(run_dir) == \"quizs\" else \"Pi\""
+    },
+    {
+      "name": "P07 Python 摘要不写 quizs 的四行",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    ] + quizs_summary_lines(events) + [",
+      "new": "    ] + [] + ["
+    },
+    {
+      "name": "P08 Python 恢复收集不打请求在途的提示",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if quizs_in_flight(read_json_or(run_dir / \"events-summary.json\", {})):  # 第 213 轮",
+      "new": "    if False:  # 第 213 轮"
+    },
+    {
+      "name": "T09 TS 隔离探针不看退出码",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "  return code === 0 && state === \"restored\" ? \"restored\" : \"unrestored\";",
+      "new": "  return state === \"restored\" ? \"restored\" : \"unrestored\";"
+    },
+    {
+      "name": "T10 TS 隔离探针读不出的一行之后照读",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "if (error instanceof PyJsonError && error.kind !== \"RecursionError\") break; // 同 Quizs：读不出的一行之后都不算",
+      "new": "if (error instanceof PyJsonError && error.kind !== \"RecursionError\") continue; // 同 Quizs：读不出的一行之后都不算"
+    },
+    {
+      "name": "T11 TS 隔离探针第一条 isolation 说了算",
+      "file": "ts/packages/dispatcher/src/events-quizs.ts",
+      "old": "if (event instanceof Map && event.get(\"type\") === \"isolation\") state = event.get(\"state\") ?? null;",
+      "new": "if (event instanceof Map && event.get(\"type\") === \"isolation\" && state === null) state = event.get(\"state\") ?? null;"
+    },
+    {
+      "name": "P09 Python 隔离探针不看退出码",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    return \"restored\" if code == 0 and state == \"restored\" else \"unrestored\"",
+      "new": "    return \"restored\" if state == \"restored\" else \"unrestored\""
+    },
+    {
+      "name": "P10 Python 隔离探针读不出的一行之后照读",
+      "file": "scripts/pi_dispatch.py",
+      "old": "            break  # 同 Quizs：读不出的一行之后都不算",
+      "new": "            continue  # 同 Quizs：读不出的一行之后都不算"
+    },
+    {
+      "name": "P11 Python 隔离探针跳过状态不认得的 isolation",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if isinstance(event, dict) and event.get(\"type\") == \"isolation\":\n            state = event.get(\"state\")",
+      "new": "        if isinstance(event, dict) and event.get(\"type\") == \"isolation\" and event.get(\"state\") in (\"restored\", \"isolation_unrestored\"):\n            state = event.get(\"state\")"
+    }
+  ]
+}

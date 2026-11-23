@@ -13,10 +13,11 @@ import { pathMkdir } from "@themis/base/pyos";
 import { displayPath, purePathStr, pyExists, pyResolve } from "@themis/base/pypath";
 import { S, codePoints, pyLower, pyRegex, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
+import { quizsSummaryLines } from "./events-quizs.ts";
 import { loadAttempt, logEvent } from "./evidence.ts";
 import { evaluateGates } from "./gates.ts";
 import { globPaths } from "./instruction.ts";
-import { attemptExecutor } from "./metrics.ts";
+import { attemptAdapter, attemptExecutor } from "./metrics.ts";
 import { TOOL_VERSION } from "./prepare.ts";
 import { DispatchError, EXIT_OK, EXIT_USAGE, Repo, readJsonOr } from "./repo.ts";
 import { getState, latestNumbered, resolveRunDir } from "./status.ts";
@@ -100,8 +101,9 @@ export function cmdReviewDraft(args: ReviewDraftArgs, out: PyOut, here: string):
       `${statLines.length ? pyStrip(statLines[statLines.length - 1] as string) : "无改动"}）`,
     `- 要求的执行模型：${s(get(executor, "provider"))}/${s(get(executor, "model"))} · thinking ${s(get(executor, "thinking"))}`,
     `- 实际模型：${actual}；providerThinkingLevel：${levels}`,
-    `- 运行：退出码 ${s(get(run, "exit_code"))} · 用时 ${s(get(run, "wall_seconds"))} s / 上限 ${s(get(budget, "max_wall_seconds_per_attempt"))} s · ${ending} · ` +
-      `工具错误 ${s(get(events, "tool_errors"))}`,
+    `- 运行${attemptAdapter(runDir) === "quizs" ? "（quizs）" : ""}：退出码 ${s(get(run, "exit_code"))} · 用时 ${s(get(run, "wall_seconds"))} s / 上限 ` +
+      `${s(get(budget, "max_wall_seconds_per_attempt"))} s · ${ending} · 工具错误 ${s(get(events, "tool_errors"))}`,
+    ...quizsSummaryLines(events),
     `- token：输入 ${s(get(usage, "input"))} · 输出 ${s(get(usage, "output"))} · 缓存读 ${s(get(usage, "cacheRead"))} · 缓存写 ${s(get(usage, "cacheWrite"))}；` +
       `费用 ${costText}`,
     `- 复审者：${REVIEW_TODO}（规划/验收会话；中高风险写明独立复审者的工具与模型，换一家审查时写厂商）`, "",

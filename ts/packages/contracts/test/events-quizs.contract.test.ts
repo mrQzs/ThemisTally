@@ -710,3 +710,27 @@ function head(file: string): string {
     closeSync(fd);
   }
 }
+
+// --- 第 213 轮：隔离探针（worktree-runner --isolation-status）输出的读法 ------------------------------
+
+describe("quizs_isolation_verdict（第 213 轮，照 Quizs 的 nativeWorktreeIsolation）", () => {
+  const line = (value: unknown): string => JSON.stringify(value);
+  const restored = line({ type: "isolation", state: "restored" });
+  const unrestored = line({ type: "isolation", state: "isolation_unrestored" });
+  // [说明, 退出码, 输出, 结论]
+  const rows: [string, number, string, string][] = [
+    ["退出码 0、说 restored：恢复", 0, restored + LF, "restored"],
+    ["说 restored 而退出码 7：没恢复", 7, restored + LF, "unrestored"],
+    ["退出码 0、说 isolation_unrestored：没恢复", 0, unrestored + LF, "unrestored"],
+    ["退出码 7、只有 ISOLATION_STATE 错误：没有结论", 7, line({ type: "error", reason: "ISOLATION_STATE" }) + LF, "unknown"],
+    ["起不来（126，没有输出）：没有结论", 126, "", "unknown"],
+    ["超时（124）之前说过 restored：没恢复", 124, restored + LF, "unrestored"],
+    ["最后一条 isolation 说了算，CRLF 行尾与空行跳过", 0, [unrestored, "", restored, ""].join(CR + LF), "restored"],
+    ["最后一条 isolation 的状态不认得：没有结论", 0, [restored, line({ type: "isolation", state: "dirty" })].join(LF), "unknown"],
+    ["读不出的一行之后都不算", 0, [unrestored, "{", restored].join(LF), "unrestored"],
+  ];
+  it("三套实现逐字一致，结论照表", () => {
+    const python = agree(rows.map(([, code, out]) => ({ op: "events.call", fn: "quizs_isolation_verdict", code, out })));
+    expect(python.map((result, index) => [rows[index]?.[0], result["value"]])).toEqual(rows.map(([label, , , want]) => [label, want]));
+  });
+});

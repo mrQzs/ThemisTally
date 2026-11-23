@@ -4,13 +4,14 @@ import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { PyCrash, pyFixed, pyFloatOf, pyGet, pyIntOf, pyItem, pyTruthy } from "@themis/base/pyfmt";
+import { parseIsoUtc } from "@themis/base/pydatetime";
 import { PyOSError, PyUnicodeDecodeError, pyDecodeUtf8Replace, pyReadText } from "@themis/base/pyio";
 import { type PyDict, PyJsonError, type PyValue, encodeUtf8, loads } from "@themis/base/pyjson";
 import { cmpCodePoints, codePoints, pyLower, pySplit, pyStrip } from "@themis/base/pyre";
 import { mdSection } from "./contract.ts";
 import { DECISIONS_RECORD } from "./decision-records.ts";
 import { messageText } from "./events.ts";
-import { readRecords } from "./metrics.ts";
+import { attemptAdapter, readRecords } from "./metrics.ts";
 import { readJsonOr } from "./repo.ts";
 import { strptimeUtc } from "./status.ts";
 
@@ -18,6 +19,8 @@ const DECISIONS_TAIL_CHARS = 3000;
 const DECISIONS_TAIL_BYTES = 262144;
 const RUN_HEALTH_ACTIONS = ["keep_waiting", "prepare_next_contract", "collect"];
 const LF = String.fromCharCode(10);
+/** 纪元时刻在 parseIsoUtc 的刻度上（0001-01-01 起的微秒数）。 */
+const EPOCH_MICROS = parseIsoUtc("1970-01-01T00:00:00Z") as bigint;
 
 /** 问题清单里调度器读到的部分（阈值）。 */
 export interface AssessBattery {
@@ -111,6 +114,8 @@ export function runHealthState(runDir: string, tracker: HealthTracker): Health |
   if (size > DECISIONS_TAIL_BYTES) rawLines = rawLines.slice(1); // 第一行多半是半截
   const texts: string[] = [];
   const tools: PyDict[] = [];
+  const quizs = attemptAdapter(runDir) === "quizs";
+  const quizsEvents: PyDict[] = [];
   for (const raw of rawLines) {
     let event: PyValue;
     try {
@@ -120,6 +125,10 @@ export function runHealthState(runDir: string, tracker: HealthTracker): Health |
       throw error;
     }
     if (!(event instanceof Map)) continue;
+    if (quizs) { // 第 213 轮：Quizs 的事件另有读法（见 quizsHealthParts）
+      quizsEvents.push(event);
+      continue;
+    }
     const kind = event.get("type");
     if (kind === "message_end") {
       const message = event.get("message") instanceof Map ? (event.get("message") as PyDict) : new Map();
@@ -131,6 +140,7 @@ export function runHealthState(runDir: string, tracker: HealthTracker): Health |
       tools.push(new Map<string, PyValue>([["tool", event.get("toolName") ?? null], ["error", pyTruthy(event.get("isError") ?? null)]]));
     }
   }
+  const quizsAt = quizs ? quizsHealthParts(quizsEvents, texts, tools) : null;
   const recent = codePoints(texts.join(LF)).slice(-DECISIONS_TAIL_CHARS).join("");
   const fingerprint = createHash("sha256").update(encodeUtf8(pySplit(recent).join(" "))).digest("hex");
   const previous = [...(tracker.seen ?? [])];
@@ -144,13 +154,46 @@ export function runHealthState(runDir: string, tracker: HealthTracker): Health |
     const begin = strptimeUtc(started);
     if (begin !== null) elapsed = BigInt(Math.trunc((Date.now() - begin) / 1000));
   }
-  const quiet = Math.max(0, Math.trunc(now - mtime));
+  const quiet = Math.max(0, Math.trunc(now - (quizsAt ?? mtime)));
   const goal = codePoints(pyStrip(mdSection(readTextOr(path.join(runDir, "plan.md")), "Goal") ?? "")).slice(0, 1500).join("");
   const state = new Map<string, PyValue>([
     ["goal", goal], ["recent_output", recent], ["recent_tools", tools.slice(-10)], ["seconds_since_new_event", BigInt(quiet)],
     ["seconds_running", elapsed], ["tool_calls_recent", BigInt(tools.length)], ["output_is_repeating", repeating],
   ]);
   return { state, fingerprint, seen, quiet, repeating };
+}
+
+/**
+ * _quizs_health_parts（第 213 轮）：Quizs 事件尾部的运行健康素材，填进 texts 与 tools，交回最后一个非心跳事件的 at（纪元秒，读不出是 null）。
+ * 助手的文字取 message_delta（一条消息一段整的）；工具取 tool_call，同一个 call_id 后来报了 tool_error 就记成出错，没有对应调用的 tool_error 与
+ * tool_batch_rejected 里被拒的每个调用另记一条出错。静默按最后一个非心跳事件算：心跳让文件的修改时间一直是新的。
+ */
+function quizsHealthParts(events: readonly PyDict[], texts: string[], tools: PyDict[]): number | null {
+  const calls = new Map<string, number>();
+  let lastAt: number | null = null;
+  for (const event of events) {
+    const kind = event.get("type") ?? null;
+    const moment = kind !== "heartbeat" ? parseIsoUtc(event.get("at") ?? null) : null;
+    if (moment !== null) lastAt = Number(moment - EPOCH_MICROS) / 1e6;
+    const callId = event.get("call_id") ?? null;
+    const text = event.get("text") ?? null;
+    if (kind === "message_delta" && typeof text === "string" && pyStrip(text)) {
+      texts.push(text);
+    } else if (kind === "tool_call") {
+      if (typeof callId === "string") calls.set(callId, tools.length);
+      tools.push(new Map<string, PyValue>([["tool", event.get("name") ?? null], ["error", false]]));
+    } else if (kind === "tool_error") {
+      const index = typeof callId === "string" ? calls.get(callId) : undefined;
+      if (index !== undefined) (tools[index] as PyDict).set("error", true);
+      else tools.push(new Map<string, PyValue>([["tool", event.get("name") ?? null], ["error", true]]));
+    } else if (kind === "tool_batch_rejected") {
+      const listed = event.get("calls");
+      for (const call of Array.isArray(listed) ? listed : []) {
+        tools.push(new Map<string, PyValue>([["tool", call instanceof Map ? (call.get("name") ?? null) : null], ["error", true]]));
+      }
+    }
+  }
+  return lastAt;
 }
 
 /** thresholds.get(name, fallback)：问题清单里的阈值都已是 float。 */
