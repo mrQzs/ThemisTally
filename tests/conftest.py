@@ -9,7 +9,7 @@
   内核的战后白盒测试都是点名运行；
 - 设了环境变量 ``TT_FRONTEND_TESTS=1``。
 
-全量回归一次点名几十份门禁时，同一棵树上它们的流水线各自重装依赖、重跑整套 Vitest，结果都一样：``memo_gate_runs`` 让这两样在一个会话里只真跑一次（第 186 轮）。
+全量回归一次点名几十份门禁时，同一棵树上它们的流水线各自重装依赖、重跑整套 Vitest、重新构建，结果都一样：``memo_gate_runs`` 让这几样在一个会话里只真跑一次（第 186 轮；构建是第 207 轮）。
 
 门禁基准交给 ``re.*`` 的正则字面量，收集时先各编译一遍，编译不过的那份门禁收集失败（``GateModule``，第 193 轮）。
 """
@@ -62,7 +62,10 @@ def no_ambient_quizs(monkeypatch):
 #: - `npm ci`：上一遍成功，package.json、锁文件与 node_modules/.package-lock.json 都还是那一遍之后的样子，照它的结果、不重装；
 #: - 整套 `npm test`（argv 只有 npm 与 test，探针带着文件名不算）：cwd、环境与 cwd 下的文件（node_modules、dist 除外，
 #:   被 git 忽略的探针目录照算）都和上一遍开跑时一样，照它的结果；上一遍用时超过这一份的时限照旧真跑。
-#: 超时的不记。`npm run build` 会重写 dist，照旧每份真跑。设 TT_GATE_MEMO=0 关掉，设 TT_GATE_MEMO_LOG=<文件> 记下每次判定。
+#: 超时的不记。设 TT_GATE_MEMO=0 关掉，设 TT_GATE_MEMO_LOG=<文件> 记下每次判定。
+#: 第 207 轮（候选 #82）：`npm run build` 也照上一遍。11-22 量全量回归（1292 条 1085 秒），24 份老门禁各构建一遍、均 5.2 秒，
+#: 结果都一样。构建会重写 dist，所以除了 cwd 的树状态与安装戳，还要 dist 仍是上一遍构建之后的样子（没被别的门禁删过、改过）；
+#: 失败、超时的不记。
 _GATE_MEMO = {}
 _GATE_FILE = re.compile(r"test_gate_t\d+_baseline\.py$")
 _MEMO_SKIP_DIRS = {"node_modules", "dist", ".vite", "coverage"}
@@ -83,11 +86,11 @@ def _install_stamp(cwd) -> tuple:
     return (stat.st_size, stat.st_mtime_ns)
 
 
-def _tree_state(cwd) -> str:
-    """cwd 下每个文件的相对路径、大小与修改时刻（node_modules、dist 这类产物目录除外）。"""
+def _tree_state(cwd, skip=_MEMO_SKIP_DIRS) -> str:
+    """cwd 下每个文件的相对路径、大小与修改时刻（缺省除去 node_modules、dist 这类产物目录；skip=() 一个不除，看 dist 本身）。"""
     digest = hashlib.sha256()
     for folder, dirs, files in os.walk(cwd):
-        dirs[:] = sorted(name for name in dirs if name not in _MEMO_SKIP_DIRS)
+        dirs[:] = sorted(name for name in dirs if name not in skip)
         for name in sorted(files):
             full = os.path.join(folder, name)
             try:
@@ -112,13 +115,13 @@ def _memo_log(reuse: bool, key: tuple, timeout) -> None:
 def _memoized(original):
     def run_capture(argv, cwd, timeout, env=None):
         words = [str(item) for item in argv[1:]]
-        if not argv or Path(str(argv[0])).stem.lower() != "npm" or words not in (["ci"], ["test"]):
+        if not argv or Path(str(argv[0])).stem.lower() != "npm" or words not in (["ci"], ["test"], ["run", "build"]):
             return original(argv, cwd, timeout, env)
         # pytest 每条用例都改写 PYTEST_CURRENT_TEST，门禁传的环境是 os.environ 的副本，带着它就永远对不上
         # （第一遍实测开没开一样：48 份 1558 秒对 1548 秒）
         environment = {name: value for name, value in (env if env is not None else os.environ).items()
                        if name != "PYTEST_CURRENT_TEST"}
-        key = (words[0], str(Path(cwd).resolve()),
+        key = (words[-1], str(Path(cwd).resolve()),
                hashlib.sha256(repr(sorted(environment.items())).encode("utf-8", "surrogateescape")).hexdigest())
         if words == ["ci"]:
             key += (_file_digest(Path(cwd) / "package.json"), _file_digest(Path(cwd) / "package-lock.json"))
@@ -133,6 +136,16 @@ def _memoized(original):
             return result
         key += (_tree_state(cwd), _install_stamp(cwd))
         hit = _GATE_MEMO.get(key)
+        if words == ["run", "build"]:
+            dist = Path(cwd) / "dist"
+            reuse = bool(hit and hit["result"][3] <= timeout and hit["dist"] == _tree_state(dist, skip=()))
+            _memo_log(reuse, key, timeout)
+            if reuse:
+                return hit["result"]
+            result = original(argv, cwd, timeout, env)
+            if not result[1] and result[0] == 0:
+                _GATE_MEMO[key] = {"result": result, "dist": _tree_state(dist, skip=())}
+            return result
         reuse = bool(hit and hit["result"][3] <= timeout)
         _memo_log(reuse, key, timeout)
         if reuse:

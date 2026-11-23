@@ -1,8 +1,10 @@
-"""第 186 轮：conftest 的 memo_gate_runs 让全量回归里几十份门禁的 `npm ci` 与整套 `npm test` 在一个会话里只真跑一次。"""
+"""第 186 轮：conftest 的 memo_gate_runs 让全量回归里几十份门禁的 `npm ci` 与整套 `npm test` 在一个会话里只真跑一次；
+第 207 轮起 `npm run build` 也是（dist 还要是上一遍构建之后的样子）。"""
 
 import os
 import sys
 import types
+from pathlib import Path
 
 import conftest
 
@@ -69,7 +71,7 @@ def test_a_reinstall_is_skipped_only_while_the_install_is_untouched(tmp_path, mo
     (root / "package-lock.json").write_text('{"v": 2}\n', encoding="utf-8")
     run(["npm", "ci"], root, 900)
     assert len(calls) == 3
-    # 失败、超时不记；npm run build 这类照旧每次真跑
+    # 失败、超时不记；别的 npm 子命令照旧每次真跑
     failing, timed_out = [], []
     conftest._GATE_MEMO.clear()
     bad = conftest._memoized(fake_run(failing, {("ci",): (1, False, "E", 9.0)}))
@@ -78,10 +80,47 @@ def test_a_reinstall_is_skipped_only_while_the_install_is_untouched(tmp_path, mo
     slow = conftest._memoized(fake_run(timed_out, {("test",): (None, True, "", 600.0)}))
     slow(["npm", "test"], root, 600, None)
     slow(["npm", "test"], root, 600, None)
-    build = conftest._memoized(fake_run(calls))
-    build(["npm", "run", "build"], root, 600, None)
-    build(["npm", "run", "build"], root, 600, None)
-    assert len(failing) == 2 and len(timed_out) == 2 and calls[-2:] == [["run", "build"], ["run", "build"]]
+    other = conftest._memoized(fake_run(calls))
+    other(["npm", "run", "check:contract"], root, 600, None)
+    other(["npm", "run", "check:contract"], root, 600, None)
+    assert len(failing) == 2 and len(timed_out) == 2 and calls[-2:] == [["run", "check:contract"], ["run", "check:contract"]]
+
+
+def test_a_build_is_reused_while_the_tree_and_its_dist_are_untouched(tmp_path, monkeypatch):
+    # 第 207 轮（候选 #82）：全量回归里 24 份老门禁各跑一遍 npm run build（均 5.2 秒）。树与安装都没变、dist 还是上一遍构建
+    # 之后的样子才照用；构建会重写 dist，所以 dist 不进树状态，另比一份
+    monkeypatch.setattr(conftest, "_GATE_MEMO", {})
+    root, calls = web(tmp_path), []
+    (root / "dist").mkdir()
+
+    def building(argv, cwd, timeout, env=None):
+        calls.append(list(argv[1:]))
+        (Path(cwd) / "dist" / "index.js").write_text("第 %d 次构建" % len(calls), encoding="utf-8")
+        return (0, False, "built in 3s", 3.0)
+
+    run = conftest._memoized(building)
+    first = run(["npm", "run", "build"], root, 600, None)
+    assert run(["C:/nodejs/npm.CMD", "run", "build"], root, 600, None) == first and len(calls) == 1
+    run(["npm", "run", "build"], root, 2, None)  # 时限短于上一遍的用时：真跑（之后记下的是这一遍）
+    assert len(calls) == 2
+    run(["npm", "run", "build"], root, 600, None)
+    assert len(calls) == 2
+    (root / "dist" / "index.js").write_text("别的门禁改过产物", encoding="utf-8")
+    run(["npm", "run", "build"], root, 600, None)  # 产物被动过：真跑
+    run(["npm", "run", "build"], root, 600, None)
+    assert len(calls) == 3
+    (root / "dist" / "index.js").unlink()
+    run(["npm", "run", "build"], root, 600, None)  # 产物被删了：真跑
+    (root / "src" / "a.ts").write_text("export const a = 3;", encoding="utf-8")
+    run(["npm", "run", "build"], root, 600, None)  # 源码变了：真跑
+    run(["npm", "run", "build"], root, 600, {"CI": "true"})  # 环境不同：真跑
+    assert len(calls) == 6
+    failing = []
+    conftest._GATE_MEMO.clear()
+    bad = conftest._memoized(fake_run(failing, {("run", "build"): (1, False, "E", 2.0)}))
+    bad(["npm", "run", "build"], root, 600, None)
+    bad(["npm", "run", "build"], root, 600, None)  # 失败的不记
+    assert len(failing) == 2
 
 
 def test_the_log_switch_records_each_decision(tmp_path, monkeypatch):

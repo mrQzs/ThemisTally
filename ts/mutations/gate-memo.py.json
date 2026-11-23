@@ -45,8 +45,8 @@
     {
       "name": "G06 带参数的探针也当整套",
       "file": "tests/conftest.py",
-      "old": "words not in ([\"ci\"], [\"test\"])",
-      "new": "words[:1] not in ([\"ci\"], [\"test\"])"
+      "old": "words not in ([\"ci\"], [\"test\"], [\"run\", \"build\"])",
+      "new": "words[:1] not in ([\"ci\"], [\"test\"], [\"run\"])"
     },
     {
       "name": "G07 dist 也算进树",
@@ -77,6 +77,36 @@
       "file": "tests/conftest.py",
       "old": "if name != \"PYTEST_CURRENT_TEST\"}",
       "new": "if True}"
+    },
+    {
+      "name": "G12 构建从不照上一遍",
+      "file": "tests/conftest.py",
+      "old": "reuse = bool(hit and hit[\"result\"][3] <= timeout and hit[\"dist\"] == _tree_state(dist, skip=()))",
+      "new": "reuse = False"
+    },
+    {
+      "name": "G13 构建不看 dist 有没有被动过",
+      "file": "tests/conftest.py",
+      "old": "reuse = bool(hit and hit[\"result\"][3] <= timeout and hit[\"dist\"] == _tree_state(dist, skip=()))",
+      "new": "reuse = bool(hit and hit[\"result\"][3] <= timeout)"
+    },
+    {
+      "name": "G14 构建不看这一份的时限",
+      "file": "tests/conftest.py",
+      "old": "reuse = bool(hit and hit[\"result\"][3] <= timeout and hit[\"dist\"] == _tree_state(dist, skip=()))",
+      "new": "reuse = bool(hit and hit[\"dist\"] == _tree_state(dist, skip=()))"
+    },
+    {
+      "name": "G15 失败的构建也记",
+      "file": "tests/conftest.py",
+      "old": "            if not result[1] and result[0] == 0:",
+      "new": "            if not result[1]:"
+    },
+    {
+      "name": "G16 构建后不记 dist",
+      "file": "tests/conftest.py",
+      "old": "_GATE_MEMO[key] = {\"result\": result, \"dist\": _tree_state(dist, skip=())}",
+      "new": "_GATE_MEMO[key] = {\"result\": result, \"dist\": None}"
     }
   ]
 }

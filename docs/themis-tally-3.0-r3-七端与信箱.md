@@ -3530,6 +3530,17 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 config-quizs-permits.py（8 条）、config-quizs-permits.ts（6 条）。
 - **检查**：锚点 260 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；kit_roles 测试 101 过（155 个子用例）；roles-probe 契约 22 过（Python、Node、Bun 三边，假 pi 收到的参数也逐字比）；变异 config-quizs-permits.py 8/8、config-quizs-permits.ts 6/6，全部抓住。第一遍“quizs-state 是个文件”那个场景的 expect 写成带引号的片段，runReads 拿二次编码的 JSON 去找、永远对不上，场景与 TS 变异的基线红了一次（实现没错），改成文字输出那一行后重跑全过。
 
+### 第 207 轮：门禁会话内缓存也照上一遍的 npm run build（树、安装与 dist 本身都没动过时），候选 #82 第一步
+
+- **起因**（候选 #82）：每次执行后的 R01、站主提交之后的回归、落地预演、合入后回归都跑全部门禁基准，一次 18 分钟上下，三片并行时重活车道常排三四份。11-22 在干净的 worktree（bca2d4a1）上带插件量了一遍（ui/r01_durations.sh、ui/r01_timing_summary.py）：1292 条 1085 秒，插件记到的 972 秒里，探针 `npm test -- gate-probe/…` 147 次 521 秒、TS 门禁的 node/vitest 24 次 239 秒、`npm run build` 24 次 125 秒（均 5.2 秒）；第 186 轮的缓存已经让 npm ci 与整套 npm test 只真跑一两次。24 次构建在同一棵树上，结果都一样。
+- **改法**（tests/conftest.py，R01 与内核的三处全量都经它）：
+  - `_memoized` 也认 `npm run build`：键同整套 npm test（cwd、去掉 PYTEST_CURRENT_TEST 的环境、cwd 的树状态、安装戳），另外记下构建之后 dist 的状态；再次遇到时 dist 还是那个样子（没被别的门禁删过、改过）、上一遍的用时不超过这一份的时限，才照上一遍的结果。失败、超时的不记。
+  - dist 的状态用同一个 `_tree_state`，加一个 skip 参数（缺省照旧除去 node_modules、dist 这些产物目录；看 dist 本身时一个不除）。
+  - 记录键的第一项从 argv 的第一个词改成最后一个（ci、test、build），TT_GATE_MEMO_LOG 里能看出是哪一种。
+- **测试**：test_gate_memo 新增 `test_a_build_is_reused_while_the_tree_and_its_dist_are_untouched`（照上一遍；时限短于上一遍用时、产物被改过、产物被删、源码变了、环境不同都真跑；失败的不记），原来断言“npm run build 照旧每次真跑”的那一句改成别的 npm 子命令。
+- **变异**：gate-memo.py 新增 G12–G16（构建从不照上一遍、不看 dist、不看时限、失败也记、不记 dist），G06 的锚点随那一行挪到新的列表上；共 16 条。
+- **检查**：锚点 262 份规格、失效 0；变异清单与源码卫生的元测试 5 条；test_gate_memo 5 过；变异 gate-memo.py 16/16 抓住。实测：在 kdev-181 工作树的 stash 提交上新起 worktree 跑全部门禁基准（70 份），1292 passed in 1001 秒（11-22 的基线 1085 秒，省 84 秒），缓存记录里构建命中 21、真跑 3，整套 npm test 命中 45、真跑 2；没有一份门禁因为照用构建而判错。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**
