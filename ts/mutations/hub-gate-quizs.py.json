@@ -22,7 +22,7 @@
     },
     {
       "name": "P02 拿掉被拒命令的上限",
-      "file": "scripts/kit_hub.py",
+      "file": "scripts/pi_dispatch.py",
       "old": "(\"--max-format-recoveries\", \"2\"), (\"--max-command-denials\", \"5\"))",
       "new": "(\"--max-format-recoveries\", \"2\"),)"
     },
@@ -34,7 +34,7 @@
     },
     {
       "name": "P04 命令档案不开 python 脚本",
-      "file": "scripts/kit_hub.py",
+      "file": "scripts/pi_dispatch.py",
       "old": "\"pythonScripts\": True, \"node\": node,",
       "new": "\"pythonScripts\": False, \"node\": node,"
     },

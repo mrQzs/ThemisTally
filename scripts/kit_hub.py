@@ -36,6 +36,12 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import pi_dispatch as pd  # noqa: E402
+# 第 209 轮：Quizs 载体的公用件下沉到调度器（pi_dispatch 的“Quizs 载体”一节），这里照旧以同名取到
+from pi_dispatch import (  # noqa: E402
+    QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_JOB_FILE, QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES,
+    QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS,
+    QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS, fenced_json, quizs_cache_root, quizs_live_files,
+    quizs_live_plan, quizs_native_dir, quizs_worktree_unready)
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_BLOCKED = 0, 1, 2, 3
 MAILBOX = Path(".agent") / "mailbox"
@@ -615,10 +621,6 @@ OVERLOAD_MAX_HOLDS, OVERLOAD_HOLD_REASON = 5, "模型接口过载"
 #: 换算出来已经过去、或在 24 小时以外的不认，照旧退避（时区读错了也只是早醒一次，下一回合照旧退避）。
 THROTTLE_RESET_RE = re.compile("([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})")
 THROTTLE_RESET_OFFSET, THROTTLE_RESET_MARGIN, THROTTLE_RESET_HORIZON = 8 * 3600, 60, 86400
-#: 第 137 轮：quizs 载体（P1：名册没换，协调人照旧走 pi；换载体要站主同意）。命令取 QUIZS_CMD（JSON 的字符串列表），
-#: 缺省是 PATH 里的 quizs；Quizs 的提供方状态放在信箱的 quizs-state 下。交付是最后回答里的一个 json 代码块
-QUIZS_STATE_DIR, QUIZS_FENCE_OPEN, QUIZS_FENCE_CLOSE = "quizs-state", "```json", "```"
-#: 第 141 轮：真实请求要的三份文件（Quizs 的 live plan、提供方档案与资格证书）由环境给路径；测试与 fake 提供方都不设
 #: 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）
 QUIZS_CERT_MARGIN = 60
 #: 第 143 轮：quizs 每回合的预算。Quizs 默认请求 8 次、单次输入 512 KiB、单次回应 256 KiB；DeepSeek 的流式回应每个输出 token 约 290 字节，
@@ -670,7 +672,6 @@ QUIZS_PERMIT_ORPHANED = (
     "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir quizs-state，"
     "对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir quizs-state --attempt-id <attempt_id> --confirm-terminal")
 QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_STATUS_TIMEOUT = 3600, 30
-QUIZS_LIVE_FILES = (("--live-plan", "QUIZS_LIVE_PLAN"), ("--provider-profile", "QUIZS_PROVIDER_PROFILE"), ("--qualification", "QUIZS_QUALIFICATION"))
 #: 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
 #: 另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现
 QUIZS_TURN_PLAN = "live-plan.json"
@@ -692,18 +693,6 @@ QUIZS_WORKTREE_ROLES = ("gate",)
 #: 第 198 轮：门禁每回合的预算。pi 上 290 个门禁回合工具调用中位 32、九成在 69 以内、超过 128 的 3 个；128 也是 GLM live plan 的上限
 QUIZS_WORKTREE_BUDGETS = (("--max-requests", "160"), ("--max-tool-calls", "128"), ("--max-input-bytes", "2097152"),
                           ("--max-response-bytes", "8388608"), ("--max-object-bytes", "8388608"))
-#: 第 198 轮：被拒的命令回反馈、第 6 次才结束回合；参数格式错可以重来 2 次。命令输出：原始 256 KiB、摘要 4 KiB、交给模型的信封 8 KiB
-#: （QUIZS_TOOL_PREVIEW 装得下）；作业对象 128 个进程、8 GiB（11-19 实测三：T047 门禁的 npm ci 与 vitest 在这里面 51 秒跑完）
-QUIZS_WORKTREE_LIMITS = (("--max-format-recoveries", "2"), ("--max-command-denials", "5"))
-QUIZS_OUTPUT_LIMITS = {"raw_bytes": 262144, "summary_bytes": 4096, "envelope_bytes": 8192}
-QUIZS_JOB_LIMITS = {"activeProcessLimit": 128, "memoryLimitBytes": 8589934592, "basis": "tt-gate"}
-#: 第 198 轮：Quizs 原生组件（工作区模式的 runner 与文件后端）。QUIZS_NATIVE 是放它们的目录；没设时从 QUIZS_CMD 里的源码入口
-#: （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native
-QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES = "QUIZS_NATIVE", ("worktree-runner.exe", "worktree-fs.exe")
-QUIZS_MAIN_TAIL = "ts/packages/quizs/cli/src/main.ts"
-#: 第 198 轮：回合目录里交给 Quizs 的三份文件；门禁的 npm、bun 缓存根在信箱下，跨回合保留，第一次用时打上 Low 标签
-QUIZS_PROFILE_FILE, QUIZS_OUTPUT_FILE, QUIZS_JOB_FILE = "command-profile.json", "output-limits.json", "job-limits.json"
-QUIZS_CACHE_DIR, QUIZS_CACHE_MARK = "quizs-cache", ".low-labelled"
 #: 第 198 轮：开门禁回合之前在 Medium 预装 ts/node_modules 的时限（实测三：执行域的低完整性令牌建不了 symlink）
 QUIZS_PREPARE_TIMEOUT = 300
 #: 第 198 轮：门禁在 quizs 上的工具说明。pi 上门禁 290 个回合 bash 四千多次，多半是 head、grep、cat 与内联 python；Quizs 的 bash
@@ -717,12 +706,6 @@ QUIZS_WORKTREE_NOTE = (
     "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
     "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一回合里被拒到第 6 次，回合就结束。",
 )
-ICACLS_EXE = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "icacls.exe")
-#: 第 156 轮：每个提供方一套 live 文件，放在信箱的 quizs-live/<提供方>/ 下（续期脚本写的三个文件名）。三份不全时退回环境变量给的那一套
-#: （第 141 轮协调人原来的做法），但那一套的提供方档案认得出是别家的就不用（键是 Quizs 的 --provider，值是它的档案 id）
-QUIZS_LIVE_ROOT = "quizs-live"
-QUIZS_LIVE_NAMES = (("--live-plan", "plan.json"), ("--provider-profile", "profile.json"), ("--qualification", "qualification.json"))
-QUIZS_PROFILE_IDS = {"deepseek": "deepseek-api", "minimax": "minimax-m-plan", "stepfun": "stepfun-cn-step-plan", "glm": "glm-coding-plan"}
 #: 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）
 QUIZS_VIEW_INDEX = "view.index"
 #: 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（tool_schema，letter 是英文键）写进回合目录、用
@@ -2167,37 +2150,6 @@ def guard_config(workspace: Path, repo: Path) -> str:
         "readTools": list(READ_TOOLS)})
 
 
-def quizs_live_files(hub_root: Optional[Path], provider: str) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-    """第 156 轮：这个提供方的三份 live 文件，交回（{旗标: 路径}, 问题）。先找信箱的 quizs-live/<提供方>/，三份都在就用；
-    不全时退回环境变量给的那一套（第 141 轮），它的提供方档案认得出是别家的就不用。"""
-    if hub_root is not None:
-        folder = hub_root / QUIZS_LIVE_ROOT / provider
-        found = {flag: str(folder / name) for flag, name in QUIZS_LIVE_NAMES}
-        if all(Path(path).is_file() for path in found.values()):
-            return found, None
-    for _flag, name in QUIZS_LIVE_FILES:
-        if not os.environ.get(name):
-            return None, "没有设 %s" % name
-    try:
-        owner = json.loads(Path(os.environ["QUIZS_PROVIDER_PROFILE"]).read_text(encoding="utf-8")).get("id")
-    except (OSError, ValueError, AttributeError):
-        owner = None
-    if owner in QUIZS_PROFILE_IDS.values() and owner != QUIZS_PROFILE_IDS.get(provider):
-        return None, "环境给的 live 文件是 %s 的，没有 %s 的（信箱的 %s/%s/ 不全）" % (owner, provider, QUIZS_LIVE_ROOT, provider)
-    return {flag: os.environ[name] for flag, name in QUIZS_LIVE_FILES}, None
-
-
-def quizs_live_plan(path: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """第 148 轮：这个提供方的那份 live plan（第 156 轮起不只看环境），交回（plan, 问题）。"""
-    try:
-        plan = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, "读不出 live plan %s" % path
-    if not isinstance(plan, dict) or not isinstance(plan.get("plan_id"), str):
-        return None, "live plan 里没有 plan_id"
-    return plan, None
-
-
 def quizs_down_mark(path: Path, now: int) -> Optional[Tuple[int, str]]:
     """歇息标记（第 150 轮）还没到点时交回（到点的纪元秒, 原因）；没有、读不出或已经到点是 None。"""
     try:
@@ -2269,56 +2221,9 @@ def quizs_unready(now: int, timeout: int, state_dir: Optional[Path], provider: s
     return quizs_live_plan(files["--live-plan"])[1] or quizs_down(now, state_dir, provider)
 
 
-def quizs_native_dir() -> Optional[Path]:
-    """第 198 轮：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 None。"""
-    raw = os.environ.get(QUIZS_NATIVE_ENV)
-    if raw:
-        candidates = [Path(raw)]
-    else:
-        try:
-            command = resolve_quizs_command()
-        except (HubError, ValueError):
-            command = []
-        candidates = [Path(part).parents[5] / "dist" / "native" for part in command
-                      if part.replace("\\", "/").endswith(QUIZS_MAIN_TAIL)]
-    return next((folder for folder in candidates if all((folder / name).is_file() for name in QUIZS_NATIVE_FILES)), None)
-
-
-def quizs_worktree_unready() -> Optional[str]:
-    """第 198 轮：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 None。"""
-    if quizs_native_dir() is None:
-        return "找不到 Quizs 的原生组件（%s）：设 %s 指向放它们的目录，或让 QUIZS_CMD 指向 Quizs 源码入口" % (
-            "、".join(QUIZS_NATIVE_FILES), QUIZS_NATIVE_ENV)
-    missing = [name for name in ("python", "git", "node") if not shutil.which(name)]
-    return ("门禁的命令档案缺程序：%s 不在 PATH 上" % "、".join(missing)) if missing else None
-
-
-def quizs_cache_root(hub_root: Path) -> Tuple[Path, Optional[str]]:
-    """第 198 轮：门禁的 npm、bun 缓存根（信箱下 quizs-cache/gate，跨回合保留）。第一次用时建好、用 icacls 打上 Low 标签（执行域的
-    低完整性子进程才写得进，Quizs M11 的 cacheRoot 要调用方做），打好了留个标记；打不上照常开回合，问题写进回合记录。"""
-    root = hub_root / QUIZS_CACHE_DIR / "gate"
-    if (root / QUIZS_CACHE_MARK).is_file():
-        return root, None
-    root.mkdir(parents=True, exist_ok=True)
-    code, _out, _err = pd.run_capture([ICACLS_EXE, str(root), "/setintegritylevel", "(OI)(CI)low"], timeout=60)
-    if code != 0:
-        return root, "门禁的缓存根打不上 Low 标签（icacls 退出码 %s）：执行域里 npm、bun 写不了缓存" % code
-    (root / QUIZS_CACHE_MARK).write_text(utc_now() + "\n", encoding="utf-8", newline="\n")
-    return root, None
-
-
 def quizs_command_profile(workspace: Path, cache_root: Path) -> Dict[str, Any]:
-    """第 198 轮：门禁在 quizs 上的命令档案（Quizs M11）：pytest 与只读 git 之外开 python 脚本与 node（同一个执行域里，pytest 本来
-    就能跑工作区里的任意 Python）；node、bun、git 的目录进 PATH（门禁流水线的 npm ci、vitest 才找得到），npm、bun 的缓存指到缓存根。
-    git 照工作目录实际的 core.autocrlf 钉住：Quizs 藏起了系统与全局的 git 配置，不钉的话 git status 可能整片显示改动。"""
-    python, git, node = (str(shutil.which(name)) for name in ("python", "git", "node"))
-    bun = pd.find_bun(kernel_env())
-    code, out, _err = pd.run_capture([git, "-C", str(workspace), "config", "--get", "core.autocrlf"], timeout=60)
-    autocrlf = out.strip().lower()
-    folders = [str(Path(path).parent) for path in [node] + ([str(bun)] if bun is not None else []) + [git]]
-    return {"python": python, "git": git,
-            "gitConfig": {"core.autocrlf": autocrlf} if code == 0 and autocrlf in ("true", "false", "input") else {},
-            "pythonScripts": True, "node": node, "pathEntries": list(dict.fromkeys(folders)), "cacheRoot": str(cache_root)}
+    """第 198 轮：门禁在 quizs 上的命令档案（第 209 轮起是调度器那一份，找 Bun 用内核的环境）。"""
+    return pd.quizs_command_profile(workspace, cache_root, kernel_env())
 
 
 def quizs_gate_prepare(workspace: Path) -> Optional[str]:
@@ -2339,19 +2244,13 @@ def quizs_gate_prepare(workspace: Path) -> Optional[str]:
 
 
 def quizs_worktree_args(hub: "Hub", workspace: Path, turn_dir: Path, notes: List[str]) -> Tuple[List[str], Optional[str]]:
-    """第 198 轮：工作区模式的参数（Quizs M11），交回（参数, 起不了的原因）：写命令档案与两份上限进回合目录、备好缓存根、预装 ts 依赖；
-    备不好的写进 notes（回合记录的 warnings），照常开回合。"""
-    native = quizs_native_dir()
-    if native is None:
-        return [], quizs_worktree_unready()
-    cache, problem = quizs_cache_root(hub.root)
-    pd.write_json(turn_dir / QUIZS_PROFILE_FILE, quizs_command_profile(workspace, cache))
-    pd.write_json(turn_dir / QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS)
-    pd.write_json(turn_dir / QUIZS_JOB_FILE, QUIZS_JOB_LIMITS)
+    """第 198 轮：工作区模式的参数（Quizs M11），交回（参数, 起不了的原因）：调度器那一份写命令档案与两份上限、备好缓存根，
+    这里再预装 ts 依赖；备不好的写进 notes（回合记录的 warnings），照常开回合。"""
+    args, unready, problem = pd.quizs_worktree_args(hub.root, workspace, turn_dir, kernel_env())
+    if unready is not None:
+        return [], unready
     notes += [note for note in (problem, quizs_gate_prepare(workspace)) if note]
-    return (["--worktree", "--worktree-runner", str(native / QUIZS_NATIVE_FILES[0]), "--worktree-fs", str(native / QUIZS_NATIVE_FILES[1]),
-             "--command-profile", str(turn_dir / QUIZS_PROFILE_FILE), "--output-limits", str(turn_dir / QUIZS_OUTPUT_FILE),
-             "--job-limits", str(turn_dir / QUIZS_JOB_FILE)] + [part for pair in QUIZS_WORKTREE_LIMITS for part in pair]), None
+    return args, None
 
 
 def hub_bindings(hub: "Hub") -> Dict[str, Any]:
@@ -2420,37 +2319,12 @@ def effective_spec(agent: str, now: int, hub_root: Optional[Path] = None,
 
 
 def resolve_quizs_command() -> List[str]:
-    """quizs 的命令（第 137 轮）：QUIZS_CMD 是 JSON 的字符串列表（测试与开发时指向源码入口），缺省是 PATH 里的 quizs。"""
-    raw = os.environ.get("QUIZS_CMD")
-    if not raw:
-        return [shutil.which("quizs") or "quizs"]
-    value = json.loads(raw)
-    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
-        raise HubError("QUIZS_CMD 要是非空的字符串列表（JSON）", EXIT_BLOCKED)
-    return value
-
-
-def fenced_json(text: str) -> Optional[Dict[str, Any]]:
-    """quizs 回合的交付（第 137 轮）：最后的回答里恰好一个 json 代码块，内容是 JSON 对象；别的一律 None。"""
-    newline = chr(10)
-    blocks: List[str] = []
-    current: Optional[List[str]] = None
-    for line in text.replace(chr(13) + newline, newline).split(newline):
-        if current is None:
-            if line.strip() == QUIZS_FENCE_OPEN:
-                current = []
-        elif line.strip() == QUIZS_FENCE_CLOSE:
-            blocks.append(newline.join(current))
-            current = None
-        else:
-            current.append(line)
-    if len(blocks) != 1 or current is not None:
-        return None
+    """quizs 的命令（第 137 轮）：QUIZS_CMD 是 JSON 的字符串列表，缺省是 PATH 里的 quizs。第 209 轮起是调度器那一份，
+    它的 DispatchError 照原文转成 HubError。"""
     try:
-        value = json.loads(blocks[0])
-    except ValueError:
-        return None
-    return value if isinstance(value, dict) else None
+        return pd.resolve_quizs_command()
+    except pd.DispatchError as error:
+        raise HubError(str(error), EXIT_BLOCKED) from None
 
 
 def workspace_tree(git_exe: str, workspace: Path, index: Path) -> Tuple[Optional[str], Optional[str]]:

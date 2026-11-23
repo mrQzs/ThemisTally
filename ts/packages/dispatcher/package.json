@@ -35,6 +35,7 @@
     "./prepare": "./src/prepare.ts",
     "./pi-cli": "./src/pi-cli.ts",
     "./preflight": "./src/preflight.ts",
+    "./quizs": "./src/quizs.ts",
     "./release-check": "./src/release-check.ts",
     "./repo": "./src/repo.ts",
     "./review-draft": "./src/review-draft.ts",

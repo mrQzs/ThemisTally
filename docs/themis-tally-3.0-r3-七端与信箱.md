@@ -3556,6 +3556,19 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 hub-rehearse-rerun.py（11 条）、hub-rehearse-rerun.ts（10 条）；挪位 9 条：第 171 轮 hub-rehearsed-tree 的 P01、P02、S01、S02（`if ok:` 成了 `elif ok:`），第 205 轮 hub-rehearse-tell 的 P06、P07、R04（全文与信的那两行），⑤h2 的 S13（锚点与新写的单跑函数撞成两处，改锚整句）与 S39。
 - **检查**：锚点 264 份规格、失效 0（挪位之前的锚点核对列出这一轮弄失效的 9 条，就是上面挪的那些）；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 445 过；后台回归契约（采样 + 场景）22 过、引擎契约 24 过、runner 场景与 step 契约 26 过（Python、Node、Bun 三边）；变异 hub-rehearse-rerun.py 11/11、hub-rehearse-rerun.ts 10/10、hub-rehearsed-tree.py 8/8、hub-rehearsed-tree.ts 7/7（整份照跑）、hub-rehearse-tell 的 P06、P07、R04 3/3、hub-h2 的 S13、S39 2/2，全部抓住。
 
+### 第 209 轮：Quizs 载体的公用件从 hub 下沉到调度器（执行端迁 Quizs 阶段 C1，纯重构）
+
+- **起因**：
+  - 用户 11-23“按你看的决定来”：T071 之后执行端从 pi 迁到 Quizs，模型不换（step-5-preview，thinking high）。执行端由调度器起，包的依赖方向是 base←dispatcher←config←hub，调度器不能 import hub；live 文件、quizs 命令、工作区模式的原生组件与命令档案、代码块交付这些 Quizs 载体的公用件都写在 hub 里（kit_hub.py 与 @themis/hub/quizs）。阶段 D 的执行端分支要用，先下沉。
+  - 同日 Quizs M15 已合入（088c615）：StepFun 路由认证通过（容量 4，q2-stepfun 档：输出 64000、输入 4 MiB），工具调用上限 512，SIGBREAK 照 SIGTERM 取消。
+- **改法**（Python 与 TS 两份，hub 的行为一字不变）：
+  - 调度器新增“Quizs 载体”：Python 在 pi_dispatch.py 新的一节，TS 是 `@themis/dispatcher/quizs`（package.json 加导出）。搬过去的常量：QUIZS_STATE_DIR、QUIZS_FENCE_OPEN/CLOSE、QUIZS_LIVE_FILES、QUIZS_LIVE_ROOT、QUIZS_LIVE_NAMES、QUIZS_PROFILE_IDS、QUIZS_NATIVE_ENV/FILES、QUIZS_MAIN_TAIL、QUIZS_PROFILE_FILE、QUIZS_OUTPUT_FILE、QUIZS_JOB_FILE、QUIZS_CACHE_DIR/MARK、QUIZS_OUTPUT_LIMITS、QUIZS_JOB_LIMITS、QUIZS_WORKTREE_LIMITS（与 ICACLS_EXE）；函数：quizs_live_files、quizs_live_plan、quizs_native_dir、quizs_worktree_unready、quizs_cache_root、quizs_command_profile、quizs_worktree_args、resolve_quizs_command、fenced_json。
+  - 三处改了形状：resolve_quizs_command 在调度器里报 DispatchError（quizs_native_dir 跟着改接它）；quizs_command_profile 找 Bun 的环境改成参数；quizs_worktree_args 交回（参数, 起不了的原因, 缓存根的问题），门禁的 ts 依赖预装（quizs_gate_prepare）留在 hub。
+  - hub 照旧以同名取到全部旧名字：kit_hub 用 `from pi_dispatch import …`，@themis/hub/constants 与 @themis/hub/quizs 再导出；resolve_quizs_command（DispatchError 照原文转成 HubError、退出码 3）、quizs_command_profile（两个参数，用 kernel_env）、quizs_worktree_args（接上预装，notes 次序照旧）各留一层包装。契约探针、tests/test_kit_hub.py 一行不改。
+  - 留在 hub：effective_spec、quizs_unready 与 quizs_down 一系（替补与歇息）、quizs_orphan_block、quizs_gate_prepare、workspace_tree、quizs_snapshot、audit_quizs_stream（阶段 C2 再看）。
+- **变异**：锚在搬走代码上的 12 条改指新文件（hub-k2 的 P03、P04、P05、P06、P16 与 K02、K03、K04、K11，hub-gate-quizs 的 P02、P04，hub-gate-quizs-turn 的 T02），旧文件里一条也没留。
+- **检查**：锚点 264 份规格、失效 0（挪位之前列出的就是上面 12 条）；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试 445 过、调度器测试 54 过、内核实现 186 过、项目源码 4 过；契约（Python、Node、Bun 三边）prompt 与 turn 31 过、step 与命令 6 过、后台回归 22 过、引擎 24 过、runner 场景 23 过；挪位的变异 hub-k2.py 5/5、hub-gate-quizs.py 2/2、hub-k2.ts 4/4、hub-gate-quizs-turn.ts 1/1，全部抓住。调度器的 package.json 加了导出，落地后照常 `bun install --frozen-lockfile` 刷新装好戳记。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

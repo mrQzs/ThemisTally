@@ -28,25 +28,25 @@
   },
   {
    "name": "P03 两份 live 文件就算一套",
-   "file": "scripts/kit_hub.py",
+   "file": "scripts/pi_dispatch.py",
    "old": "        if all(Path(path).is_file() for path in found.values()):",
    "new": "        if any(Path(path).is_file() for path in found.values()):"
   },
   {
    "name": "P04 找错提供方的 live 目录",
-   "file": "scripts/kit_hub.py",
+   "file": "scripts/pi_dispatch.py",
    "old": "        folder = hub_root / QUIZS_LIVE_ROOT / provider",
    "new": "        folder = hub_root / QUIZS_LIVE_ROOT / \"deepseek\""
   },
   {
    "name": "P05 环境那套是别家的也用",
-   "file": "scripts/kit_hub.py",
+   "file": "scripts/pi_dispatch.py",
    "old": "    if owner in QUIZS_PROFILE_IDS.values() and owner != QUIZS_PROFILE_IDS.get(provider):",
    "new": "    if False:"
   },
   {
    "name": "P06 环境那套认反",
-   "file": "scripts/kit_hub.py",
+   "file": "scripts/pi_dispatch.py",
    "old": "    if owner in QUIZS_PROFILE_IDS.values() and owner != QUIZS_PROFILE_IDS.get(provider):",
    "new": "    if owner in QUIZS_PROFILE_IDS.values() and owner == QUIZS_PROFILE_IDS.get(provider):"
   },
@@ -106,7 +106,7 @@
   },
   {
    "name": "P16 环境缺变量也往下走",
-   "file": "scripts/kit_hub.py",
+   "file": "scripts/pi_dispatch.py",
    "old": "            return None, \"没有设 %s\" % name",
    "new": "            continue"
   }

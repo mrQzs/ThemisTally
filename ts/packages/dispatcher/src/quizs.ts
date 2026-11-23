@@ -1,0 +1,212 @@
+// Quizs 载体的公用件（第 209 轮，执行端迁 Quizs 阶段 C1，从 hub 下沉；Python 那一份在 pi_dispatch.py 的“Quizs 载体”一节）：信箱里各家的
+// live 文件、quizs 的命令、工作区模式的原生组件、缓存根与命令档案、代码块交付。hub 经 @themis/hub/quizs 与 @themis/hub/constants 照旧取到
+// 同名的东西；调度器的执行端分支（阶段 D）直接用这里。
+import { utcNow } from "@themis/base/clock";
+import { findBunOnPath } from "@themis/base/native";
+import { pyGet, pyStrValue } from "@themis/base/pyfmt";
+import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
+import { osPathJoin, purePathParent, purePathStr } from "@themis/base/pypath";
+import { pyLower, pyStrip } from "@themis/base/pyre";
+import { pyWhich } from "@themis/base/pyshutil";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeJson } from "./evidence.ts";
+import { runCapture } from "./pi-cli.ts";
+import { DispatchError } from "./repo.ts";
+
+const LF = String.fromCharCode(10);
+const CR = String.fromCharCode(13);
+const BS = String.fromCharCode(92);
+
+/**
+ * 第 137 轮：quizs 载体（P1：名册没换，协调人照旧走 pi；换载体要站主同意）。命令取 QUIZS_CMD（JSON 的字符串列表），缺省是 PATH 里的 quizs；
+ * Quizs 的提供方状态放在信箱的 quizs-state 下。交付是最后回答里的一个 json 代码块。
+ */
+export const QUIZS_STATE_DIR = "quizs-state";
+export const QUIZS_FENCE_OPEN = "```json";
+export const QUIZS_FENCE_CLOSE = "```";
+/** 第 141 轮：真实请求要的三份文件（Quizs 的 live plan、提供方档案与资格证书）由环境给路径；测试与 fake 提供方都不设。 */
+export const QUIZS_LIVE_FILES: readonly (readonly [string, string])[] = [
+  ["--live-plan", "QUIZS_LIVE_PLAN"], ["--provider-profile", "QUIZS_PROVIDER_PROFILE"], ["--qualification", "QUIZS_QUALIFICATION"],
+];
+/** 第 198 轮：被拒的命令回反馈、第 6 次才结束回合；参数格式错可以重来 2 次。命令输出：原始 256 KiB、摘要 4 KiB、交给模型的信封 8 KiB
+ *  （QUIZS_TOOL_PREVIEW 装得下）；作业对象 128 个进程、8 GiB（11-19 实测三：T047 门禁的 npm ci 与 vitest 在这里面 51 秒跑完）。 */
+export const QUIZS_WORKTREE_LIMITS: readonly (readonly [string, string])[] = [["--max-format-recoveries", "2"], ["--max-command-denials", "5"]];
+export const QUIZS_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: 262144, summary_bytes: 4096, envelope_bytes: 8192 };
+export const QUIZS_JOB_LIMITS: Readonly<Record<string, number | string>> = { activeProcessLimit: 128, memoryLimitBytes: 8589934592, basis: "tt-gate" };
+/** 第 198 轮：Quizs 原生组件（工作区模式的 runner 与文件后端）。QUIZS_NATIVE 是放它们的目录；没设时从 QUIZS_CMD 里的源码入口
+ *  （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native。 */
+export const QUIZS_NATIVE_ENV = "QUIZS_NATIVE";
+export const QUIZS_NATIVE_FILES: readonly [string, string] = ["worktree-runner.exe", "worktree-fs.exe"];
+export const QUIZS_MAIN_TAIL = "ts/packages/quizs/cli/src/main.ts";
+/** 第 198 轮：回合目录里交给 Quizs 的三份文件；门禁的 npm、bun 缓存根在信箱下，跨回合保留，第一次用时打上 Low 标签。 */
+export const QUIZS_PROFILE_FILE = "command-profile.json";
+export const QUIZS_OUTPUT_FILE = "output-limits.json";
+export const QUIZS_JOB_FILE = "job-limits.json";
+export const QUIZS_CACHE_DIR = "quizs-cache";
+export const QUIZS_CACHE_MARK = ".low-labelled";
+/** 第 156 轮：每个提供方一套 live 文件，放在信箱的 quizs-live/<提供方>/ 下（续期脚本写的三个文件名）。三份不全时退回环境变量给的那一套
+ *  （第 141 轮协调人原来的做法），但那一套的提供方档案认得出是别家的就不用（键是 Quizs 的 --provider，值是它的档案 id）。 */
+export const QUIZS_LIVE_ROOT = "quizs-live";
+export const QUIZS_LIVE_NAMES: readonly (readonly [string, string])[] = [
+  ["--live-plan", "plan.json"], ["--provider-profile", "profile.json"], ["--qualification", "qualification.json"],
+];
+export const QUIZS_PROFILE_IDS: Readonly<Record<string, string>> = { deepseek: "deepseek-api", minimax: "minimax-m-plan", stepfun: "stepfun-cn-step-plan", glm: "glm-coding-plan" };
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 第 156 轮：pi_dispatch.quizs_live_files：这个提供方的三份 live 文件，交回 [{旗标: 路径}, 问题]。先找信箱的 quizs-live/<提供方>/，三份都在就用；
+ *  不全时退回环境变量给的那一套（第 141 轮），它的提供方档案认得出是别家的就不用。 */
+export function quizsLiveFiles(hubRoot: string | null, provider: string): [Map<string, string> | null, string | null] {
+  if (hubRoot !== null) {
+    const folder = join(hubRoot, QUIZS_LIVE_ROOT, provider);
+    const found = new Map(QUIZS_LIVE_NAMES.map(([flag, name]) => [flag, join(folder, name)] as [string, string]));
+    if ([...found.values()].every((path) => isFile(path))) return [found, null];
+  }
+  for (const [, name] of QUIZS_LIVE_FILES) {
+    if (!process.env[name]) return [null, `没有设 ${name}`];
+  }
+  let owner: PyValue = null;
+  try {
+    const profile = loads(readFileSync(process.env["QUIZS_PROVIDER_PROFILE"] as string, "utf-8"));
+    owner = profile instanceof Map ? (profile.get("id") ?? null) : null;
+  } catch (error) {
+    if (!(error instanceof PyJsonError) && !(error instanceof Error && "code" in error)) throw error;
+  }
+  if (typeof owner === "string" && Object.values(QUIZS_PROFILE_IDS).includes(owner) && owner !== QUIZS_PROFILE_IDS[provider]) {
+    return [null, `环境给的 live 文件是 ${owner} 的，没有 ${provider} 的（信箱的 ${QUIZS_LIVE_ROOT}/${provider}/ 不全）`];
+  }
+  return [new Map(QUIZS_LIVE_FILES.map(([flag, name]) => [flag, process.env[name] as string] as [string, string])), null];
+}
+
+/** 第 148 轮：这个提供方的那份 live plan（第 156 轮起不只看环境），交回 [plan, 问题]。 */
+export function quizsLivePlan(path: string): [PyDict | null, string | null] {
+  let plan: PyValue;
+  try {
+    plan = loads(readFileSync(path, "utf-8"));
+  } catch (error) {
+    if (!(error instanceof PyJsonError) && !(error instanceof Error && "code" in error)) throw error;
+    return [null, `读不出 live plan ${path}`];
+  }
+  if (!(plan instanceof Map) || typeof pyGet(plan, "plan_id") !== "string") return [null, "live plan 里没有 plan_id"];
+  return [plan, null];
+}
+
+/** 第 198 轮：pi_dispatch.ICACLS_EXE（给缓存根打 Low 标签；用绝对路径起，同 codekit.secrets）。 */
+const ICACLS_EXE = osPathJoin(process.env["SystemRoot"] || "C:\\Windows", "System32", "icacls.exe");
+
+/** 第 198 轮：pi_dispatch.quizs_native_dir：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 null。 */
+export function quizsNativeDir(): string | null {
+  const raw = process.env[QUIZS_NATIVE_ENV];
+  let candidates: string[];
+  if (raw) {
+    candidates = [raw];
+  } else {
+    let command: string[] = [];
+    try {
+      command = resolveQuizsCommand();
+    } catch (error) {
+      if (!(error instanceof DispatchError) && !(error instanceof PyJsonError)) throw error;
+    }
+    candidates = command.filter((part) => part.split(BS).join("/").endsWith(QUIZS_MAIN_TAIL)).map((part) => {
+      let root = part;
+      for (let step = 0; step < 6; step++) root = purePathParent(root);
+      return purePathStr(root, "dist", "native");
+    });
+  }
+  return candidates.find((folder) => QUIZS_NATIVE_FILES.every((name) => isFile(purePathStr(folder, name)))) ?? null;
+}
+
+/** 第 198 轮：pi_dispatch.quizs_worktree_unready：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 null。 */
+export function quizsWorktreeUnready(): string | null {
+  if (quizsNativeDir() === null) {
+    return `找不到 Quizs 的原生组件（${QUIZS_NATIVE_FILES.join("、")}）：设 ${QUIZS_NATIVE_ENV} 指向放它们的目录，或让 QUIZS_CMD 指向 Quizs 源码入口`;
+  }
+  const missing = ["python", "git", "node"].filter((name) => !pyWhich(name));
+  return missing.length > 0 ? `门禁的命令档案缺程序：${missing.join("、")} 不在 PATH 上` : null;
+}
+
+/** 第 198 轮：pi_dispatch.quizs_cache_root：门禁的 npm、bun 缓存根（信箱下 quizs-cache/gate，跨回合保留）。第一次用时建好、用 icacls 打上
+ *  Low 标签（执行域的低完整性子进程才写得进），打好了留个标记；打不上照常开回合，问题写进回合记录。 */
+export async function quizsCacheRoot(hubRoot: string): Promise<[string, string | null]> {
+  const root = purePathStr(hubRoot, QUIZS_CACHE_DIR, "gate");
+  if (isFile(purePathStr(root, QUIZS_CACHE_MARK))) return [root, null];
+  mkdirSync(root, { recursive: true });
+  const [code] = await runCapture([ICACLS_EXE, root, "/setintegritylevel", "(OI)(CI)low"], { timeout: 60 });
+  if (code !== 0) return [root, `门禁的缓存根打不上 Low 标签（icacls 退出码 ${code === null ? "None" : code}）：执行域里 npm、bun 写不了缓存`];
+  writeFileSync(purePathStr(root, QUIZS_CACHE_MARK), utcNow() + LF, "utf-8");
+  return [root, null];
+}
+
+/** 第 198 轮：pi_dispatch.quizs_command_profile：门禁在 quizs 上的命令档案（Quizs M11）：python 脚本与 node，node、bun、git 的目录进 PATH，
+ *  npm、bun 的缓存指到缓存根；git 照工作目录实际的 core.autocrlf 钉住（Quizs 藏起了系统与全局的 git 配置）。env 是找 Bun 用的环境。 */
+export async function quizsCommandProfile(workspace: string, cacheRoot: string, env: Readonly<Record<string, string>>): Promise<PyDict> {
+  const [python, git, node] = ["python", "git", "node"].map((name) => pyStrValue(pyWhich(name))) as [string, string, string];
+  const bun = findBunOnPath(env);
+  const [code, out] = await runCapture([git, "-C", workspace, "config", "--get", "core.autocrlf"], { timeout: 60 });
+  const autocrlf = pyLower(pyStrip(out));
+  const folders = [node, ...(bun !== null ? [bun] : []), git].map((path) => purePathParent(path));
+  const gitConfig: PyDict = code === 0 && ["true", "false", "input"].includes(autocrlf) ? new Map([["core.autocrlf", autocrlf]]) : new Map();
+  return new Map<string, PyValue>([["python", python], ["git", git], ["gitConfig", gitConfig], ["pythonScripts", true], ["node", node],
+    ["pathEntries", [...new Set(folders)]], ["cacheRoot", cacheRoot]]);
+}
+
+/** 第 198 轮：pi_dispatch.quizs_worktree_args：工作区模式的参数（Quizs M11），交回 [参数, 起不了的原因, 缓存根的问题]：写命令档案与两份上限进
+ *  回合目录、备好缓存根。第 209 轮下沉时拆开：hub 的门禁回合在后面接上 ts 依赖的预装。 */
+export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turnDir: string, env: Readonly<Record<string, string>>):
+  Promise<[string[], string | null, string | null]> {
+  const native = quizsNativeDir();
+  if (native === null) return [[], quizsWorktreeUnready(), null];
+  const [cache, problem] = await quizsCacheRoot(hubRoot);
+  writeJson(purePathStr(turnDir, QUIZS_PROFILE_FILE), await quizsCommandProfile(workspace, cache, env));
+  // 整数照 Python 写成整数（PyValue 的整数是 bigint；常量表里是数字，常量对照用 JSON.stringify 取它）
+  const asPy = (table: Readonly<Record<string, number | string>>): PyDict =>
+    new Map<string, PyValue>(Object.entries(table).map(([key, value]) => [key, typeof value === "number" ? BigInt(value) : value]));
+  writeJson(purePathStr(turnDir, QUIZS_OUTPUT_FILE), asPy(QUIZS_OUTPUT_LIMITS));
+  writeJson(purePathStr(turnDir, QUIZS_JOB_FILE), asPy(QUIZS_JOB_LIMITS));
+  return [["--worktree", "--worktree-runner", purePathStr(native, QUIZS_NATIVE_FILES[0]), "--worktree-fs", purePathStr(native, QUIZS_NATIVE_FILES[1]),
+    "--command-profile", purePathStr(turnDir, QUIZS_PROFILE_FILE), "--output-limits", purePathStr(turnDir, QUIZS_OUTPUT_FILE),
+    "--job-limits", purePathStr(turnDir, QUIZS_JOB_FILE), ...QUIZS_WORKTREE_LIMITS.flat()], null, problem];
+}
+
+/** quizs 的命令：QUIZS_CMD 是 JSON 的字符串列表（测试与开发时指向源码入口），缺省是 PATH 里的 quizs。不合格式报 DispatchError。 */
+export function resolveQuizsCommand(): string[] {
+  const raw = process.env["QUIZS_CMD"];
+  if (!raw) return [pyWhich("quizs") ?? "quizs"];
+  const value = loads(raw);
+  if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item !== "")) {
+    throw new DispatchError("QUIZS_CMD 要是非空的字符串列表（JSON）");
+  }
+  return value as string[];
+}
+
+/** quizs 回合的交付：最后的回答里恰好一个 json 代码块，内容是 JSON 对象；别的一律 null。 */
+export function fencedJson(text: string): PyDict | null {
+  const blocks: string[] = [];
+  let current: string[] | null = null;
+  for (const line of text.split(CR + LF).join(LF).split(LF)) {
+    if (current === null) {
+      if (pyStrip(line) === QUIZS_FENCE_OPEN) current = [];
+    } else if (pyStrip(line) === QUIZS_FENCE_CLOSE) {
+      blocks.push(current.join(LF));
+      current = null;
+    } else {
+      current.push(line);
+    }
+  }
+  if (blocks.length !== 1 || current !== null) return null;
+  let value: PyValue;
+  try {
+    value = loads(blocks[0] as string);
+  } catch (error) {
+    if (error instanceof PyJsonError) return null;
+    throw error;
+  }
+  return value instanceof Map ? value : null;
+}

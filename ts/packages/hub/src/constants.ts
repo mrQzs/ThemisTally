@@ -252,13 +252,12 @@ export const OVERLOAD_HOLD_REASON = "模型接口过载";
 export const THROTTLE_RESET_OFFSET = 8 * 3600;
 export const THROTTLE_RESET_MARGIN = 60;
 export const THROTTLE_RESET_HORIZON = 86400;
-/**
- * 第 137 轮：quizs 载体（P1：名册没换，协调人照旧走 pi；换载体要站主同意）。命令取 QUIZS_CMD（JSON 的字符串列表），缺省是 PATH 里的 quizs；
- * Quizs 的提供方状态放在信箱的 quizs-state 下。交付是最后回答里的一个 json 代码块。
- */
-export const QUIZS_STATE_DIR = "quizs-state";
-export const QUIZS_FENCE_OPEN = "```json";
-export const QUIZS_FENCE_CLOSE = "```";
+/** 第 209 轮：Quizs 载体的公用常量下沉到调度器（@themis/dispatcher/quizs），这里照旧以同名导出。 */
+export {
+  QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_JOB_FILE, QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES, QUIZS_LIVE_NAMES,
+  QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS, QUIZS_PROFILE_FILE,
+  QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS,
+} from "@themis/dispatcher/quizs";
 /** 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）。 */
 export const QUIZS_CERT_MARGIN = 60;
 /** 第 143 轮：quizs 每回合的预算。Quizs 默认请求 8 次、单次输入 512 KiB、单次回应 256 KiB；DeepSeek 的流式回应每个输出 token 约 290 字节，
@@ -307,10 +306,6 @@ export const QUIZS_PERMIT_ORPHANED = "quizs 排队超时：这一档的并发名
   + "对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir quizs-state --attempt-id <attempt_id> --confirm-terminal";
 export const QUIZS_ORPHAN_DOWN_SECONDS = 3600;
 export const QUIZS_STATUS_TIMEOUT = 30;
-/** 第 141 轮：真实请求要的三份文件（Quizs 的 live plan、提供方档案与资格证书）由环境给路径；测试与 fake 提供方都不设。 */
-export const QUIZS_LIVE_FILES: readonly (readonly [string, string])[] = [
-  ["--live-plan", "QUIZS_LIVE_PLAN"], ["--provider-profile", "QUIZS_PROVIDER_PROFILE"], ["--qualification", "QUIZS_QUALIFICATION"],
-];
 /** 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
  *  另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现 */
 export const QUIZS_TURN_PLAN = "live-plan.json";
@@ -335,22 +330,6 @@ export const QUIZS_WORKTREE_ROLES: readonly string[] = ["gate"];
 export const QUIZS_WORKTREE_BUDGETS: readonly (readonly [string, string])[] = [
   ["--max-requests", "160"], ["--max-tool-calls", "128"], ["--max-input-bytes", "2097152"], ["--max-response-bytes", "8388608"], ["--max-object-bytes", "8388608"],
 ];
-/** 第 198 轮：被拒的命令回反馈、第 6 次才结束回合；参数格式错可以重来 2 次。命令输出：原始 256 KiB、摘要 4 KiB、交给模型的信封 8 KiB
- *  （QUIZS_TOOL_PREVIEW 装得下）；作业对象 128 个进程、8 GiB（11-19 实测三：T047 门禁的 npm ci 与 vitest 在这里面 51 秒跑完）。 */
-export const QUIZS_WORKTREE_LIMITS: readonly (readonly [string, string])[] = [["--max-format-recoveries", "2"], ["--max-command-denials", "5"]];
-export const QUIZS_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: 262144, summary_bytes: 4096, envelope_bytes: 8192 };
-export const QUIZS_JOB_LIMITS: Readonly<Record<string, number | string>> = { activeProcessLimit: 128, memoryLimitBytes: 8589934592, basis: "tt-gate" };
-/** 第 198 轮：Quizs 原生组件（工作区模式的 runner 与文件后端）。QUIZS_NATIVE 是放它们的目录；没设时从 QUIZS_CMD 里的源码入口
- *  （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native。 */
-export const QUIZS_NATIVE_ENV = "QUIZS_NATIVE";
-export const QUIZS_NATIVE_FILES: readonly [string, string] = ["worktree-runner.exe", "worktree-fs.exe"];
-export const QUIZS_MAIN_TAIL = "ts/packages/quizs/cli/src/main.ts";
-/** 第 198 轮：回合目录里交给 Quizs 的三份文件；门禁的 npm、bun 缓存根在信箱下，跨回合保留，第一次用时打上 Low 标签。 */
-export const QUIZS_PROFILE_FILE = "command-profile.json";
-export const QUIZS_OUTPUT_FILE = "output-limits.json";
-export const QUIZS_JOB_FILE = "job-limits.json";
-export const QUIZS_CACHE_DIR = "quizs-cache";
-export const QUIZS_CACHE_MARK = ".low-labelled";
 /** 第 198 轮：开门禁回合之前在 Medium 预装 ts/node_modules 的时限（实测三：执行域的低完整性令牌建不了 symlink）。 */
 export const QUIZS_PREPARE_TIMEOUT = 300;
 /** 第 198 轮：门禁在 quizs 上的工具说明。pi 上门禁 290 个回合 bash 四千多次，多半是 head、grep、cat 与内联 python；Quizs 的 bash
@@ -364,13 +343,6 @@ export const QUIZS_WORKTREE_NOTE: readonly string[] = [
   "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
   "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一回合里被拒到第 6 次，回合就结束。",
 ];
-/** 第 156 轮：每个提供方一套 live 文件，放在信箱的 quizs-live/<提供方>/ 下（续期脚本写的三个文件名）。三份不全时退回环境变量给的那一套
- *  （第 141 轮协调人原来的做法），但那一套的提供方档案认得出是别家的就不用（键是 Quizs 的 --provider，值是它的档案 id）。 */
-export const QUIZS_LIVE_ROOT = "quizs-live";
-export const QUIZS_LIVE_NAMES: readonly (readonly [string, string])[] = [
-  ["--live-plan", "plan.json"], ["--provider-profile", "profile.json"], ["--qualification", "qualification.json"],
-];
-export const QUIZS_PROFILE_IDS: Readonly<Record<string, string>> = { deepseek: "deepseek-api", minimax: "minimax-m-plan", stepfun: "stepfun-cn-step-plan", glm: "glm-coding-plan" };
 /** 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）。 */
 export const QUIZS_VIEW_INDEX = "view.index";
 /** 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（toolSchema，letter 是英文键）写进回合目录、用
