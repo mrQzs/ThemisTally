@@ -32,6 +32,7 @@ import { contextEvidence, piPreflight } from "./preflight.ts";
 import { budgetUsage } from "./prepare.ts";
 import { DispatchError, EXIT_FAIL, EXIT_OK, Repo, gitChecked, gitText, readJsonOr } from "./repo.ts";
 import type { SessionFactory } from "./run-health.ts";
+import { type QuizsRun, runQuizs } from "./run-quizs.ts";
 import { getState, resolveRunDir } from "./status.ts";
 import type { SummaryContext } from "./summary.ts";
 
@@ -73,6 +74,12 @@ export async function cmdRun(args: RunArgs, out: PyOut, context: RunContext, ses
   const budget = pyItem(contract, "budget");
   checkAttempts(repo, taskId, runDir, budget);
   const [env, removed] = childEnv(config);
+  if (binding !== null && pyGet(binding, "adapter") === "quizs") {
+    // 第 212 轮：执行端走 Quizs（阶段 D4），下面 pi 的路一字不动；领取与异常类名照这里的写法
+    const quizs: QuizsRun = { repo, runDir, meta, contract, executor, binding, config, env, removed, requested: args.timeout,
+      claim: () => withTaskLock(repo, taskId, () => claim(repo, taskId, runDir, budget, args.timeout)), exceptionName };
+    return runQuizs(quizs, out, context, sessions, summary);
+  }
   const piCmd = piCommand(repo, config, binding === null ? null : pyGet(binding, "runtime"), context);
   ensureArgvSafe(piCmd); // 本机文件给出的命令在预检运行它之前就要过这一关（3.0 第二轮 D3）
   const preflight = await piPreflight(piCmd, workDir, executor, path.join(runDir, "preflight"), env);

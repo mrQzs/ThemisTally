@@ -59,8 +59,9 @@ function rejectionErrors(event: PyDict): string {
  * 最后的回答（第 4 节）：退出 0 取 result.final_text；失败时 Quizs 把它清空，改取最后一段 message_delta 的文字（Quizs 每条助手消息
  * 至多一段 message_delta、带整段文字），格式失败或截止时也救得回执行报告。歧义与自定解读照 summarizeEvents 的匹配跑在 message_delta
  * 的文字上（Quizs 不给思考文本），最后一条助手消息的正文照旧不算歧义的提及。executor 有 tools 列表时，init 里多出来的工具记成问题。
+ * deadlineMs 是交给 Quizs 的 --deadline（第 212 轮，collect 从 run.json 取），原样记进 quizs 一块。
  */
-export function summarizeQuizsEvents(eventsPath: string, executor: PyDict, planText = ""): [PyDict, string] {
+export function summarizeQuizsEvents(eventsPath: string, executor: PyDict, planText = "", deadlineMs: PyValue = null): [PyDict, string] {
   const data = pyExists(eventsPath) ? pyReadBytes(eventsPath) : Buffer.alloc(0);
   const lines = splitBytes(data);
   const counts: PyDict = new Map();
@@ -266,6 +267,7 @@ export function summarizeQuizsEvents(eventsPath: string, executor: PyDict, planT
         ["reason", reason || null],
         ["cancel_source", cancelSource],
         ["deadline_reached", cancelSource === "deadline"],
+        ["deadline_ms", deadlineMs],
         ["thinking", thinking],
         ["physical_attempts", quizsInt(get(outcome, "physical_attempts"))],
         ["rejected_calls", rejected],
@@ -283,4 +285,11 @@ export function summarizeQuizsEvents(eventsPath: string, executor: PyDict, planT
     ],
   ]);
   return [summary, finalText];
+}
+
+/** quizs_deadline_stop（第 212 轮）：Quizs 到了交给它的截止时刻自己收尾（result 的 cancel_source 是 deadline，退出码 5）。调度器的
+ *  时限还没到，run.json 的 timed_out 是 false，collect 照样记 TIMEOUT。pi 的摘要没有 quizs 一块，总是 false。 */
+export function quizsDeadlineStop(summary: PyDict): boolean {
+  const block = summary.get("quizs");
+  return block instanceof Map && block.get("deadline_reached") === true;
 }

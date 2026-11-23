@@ -592,6 +592,22 @@ describe("summarize_quizs_events", () => {
     expect(fromRescue).toMatchObject({ status: "json_ok", executor_status: "completed", contract_conflicts: 1 });
   }, 120_000);
 
+  it("第 212 轮：交给 Quizs 的截止（collect 从 run.json 取）原样记进 quizs.deadline_ms，紧跟在 deadline_reached 后面；不给是 null", () => {
+    const deadline = (SCENARIOS.find((item) => item.name === "deadline") as Scenario).events;
+    const requests = [
+      { ...summarizeRequest("deadline-given", deadline), deadline_ms: tagOf(1795413130419) },
+      { ...summarizeRequest("deadline-ok", jsonl(OK_EVENTS)), deadline_ms: tagOf(1795413130419) },
+      summarizeRequest("deadline-absent", jsonl(OK_EVENTS)),
+      { ...summarizeRequest("deadline-odd", jsonl(OK_EVENTS)), deadline_ms: tagOf("1795413130419") },
+    ];
+    const blocks = agree(requests).map((outcome) => summaryOf(outcome)["quizs"] as Record<string, unknown>);
+    expect(blocks.map((block) => [block["deadline_reached"], block["deadline_ms"]])).toEqual([
+      [true, 1795413130419], [false, 1795413130419], [false, null], [false, "1795413130419"],
+    ]);
+    const keys = Object.keys(blocks[0] as Record<string, unknown>);
+    expect(keys[keys.indexOf("deadline_reached") + 1]).toBe("deadline_ms");
+  }, 60_000);
+
   it("键与键序同 pi 的 summarize_events（两边都不是 null 的值类型相同），末尾加 carrier 与 quizs", () => {
     const dir = join(ROOT, "pi");
     mkdirSync(dir, { recursive: true });

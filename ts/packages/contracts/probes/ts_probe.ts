@@ -742,8 +742,9 @@ const OPS: Record<string, (request: Request) => Result | Promise<Result>> = {
           });
           return { ok: true, summary: toTagged(summary), final_text: finalText };
         }
-        case "summarize_quizs": { // 第 210 轮：Quizs 执行端的事件流摘要
-          const [summary, finalText] = summarizeQuizsEvents(text("events"), fromTagged(request["executor"] as Tagged) as PyDict, String(request["plan_text"] ?? ""));
+        case "summarize_quizs": { // 第 210 轮：Quizs 执行端的事件流摘要；第 212 轮可以带交给 Quizs 的截止
+          const deadline = request["deadline_ms"] === undefined ? null : fromTagged(request["deadline_ms"] as Tagged);
+          const [summary, finalText] = summarizeQuizsEvents(text("events"), fromTagged(request["executor"] as Tagged) as PyDict, String(request["plan_text"] ?? ""), deadline);
           return { ok: true, summary: toTagged(summary), final_text: finalText };
         }
         case "extract_report":

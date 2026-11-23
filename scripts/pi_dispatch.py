@@ -3687,9 +3687,11 @@ def _quizs_rejection_errors(event: Dict[str, Any]) -> str:
     return redact_secrets("；".join(str(error)[:300] for error in errors[:3]))
 
 
-def summarize_quizs_events(events_path: Path, executor: Dict[str, Any], plan_text: str = "") -> Tuple[Dict[str, Any], str]:
+def summarize_quizs_events(events_path: Path, executor: Dict[str, Any], plan_text: str = "",
+                           deadline_ms: Any = None) -> Tuple[Dict[str, Any], str]:
     """解析 Quizs 执行端的 JSONL 事件流，交回（摘要, 最后的回答）。摘要的键、键序与值的类型同 summarize_events，末尾加
     carrier 与 quizs 一块（阶段 D 设计第 3 节）；按命令文字查的几项都是空的（见 QUIZS_COMMAND_EVIDENCE）。
+    deadline_ms 是交给 Quizs 的 --deadline（第 212 轮，collect 从 run.json 取），原样记进 quizs 一块。
 
     最后的回答（第 4 节）：退出 0 取 result.final_text；失败时 Quizs 把它清空，改取最后一段 message_delta 的文字（Quizs 每条助手
     消息至多一段 message_delta、带整段文字），格式失败或截止时也救得回执行报告。歧义与自定解读照 summarize_events 的匹配跑在
@@ -3897,6 +3899,7 @@ def summarize_quizs_events(events_path: Path, executor: Dict[str, Any], plan_tex
             "reason": reason or None,
             "cancel_source": cancel_source,
             "deadline_reached": cancel_source == "deadline",
+            "deadline_ms": deadline_ms,
             "thinking": thinking,
             "physical_attempts": _quizs_int(outcome.get("physical_attempts")),
             "rejected_calls": rejected,
@@ -3913,6 +3916,13 @@ def summarize_quizs_events(events_path: Path, executor: Dict[str, Any], plan_tex
         },
     }
     return summary, final_text
+
+
+def quizs_deadline_stop(summary: Dict[str, Any]) -> bool:
+    """第 212 轮：Quizs 到了交给它的截止时刻自己收尾（result 的 cancel_source 是 deadline，退出码 5）。调度器的时限还没到，
+    run.json 的 timed_out 是 False，collect 照样记 TIMEOUT。pi 的摘要没有 quizs 一块，总是 False。"""
+    block = summary.get("quizs")
+    return isinstance(block, dict) and block.get("deadline_reached") is True
 
 
 # ---------------------------------------------------------------------------
@@ -4471,6 +4481,16 @@ def frozen_executor_class(run_dir: Path) -> str:
     （闸二第 3 片 B1）。"""
     raw = read_json_or(run_dir / "contract.json", {})
     return executor_class(raw.get("executor") if isinstance(raw, dict) else None)
+
+
+def attempt_adapter(run_dir: Path) -> str:
+    """第 212 轮（执行端迁 Quizs 阶段 D4）：attempt 的执行载体。冻结合同按角色写、meta 里版本记录的副本写 adapter quizs 才是
+    "quizs"，别的（写死与旧式合同、pi 的绑定）都是 "pi"。collect 按它选事件流的摘要；status、run-health、gates 与摘要的字样
+    （第 D5 轮）共用这一个标记。"""
+    meta = read_json_or(run_dir / "meta.json", {})
+    binding = meta.get("executor_binding") if isinstance(meta, dict) else None
+    role = frozen_executor_class(run_dir) == "role"
+    return "quizs" if role and isinstance(binding, dict) and binding.get("adapter") == "quizs" else "pi"
 
 
 def executor_source_text(run_dir: Path, meta: Dict[str, Any]) -> str:
@@ -5866,6 +5886,28 @@ def _expects_settled(version_text: str) -> Optional[bool]:
     return None if version is None else version >= MIN_PI_VERSION
 
 
+def _claim_attempt(repo: Repo, meta: Dict[str, Any], run_dir: Path, budget: Dict[str, Any], requested: Optional[int]) -> int:
+    """临界区：在 task 级锁内重新核算预算、预留本轮时长并领取，交回本轮时限（秒）。pi 与 Quizs 两条路共用（第 212 轮从 cmd_run 拆出，
+    同 TS 的 claim）。"""
+    with TaskLock(repo, meta["task_id"]):
+        usage = budget_usage(repo, meta["task_id"], exclude=run_dir)
+        if usage["attempts_started"] >= budget["max_attempts_total"]:
+            raise DispatchError("BUDGET_EXCEEDED：已达到 max_attempts_total=%d。" % budget["max_attempts_total"])
+        remaining_total = budget["max_wall_seconds_total"] - usage["wall_seconds_used"]
+        if remaining_total < 60:
+            raise DispatchError("BUDGET_EXCEEDED：剩余墙钟预算 %.0fs，不足 60s。" % remaining_total)
+        timeout = int(min(budget["max_wall_seconds_per_attempt"], remaining_total))
+        if requested:
+            timeout = max(1, min(timeout, requested))
+        try:
+            (run_dir / "claim").mkdir()
+        except FileExistsError:
+            raise DispatchError("该 attempt 已被领取，不能重复运行。")
+        write_json(run_dir / "claim" / "reservation.json",
+                   {"timeout_seconds": timeout, "pid": os.getpid(), "at": utc_now()}, exclusive=True)
+    return timeout
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     repo = Repo.discover(args.repo)
     run_dir = resolve_run_dir(repo, args.run_dir)
@@ -5908,6 +5950,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if usage["attempts_started"] >= budget["max_attempts_total"]:
         raise DispatchError("BUDGET_EXCEEDED：已达到 max_attempts_total=%d。" % budget["max_attempts_total"])
     env, removed = child_env(config)
+    if binding is not None and binding.get("adapter") == "quizs":  # 第 212 轮：执行端走 Quizs（阶段 D4），下面 pi 的路一字不动
+        return run_quizs(repo, run_dir, meta, contract, executor, binding, config, env, removed, args.timeout)
     pi_cmd = resolve_pi_command(repo, binding.get("runtime") if binding is not None else None, config)
     ensure_argv_safe(pi_cmd)  # 本机文件给出的命令在预检运行它之前就要过这一关（3.0 第二轮 D3）
     preflight = pi_preflight(pi_cmd, work_dir, executor, run_dir / "preflight", env)
@@ -5935,23 +5979,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     ensure_argv_safe(cmd)
     ignored_before = ignored_inventory(work_dir)
     main_before = main_repo_fingerprint(repo.root, run_dir)
-    # 临界区：在 task 级锁内重新核算预算、预留本轮时长并领取。
-    with TaskLock(repo, meta["task_id"]):
-        usage = budget_usage(repo, meta["task_id"], exclude=run_dir)
-        if usage["attempts_started"] >= budget["max_attempts_total"]:
-            raise DispatchError("BUDGET_EXCEEDED：已达到 max_attempts_total=%d。" % budget["max_attempts_total"])
-        remaining_total = budget["max_wall_seconds_total"] - usage["wall_seconds_used"]
-        if remaining_total < 60:
-            raise DispatchError("BUDGET_EXCEEDED：剩余墙钟预算 %.0fs，不足 60s。" % remaining_total)
-        timeout = int(min(budget["max_wall_seconds_per_attempt"], remaining_total))
-        if args.timeout:
-            timeout = max(1, min(timeout, args.timeout))
-        try:
-            (run_dir / "claim").mkdir()
-        except FileExistsError:
-            raise DispatchError("该 attempt 已被领取，不能重复运行。")
-        write_json(run_dir / "claim" / "reservation.json",
-                   {"timeout_seconds": timeout, "pid": os.getpid(), "at": utc_now()}, exclusive=True)
+    timeout = _claim_attempt(repo, meta, run_dir, budget, args.timeout)
     run_info: Dict[str, Any] = {"command": cmd, "cwd": str(work_dir), "timeout_seconds": timeout,
                                 "env_removed": removed, "started_at": utc_now(), "main_repo_before": main_before,
                                 "expects_agent_settled": expects_settled, "attachments_dir": str(attach_dir)}
@@ -6001,12 +6029,16 @@ def collect(repo: Repo, run_dir: Path, meta: Dict[str, Any], contract: Dict[str,
             run_info: Dict[str, Any]) -> str:
     work_dir = Path(meta["worktree"])
     base = meta["base_sha"]
-    events, final_text = summarize_events(run_dir / "events.jsonl", work_dir, executor, run_dir / "stderr.log",
-                                          expects_settled=run_info.get("expects_agent_settled"),
-                                          allowed_outside=[run_dir] + ([Path(run_info["attachments_dir"])]
-                                                                       if run_info.get("attachments_dir") else []),
-                                          plan_text=read_text_or(run_dir / "plan.md"),
-                                          protected_roots=[repo.root])
+    if attempt_adapter(run_dir) == "quizs":  # 第 212 轮：Quizs 的事件流另有摘要（阶段 D4），其余照 pi 收
+        events, final_text = summarize_quizs_events(run_dir / "events.jsonl", executor, read_text_or(run_dir / "plan.md"),
+                                                    run_info.get("deadline_ms"))
+    else:
+        events, final_text = summarize_events(run_dir / "events.jsonl", work_dir, executor, run_dir / "stderr.log",
+                                              expects_settled=run_info.get("expects_agent_settled"),
+                                              allowed_outside=[run_dir] + ([Path(run_info["attachments_dir"])]
+                                                                           if run_info.get("attachments_dir") else []),
+                                              plan_text=read_text_or(run_dir / "plan.md"),
+                                              protected_roots=[repo.root])
     write_json(run_dir / "events-summary.json", events)
     write_json(run_dir / "report-status.json", extract_report(final_text, run_dir))
     candidate: Dict[str, Any] = {}
@@ -6053,6 +6085,8 @@ def collect(repo: Repo, run_dir: Path, meta: Dict[str, Any], contract: Dict[str,
     if run_info.get("spawn_error") or collect_errors or not candidate.get("tree"):
         state = "INFRA_FAILURE"
     elif run_info.get("timed_out"):
+        state = "TIMEOUT"
+    elif quizs_deadline_stop(events):  # 第 212 轮：Quizs 在交给它的截止时刻自己收尾，同样算超时
         state = "TIMEOUT"
     elif run_info.get("interrupted"):
         state = "CANCELLED"
@@ -6101,6 +6135,354 @@ def cmd_collect(args: argparse.Namespace) -> int:
     log_event(run_dir, "recovered_collection")
     print("%s（恢复收集；事件可能不完整）" % state)
     return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Quizs 执行端的运行（第 212 轮，执行端迁 Quizs 阶段 D4；TS 那一份是 @themis/dispatcher/run-quizs）
+# ---------------------------------------------------------------------------
+# 按角色写的合同、版本记录的 adapter 是 quizs 时，cmd_run 拿到执行模型之后转到 run_quizs：领取之前的预检（阶段 D 设计第 6 节），
+# 领取之后写进 <run>/quizs/ 的文件与 quizs worker turn 的参数（第 2 节），起进程；collect 照常收，事件流换 summarize_quizs_events。
+# pi 的路一字不动。live 文件、名额库（quizs-state）与缓存根都在 hub 的信箱里，与 hub 共用。
+
+#: Quizs 工作区模式的七个工具（worktree-tools.ts）：执行器的 tools 只能从这里挑（pi 的 powershell 没有对应）
+QUIZS_WORKTREE_TOOLS = ("bash", "read", "grep", "find", "ls", "edit", "write")
+#: Quizs 认的思考档位（worker turn 的 --thinking）；还要在提供方档案的 thinking 里，不认的 Quizs 当场拒绝（不给 --on-unsupported）
+QUIZS_THINKING_LEVELS = ("off", "low", "medium", "high", "xhigh", "max")
+#: 执行端每回合的预算（设计第 2 节）：pi 上 142 次执行工具调用中位 74、p90 139、最多 214，单次请求的输入最大约 53 万 token。
+#: 实际上限取它与 live plan 的较小者
+QUIZS_EXEC_BUDGETS = (("--max-requests", "600"), ("--max-tool-calls", "512"), ("--max-input-bytes", "4194304"),
+                      ("--max-response-bytes", "8388608"), ("--max-object-bytes", "8388608"))
+#: 心跳间隔：status 与 run-health 按上次工具调用之后的心跳数算空闲（第 D5 轮），40 个是 10 分钟
+QUIZS_EXEC_HEARTBEAT = ("--heartbeat-ms", "15000")
+#: Quizs 的 plan_id 至多这么多个字符（live-plan.ts 的 pattern）：基础 id 接上 attempt_id 超过时，基础 id 换成它的摘要
+QUIZS_PLAN_ID_MAX = 128
+#: 时间够不够（设计第 6 节第 6 条）：交给 Quizs 的截止扣掉 live plan 收回工具的预留，至少还要这么多秒与时限的四分之一里小的那个
+QUIZS_EXEC_MIN_WORK_SECONDS = 300
+#: quizs live status 带 --provider-state-dir 时会开名额库（库不在就建）：信箱里已经有这个库才带
+QUIZS_PERMIT_DB = "provider-permits.sqlite"
+#: 执行报告的键（执行说明 JSON 模板的那几个，Quizs 版多一个 summary）：交给 Quizs 的 --final-schema 要求都在
+QUIZS_REPORT_FIELDS = ("task_id", "plan_version", "attempt_id", "executor_status", "summary", "changed_files", "self_checks", "dod",
+                       "contract_conflicts", "interpretations", "unresolved_questions", "limitations")
+#: 名额被已退出进程留下的结果不明请求占着时，站主怎么释放（同 kit_hub 的 QUIZS_PERMIT_ORPHANED）
+QUIZS_RELEASE_HINT = ("站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir "
+                      "quizs-state，对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir "
+                      "quizs-state --attempt-id <attempt_id> --confirm-terminal")
+#: 停下时最后一个请求还在途（截止或 CTRL_BREAK 打在请求中途）：run 跑完打这一条 NOTE
+QUIZS_IN_FLIGHT_NOTE = ("quizs 停下时最后一个请求还在途、结果不明：这一档的并发名额可能留成已退出进程的 unknown_remote，之后的回合"
+                        "会排队。" + QUIZS_RELEASE_HINT)
+
+
+def run_quizs(repo: Repo, run_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any], executor: Dict[str, Any],
+              binding: Dict[str, Any], config: Dict[str, Any], env: Dict[str, str], removed: List[str],
+              requested: Optional[int]) -> int:
+    """cmd_run 的 Quizs 分支：预检、领取、写文件、起 quizs worker turn、collect。状态、输出与退出码同 pi 的 run。"""
+    work_dir = Path(meta["worktree"])
+    mailbox = repo.root / ".agent" / "mailbox"  # hub 的信箱（kit_hub.MAILBOX）
+    quizs_cmd = _quizs_exec_command(repo, binding.get("runtime"), config)
+    ensure_argv_safe(quizs_cmd)
+    budget = contract["budget"]
+    estimate = quizs_time_limit(budget, budget_usage(repo, meta["task_id"], exclude=run_dir)["wall_seconds_used"], requested)
+    preflight, live, plan, context = quizs_preflight(quizs_cmd, work_dir, executor, mailbox, run_dir / "preflight", estimate, env)
+    write_json(run_dir / "preflight" / "context-files.json", context)
+    if not preflight["ok"]:
+        log_event(run_dir, "preflight_failed", problems=preflight["problems"])
+        for problem in preflight["problems"]:
+            print("PREFLIGHT %s" % problem)
+        raise DispatchError("预检失败：attempt 保持 PREPARED，未计入尝试次数。修正环境后可再次 run。")
+    for note in preflight["notes"]:
+        print("NOTE  %s" % note)
+    ignored_before = ignored_inventory(work_dir)
+    main_before = main_repo_fingerprint(repo.root, run_dir)
+    timeout = _claim_attempt(repo, meta, run_dir, budget, requested)
+    deadline = quizs_deadline_seconds(timeout, plan["turn_timeout_ms"])
+    run_info: Dict[str, Any] = {"command": None, "cwd": str(work_dir), "timeout_seconds": timeout, "carrier": "quizs",
+                                "deadline_seconds": deadline, "deadline_ms": int(time.time() * 1000) + deadline * 1000,
+                                "env_removed": removed, "started_at": utc_now(), "main_repo_before": main_before}
+    try:
+        late = quizs_time_problem(timeout, deadline, plan["final_response_reserve_ms"])
+        if late is not None:  # 领取时剩下的墙钟预算比预检时少了（别的 attempt 刚记了用时）
+            raise DispatchError(late)
+        write_json(run_dir / "executor.json", executor, exclusive=True)
+        run_info["command"] = _quizs_turn_files(run_dir, meta, contract, executor, config, quizs_cmd, mailbox, live, plan,
+                                                deadline, run_info["deadline_ms"], env)
+        write_json(run_dir / "ignored-before.json", ignored_before, exclusive=True)
+        write_json(run_dir / "run-started.json", run_info, exclusive=True)
+        set_state(run_dir, "RUNNING")
+    except BaseException as exc:
+        run_info.update(spawn_error="领取后、启动前失败：%s: %s" % (type(exc).__name__, exc), exit_code=None,
+                        wall_seconds=0.0, ended_at=utc_now())
+        write_json(run_dir / "run.json", run_info)
+        set_state(run_dir, "INFRA_FAILURE", reason=run_info["spawn_error"])
+        raise
+    print("RUNNING %s（时限 %ss）" % (meta["attempt_id"], timeout), flush=True)
+    grace = float(config.get("kill_grace_seconds", 15))
+
+    def record_pid(pid: int) -> None:
+        write_text(run_dir / "pid.txt", "%d\n" % pid)
+
+    with open(run_dir / "events.jsonl", "xb") as out, open(run_dir / "stderr.log", "xb") as err:
+        result = run_supervised(run_info["command"], work_dir, env, out, err, timeout, grace, on_spawn=record_pid)
+    run_info.update(result)
+    run_info["ended_at"] = utc_now()
+    write_json(run_dir / "run.json", run_info, exclusive=True)
+    set_state(run_dir, "COLLECTING")
+    final_state = collect(repo, run_dir, meta, contract, executor, run_info)
+    print("%s %s" % (final_state, meta["attempt_id"]))
+    print("Summary: %s" % (run_dir / "summary.md"))
+    events = read_json_or(run_dir / "events-summary.json", {})
+    block = events.get("quizs")
+    if isinstance(block, dict) and block.get("request_in_flight_at_end") is True:
+        print("NOTE  %s" % QUIZS_IN_FLIGHT_NOTE)
+    return EXIT_OK if final_state == "NEEDS_REVIEW" and events.get("ok") else EXIT_FAIL
+
+
+def _quizs_exec_command(repo: Repo, runtime: Optional[str], config: Dict[str, Any]) -> List[str]:
+    """起 quizs 的命令（设计第 2 节，照 resolve_pi_command）：QUIZS_CMD；按角色写的合同再看本机文件里 runtime 的命令（kit_roles
+    读取并核对，提示行打到标准错误）；最后 PATH 上的 quizs。"""
+    if not os.environ.get("QUIZS_CMD") and runtime is not None:
+        roles = _kit_roles_module()
+        if roles is not None:
+            command, lines = roles.local_command(repo, config, runtime)
+            for line in lines:
+                print(line, file=sys.stderr)
+            if command is not None:
+                return command
+    return resolve_quizs_command()
+
+
+def quizs_time_limit(budget: Dict[str, Any], used: float, requested: Optional[int]) -> int:
+    """领取之前估这一轮的时限，算法同 _claim_attempt（每轮上限与剩余墙钟预算取小、截掉小数，再照 --timeout 收紧），不建 claim/。"""
+    timeout = int(min(budget["max_wall_seconds_per_attempt"], budget["max_wall_seconds_total"] - used))
+    if requested:
+        timeout = max(1, min(timeout, requested))
+    return timeout
+
+
+def quizs_deadline_seconds(timeout: int, turn_timeout_ms: int) -> int:
+    """交给 Quizs 的截止 E（秒，设计第 2 节）：E = min(T − m, ⌊turn_timeout_ms/1000⌋)，余量 m = min(60, max(5, ⌊T/10⌋))。Quizs 只接
+    SIGINT、SIGTERM、SIGBREAK，到截止时自己收尾、写 result；调度器的时限 T（先 CTRL_BREAK、再杀）留在后面兜底。"""
+    margin = min(60, max(5, timeout // 10))
+    return min(timeout - margin, turn_timeout_ms // 1000)
+
+
+def quizs_time_problem(timeout: int, deadline: int, reserve_ms: int) -> Optional[str]:
+    """时间够不够（设计第 6 节第 6 条）：截止 E 扣掉 live plan 收回工具的预留之后，至少还要 min(QUIZS_EXEC_MIN_WORK_SECONDS, ⌊T/4⌋) 秒。"""
+    need = min(QUIZS_EXEC_MIN_WORK_SECONDS, timeout // 4)
+    left = deadline * 1000 - reserve_ms
+    if left >= need * 1000:
+        return None
+    return ("时间不够：这一轮的时限 %d 秒，交给 Quizs 的截止 %d 秒，扣掉 live plan 收回工具的预留 %d 毫秒只剩 %d 毫秒，至少要 %d 秒"
+            "（%d 秒与时限的四分之一取小）" % (timeout, deadline, reserve_ms, left, need, QUIZS_EXEC_MIN_WORK_SECONDS))
+
+
+def quizs_plan_id(base: str, attempt_id: str) -> str:
+    """这一轮自己的 plan_id（Quizs 只认没用过的 plan，见 QUIZS_TURN_PLAN）：基础 id 接上 attempt_id；超过 QUIZS_PLAN_ID_MAX 个字符时
+    基础 id 换成它的 sha256 前 16 位，attempt_id 照旧接在后面。"""
+    name = "%s.%s" % (base, attempt_id)
+    if len(name) <= QUIZS_PLAN_ID_MAX:
+        return name
+    return "%s.%s" % (hashlib.sha256(base.encode("utf-8")).hexdigest()[:16], attempt_id)
+
+
+def quizs_report_schema(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """交给 Quizs 的 --final-schema（设计第 4 节）：执行报告的键都要在，状态是枚举，task_id、plan_version、attempt_id 钉成这个 attempt
+    的值，不关 additionalProperties。不合时 Quizs 在回合里退回修一次，修过仍不合就原样交回，验收照旧读 extract_report 的结果。"""
+    text, objects = {"type": "string"}, {"type": "array", "items": {"type": "object"}}
+    dod = {"type": "object", "required": ["id", "status"],
+           "properties": {"id": text, "status": {"enum": ["done", "not_done", "blocked"]}}}
+    return {"type": "object", "required": list(QUIZS_REPORT_FIELDS), "properties": {
+        "task_id": {"const": meta["task_id"]}, "plan_version": {"const": meta["plan_version"]},
+        "attempt_id": {"const": meta["attempt_id"]}, "executor_status": {"enum": ["completed", "blocked", "partial"]},
+        "summary": text, "changed_files": {"type": "array", "items": text}, "self_checks": objects,
+        "dod": {"type": "array", "items": dod}, "contract_conflicts": objects, "interpretations": objects,
+        "unresolved_questions": {"type": "array"}, "limitations": {"type": "array"}}}
+
+
+def quizs_preflight(quizs_cmd: List[str], work_dir: Path, executor: Dict[str, Any], mailbox: Path, out_dir: Path,
+                    timeout: int, env: Dict[str, str]
+                    ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]], Optional[Dict[str, Any]], Dict[str, Any]]:
+    """领取之前的预检（设计第 6 节）；timeout 是领取之前估的时限。交回（preflight.json 的内容, live 文件, live plan,
+    context-files.json 的内容），预检不过时 live 文件与 plan 可能是 None。quizs live status 的回答另写 quizs-live-status.json。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    problems = _quizs_carrier_problems(executor)
+    notes: List[str] = []
+    live, problem = quizs_live_files(mailbox, executor["provider"])
+    plan: Optional[Dict[str, Any]] = None
+    if live is not None:
+        plan, problem = quizs_live_plan(live["--live-plan"])
+        problem = problem if plan is None else _quizs_plan_problem(plan)
+    if problem:
+        problems.append(problem)
+    if live is not None:
+        code, status, error = quizs_live_status(quizs_cmd, live, mailbox / QUIZS_STATE_DIR, work_dir, env)
+        write_json(out_dir / "quizs-live-status.json", redact_obj({"exit_code": code, "status": status, "error": error}))
+        problems += _quizs_status_problems(status, code, error, executor, timeout, notes)
+    if plan is not None and problem is None:
+        late = quizs_time_problem(timeout, quizs_deadline_seconds(timeout, plan["turn_timeout_ms"]), plan["final_response_reserve_ms"])
+        if late is not None:
+            problems.append(late)
+    unready = quizs_worktree_unready("exec", quizs_cmd)
+    if unready is not None:
+        problems.append(unready)
+    context = quizs_context_evidence(work_dir, executor["context_files"])
+    try:
+        quizs_system_md(work_dir, executor["context_files"])
+    except DispatchError as exc:
+        problems.append(str(exc))
+    result = redact_obj({"checked_at": utc_now(), "carrier": "quizs", "quizs_command": list(quizs_cmd), "live_files": live,
+                         "time_limit_seconds": timeout, "problems": problems, "notes": notes, "ok": not problems})
+    write_json(out_dir / "preflight.json", result)
+    return result, live, plan, context
+
+
+def _quizs_carrier_problems(executor: Dict[str, Any]) -> List[str]:
+    """预检第 1 条：provider 是 Quizs 的路由，工具都在工作区模式的七个里，档位 Quizs 认。"""
+    problems: List[str] = []
+    if executor["provider"] not in QUIZS_PROFILE_IDS:
+        problems.append("Quizs 没有 %s 这条路由（认的是 %s）" % (executor["provider"], "、".join(QUIZS_PROFILE_IDS)))
+    extra = [tool for tool in executor["tools"] if tool not in QUIZS_WORKTREE_TOOLS]
+    if extra:
+        problems.append("Quizs 的工作区模式没有这些工具：%s（只有 %s）" % ("、".join(extra), "、".join(QUIZS_WORKTREE_TOOLS)))
+    if executor["thinking"] not in QUIZS_THINKING_LEVELS:
+        problems.append("思考级别 %s 不在 Quizs 认的范围里（%s）" % (executor["thinking"], "、".join(QUIZS_THINKING_LEVELS)))
+    return problems
+
+
+def _quizs_plan_problem(plan: Dict[str, Any]) -> Optional[str]:
+    """live plan 里执行端要用的两个时长：turn_timeout_ms 定截止 E，final_response_reserve_ms 写进执行说明；都要是正整数毫秒。"""
+    for key in ("turn_timeout_ms", "final_response_reserve_ms"):
+        value = plan.get(key)
+        if not (isinstance(value, int) and not isinstance(value, bool) and value > 0):
+            return "live plan 里没有 %s（正整数毫秒）：执行端定截止、写执行说明都要它，续证时补上" % key
+    return None
+
+
+def quizs_live_status(quizs_cmd: List[str], live: Dict[str, str], state_dir: Path, cwd: Path,
+                      env: Dict[str, str]) -> Tuple[int, Optional[Dict[str, Any]], Optional[str]]:
+    """问 Quizs 这套 live 文件现在能不能用（quizs live status，不用凭据、不发请求），交回（退出码, 回答, 读不出时的原因）。"""
+    cmd = list(quizs_cmd) + ["live", "status", "--live-dir", str(Path(live["--qualification"]).parent)]
+    if (state_dir / QUIZS_PERMIT_DB).is_file():
+        cmd += ["--provider-state-dir", str(state_dir)]
+    code, out, err = run_capture(cmd, cwd=cwd, env=env, timeout=QUIZS_STATUS_TIMEOUT)
+    lines = [line for line in out.split("\n") if line.strip()]
+    try:
+        status = json.loads(lines[-1]) if code == 0 and lines else None
+    except ValueError:
+        status = None
+    if isinstance(status, dict):
+        return code, status, None
+    return code, None, redact_secrets((err or out).strip())[:300] or None
+
+
+def _quizs_status_problems(status: Optional[Dict[str, Any]], code: int, error: Optional[str], executor: Dict[str, Any],
+                           timeout: int, notes: List[str]) -> List[str]:
+    """预检第 4、5、8 条：live status 报 ready，档案的模型与档位对得上，plan 用代码块交差，证书、plan 与档案撑得过这一轮；名额被
+    已退出进程的请求堵住是问题，被活着的回合占满只记一条 NOTE。"""
+    if status is None:
+        return ["quizs live status 没有能读的回答（退出码 %s）：%s" % (code, error or "没有输出")]
+    problems: List[str] = []
+    if status.get("state") != "ready":
+        problems.append("Quizs 的 live 文件现在不能用（live status 报 %s，%s）：续证或重新认证之后再 run"
+                        % (status.get("state"), status.get("problem")))
+    profile, plan, certificate = (status.get(key) if isinstance(status.get(key), dict) else None
+                                  for key in ("profile", "plan", "certificate"))
+    if profile is not None:
+        if profile.get("model") != executor["model"]:
+            problems.append("Quizs 的提供方档案是 %s 的，执行模型是 %s" % (profile.get("model"), executor["model"]))
+        levels = profile.get("thinking") if isinstance(profile.get("thinking"), list) else []
+        if executor["thinking"] not in levels:
+            problems.append("思考级别 %s 不在提供方档案认的 %s 里" % (executor["thinking"], "、".join(str(level) for level in levels) or "（空）"))
+    if plan is not None and plan.get("final_response_policy") != QUIZS_FENCED_POLICY:
+        problems.append("live plan 的交差策略是 %s，执行端要 %s（执行报告是最后回答里的一个 json 代码块）"
+                        % (plan.get("final_response_policy"), QUIZS_FENCED_POLICY))
+    problems += _quizs_expiry_problems(profile, plan, certificate, timeout)
+    permits = status.get("permits")
+    counts = [permits.get(key) for key in ("capacity", "occupied", "orphaned")] if isinstance(permits, dict) else []
+    if counts and all(isinstance(value, int) and not isinstance(value, bool) for value in counts):
+        capacity, occupied, orphaned = counts
+        if occupied >= capacity and orphaned > 0 and occupied - orphaned < capacity:
+            problems.append("这一档的并发名额被已退出进程留下的结果不明请求堵住了（容量 %d、占用 %d、其中已退出 %d），这一轮排不上。%s"
+                            % (capacity, occupied, orphaned, QUIZS_RELEASE_HINT))
+        elif occupied >= capacity:
+            notes.append("这一档的并发名额现在都被活着的 quizs 回合占着（容量 %d、占用 %d）：这一轮要排队，排不上会以 QUEUE_TIMEOUT 结束"
+                         % (capacity, occupied))
+    return problems
+
+
+def _quizs_expiry_problems(profile: Optional[Dict[str, Any]], plan: Optional[Dict[str, Any]],
+                           certificate: Optional[Dict[str, Any]], timeout: int) -> List[str]:
+    """预检第 5 条（同 kit_hub.quizs_unready）：资格证书、live plan 的到期时刻与提供方档案的 valid_until 都至少在 现在 + 时限 +
+    QUIZS_CERT_MARGIN 秒之后。live status 没报出来的项不查（state 不是 ready 已经算了问题）。"""
+    need = (int(time.time()) + timeout + QUIZS_CERT_MARGIN) * 1000
+    problems: List[str] = []
+    for message, part in (("资格证书撑不完这一轮（%d 毫秒时到期）", certificate), ("live plan 撑不完这一轮（%d 毫秒时到期）", plan)):
+        expires = part.get("expires_at_ms") if part is not None else None
+        if isinstance(expires, int) and not isinstance(expires, bool) and expires < need:
+            problems.append(message % expires + "：这一轮的时限 %d 秒再加 %d 秒" % (timeout, QUIZS_CERT_MARGIN))
+    if profile is not None:
+        import kit_logs  # 惰性导入：kit_logs 在模块顶层导入本模块
+
+        valid = kit_logs._parse_iso(profile.get("valid_until"))
+        if valid is None:
+            problems.append("提供方档案的 valid_until 读不出：%s" % profile.get("valid_until"))
+        elif valid < _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc) + _dt.timedelta(milliseconds=need):
+            problems.append("提供方档案撑不完这一轮（valid_until %s）：这一轮的时限 %d 秒再加 %d 秒"
+                            % (profile.get("valid_until"), timeout, QUIZS_CERT_MARGIN))
+    return problems
+
+
+def quizs_context_evidence(work_dir: Path, context_mode: str) -> Dict[str, Any]:
+    """context-files.json 的 Quizs 版：Quizs 自己不读上下文文件，执行器看得到的规则只有 system.md 里附上的工作区规则文件
+    （quizs_system_md），记下它的路径与哈希。"""
+    rules = None if context_mode != "project" else _context_file_in(work_dir)
+    files = [] if rules is None else [{"scope": "worktree", "path": str(rules), "sha256": sha256_file(rules),
+                                       "bytes": rules.stat().st_size}]
+    return {"context_mode": context_mode, "carrier": "quizs", "context_files": files}
+
+
+def _quizs_turn_files(run_dir: Path, meta: Dict[str, Any], contract: Dict[str, Any], executor: Dict[str, Any],
+                      config: Dict[str, Any], quizs_cmd: List[str], mailbox: Path, live: Dict[str, str], plan: Dict[str, Any],
+                      deadline: int, deadline_ms: int, env: Dict[str, str]) -> List[str]:
+    """领取之后写这一轮的文件（设计第 2 节），交回 quizs worker turn 的参数：Quizs 版 instruction.md（时限写截止 E），<run>/quizs/
+    下的 inputs/（plan.md 与 instruction.md 的副本，模型用 root "inputs" 重读）、prompt.md（plan.md 的字节、一个换行、
+    instruction.md 的字节，次序同 pi 的两个附件）、system.md、plan_id 接上 attempt_id 的 live plan、执行报告的 schema、工作区
+    模式的三份文件与 session/。"""
+    work_dir = Path(meta["worktree"])
+    folder = run_dir / "quizs"
+    previous = previous_attempt_text(run_dir)
+    instruction = render_quizs_instruction(meta, contract, executor, deadline, plan["final_response_reserve_ms"],
+                                           attempt_protected_paths(config, meta), read_json_or(run_dir / "setup.json", []),
+                                           measured_check_seconds(run_dir.parent, contract["checks"]), previous)
+    write_text(run_dir / "instruction.md", instruction)
+    inputs = folder / "inputs"
+    inputs.mkdir(parents=True)
+    for name in ("plan.md", "instruction.md"):
+        shutil.copyfile(str(run_dir / name), str(inputs / name))
+    with open(folder / "prompt.md", "xb") as handle:
+        handle.write((run_dir / "plan.md").read_bytes() + b"\n" + (run_dir / "instruction.md").read_bytes())
+    write_text(folder / "system.md", quizs_system_md(work_dir, executor["context_files"]))
+    write_json(folder / QUIZS_TURN_PLAN, dict(plan, plan_id=quizs_plan_id(plan["plan_id"], meta["attempt_id"])), exclusive=True)
+    write_json(folder / QUIZS_FINAL_SCHEMA, quizs_report_schema(meta), exclusive=True)
+    worktree, unready, problem = quizs_worktree_args(mailbox, work_dir, folder, env, "exec", quizs_cmd)
+    if unready is not None:
+        raise DispatchError(unready)
+    if problem is not None:
+        print("NOTE  %s" % problem)
+    (folder / "session").mkdir()
+    state_dir = mailbox / QUIZS_STATE_DIR
+    state_dir.mkdir(parents=True, exist_ok=True)
+    cmd = list(quizs_cmd) + [
+        "worker", "turn", "--provider", executor["provider"], "--model", executor["model"], "--thinking", executor["thinking"],
+        "--tools", ",".join(executor["tools"]), "--cwd", str(work_dir), "--readonly-root", str(inputs),
+        "--system-append", str(folder / "system.md"), "--prompt", "@%s" % (folder / "prompt.md"),
+        "--session-dir", str(folder / "session"), "--session-id", "exec-%s" % meta["attempt_id"],
+        "--deadline", str(deadline_ms), "--provider-state-dir", str(state_dir)]
+    cmd += [part for pair in QUIZS_EXEC_BUDGETS for part in pair] + list(QUIZS_TOOL_PREVIEW) + list(QUIZS_EXEC_HEARTBEAT) + worktree
+    for flag, path in live.items():
+        cmd += [flag, str(folder / QUIZS_TURN_PLAN) if flag == "--live-plan" else path]
+    cmd += ["--final-schema", str(folder / QUIZS_FINAL_SCHEMA)]
+    ensure_argv_safe(cmd)
+    return cmd
 
 
 def _latest_numbered(directory: Path) -> Optional[Path]:
@@ -9519,6 +9901,14 @@ QUIZS_LIVE_FILES = (("--live-plan", "QUIZS_LIVE_PLAN"), ("--provider-profile", "
 QUIZS_WORKTREE_LIMITS = (("--max-format-recoveries", "2"), ("--max-command-denials", "5"))
 QUIZS_OUTPUT_LIMITS = {"raw_bytes": 262144, "summary_bytes": 4096, "envelope_bytes": 8192}
 QUIZS_JOB_LIMITS = {"activeProcessLimit": 128, "memoryLimitBytes": 8589934592, "basis": "tt-gate"}
+#: 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令与一条命令的原始输出用执行说明里写的那两个数
+#: （QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源），参数格式错可以重来 4 次（Quizs 上限 16）
+QUIZS_EXEC_WORKTREE_LIMITS = (("--max-format-recoveries", "4"), ("--max-command-denials", str(QUIZS_EXEC_COMMAND_DENIALS)))
+QUIZS_EXEC_OUTPUT_LIMITS = {"raw_bytes": QUIZS_EXEC_RAW_OUTPUT_BYTES, "summary_bytes": 4096, "envelope_bytes": 8192}
+#: 第 212 轮：工作区模式按用途分开（键也是缓存根 quizs-cache/ 下的目录名）：hub 的门禁回合（"gate"，缺省）照旧，调度器起的执行回合是
+#: "exec"。值是（说明里的叫法, 每回合上限, 输出上限, 作业上限）
+QUIZS_PURPOSES = {"gate": ("门禁", QUIZS_WORKTREE_LIMITS, QUIZS_OUTPUT_LIMITS, QUIZS_JOB_LIMITS),
+                  "exec": ("执行端", QUIZS_EXEC_WORKTREE_LIMITS, QUIZS_EXEC_OUTPUT_LIMITS, dict(QUIZS_JOB_LIMITS, basis="tt-exec"))}
 #: 第 198 轮：Quizs 原生组件（工作区模式的 runner 与文件后端）。QUIZS_NATIVE 是放它们的目录；没设时从 QUIZS_CMD 里的源码入口
 #: （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native
 QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES = "QUIZS_NATIVE", ("worktree-runner.exe", "worktree-fs.exe")
@@ -9537,6 +9927,23 @@ QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT"
 #: 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量。Quizs 按限流交回
 #: （退出码 3，没有解除时刻），原来走限流退避、写信给站主说“撞上模型接口的额度限制”（11-16 22:09 T047 的一审）；现在归过载一类
 QUIZS_OVERLOADED = "overloaded_error"
+#: 以下第 212 轮（阶段 D4）从 kit_hub 下沉（kit_hub 照旧以同名取到），执行端的预检与参数也用。
+#: 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）
+QUIZS_CERT_MARGIN = 60
+#: 第 187 轮：每个 quizs 回合里单个工具结果放进对话的上限。Quizs 默认 4096 字节，超过的只放前 4 KiB 的预览（外加模型取不回的
+#: 对象引用）；只读工具自己按 64 KiB 分页（与 pi 的 read 一页相同），4 KiB 把这一页截在中间，读文件时连 next_offset 也截掉了
+#: （键按字母排，content 在前）。放到与工具自己的上限相同，一页整页进对话
+QUIZS_TOOL_PREVIEW = ("--tool-preview-bytes", "65536")
+#: 第 204 轮：quizs live status 的时限（秒）
+QUIZS_STATUS_TIMEOUT = 30
+#: 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
+#: 另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现
+QUIZS_TURN_PLAN = "live-plan.json"
+#: 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（tool_schema，letter 是英文键）写进回合目录、用
+#: --final-schema 交给 Quizs：代码块的 JSON 不合 schema，Quizs 在回合里退回修一次（逐条写明哪里不合），修过仍不合或来不及修就原样交回，
+#: 内核照旧复核（候选 #47）。审核端在 Quizs 上的头一个真回合（T045 一审）交差缺了三个键，内核整回合重交又花了 706 秒
+QUIZS_FINAL_SCHEMA = "final-schema.json"
+QUIZS_FENCED_POLICY = "fenced_json_final_once_v1"
 
 
 def quizs_live_files(hub_root: Optional[Path], provider: str) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
@@ -9570,40 +9977,44 @@ def quizs_live_plan(path: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]
     return plan, None
 
 
-def quizs_native_dir() -> Optional[Path]:
-    """第 198 轮：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 None。"""
+def quizs_native_dir(command: Optional[Sequence[str]] = None) -> Optional[Path]:
+    """第 198 轮：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 None。第 212 轮：command 是实际起 quizs 的命令
+    （执行端的命令可能来自本机文件）；不给时照 QUIZS_CMD 或 PATH。"""
     raw = os.environ.get(QUIZS_NATIVE_ENV)
     if raw:
         candidates = [Path(raw)]
     else:
-        try:
-            command = resolve_quizs_command()
-        except (DispatchError, ValueError):
-            command = []
+        if command is None:
+            try:
+                command = resolve_quizs_command()
+            except (DispatchError, ValueError):
+                command = []
         candidates = [Path(part).parents[5] / "dist" / "native" for part in command
                       if part.replace("\\", "/").endswith(QUIZS_MAIN_TAIL)]
     return next((folder for folder in candidates if all((folder / name).is_file() for name in QUIZS_NATIVE_FILES)), None)
 
 
-def quizs_worktree_unready() -> Optional[str]:
-    """第 198 轮：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 None。"""
-    if quizs_native_dir() is None:
+def quizs_worktree_unready(purpose: str = "gate", command: Optional[Sequence[str]] = None) -> Optional[str]:
+    """第 198 轮：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 None。第 212 轮：purpose 见
+    QUIZS_PURPOSES，command 见 quizs_native_dir。"""
+    if quizs_native_dir(command) is None:
         return "找不到 Quizs 的原生组件（%s）：设 %s 指向放它们的目录，或让 QUIZS_CMD 指向 Quizs 源码入口" % (
             "、".join(QUIZS_NATIVE_FILES), QUIZS_NATIVE_ENV)
     missing = [name for name in ("python", "git", "node") if not shutil.which(name)]
-    return ("门禁的命令档案缺程序：%s 不在 PATH 上" % "、".join(missing)) if missing else None
+    return ("%s的命令档案缺程序：%s 不在 PATH 上" % (QUIZS_PURPOSES[purpose][0], "、".join(missing))) if missing else None
 
 
-def quizs_cache_root(hub_root: Path) -> Tuple[Path, Optional[str]]:
+def quizs_cache_root(hub_root: Path, purpose: str = "gate") -> Tuple[Path, Optional[str]]:
     """第 198 轮：门禁的 npm、bun 缓存根（信箱下 quizs-cache/gate，跨回合保留）。第一次用时建好、用 icacls 打上 Low 标签（执行域的
-    低完整性子进程才写得进，Quizs M11 的 cacheRoot 要调用方做），打好了留个标记；打不上照常开回合，问题写进回合记录。"""
-    root = hub_root / QUIZS_CACHE_DIR / "gate"
+    低完整性子进程才写得进，Quizs M11 的 cacheRoot 要调用方做），打好了留个标记；打不上照常开回合，问题写进回合记录。
+    第 212 轮：执行端（purpose "exec"）用自己的 quizs-cache/exec。"""
+    root = hub_root / QUIZS_CACHE_DIR / purpose
     if (root / QUIZS_CACHE_MARK).is_file():
         return root, None
     root.mkdir(parents=True, exist_ok=True)
     code, _out, _err = run_capture([ICACLS_EXE, str(root), "/setintegritylevel", "(OI)(CI)low"], timeout=60)
     if code != 0:
-        return root, "门禁的缓存根打不上 Low 标签（icacls 退出码 %s）：执行域里 npm、bun 写不了缓存" % code
+        return root, "%s的缓存根打不上 Low 标签（icacls 退出码 %s）：执行域里 npm、bun 写不了缓存" % (QUIZS_PURPOSES[purpose][0], code)
     (root / QUIZS_CACHE_MARK).write_text(utc_now() + "\n", encoding="utf-8", newline="\n")
     return root, None
 
@@ -9622,20 +10033,22 @@ def quizs_command_profile(workspace: Path, cache_root: Path, env: Dict[str, str]
             "pythonScripts": True, "node": node, "pathEntries": list(dict.fromkeys(folders)), "cacheRoot": str(cache_root)}
 
 
-def quizs_worktree_args(hub_root: Path, workspace: Path, turn_dir: Path,
-                        env: Dict[str, str]) -> Tuple[List[str], Optional[str], Optional[str]]:
+def quizs_worktree_args(hub_root: Path, workspace: Path, turn_dir: Path, env: Dict[str, str], purpose: str = "gate",
+                        command: Optional[Sequence[str]] = None) -> Tuple[List[str], Optional[str], Optional[str]]:
     """第 198 轮：工作区模式的参数（Quizs M11），交回（参数, 起不了的原因, 缓存根的问题）：写命令档案与两份上限进回合目录、备好缓存根。
-    第 209 轮下沉时拆开：kit_hub 的门禁回合在后面接上 ts 依赖的预装。"""
-    native = quizs_native_dir()
+    第 209 轮下沉时拆开：kit_hub 的门禁回合在后面接上 ts 依赖的预装。第 212 轮：purpose 选缓存根与上限（见 QUIZS_PURPOSES），
+    command 见 quizs_native_dir。"""
+    native = quizs_native_dir(command)
     if native is None:
-        return [], quizs_worktree_unready(), None
-    cache, problem = quizs_cache_root(hub_root)
+        return [], quizs_worktree_unready(purpose, command), None
+    cache, problem = quizs_cache_root(hub_root, purpose)
+    _label, limits, output, job = QUIZS_PURPOSES[purpose]
     write_json(turn_dir / QUIZS_PROFILE_FILE, quizs_command_profile(workspace, cache, env))
-    write_json(turn_dir / QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS)
-    write_json(turn_dir / QUIZS_JOB_FILE, QUIZS_JOB_LIMITS)
+    write_json(turn_dir / QUIZS_OUTPUT_FILE, output)
+    write_json(turn_dir / QUIZS_JOB_FILE, job)
     return (["--worktree", "--worktree-runner", str(native / QUIZS_NATIVE_FILES[0]), "--worktree-fs", str(native / QUIZS_NATIVE_FILES[1]),
              "--command-profile", str(turn_dir / QUIZS_PROFILE_FILE), "--output-limits", str(turn_dir / QUIZS_OUTPUT_FILE),
-             "--job-limits", str(turn_dir / QUIZS_JOB_FILE)] + [part for pair in QUIZS_WORKTREE_LIMITS for part in pair]), None, problem
+             "--job-limits", str(turn_dir / QUIZS_JOB_FILE)] + [part for pair in limits for part in pair]), None, problem
 
 
 def resolve_quizs_command() -> List[str]:

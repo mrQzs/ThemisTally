@@ -15,11 +15,12 @@ import { pyEq } from "@themis/base/pyvalue";
 import { SHA_RE, mdSection } from "./contract.ts";
 import { DECISIONS_RECORD } from "./decision-records.ts";
 import { extractReport, reviewHints, summarizeEvents } from "./events.ts";
+import { quizsDeadlineStop, summarizeQuizsEvents } from "./events-quizs.ts";
 import { loadAttempt, logEvent, pathArg, setState, sha256File, strArg, writeJson } from "./evidence.ts";
 import { plannerAttemptPublicationErrors } from "./gates.ts";
 import { diffRaw, ignoredInventory, mainRepoFingerprint, snapshotTree, treeFromPatch, unindexablePaths } from "./gitops.ts";
 import { extraProtectedPaths, plannerPaths, repoConfig } from "./kernel-config.ts";
-import { attemptExecutor } from "./metrics.ts";
+import { attemptAdapter, attemptExecutor } from "./metrics.ts";
 import { DEPENDENCY_PATTERNS, PROTECTED_PATTERNS, SENSITIVE_PATTERNS, compilePatterns, hasControlChars, matches } from "./patterns.ts";
 import { expectsSettled } from "./pi-cli.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_OK, EXIT_USAGE, Repo, git, gitChecked, gitText, readJsonOr } from "./repo.ts";
@@ -309,13 +310,16 @@ export async function collect(
 ): Promise<string> {
   const workDir = pathArg(pyItem(meta, "worktree"));
   const base = pyItem(meta, "base_sha");
-  const [events, finalText] = summarizeEvents(path.join(runDir, "events.jsonl"), workDir, executor, {
-    stderrPath: path.join(runDir, "stderr.log"),
-    expectsSettled: pyGet(runInfo, "expects_agent_settled"),
-    allowedOutside: [runDir, ...(pyTruthy(pyGet(runInfo, "attachments_dir")) ? [pathArg(pyItem(runInfo, "attachments_dir"))] : [])],
-    planText: readTextOr(path.join(runDir, "plan.md")),
-    protectedRoots: [repo.root],
-  });
+  // 第 212 轮：Quizs 的事件流另有摘要（阶段 D4），其余照 pi 收
+  const [events, finalText] = attemptAdapter(runDir) === "quizs"
+    ? summarizeQuizsEvents(path.join(runDir, "events.jsonl"), executor, readTextOr(path.join(runDir, "plan.md")), pyGet(runInfo, "deadline_ms"))
+    : summarizeEvents(path.join(runDir, "events.jsonl"), workDir, executor, {
+      stderrPath: path.join(runDir, "stderr.log"),
+      expectsSettled: pyGet(runInfo, "expects_agent_settled"),
+      allowedOutside: [runDir, ...(pyTruthy(pyGet(runInfo, "attachments_dir")) ? [pathArg(pyItem(runInfo, "attachments_dir"))] : [])],
+      planText: readTextOr(path.join(runDir, "plan.md")),
+      protectedRoots: [repo.root],
+    });
   writeJson(path.join(runDir, "events-summary.json"), events);
   writeJson(path.join(runDir, "report-status.json"), extractReport(finalText, runDir));
   let candidate: PyDict = new Map();
@@ -380,6 +384,7 @@ export async function collect(
 function finalState(runInfo: PyValue, collectErrors: readonly string[], candidate: PyDict, events: PyDict): string {
   if (pyTruthy(pyGet(runInfo, "spawn_error")) || collectErrors.length || !pyTruthy(candidate.get("tree") ?? null)) return "INFRA_FAILURE";
   if (pyTruthy(pyGet(runInfo, "timed_out"))) return "TIMEOUT";
+  if (quizsDeadlineStop(events)) return "TIMEOUT"; // 第 212 轮：Quizs 在交给它的截止时刻自己收尾，同样算超时
   if (pyTruthy(pyGet(runInfo, "interrupted"))) return "CANCELLED";
   // 模型从未产生回复：启动、凭据或模型配置的问题
   if (!pyTruthy(events.get("assistant_messages") ?? null)) return "INFRA_FAILURE";

@@ -20,7 +20,7 @@
     },
     {
       "name": "Q02 预览上限写成 Quizs 的默认 4096",
-      "file": "ts/packages/hub/src/constants.ts",
+      "file": "ts/packages/dispatcher/src/quizs.ts",
       "old": "export const QUIZS_TOOL_PREVIEW: readonly [string, string] = [\"--tool-preview-bytes\", \"65536\"];",
       "new": "export const QUIZS_TOOL_PREVIEW: readonly [string, string] = [\"--tool-preview-bytes\", \"4096\"];"
     },

@@ -252,14 +252,15 @@ export const OVERLOAD_HOLD_REASON = "模型接口过载";
 export const THROTTLE_RESET_OFFSET = 8 * 3600;
 export const THROTTLE_RESET_MARGIN = 60;
 export const THROTTLE_RESET_HORIZON = 86400;
-/** 第 209 轮：Quizs 载体的公用常量下沉到调度器（@themis/dispatcher/quizs），这里照旧以同名导出；第 210 轮加上 Quizs 写的两个 provider_code。 */
+/** 第 209 轮：Quizs 载体的公用常量下沉到调度器（@themis/dispatcher/quizs），这里照旧以同名导出；第 210 轮加上 Quizs 写的两个 provider_code；
+ *  第 212 轮（执行端迁 Quizs 阶段 D4）加上执行端也用的证书余量、工具结果预览、live status 时限、每回合的 plan 与交差 schema 的文件名、
+ *  代码块交差的策略名。 */
 export {
-  QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_JOB_FILE, QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES, QUIZS_LIVE_NAMES,
-  QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS, QUIZS_OVERLOADED,
-  QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS,
+  QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_CERT_MARGIN, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_JOB_FILE,
+  QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES, QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_CUT,
+  QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS, QUIZS_OVERLOADED, QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
+  QUIZS_TOOL_PREVIEW, QUIZS_TURN_PLAN, QUIZS_WORKTREE_LIMITS,
 } from "@themis/dispatcher/quizs";
-/** 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）。 */
-export const QUIZS_CERT_MARGIN = 60;
 /** 第 143 轮：quizs 每回合的预算。Quizs 默认请求 8 次、单次输入 512 KiB、单次回应 256 KiB；DeepSeek 的流式回应每个输出 token 约 290 字节，
  *  256 KiB 不到 900 个 token 就掐断（P2a 实测），协调人每回合开新会话还得重读输入。实际上限取它与 live plan 的较小者 */
 export const QUIZS_TURN_BUDGETS: readonly (readonly [string, string])[] = [
@@ -267,10 +268,6 @@ export const QUIZS_TURN_BUDGETS: readonly (readonly [string, string])[] = [
   // 第 152 轮：单次回应与单个对象放到 8 MiB（Quizs 的上限）：认证的单次输出上限从 8192 放到 16384 个 token，写满约 5.1 MB 的流（每个 token 约 313 字节）
   ["--max-requests", "32"], ["--max-tool-calls", "48"], ["--max-input-bytes", "2097152"], ["--max-response-bytes", "8388608"], ["--max-object-bytes", "8388608"],
 ];
-/** 第 187 轮：每个 quizs 回合里单个工具结果放进对话的上限。Quizs 默认 4096 字节，超过的只放前 4 KiB 的预览（外加模型取不回的
- *  对象引用）；只读工具自己按 64 KiB 分页（与 pi 的 read 一页相同），4 KiB 把这一页截在中间，读文件时连 next_offset 也截掉了
- *  （键按字母排，content 在前）。放到与工具自己的上限相同，一页整页进对话 */
-export const QUIZS_TOOL_PREVIEW: readonly [string, string] = ["--tool-preview-bytes", "65536"];
 /** 第 145 轮：quizs 因模型的做法结束回合的错误类别（不是环境问题）：记成交差不合格，内核带着这段说明当场重交一次。 */
 export const QUIZS_BEHAVIOR_ERRORS: Readonly<Record<string, string>> = {
   BUDGET_EXHAUSTED: "这一回合用完了请求或工具调用的预算还没交差。重交时少翻目录，只读要用的文件，尽早写出 json 代码块",
@@ -301,10 +298,6 @@ export const QUIZS_PERMIT_ORPHANED = "quizs 排队超时：这一档的并发名
   + "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir quizs-state，"
   + "对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir quizs-state --attempt-id <attempt_id> --confirm-terminal";
 export const QUIZS_ORPHAN_DOWN_SECONDS = 3600;
-export const QUIZS_STATUS_TIMEOUT = 30;
-/** 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
- *  另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现 */
-export const QUIZS_TURN_PLAN = "live-plan.json";
 /** 第 150 轮：quizs 自己没起来（result 事件的退出码 2：plan、证书、参数这类配置问题，请求没有发出去）时，名册写了替补的岗位
  *  记下这个标记（信箱的 quizs-state 下），协调人这一回合当场换替补重办；之后这么多秒内直接用替补，到点再试 quizs */
 /** 第 156 轮：标记按提供方分开（down-<提供方>.json）：MiniMax 的 live 文件坏了，不该把协调人（DeepSeek）也推去替补。 */
@@ -341,11 +334,6 @@ export const QUIZS_WORKTREE_NOTE: readonly string[] = [
 ];
 /** 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）。 */
 export const QUIZS_VIEW_INDEX = "view.index";
-/** 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（toolSchema，letter 是英文键）写进回合目录、用
- *  --final-schema 交给 Quizs：代码块的 JSON 不合 schema，Quizs 在回合里退回修一次（逐条写明哪里不合），修过仍不合或来不及修就原样交回，
- *  内核照旧复核（候选 #47）。审核端在 Quizs 上的头一个真回合（T045 一审）交差缺了三个键，内核整回合重交又花了 706 秒 */
-export const QUIZS_FINAL_SCHEMA = "final-schema.json";
-export const QUIZS_FENCED_POLICY = "fenced_json_final_once_v1";
 /** Quizs 当场按 schema 退回的记录（final_schema_rejected 事件，action 是 repair 或 deliver）写进这一回合的 warnings，带上头三条错误。 */
 export const QUIZS_SCHEMA_NOTES: Readonly<Record<string, string>> = {
   repair: "交差 JSON 不合 schema，quizs 在回合里退回修了一次：%s",

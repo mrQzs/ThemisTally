@@ -1,0 +1,110 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/run-quizs.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "T01 TS 到了 Quizs 的截止不算 TIMEOUT",
+      "file": "ts/packages/dispatcher/src/collect.ts",
+      "old": "  if (quizsDeadlineStop(events)) return \"TIMEOUT\";",
+      "new": "  if (quizsDeadlineStop(events) && false) return \"TIMEOUT\";"
+    },
+    {
+      "name": "T02 TS 截止的余量封顶 30 秒（E 不再是 T − 60）",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "const margin = minOf(60n, tenth > 5n ? tenth : 5n);",
+      "new": "const margin = minOf(30n, tenth > 5n ? tenth : 5n);"
+    },
+    {
+      "name": "T03 TS 每轮的 plan 副本不接 attempt_id",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "new Map([...plan, [\"plan_id\", planId]])",
+      "new": "new Map([...plan])"
+    },
+    {
+      "name": "T04 TS 不给 --heartbeat-ms",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "...QUIZS_TOOL_PREVIEW, ...QUIZS_EXEC_HEARTBEAT, ...worktree];",
+      "new": "...QUIZS_TOOL_PREVIEW, ...worktree];"
+    },
+    {
+      "name": "T05 TS 名额被活着的回合占满也当成被孤儿堵住",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "if (occupied >= capacity && orphaned > 0n && occupied - orphaned < capacity) {",
+      "new": "if (occupied >= capacity && occupied - orphaned <= capacity) {"
+    },
+    {
+      "name": "T06 TS 预检不看 plan 是不是代码块交差",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "if (plan !== null && plan.get(\"final_response_policy\") !== QUIZS_FENCED_POLICY) {",
+      "new": "if (plan !== null && plan.get(\"final_response_policy\") === undefined) {"
+    },
+    {
+      "name": "T07 TS 证书只要撑过 60 秒（不加这一轮的时限）",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "const need = (BigInt(Math.floor(Date.now() / 1000)) + timeout + BigInt(QUIZS_CERT_MARGIN)) * 1000n;",
+      "new": "const need = (BigInt(Math.floor(Date.now() / 1000)) + BigInt(QUIZS_CERT_MARGIN)) * 1000n;"
+    },
+    {
+      "name": "T08 TS 执行端照门禁的缓存根与上限起工作区模式",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "Object.fromEntries(run.env), \"exec\", quizsCmd);",
+      "new": "Object.fromEntries(run.env), \"gate\", quizsCmd);"
+    },
+    {
+      "name": "P01 Python 到了 Quizs 的截止不算 TIMEOUT",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    elif quizs_deadline_stop(events):",
+      "new": "    elif quizs_deadline_stop(events) and False:"
+    },
+    {
+      "name": "P02 Python 截止的余量按百分之一算（E 不再是 T − 60）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    margin = min(60, max(5, timeout // 10))",
+      "new": "    margin = min(60, max(5, timeout // 100))"
+    },
+    {
+      "name": "P03 Python 每轮的 plan 副本不接 attempt_id",
+      "file": "scripts/pi_dispatch.py",
+      "old": "dict(plan, plan_id=quizs_plan_id(plan[\"plan_id\"], meta[\"attempt_id\"]))",
+      "new": "dict(plan)"
+    },
+    {
+      "name": "P04 Python 会话 id 不带 attempt_id",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"--session-id\", \"exec-%s\" % meta[\"attempt_id\"],",
+      "new": "\"--session-id\", \"exec-%s\" % meta[\"task_id\"],"
+    },
+    {
+      "name": "P05 Python 名额被活着的回合占满也当成被孤儿堵住",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if occupied >= capacity and orphaned > 0 and occupied - orphaned < capacity:",
+      "new": "if occupied >= capacity and occupied - orphaned <= capacity:"
+    },
+    {
+      "name": "P06 Python 预检不要求 plan 带 final_response_reserve_ms",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    for key in (\"turn_timeout_ms\", \"final_response_reserve_ms\"):",
+      "new": "    for key in (\"turn_timeout_ms\",):"
+    },
+    {
+      "name": "P07 Python 预检不查时间够不够（领取之后才发现）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if late is not None:\n            problems.append(late)",
+      "new": "        if late is not None:\n            pass"
+    },
+    {
+      "name": "P08 Python 执行载体只认 pi",
+      "file": "scripts/pi_dispatch.py",
+      "old": "return \"quizs\" if role and isinstance(binding, dict) and binding.get(\"adapter\") == \"quizs\" else \"pi\"",
+      "new": "return \"quizs\" if role and isinstance(binding, dict) and binding.get(\"adapter\") == \"pi\" else \"pi\""
+    }
+  ]
+}

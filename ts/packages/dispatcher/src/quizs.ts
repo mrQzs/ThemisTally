@@ -1,7 +1,8 @@
 // Quizs 载体的公用件（第 209 轮，执行端迁 Quizs 阶段 C1，从 hub 下沉；Python 那一份在 pi_dispatch.py 的“Quizs 载体”一节）：信箱里各家的
 // live 文件、quizs 的命令、工作区模式的原生组件、缓存根与命令档案、代码块交付。hub 经 @themis/hub/quizs 与 @themis/hub/constants 照旧取到
 // 同名的东西；调度器的执行端分支（阶段 D）直接用这里。第 210 轮（阶段 D2）加上 Quizs 在 result 里写的错误原因：hub 的回合审计与执行端的
-// 事件流摘要（events-quizs.ts）共用。
+// 事件流摘要（events-quizs.ts）共用。第 212 轮（阶段 D4）：工作区模式按用途分开（门禁照旧、执行端另有一套），执行端用的几个 hub 常量
+// 也下沉到这里。
 import { utcNow } from "@themis/base/clock";
 import { findBunOnPath } from "@themis/base/native";
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
@@ -12,6 +13,7 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJson } from "./evidence.ts";
+import { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_RAW_OUTPUT_BYTES } from "./instruction-quizs.ts";
 import { runCapture } from "./pi-cli.ts";
 import { DispatchError } from "./repo.ts";
 
@@ -35,6 +37,24 @@ export const QUIZS_LIVE_FILES: readonly (readonly [string, string])[] = [
 export const QUIZS_WORKTREE_LIMITS: readonly (readonly [string, string])[] = [["--max-format-recoveries", "2"], ["--max-command-denials", "5"]];
 export const QUIZS_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: 262144, summary_bytes: 4096, envelope_bytes: 8192 };
 export const QUIZS_JOB_LIMITS: Readonly<Record<string, number | string>> = { activeProcessLimit: 128, memoryLimitBytes: 8589934592, basis: "tt-gate" };
+/** 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令与一条命令的原始输出用执行说明里写的那两个数
+ *  （QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源），参数格式错可以重来 4 次（Quizs 上限 16）。 */
+export const QUIZS_EXEC_WORKTREE_LIMITS: readonly (readonly [string, string])[] = [
+  ["--max-format-recoveries", "4"], ["--max-command-denials", String(QUIZS_EXEC_COMMAND_DENIALS)],
+];
+export const QUIZS_EXEC_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: QUIZS_EXEC_RAW_OUTPUT_BYTES, summary_bytes: 4096, envelope_bytes: 8192 };
+/** 第 212 轮：工作区模式的一种用途（键也是缓存根 quizs-cache/ 下的目录名）：说明里的叫法、每回合上限、输出上限、作业上限。 */
+interface QuizsPurpose {
+  readonly label: string;
+  readonly limits: readonly (readonly [string, string])[];
+  readonly output: Readonly<Record<string, number>>;
+  readonly job: Readonly<Record<string, number | string>>;
+}
+/** 第 212 轮：hub 的门禁回合（"gate"，缺省）照旧，调度器起的执行回合是 "exec"。 */
+export const QUIZS_PURPOSES: Readonly<Record<string, QuizsPurpose>> = {
+  gate: { label: "门禁", limits: QUIZS_WORKTREE_LIMITS, output: QUIZS_OUTPUT_LIMITS, job: QUIZS_JOB_LIMITS },
+  exec: { label: "执行端", limits: QUIZS_EXEC_WORKTREE_LIMITS, output: QUIZS_EXEC_OUTPUT_LIMITS, job: { ...QUIZS_JOB_LIMITS, basis: "tt-exec" } },
+};
 /** 第 198 轮：Quizs 原生组件（工作区模式的 runner 与文件后端）。QUIZS_NATIVE 是放它们的目录；没设时从 QUIZS_CMD 里的源码入口
  *  （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native。 */
 export const QUIZS_NATIVE_ENV = "QUIZS_NATIVE";
@@ -57,6 +77,23 @@ export const QUIZS_PROFILE_IDS: Readonly<Record<string, string>> = { deepseek: "
 export const QUIZS_OUTPUT_CUT = "OUTPUT_TOKEN_LIMIT";
 /** 第 181 轮：Quizs 回合撞上提供方集群过载（MiniMax 的 HTTP 529），error_details 的 provider_code 是这个字面量；归过载一类。 */
 export const QUIZS_OVERLOADED = "overloaded_error";
+// 以下第 212 轮（阶段 D4）从 hub 下沉（@themis/hub/constants 照旧以同名导出），执行端的预检与参数也用。
+/** 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）。 */
+export const QUIZS_CERT_MARGIN = 60;
+/** 第 187 轮：每个 quizs 回合里单个工具结果放进对话的上限。Quizs 默认 4096 字节，超过的只放前 4 KiB 的预览（外加模型取不回的
+ *  对象引用）；只读工具自己按 64 KiB 分页（与 pi 的 read 一页相同），4 KiB 把这一页截在中间，读文件时连 next_offset 也截掉了
+ *  （键按字母排，content 在前）。放到与工具自己的上限相同，一页整页进对话 */
+export const QUIZS_TOOL_PREVIEW: readonly [string, string] = ["--tool-preview-bytes", "65536"];
+/** 第 204 轮：quizs live status 的时限（秒）。 */
+export const QUIZS_STATUS_TIMEOUT = 30;
+/** 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
+ *  另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现 */
+export const QUIZS_TURN_PLAN = "live-plan.json";
+/** 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（toolSchema，letter 是英文键）写进回合目录、用
+ *  --final-schema 交给 Quizs：代码块的 JSON 不合 schema，Quizs 在回合里退回修一次（逐条写明哪里不合），修过仍不合或来不及修就原样交回，
+ *  内核照旧复核（候选 #47）。审核端在 Quizs 上的头一个真回合（T045 一审）交差缺了三个键，内核整回合重交又花了 706 秒 */
+export const QUIZS_FINAL_SCHEMA = "final-schema.json";
+export const QUIZS_FENCED_POLICY = "fenced_json_final_once_v1";
 
 function isFile(path: string): boolean {
   try {
@@ -106,18 +143,21 @@ export function quizsLivePlan(path: string): [PyDict | null, string | null] {
 /** 第 198 轮：pi_dispatch.ICACLS_EXE（给缓存根打 Low 标签；用绝对路径起，同 codekit.secrets）。 */
 const ICACLS_EXE = osPathJoin(process.env["SystemRoot"] || "C:\\Windows", "System32", "icacls.exe");
 
-/** 第 198 轮：pi_dispatch.quizs_native_dir：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 null。 */
-export function quizsNativeDir(): string | null {
+/** 第 198 轮：pi_dispatch.quizs_native_dir：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 null。第 212 轮：
+ *  given 是实际起 quizs 的命令（执行端的命令可能来自本机文件）；不给时照 QUIZS_CMD 或 PATH。 */
+export function quizsNativeDir(given: readonly string[] | null = null): string | null {
   const raw = process.env[QUIZS_NATIVE_ENV];
   let candidates: string[];
   if (raw) {
     candidates = [raw];
   } else {
-    let command: string[] = [];
-    try {
-      command = resolveQuizsCommand();
-    } catch (error) {
-      if (!(error instanceof DispatchError) && !(error instanceof PyJsonError)) throw error;
+    let command: readonly string[] = given ?? [];
+    if (given === null) {
+      try {
+        command = resolveQuizsCommand();
+      } catch (error) {
+        if (!(error instanceof DispatchError) && !(error instanceof PyJsonError)) throw error;
+      }
     }
     candidates = command.filter((part) => part.split(BS).join("/").endsWith(QUIZS_MAIN_TAIL)).map((part) => {
       let root = part;
@@ -128,23 +168,26 @@ export function quizsNativeDir(): string | null {
   return candidates.find((folder) => QUIZS_NATIVE_FILES.every((name) => isFile(purePathStr(folder, name)))) ?? null;
 }
 
-/** 第 198 轮：pi_dispatch.quizs_worktree_unready：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 null。 */
-export function quizsWorktreeUnready(): string | null {
-  if (quizsNativeDir() === null) {
+/** 第 198 轮：pi_dispatch.quizs_worktree_unready：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 null。
+ *  第 212 轮：purpose 见 QUIZS_PURPOSES，command 见 quizsNativeDir。 */
+export function quizsWorktreeUnready(purpose = "gate", command: readonly string[] | null = null): string | null {
+  if (quizsNativeDir(command) === null) {
     return `找不到 Quizs 的原生组件（${QUIZS_NATIVE_FILES.join("、")}）：设 ${QUIZS_NATIVE_ENV} 指向放它们的目录，或让 QUIZS_CMD 指向 Quizs 源码入口`;
   }
   const missing = ["python", "git", "node"].filter((name) => !pyWhich(name));
-  return missing.length > 0 ? `门禁的命令档案缺程序：${missing.join("、")} 不在 PATH 上` : null;
+  return missing.length > 0 ? `${(QUIZS_PURPOSES[purpose] as QuizsPurpose).label}的命令档案缺程序：${missing.join("、")} 不在 PATH 上` : null;
 }
 
 /** 第 198 轮：pi_dispatch.quizs_cache_root：门禁的 npm、bun 缓存根（信箱下 quizs-cache/gate，跨回合保留）。第一次用时建好、用 icacls 打上
- *  Low 标签（执行域的低完整性子进程才写得进），打好了留个标记；打不上照常开回合，问题写进回合记录。 */
-export async function quizsCacheRoot(hubRoot: string): Promise<[string, string | null]> {
-  const root = purePathStr(hubRoot, QUIZS_CACHE_DIR, "gate");
+ *  Low 标签（执行域的低完整性子进程才写得进），打好了留个标记；打不上照常开回合，问题写进回合记录。第 212 轮：执行端（purpose "exec"）
+ *  用自己的 quizs-cache/exec。 */
+export async function quizsCacheRoot(hubRoot: string, purpose = "gate"): Promise<[string, string | null]> {
+  const root = purePathStr(hubRoot, QUIZS_CACHE_DIR, purpose);
   if (isFile(purePathStr(root, QUIZS_CACHE_MARK))) return [root, null];
   mkdirSync(root, { recursive: true });
   const [code] = await runCapture([ICACLS_EXE, root, "/setintegritylevel", "(OI)(CI)low"], { timeout: 60 });
-  if (code !== 0) return [root, `门禁的缓存根打不上 Low 标签（icacls 退出码 ${code === null ? "None" : code}）：执行域里 npm、bun 写不了缓存`];
+  const label = (QUIZS_PURPOSES[purpose] as QuizsPurpose).label;
+  if (code !== 0) return [root, `${label}的缓存根打不上 Low 标签（icacls 退出码 ${code === null ? "None" : code}）：执行域里 npm、bun 写不了缓存`];
   writeFileSync(purePathStr(root, QUIZS_CACHE_MARK), utcNow() + LF, "utf-8");
   return [root, null];
 }
@@ -163,21 +206,23 @@ export async function quizsCommandProfile(workspace: string, cacheRoot: string, 
 }
 
 /** 第 198 轮：pi_dispatch.quizs_worktree_args：工作区模式的参数（Quizs M11），交回 [参数, 起不了的原因, 缓存根的问题]：写命令档案与两份上限进
- *  回合目录、备好缓存根。第 209 轮下沉时拆开：hub 的门禁回合在后面接上 ts 依赖的预装。 */
-export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turnDir: string, env: Readonly<Record<string, string>>):
-  Promise<[string[], string | null, string | null]> {
-  const native = quizsNativeDir();
-  if (native === null) return [[], quizsWorktreeUnready(), null];
-  const [cache, problem] = await quizsCacheRoot(hubRoot);
+ *  回合目录、备好缓存根。第 209 轮下沉时拆开：hub 的门禁回合在后面接上 ts 依赖的预装。第 212 轮：purpose 选缓存根与上限（见
+ *  QUIZS_PURPOSES），command 见 quizsNativeDir。 */
+export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turnDir: string, env: Readonly<Record<string, string>>,
+  purpose = "gate", command: readonly string[] | null = null): Promise<[string[], string | null, string | null]> {
+  const native = quizsNativeDir(command);
+  if (native === null) return [[], quizsWorktreeUnready(purpose, command), null];
+  const [cache, problem] = await quizsCacheRoot(hubRoot, purpose);
+  const { limits, output, job } = QUIZS_PURPOSES[purpose] as QuizsPurpose;
   writeJson(purePathStr(turnDir, QUIZS_PROFILE_FILE), await quizsCommandProfile(workspace, cache, env));
   // 整数照 Python 写成整数（PyValue 的整数是 bigint；常量表里是数字，常量对照用 JSON.stringify 取它）
   const asPy = (table: Readonly<Record<string, number | string>>): PyDict =>
     new Map<string, PyValue>(Object.entries(table).map(([key, value]) => [key, typeof value === "number" ? BigInt(value) : value]));
-  writeJson(purePathStr(turnDir, QUIZS_OUTPUT_FILE), asPy(QUIZS_OUTPUT_LIMITS));
-  writeJson(purePathStr(turnDir, QUIZS_JOB_FILE), asPy(QUIZS_JOB_LIMITS));
+  writeJson(purePathStr(turnDir, QUIZS_OUTPUT_FILE), asPy(output));
+  writeJson(purePathStr(turnDir, QUIZS_JOB_FILE), asPy(job));
   return [["--worktree", "--worktree-runner", purePathStr(native, QUIZS_NATIVE_FILES[0]), "--worktree-fs", purePathStr(native, QUIZS_NATIVE_FILES[1]),
     "--command-profile", purePathStr(turnDir, QUIZS_PROFILE_FILE), "--output-limits", purePathStr(turnDir, QUIZS_OUTPUT_FILE),
-    "--job-limits", purePathStr(turnDir, QUIZS_JOB_FILE), ...QUIZS_WORKTREE_LIMITS.flat()], null, problem];
+    "--job-limits", purePathStr(turnDir, QUIZS_JOB_FILE), ...limits.flat()], null, problem];
 }
 
 /** quizs 的命令：QUIZS_CMD 是 JSON 的字符串列表（测试与开发时指向源码入口），缺省是 PATH 里的 quizs。不合格式报 DispatchError。 */

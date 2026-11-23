@@ -588,9 +588,10 @@ def op_events_call(request):
                 plan_text=request.get("plan_text", ""),
                 protected_roots=[Path(item) for item in request.get("protected_roots", [])])
             return {"ok": True, "summary": to_tagged(summary), "final_text": final_text}
-        if fn == "summarize_quizs":  # 第 210 轮：Quizs 执行端的事件流摘要
+        if fn == "summarize_quizs":  # 第 210 轮：Quizs 执行端的事件流摘要；第 212 轮可以带交给 Quizs 的截止
+            deadline = from_tagged(request["deadline_ms"]) if "deadline_ms" in request else None
             summary, final_text = pi_dispatch.summarize_quizs_events(path("events"), from_tagged(request["executor"]),
-                                                                     plan_text=request.get("plan_text", ""))
+                                                                     plan_text=request.get("plan_text", ""), deadline_ms=deadline)
             return {"ok": True, "summary": to_tagged(summary), "final_text": final_text}
         if fn == "extract_report":
             return {"ok": True, "value": to_tagged(pi_dispatch.extract_report(request["text"], path("run_dir")))}

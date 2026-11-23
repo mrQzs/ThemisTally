@@ -75,6 +75,18 @@ export function frozenExecutorClass(runDir: string): string {
   return executorClass(isDict(raw) ? (raw.get("executor") ?? null) : null);
 }
 
+/**
+ * attempt_adapter（第 212 轮，执行端迁 Quizs 阶段 D4）：attempt 的执行载体。冻结合同按角色写、meta 里版本记录的副本写 adapter quizs 才是
+ * "quizs"，别的（写死与旧式合同、pi 的绑定）都是 "pi"。collect 按它选事件流的摘要；status、run-health、gates 与摘要的字样（第 D5 轮）
+ * 共用这一个标记。
+ */
+export function attemptAdapter(runDir: string): string {
+  const meta = readJsonOr(path.join(runDir, "meta.json"), new Map());
+  const binding = isDict(meta) ? (meta.get("executor_binding") ?? null) : null;
+  const role = frozenExecutorClass(runDir) === "role";
+  return role && isDict(binding) && binding.get("adapter") === "quizs" ? "quizs" : "pi";
+}
+
 /** attempt_executor：executor.json；没有时用 meta 里版本记录的副本补 provider、model、thinking，其余取自合同；再没有用后备值。 */
 export function attemptExecutor(runDir: string, fallback: PyValue): PyValue {
   const executor = readJsonOr(path.join(runDir, "executor.json"), null);

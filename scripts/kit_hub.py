@@ -42,6 +42,9 @@ from pi_dispatch import (  # noqa: E402
     QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_FILE,
     QUIZS_OUTPUT_LIMITS, QUIZS_OVERLOADED, QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_WORKTREE_LIMITS, fenced_json,
     quizs_cache_root, quizs_error_reason, quizs_live_files, quizs_live_plan, quizs_native_dir, quizs_worktree_unready)
+# 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的预检与参数也要用的几个，从这里下沉到 pi_dispatch 的“Quizs 载体”，照旧以同名取到
+from pi_dispatch import (  # noqa: E402
+    QUIZS_CERT_MARGIN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_STATUS_TIMEOUT, QUIZS_TOOL_PREVIEW, QUIZS_TURN_PLAN)
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_BLOCKED = 0, 1, 2, 3
 MAILBOX = Path(".agent") / "mailbox"
@@ -621,18 +624,12 @@ OVERLOAD_MAX_HOLDS, OVERLOAD_HOLD_REASON = 5, "模型接口过载"
 #: 换算出来已经过去、或在 24 小时以外的不认，照旧退避（时区读错了也只是早醒一次，下一回合照旧退避）。
 THROTTLE_RESET_RE = re.compile("([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})")
 THROTTLE_RESET_OFFSET, THROTTLE_RESET_MARGIN, THROTTLE_RESET_HORIZON = 8 * 3600, 60, 86400
-#: 第 143 轮：证书至少还要撑过这一回合的时限再加这么多秒，不然这一回合退回名册写的替补（fallback）
-QUIZS_CERT_MARGIN = 60
 #: 第 143 轮：quizs 每回合的预算。Quizs 默认请求 8 次、单次输入 512 KiB、单次回应 256 KiB；DeepSeek 的流式回应每个输出 token 约 290 字节，
 #: 256 KiB 不到 900 个 token 就掐断（P2a 实测），协调人每回合开新会话还得重读输入。实际上限取它与 live plan 的较小者
 #: 第 145 轮：请求 24 → 32、工具调用 48（P2a 30 个回合里 2 个用完 24 次请求还没交差，都是输入多的回合）
 #: 第 152 轮：单次回应与单个对象放到 8 MiB（Quizs 的上限）：认证的单次输出上限从 8192 放到 16384 个 token，写满约 5.1 MB 的流（每个 token 约 313 字节）
 QUIZS_TURN_BUDGETS = (("--max-requests", "32"), ("--max-tool-calls", "48"), ("--max-input-bytes", "2097152"),
                       ("--max-response-bytes", "8388608"), ("--max-object-bytes", "8388608"))
-#: 第 187 轮：每个 quizs 回合里单个工具结果放进对话的上限。Quizs 默认 4096 字节，超过的只放前 4 KiB 的预览（外加模型取不回的
-#: 对象引用）；只读工具自己按 64 KiB 分页（与 pi 的 read 一页相同），4 KiB 把这一页截在中间，读文件时连 next_offset 也截掉了
-#: （键按字母排，content 在前）。放到与工具自己的上限相同，一页整页进对话
-QUIZS_TOOL_PREVIEW = ("--tool-preview-bytes", "65536")
 #: 第 145 轮：quizs 因模型的做法结束回合的错误类别（不是环境问题）：记成交差不合格，内核带着这段说明当场重交一次
 QUIZS_BEHAVIOR_ERRORS = {
     "BUDGET_EXHAUSTED": "这一回合用完了请求或工具调用的预算还没交差。重交时少翻目录，只读要用的文件，尽早写出 json 代码块",
@@ -666,10 +663,7 @@ QUIZS_PERMIT_ORPHANED = (
     "quizs 排队超时：这一档的并发名额被已退出进程留下的结果不明请求占着（容量 %d、占用 %d、其中已退出 %d），之后 %d 分钟改用替补。"
     "站主释放：先到服务商后台核实那几次请求已经结束，再在信箱目录下运行 quizs permits list --provider-state-dir quizs-state，"
     "对 owner_alive 为 false 的 unknown_remote 逐条运行 quizs permits release --provider-state-dir quizs-state --attempt-id <attempt_id> --confirm-terminal")
-QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_STATUS_TIMEOUT = 3600, 30
-#: 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
-#: 另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现
-QUIZS_TURN_PLAN = "live-plan.json"
+QUIZS_ORPHAN_DOWN_SECONDS = 3600
 #: 第 150 轮：quizs 自己没起来（result 事件的退出码 2：plan、证书、参数这类配置问题，请求没有发出去）时，名册写了替补的岗位
 #: 记下这个标记（信箱的 quizs-state 下），协调人这一回合当场换替补重办；之后这么多秒内直接用替补，到点再试 quizs
 #: 第 156 轮：标记按提供方分开（down-<提供方>.json）：MiniMax 的 live 文件坏了，不该把协调人（DeepSeek）也推去替补
@@ -703,11 +697,6 @@ QUIZS_WORKTREE_NOTE = (
 )
 #: 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）
 QUIZS_VIEW_INDEX = "view.index"
-#: 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（tool_schema，letter 是英文键）写进回合目录、用
-#: --final-schema 交给 Quizs：代码块的 JSON 不合 schema，Quizs 在回合里退回修一次（逐条写明哪里不合），修过仍不合或来不及修就原样交回，
-#: 内核照旧复核（候选 #47）。审核端在 Quizs 上的头一个真回合（T045 一审）交差缺了三个键，内核整回合重交又花了 706 秒
-QUIZS_FINAL_SCHEMA = "final-schema.json"
-QUIZS_FENCED_POLICY = "fenced_json_final_once_v1"
 #: Quizs 当场按 schema 退回的记录（final_schema_rejected 事件，action 是 repair 或 deliver）写进这一回合的 warnings，带上头三条错误
 QUIZS_SCHEMA_NOTES = {"repair": "交差 JSON 不合 schema，quizs 在回合里退回修了一次：%s",
                       "deliver": "交差 JSON 修过仍不合 schema（或来不及修），quizs 原样交回、由内核复核：%s"}
