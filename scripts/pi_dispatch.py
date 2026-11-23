@@ -4592,7 +4592,10 @@ def previous_attempt_text(run_dir: Path) -> str:
 def render_instruction(meta: Dict[str, Any], contract: Dict[str, Any], executor: Dict[str, Any],
                        timeout: int, extra_protected: Sequence[str] = (),
                        setup_results: Sequence[Dict[str, Any]] = (), measured: Optional[Dict[str, int]] = None,
-                       previous_attempt: str = "") -> str:
+                       previous_attempt: str = "", template: str = INSTRUCTION_TEMPLATE,
+                       self_check_line: Optional[Callable[..., Optional[str]]] = None) -> str:
+    """执行说明的全文。template 与 self_check_line 只给 Quizs 版用（第 211 轮，render_quizs_instruction）：换一份模板、换摘要里
+    每条检查下面那一行，字段照旧在这里算；pi 用缺省值，一字不变。"""
     tools = executor["tools"]
     has_shell = bool({"bash", "powershell"} & set(tools))
     actions = contract["authorization"]["executor"]
@@ -4610,12 +4613,12 @@ def render_instruction(meta: Dict[str, Any], contract: Dict[str, Any], executor:
         self_check_rule = "7. 你没有可用的 shell 工具或未获自检授权：不要声称运行过测试，检查由验收端执行。"
     dod_ids = ", ".join(d.get("id", "?") for d in contract["definition_of_done"])
     self_check_tools = tools if has_shell and "local_test" in actions else ()
-    return INSTRUCTION_TEMPLATE.format(
+    return template.format(
         task_id=meta["task_id"], version=meta["plan_version"], attempt_id=meta["attempt_id"],
         work_dir=meta["worktree"], base=meta["base_sha"], tools=",".join(tools), timeout=timeout,
         commit_rule=commit_rule, self_check_rule=self_check_rule, dod_ids=dod_ids,
         setup_facts=setup_facts_text(setup_results), previous_attempt=previous_attempt,
-        machine_summary=machine_summary(contract, extra_protected, self_check_tools, measured))
+        machine_summary=machine_summary(contract, extra_protected, self_check_tools, measured, self_check_line))
 
 
 def measured_check_seconds(runs: Path, checks: Sequence[Dict[str, Any]]) -> Dict[str, int]:
@@ -4678,7 +4681,8 @@ def self_check_command(check: Dict[str, Any], tools: Sequence[str]) -> Optional[
 
 
 def machine_summary(contract: Dict[str, Any], extra_protected: Sequence[str] = (), tools: Sequence[str] = (),
-                    measured: Optional[Dict[str, int]] = None) -> str:
+                    measured: Optional[Dict[str, int]] = None,
+                    self_check_line: Optional[Callable[..., Optional[str]]] = None) -> str:
     scope = contract["scope"]
 
     def listing(values: Sequence[str]) -> str:
@@ -4708,6 +4712,12 @@ def machine_summary(contract: Dict[str, Any], extra_protected: Sequence[str] = (
             subprocess.list2cmdline(check["argv"]) if IS_WINDOWS else " ".join(shlex_quote(a) for a in check["argv"]),
             check.get("cwd", "."), check["timeout_seconds"], "，实测最长 %s 秒" % seconds if seconds is not None else "",
             "，期望退出码 %s" % expected if expected != 0 else "", base_notes.get(check.get("expect_on_base", "any"), "")))
+        if self_check_line is not None:
+            # 第 211 轮：Quizs 版每条检查下面那一行由它自己定（quizs_self_check_line），pi 的写法不用
+            line = self_check_line(check, tools, measured)
+            if line:
+                lines.append(line)
+            continue
         form = self_check_command(check, tools)
         if form and long_check(check, measured):
             lines.append(LONG_CHECK_NOTE % seconds)
@@ -4721,6 +4731,181 @@ def shlex_quote(value: str) -> str:
     import shlex
 
     return shlex.quote(value)
+
+
+# ---------------------------------------------------------------------------
+# Quizs 版执行说明（第 211 轮，执行端迁 Quizs 阶段 D3；TS 那一份是 @themis/dispatcher/instruction-quizs）
+# ---------------------------------------------------------------------------
+# 执行端走 Quizs 的工作区模式时写进 instruction.md 的说明、机器合同摘要里每条检查的自检包装，与交给 --system-append 的 system.md
+# （第 D4 轮接上）。pi 的模板一字不动：在它的各行上换掉与载体有关的几行，其余逐字沿用，字段照 render_instruction 算。
+
+#: 执行端在 Quizs 上由调度器定的两个上限（设计第 2 节；起进程时照这两个值传 --max-command-denials 与输出上限，说明里的数也从这里来）：
+#: 一轮里被拒的命令批次（再被拒一次回合就结束）、一条命令的原始输出字节（超过就结束整个回合）。argv 与 write 的上限是 Quizs 自己定死的
+QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_RAW_OUTPUT_BYTES = 12, 4194304
+#: Quizs 版在 pi 模板上改的几行：键是 pi 模板里那一行的开头（各对上恰好一行，对不上导入时就报错），值是换上去的几行，None 是 pi
+#: 原来那一行。占位符同 pi 的模板，另加 {reserve_minutes}：只剩这么多分钟时 Quizs 收回工具（live plan 的 final_response_reserve_ms）
+QUIZS_INSTRUCTION_EDITS: Dict[str, Tuple[Optional[str], ...]] = {
+    "你是本任务的 Pi 执行器。": (
+        "你是本任务的执行器，在 Quizs 的工作区模式下运行。这条消息的前一部分是 plan.md，是已经审阅的任务合同；本说明只补充运行事实与"
+        "报告格式；二者冲突时停止并报告。",),
+    "- 单轮时限：": (
+        "- 单轮时限：{timeout} 秒，到时整个回合被终止，未完成的自检与报告都会丢失；只剩 {reserve_minutes} 分钟时 Quizs 收回工具，只收"
+        '最后回答。你看不到已用时间：开始时用 bash 跑 `["python","-c","import time;print(int(time.time()))"]` 记下当时的秒数；'
+        "之后每次开跑一条合同检查之前、每次动手修一个新发现的问题之前，都先这样取一次，算出已用时间。用时过半前应开始修改文件，不要在动手"
+        "前长时间推演；剩余不到五分之一时停止扩展，转入收尾：不再开新的修改，来不及修的问题，相关 DoD 标 not_done、在 note 里写明，"
+        "executor_status 写 partial；最后一次改动之后已经通过的检查不要重跑，与改动无关的检查也不必为求稳再跑（attempt 结束后调度器会在"
+        "固定候选上重跑合同的全部检查）；一条检查跑多久以这一轮实测的用时为准；这一轮还没跑过的，看机器合同摘要里的实测用时；剩下的时间"
+        "跑不完就不开跑、在报告里写明，不要把自检包装里的 timeout 改得比实测用时短来截着跑；工具被收回之前把要跑的都跑完，收回之后只能交"
+        "执行报告。",
+        "",
+        "## 这一轮的工具（Quizs 的工作区模式）",
+        "- bash 收的是 argv 数组（至多 64 项，每项至多 4096 字节），只在工作目录的根上运行，没有 shell：管道、重定向、&&、cd、变量都没有，"
+        "也跑不了 ls、cat、head、grep、rm 这类命令。看文件用 read、grep、find、ls；改文件用 edit、write。",
+        "- bash 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、"
+        "`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。要在别的目录跑，"
+        "或者跑 npm、bun、npx，只能照抄“机器合同摘要”里的自检包装：它是一个 `python -c` 的 argv，在里面切到检查的目录、起检查的程序。",
+        "- 删除、改名用 `python -c` 调 os.remove、os.replace，只动 Scope 允许的文件（改名等于删掉旧名、新增新名）；`python -c` 的代码"
+        "超过 4096 字节就先写成工作目录里的 .py 文件再跑，这类临时文件交付前也这样删掉。write、edit 一次的参数最多 64 KiB（按 UTF-8"
+        " 字节算），更大的文件先 write 一部分，再用 edit 接着补。",
+        "- git 只读：提交、暂存、stash、checkout、reset 都会被拒。",
+        "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一轮里被拒到第 %d 次，回合就结束。一条命令的输出超过 "
+        "%d MiB 也会结束整个回合：输出多的检查照抄自检包装，它只印最后 %d 行。"
+        % (QUIZS_EXEC_COMMAND_DENIALS + 1, QUIZS_EXEC_RAW_OUTPUT_BYTES // 1048576, SELF_CHECK_TAIL_LINES),
+        '- plan.md 与本说明在只读的 inputs 目录里另有一份：read、grep、find、ls 带上 root "inputs" 就能重读，路径是 plan.md、'
+        "instruction.md。",
+        "- 不带工具调用的回复都算最后回答，Quizs 收到就结束回合：中途不要只写进度文字，要么调用工具，要么交执行报告。",
+        "- AGENTS.md 里给 shell 的写法（临时目录、接管道截短输出这类）在这里不适用，以本节为准。"),
+    "4. {commit_rule}": (
+        "4. 不提交、推送、合并或部署，保持 HEAD 为基线提交：这里的 git 只读，即使合同授权了 local_commit 也不提交。确实需要对比基线行为"
+        "时，在报告中说明，由验收端在基线副本上运行。",),
+    "5. ": (
+        "5. 不访问工作目录之外的路径，包括主仓库、其他 worktree、家目录与系统目录（直接用 PATH 上的命令，不要去找解释器）。读写工作目录中"
+        "的文件一律使用相对路径（工具的当前目录就是工作目录的根），不要手写绝对路径——手写的长路径容易拼错而落到工作目录之外。唯一的例外是"
+        "临时文件，只用来存放测试或命令的中间产物：用 pytest 的 tmp_path，或者在 `python -c` 里用 tempfile.TemporaryDirectory()（离开"
+        " with 块就删掉）；不要写到固定的临时路径。需要截短输出时，照抄“机器合同摘要”里每条检查的“自检照抄（bash 的 argv）”。不读取、"
+        '打印或写入任何凭据。plan.md 与本说明已随消息附上，要重读时用 root "inputs"，不要去找它们的原始文件。',),
+    "8. ": (
+        "8. 验收端会在固定候选上做变异检查（mutate），你不需要自己做突变反测；确要临时改坏文件验证测试时，备份放在工作目录内（例如 "
+        "`x.ts.orig`），在同一个 `python -c` 里改坏、跑测试、改回并删除备份，不要用系统临时目录。",),
+    "## 最后一条消息必须是执行报告": ("## 最后回答就是执行报告",),
+    "只输出一份报告：": (
+        "最后回答恰好是一个 JSON 代码块：第一行是 ```json，最后一行是 ```，前后不写任何文字；不带工具调用的回复都算最后回答，格式不对时"
+        " Quizs 只退回让你修一次。",),
+    "然后给出一个 JSON 代码块": (
+        "DoD（{dod_ids}）的完成情况、运行过的自检命令与结果、合同中的矛盾与你的处理、遗留问题与阻塞原因，都用中文写进这个 JSON：总的叙述"
+        "写在 `summary`，每条 DoD 的说明写在 `dod[].note`（自检结果属于自述，最终验收由验收端独立完成）。Quizs 收回工具时还没做完的，"
+        "executor_status 写 partial，summary 里写清做到了哪一步、还剩什么。字段如下。",),
+    # Quizs 不记思考，只记回复的文字；对照用的匹配跑在中途回复上（不含最后回答）
+    "`interpretations` 列出": (
+        '`interpretations` 列出合同没有写死、由你自己定下的做法，每一项写成 `{{"quote": "合同原文或条目号", "adopted": "你采用的做法", '
+        '"reason": "理由"}}`；命名、函数拆分这类实现细节不算，没有就保留空列表。验收端会把它和你在中途回复里写过的取舍逐条对照：',),
+    '  "executor_status": ': (None, '  "summary": "中文叙述：DoD 的完成情况、自检与结果、矛盾的处理、遗留问题",'),
+}
+
+
+def _quizs_instruction_template() -> str:
+    """pi 的执行说明模板换掉 QUIZS_INSTRUCTION_EDITS 里的那几行。pi 的模板改了、哪个键对不上恰好一行，导入时就报错，免得 Quizs 版
+    悄悄漏改或改错了地方。"""
+    lines: List[str] = []
+    used = dict.fromkeys(QUIZS_INSTRUCTION_EDITS, 0)
+    for line in INSTRUCTION_TEMPLATE.split("\n"):
+        prefix = next((key for key in QUIZS_INSTRUCTION_EDITS if line.startswith(key)), None)
+        if prefix is None:
+            lines.append(line)
+            continue
+        used[prefix] += 1
+        lines.extend(line if new is None else new for new in QUIZS_INSTRUCTION_EDITS[prefix])
+    stale = [prefix for prefix, count in used.items() if count != 1]
+    if stale:
+        raise RuntimeError("pi 的执行说明模板变了，Quizs 版对不上这几行：%s" % "、".join(stale))
+    return "\n".join(lines)
+
+
+QUIZS_INSTRUCTION_TEMPLATE = _quizs_instruction_template()
+#: 安装依赖的检查（npm、pnpm、yarn、bun 的 ci、install、i）：Setup 已经在 prepare 里、在工作区以 Medium 跑过（执行域的 Low 令牌建不了
+#: symlink），执行器不自检，摘要里写这一行
+QUIZS_INSTALL_PROGRAMS, QUIZS_INSTALL_COMMANDS = ("npm", "pnpm", "yarn", "bun"), ("ci", "install", "i")
+QUIZS_INSTALL_NOTE = "    已在派遣前装好，不自检"
+#: 自检包装里那一行 Python（Quizs 以 -I -B -X utf8 起它，当前目录是工作目录的根）：argv[0] 是 python 的换成 sys.executable，别的照
+#: shutil.which 找（npm 是 npm.cmd）；环境照内核跑检查时的缺省（child_env 与 _run_command_item：CI、不写 .pyc、UTF-8 模式，Quizs 给的
+#: 环境里有就照它）再叠上检查自己的 env，stdin 接空设备；stdout、stderr 合在一起只印最后几行，退出码是被测程序自己的，时限取检查的。
+#: 值照 repr 填进来；固定的部分没有反斜杠与双引号，放进 JSON 不用转义
+QUIZS_SELF_CHECK_CODE = ("import os,shutil,subprocess,sys;a=%s;a[0]=sys.executable if a[0]=='python' else shutil.which(a[0]) or a[0];"
+                         "p=subprocess.run(a,cwd=%s,env={'CI':'1','PYTHONDONTWRITEBYTECODE':'1','PYTHONUTF8':'1',**os.environ,**%s},"
+                         "stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=%s);"
+                         "print(chr(10).join(p.stdout.decode('utf-8','replace').splitlines()[-%d:]));sys.exit(p.returncode)")
+#: system.md（交给 Quizs 的 --system-append）：固定的载体前言；执行器的 context_files 是 project 时再附上工作区自己的规则文件（照 Pi
+#: 的优先次序取一个，见 _context_file_in）。Quizs 自己不读上下文文件；它读这份文件要求合法的 UTF-8、至多 4 MiB（main.ts 的 readExplicit）
+QUIZS_SYSTEM_PREAMBLE = ("# 执行端的系统说明（调度器生成）\n\n"
+                         "你是调度器派出的执行器，在 Quizs 的工作区模式下照已经审阅的任务合同修改代码。用户消息的前一部分是 plan.md（任务合同），"
+                         "后一部分是执行说明。Quizs 工作区模式的工具是 read、grep、find、ls、edit、write 与收 argv 的 bash（没有 shell），"
+                         "这一轮能用哪几个、怎么用，以执行说明为准。最后回答恰好是一个 JSON 代码块，就是执行报告。\n")
+QUIZS_SYSTEM_RULES = ("\n## 仓库的规则文件（%s）\n\n"
+                      "下面是工作目录里的规则文件，照常遵守；其中给 shell 的写法在这里不适用，以执行说明为准。\n\n")
+QUIZS_SYSTEM_MAX_BYTES = 4194304
+
+
+def render_quizs_instruction(meta: Dict[str, Any], contract: Dict[str, Any], executor: Dict[str, Any], timeout: int,
+                             reserve_ms: int, extra_protected: Sequence[str] = (),
+                             setup_results: Sequence[Dict[str, Any]] = (), measured: Optional[Dict[str, int]] = None,
+                             previous_attempt: str = "") -> str:
+    """Quizs 版执行说明的全文。timeout 是交给 Quizs 的截止（设计第 2 节的 E，秒）；reserve_ms 是 live plan 的
+    final_response_reserve_ms，只剩这么多时 Quizs 收回工具、只收最后回答，说明里写成分钟（往上取整）。其余同 render_instruction。"""
+    template = QUIZS_INSTRUCTION_TEMPLATE.replace("{reserve_minutes}", str(-(-reserve_ms // 60000)))
+    return render_instruction(meta, contract, executor, timeout, extra_protected, setup_results, measured, previous_attempt,
+                              template=template, self_check_line=quizs_self_check_line)
+
+
+def quizs_self_check_line(check: Dict[str, Any], tools: Sequence[str], measured: Optional[Dict[str, int]]) -> Optional[str]:
+    """Quizs 版机器合同摘要里每条检查下面那一行（machine_summary 的 self_check_line）：没有 bash 或没有自检授权（tools 是空的）时
+    不写；安装依赖的检查写 QUIZS_INSTALL_NOTE；实测的长检查同 pi 只跑相关部分；其余给照抄的自检包装。"""
+    if "bash" not in tools:
+        return None
+    if quizs_install_check(check):
+        return QUIZS_INSTALL_NOTE
+    if long_check(check, measured):
+        return LONG_CHECK_NOTE % (measured or {}).get(check["id"])
+    return "    自检照抄（bash 的 argv）：`%s`" % quizs_self_check(check)
+
+
+def quizs_install_check(check: Dict[str, Any]) -> bool:
+    """安装依赖的检查：程序是 npm、pnpm、yarn、bun（大小写不论，可以带 .cmd、.exe），-- 之前的参数里有 ci、install 或 i（`npm --prefix
+    目录 ci` 也算）。"""
+    argv = [str(a) for a in check["argv"]]
+    name = argv[0].lower() if argv else ""
+    if name.endswith((".cmd", ".exe")):
+        name = name[:-4]
+    words = argv[1:]
+    if "--" in words:
+        words = words[:words.index("--")]
+    return name in QUIZS_INSTALL_PROGRAMS and any(word in QUIZS_INSTALL_COMMANDS for word in words)
+
+
+def quizs_self_check(check: Dict[str, Any]) -> str:
+    """自检包装：一个 JSON argv ["python","-c",一行代码]，照抄给 Quizs 的 bash，在检查的 cwd 用检查的 env 跑它的 argv（见
+    QUIZS_SELF_CHECK_CODE）。值照 repr 写进代码，argv 照紧凑的 json.dumps 写、不转义中文：三套实现逐字节相同。"""
+    env = check.get("env") or {}
+    code = QUIZS_SELF_CHECK_CODE % (repr([str(a) for a in check["argv"]]), repr(str(check.get("cwd", ".")) or "."),
+                                    repr({key: str(value) for key, value in sorted(env.items())}),
+                                    repr(check["timeout_seconds"]), SELF_CHECK_TAIL_LINES)
+    return json.dumps(["python", "-c", code], ensure_ascii=False, separators=(",", ":"))
+
+
+def quizs_system_md(work_dir: Path, context_mode: str) -> str:
+    """system.md 的全文。规则文件不是合法的 UTF-8、全文超过 QUIZS_SYSTEM_MAX_BYTES 时报 DispatchError，调用方当作预检问题处理。"""
+    text = QUIZS_SYSTEM_PREAMBLE
+    rules = _context_file_in(work_dir) if context_mode == "project" else None
+    if rules is None:
+        return text
+    try:
+        body = rules.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise DispatchError("规则文件 %s 不是合法的 UTF-8：Quizs 读不了 system.md" % rules.name) from None
+    text += QUIZS_SYSTEM_RULES % rules.name + body
+    size = len(text.encode("utf-8"))
+    if size > QUIZS_SYSTEM_MAX_BYTES:
+        raise DispatchError("system.md 有 %d 字节（规则文件 %s），超过 Quizs 读得进的 %d 字节" % (size, rules.name, QUIZS_SYSTEM_MAX_BYTES))
+    return text
 
 
 # ---------------------------------------------------------------------------

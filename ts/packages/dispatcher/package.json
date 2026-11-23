@@ -23,6 +23,7 @@
     "./gates": "./src/gates.ts",
     "./gitops": "./src/gitops.ts",
     "./instruction": "./src/instruction.ts",
+    "./instruction-quizs": "./src/instruction-quizs.ts",
     "./integrate": "./src/integrate.ts",
     "./kernel-config": "./src/kernel-config.ts",
     "./kernel-impl": "./src/kernel-impl.ts",

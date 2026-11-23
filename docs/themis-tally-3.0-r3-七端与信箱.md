@@ -3582,6 +3582,19 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 exec-quizs-d2.ts（15 条：TS 7、Python 8，跑新契约，全部抓住，都是断言失败）；锚在搬走代码上的 5 条改指新文件（hub-d2 的 Q03、Q04，hub-quizs-overload 的 Q02、Q05 与 P02）。
 - **检查**：锚点 265 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条、schemas 6 条、常量表 1 条；test_dispatch、test_kit_hub、test_kernel_impl 合计 685 过；契约（Python、Node、Bun 三边）events-quizs 6（手写场景 38 个、种子流 240 份、信箱里的真实回合 6 份）、events 14、collect 46、run 57、hub-turn 10、hub-state 14。hub-turn 与另外九份契约并行跑时 pytest 重放撞上 node 探针启动超时（机器忙），单跑全过。
 
+### 第 211 轮：Quizs 版执行说明、自检包装与 system.md（执行端迁 Quizs 阶段 D3）
+
+- **起因**：执行端迁 Quizs 的设计（11-23）第 5 节。pi 的执行说明假定有 shell：取时钟用 `date +%s`，自检照抄写 `set -o pipefail; … | tail -n 40`，临时目录写 `T=$(mktemp -d)`。Quizs 的工作区模式里 bash 只收 argv（没有 shell、cd、管道，每项至多 4096 字节），删除改名只能经 python -c，git 只读，不带工具调用的回复都算最后回答，最后回答要恰好一个 json 代码块（修一次还不对就退出 4）；Quizs 也不读上下文文件（turn.ts:222），AGENTS.md 要由调度器经 --system-append 交给它。
+- **改法**（Python 与 TS 两份，pi 的执行说明一字不变）：
+  - 新的“Quizs 版执行说明”：Python 在 pi_dispatch.py 执行说明一节之后，TS 是 `@themis/dispatcher/instruction-quizs`（package.json 加导出）。模板不另抄一份：QUIZS_INSTRUCTION_EDITS 以 pi 模板里那一行的行首为键，换掉开头、时限、规则 4、5、8，报告的标题和两行与 interpretations 那一行（验收端对照的改成中途回复里写过的取舍：Quizs 不记思考，只记回复的文字），在 executor_status 之后插 summary，时限那一行后面接上新的“这一轮的工具”一节；键对不上恰好一行时导入就报错，免得 pi 的模板改了 Quizs 版悄悄漏改。其余各行与 pi 的逐字相同，字段照 render_instruction 算：它与 machine_summary 各加一个缺省不起作用的参数（换模板、换每条检查下面那一行）。TS 的 TEMPLATE、longCheck、measuredSeconds 与 preflight 的 contextFileIn 改为导出。
+  - 时限：取时钟用 bash 跑 `["python","-c","import time;print(int(time.time()))"]`；“只剩 R 分钟时 Quizs 收回工具，只收最后回答”，R 是 live plan 的 final_response_reserve_ms 往上取整到分钟（render_quizs_instruction 的参数）；不写绝对时刻。
+  - 这一轮的工具：argv 与它的上限、没有 shell；别的目录与 npm、bun、npx 只能照抄自检包装；删除改名用 python -c、只动 Scope 允许的文件，长的代码先写成 .py 再跑；write、edit 一次 64 KiB；git 只读；被拒到第 13 次回合结束、一条命令的输出超过 4 MiB 回合结束（两个数取自新常量 QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_RAW_OUTPUT_BYTES，起进程时的旗标照它们传）；root "inputs" 里有 plan.md 与 instruction.md；不带工具调用的回复都算最后回答；AGENTS.md 给 shell 的写法这里不适用。规则 4 即使合同有 local_commit 也不提交；规则 5 的临时文件用 tmp_path 或 python -c 里的 tempfile.TemporaryDirectory()；规则 8 的备份在同一个 python -c 里改回删掉；报告：最后回答恰好一个 ```json 代码块，叙述写进 summary 与 dod[].note，工具被收回时交 partial。
+  - 自检包装（quizs_self_check）：一个 JSON argv `["python","-c","<一行>"]`。argv[0] 是 python 换成 sys.executable，别的照 shutil.which（npm 是 npm.cmd）；在检查的 cwd（空串按根），环境是内核跑检查时的缺省（child_env 与 _run_command_item 的 CI、PYTHONDONTWRITEBYTECODE、PYTHONUTF8，Quizs 给的环境里有就照它）叠上检查的 env，stdin 接空设备，stdout 与 stderr 合在一起印最后 40 行，时限取检查的，退出码是被测程序自己的。值照 repr 写，argv 照紧凑的 json.dumps（不转义中文），三边逐字节相同。摘要里那一行写“自检照抄（bash 的 argv）”；安装类检查（npm、pnpm、yarn、bun 的 ci、install、i，出现在 -- 之前任何位置、程序名可带 .cmd、.exe）写“已在派遣前装好，不自检”；实测的长检查照 pi 只跑相关部分。
+  - system.md（quizs_system_md）：固定的载体前言；context_files 是 project 时附上工作区根上的规则文件（照 Pi 的次序取一个，原样附上，BOM 与 CRLF 照旧）；规则文件不是合法的 UTF-8、全文超过 4 MiB 报 DispatchError。
+- **测试**：新契约 instruction-quizs（Python、Node、Bun 三边，探针新 op run.quizs）：常量逐项；render 的语料（工具、授权、检查、DoD、setup、实测用时与分钟数的组合，60 个按种子拼的，占位符与上一次 attempt）；坏输入的崩法；关键事实（没有 date +%s、set -o pipefail、mktemp、| tail，恰好一个 json 代码块，安装类那一行，自检包装的内容）；与 pi 逐行对照（只有换掉的 9 行不同、多出 19 行，interpretations 那一行除了对照的对象逐字相同）；自检包装的各种写法；照 Quizs 的 -I -B -X utf8 把一个包装真跑一遍（cwd、env、缺省、最后 40 行、退出码 3）；安装类 13 例；system.md 10 种布局 × 3 种模式与 4 MiB 的边界。
+- **变异**：新写 exec-quizs-d3.ts.json（TS 7 条、Python 5 条）。
+- **检查**：锚点 265 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；契约（Python、Node、Bun 三边）instruction-quizs 10 过、run-pre 11 过、run 57 过；调度器测试 54 过；pi 的执行说明与 2d68d9d4 逐字相同（两版 pi_dispatch 直接导入，比 INSTRUCTION_TEMPLATE 与 18 种组合的渲染）；变异 exec-quizs-d3.ts 12/12 抓住（system.md 前言改字之后又整份重跑一遍，仍是 12/12）。interpretations 那一行改字之后又跑类型检查 0 错、instruction-quizs 10 过与元测试 5 条，锚点照旧 265 份、失效 0（变异的锚点没动，变异没再跑）。调度器的 package.json 加了导出，落地后照常 `bun install --frozen-lockfile` 刷新装好戳记。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

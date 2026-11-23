@@ -495,6 +495,32 @@ def op_run_call(request):
     return {"ok": False, "error": "UNKNOWN_FN"}
 
 
+def op_run_quizs(request):
+    """第 211 轮（执行端迁 Quizs 阶段 D3）：Quizs 版执行说明（render_quizs_instruction）、自检包装（quizs_self_check）、安装类检查的
+    识别（quizs_install_check）与 system.md（quizs_system_md）。值带标签；DispatchError 交回报错原文与退出码，别的异常交回类名与 str(exc)。"""
+    fn = request["fn"]
+
+    def tagged(key):
+        return from_tagged(request[key]) if request.get(key) is not None else None
+
+    try:
+        if fn == "render":
+            return {"ok": True, "value": pi_dispatch.render_quizs_instruction(
+                tagged("meta"), tagged("contract"), tagged("executor"), tagged("timeout"), tagged("reserve_ms"),
+                request.get("extra", []), tagged("setup") or [], tagged("measured"), request.get("previous", ""))}
+        if fn == "self_check":
+            return {"ok": True, "value": pi_dispatch.quizs_self_check(tagged("check"))}
+        if fn == "install":
+            return {"ok": True, "value": pi_dispatch.quizs_install_check(tagged("check"))}
+        if fn == "system_md":
+            return {"ok": True, "value": pi_dispatch.quizs_system_md(Path(request["work_dir"]), request["mode"])}
+    except pi_dispatch.DispatchError as exc:
+        return {"ok": False, "error": "DispatchError", "message": str(exc), "code": exc.code}
+    except Exception as exc:  # noqa: BLE001 —— 崩溃的类名与文字也要两边一致
+        return {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+    return {"ok": False, "error": "UNKNOWN_FN"}
+
+
 def op_roles_cwd_relative(request):
     """kit_roles.cwd_relative_parts：先切到 request 给的目录（相对路径按它判断是否存在）。"""
     os.chdir(request["cwd"])
@@ -3441,6 +3467,7 @@ OPS = {
     "dispatch.run_capture": op_dispatch_run_capture,
     "dispatch.parse_cli": op_dispatch_parse_cli,
     "run.call": op_run_call,
+    "run.quizs": op_run_quizs,
     "publish_new": op_publish_new,
     "filelock.run": op_filelock_run,
     "secrets.call": op_secrets_call,

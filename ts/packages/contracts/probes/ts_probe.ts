@@ -15,6 +15,7 @@ import { type OutputTarget, pyWinErrorMessage, runSupervised, superviseWith } fr
 import { ensureArgvSafe } from "@themis/dispatcher/argv";
 import { ShlexError, shlexQuote, shlexSplit } from "@themis/base/pyshlex";
 import { machineSummary, measuredCheckSeconds, renderInstruction, selfCheckCommand, setupFactsText } from "@themis/dispatcher/instruction";
+import { quizsInstallCheck, quizsSelfCheck, quizsSystemMd, renderQuizsInstruction } from "@themis/dispatcher/instruction-quizs";
 import { contextEvidence, piPreflight } from "@themis/dispatcher/preflight";
 import { compilePatterns, globRegexText, matches, patternError, reEscape } from "@themis/dispatcher/patterns";
 import { branchSubject, deriveContractJson, invisibleCharWarnings, validateContract } from "@themis/dispatcher/contract";
@@ -924,6 +925,32 @@ const OPS: Record<string, (request: Request) => Result | Promise<Result>> = {
       if (error instanceof PyCrash) return { ok: false, error: error.kind, message: error.message };
       if (error instanceof PyJsonError) return { ok: false, error: error.kind, message: error.message };
       if (error instanceof PyOSError) return { ok: false, error: pyOSErrorType(error), message: error.message };
+      throw error;
+    }
+  },
+  "run.quizs": (request) => {
+    // 第 211 轮（执行端迁 Quizs 阶段 D3）：Quizs 版执行说明、自检包装、安装类检查的识别与 system.md，同 python_probe.op_run_quizs
+    const tagged = (key: string): PyValue => (request[key] == null ? null : fromTagged(request[key] as Tagged));
+    try {
+      switch (request["fn"]) {
+        case "render":
+          return {
+            ok: true,
+            value: renderQuizsInstruction(tagged("meta"), tagged("contract"), tagged("executor"), tagged("timeout"), tagged("reserve_ms") as bigint,
+              (request["extra"] ?? []) as string[], tagged("setup") ?? [], tagged("measured") as Map<string, bigint> | null, String(request["previous"] ?? "")),
+          };
+        case "self_check":
+          return { ok: true, value: quizsSelfCheck(tagged("check")) };
+        case "install":
+          return { ok: true, value: quizsInstallCheck(tagged("check")) };
+        case "system_md":
+          return { ok: true, value: quizsSystemMd(String(request["work_dir"]), String(request["mode"])) };
+        default:
+          return { ok: false, error: "UNKNOWN_FN" };
+      }
+    } catch (error) {
+      if (error instanceof DispatchError) return { ok: false, error: "DispatchError", message: error.message, code: error.code };
+      if (error instanceof PyCrash) return { ok: false, error: error.kind, message: error.message };
       throw error;
     }
   },

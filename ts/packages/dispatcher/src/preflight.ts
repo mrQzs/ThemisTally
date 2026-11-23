@@ -40,8 +40,8 @@ export function piAgentDir(): string {
   return configured ? purePathStr(expanduser(configured)) : purePathStr(expanduser("~"), ".pi", "agent");
 }
 
-/** 与 Pi 相同：每个目录只取第一个存在的上下文文件。 */
-function contextFileIn(directory: string): string | null {
+/** 与 Pi 相同：每个目录只取第一个存在的上下文文件（第 211 轮起 Quizs 版的 system.md 也用它）。 */
+export function contextFileIn(directory: string): string | null {
   for (const name of CONTEXT_FILE_NAMES) {
     const candidate = purePathStr(directory, name);
     if (isFile(candidate)) return candidate;

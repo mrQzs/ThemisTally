@@ -26,7 +26,8 @@ export const LONG_CHECK_NOTE =
   "    这条实测要跑 {seconds} 秒，验收端一定会在固定候选上跑全量：你不跑全量，只挑其中和你的改动相关的部分跑" +
   "（例如引用了你改动文件的那几份测试文件），报告里写明跑了哪些";
 
-const TEMPLATE = [
+/** 执行说明的模板（第 211 轮起导出：Quizs 版在它的各行上换掉与载体有关的几行，见 instruction-quizs.ts）。 */
+export const TEMPLATE = [
   "# 执行说明（调度器生成）",
   "",
   "你是本任务的 Pi 执行器。前面附带的 plan.md 是已经审阅的任务合同，本说明只补充运行事实与报告格式；二者冲突时停止并报告。",
@@ -108,7 +109,13 @@ function argvOf(value: PyValue): string[] {
   });
 }
 
-/** render_instruction：执行说明的全文。 */
+/** 第 211 轮：机器合同摘要里每条检查下面那一行，由载体自己定（Quizs 版是 quizsSelfCheckLine）；null 是不写。 */
+export type SelfCheckLine = (check: PyValue, tools: readonly string[], measured: ReadonlyMap<string, bigint> | null) => string | null;
+
+/**
+ * render_instruction：执行说明的全文。template 与 selfCheckLine 只给 Quizs 版用（第 211 轮，renderQuizsInstruction）：换一份模板、
+ * 换摘要里每条检查下面那一行，字段照旧在这里算；pi 用缺省值，一字不变。
+ */
 export function renderInstruction(
   meta: PyValue,
   contract: PyValue,
@@ -118,6 +125,8 @@ export function renderInstruction(
   setupResults: PyValue = [],
   measured: ReadonlyMap<string, bigint> | null = null,
   previousAttempt = "",
+  template = TEMPLATE,
+  selfCheckLine: SelfCheckLine | null = null,
 ): string {
   const rawTools = pyIter(pyItem(executor, "tools"));
   const tools = rawTools.map(pyStrValue);
@@ -144,9 +153,9 @@ export function renderInstruction(
     ["dod_ids", dodIds],
     ["setup_facts", setupFactsText(setupResults)],
     ["previous_attempt", previousAttempt],
-    ["machine_summary", machineSummary(contract, extraProtected, selfCheck ? tools : [], measured)],
+    ["machine_summary", machineSummary(contract, extraProtected, selfCheck ? tools : [], measured, selfCheckLine)],
   ]);
-  return TEMPLATE.replace(FIELD_RE, (_, name: string) => fields.get(name) as string);
+  return template.replace(FIELD_RE, (_, name: string) => fields.get(name) as string);
 }
 
 /** setup_facts_text：prepare 阶段 setup 的结果。执行器看不到 prepare 的日志，否则只能猜依赖有没有装好。 */
@@ -211,7 +220,13 @@ export function selfCheckCommand(check: PyValue, tools: readonly string[]): stri
 }
 
 /** machine_summary：执行说明里的机器合同摘要（范围、授权与每条验收检查）。 */
-export function machineSummary(contract: PyValue, extraProtected: readonly string[] = [], tools: readonly string[] = [], measured: ReadonlyMap<string, bigint> | null = null): string {
+export function machineSummary(
+  contract: PyValue,
+  extraProtected: readonly string[] = [],
+  tools: readonly string[] = [],
+  measured: ReadonlyMap<string, bigint> | null = null,
+  selfCheckLine: SelfCheckLine | null = null,
+): string {
   const scope = pyItem(contract, "scope");
   const listing = (values: PyValue): string => (pyTruthy(values) ? pyIter(values).map((value) => code(pyStrValue(value))).join("、") : "无");
   const lines = [
@@ -235,6 +250,12 @@ export function machineSummary(contract: PyValue, extraProtected: readonly strin
       BASE_NOTES.get(pyStrValue(pyGet(check, "expect_on_base", "any"))) ?? "",
     ].join("");
     lines.push(`  - ${pyStrValue(id)}${required}：${code(commandLine(argvOf(pyItem(check, "argv"))))}（cwd ${pyStrValue(pyGet(check, "cwd", "."))}，超时 ${pyStrValue(pyItem(check, "timeout_seconds"))}s${facts}）`);
+    if (selfCheckLine !== null) {
+      // 第 211 轮：Quizs 版每条检查下面那一行由它自己定（quizsSelfCheckLine），pi 的写法不用
+      const line = selfCheckLine(check, tools, measured);
+      if (line) lines.push(line);
+      continue;
+    }
     const form = selfCheckCommand(check, tools);
     // 2.10.0：执行器照抄合同的检查命令再接管道，退出码就成了 tail 的；给出现成的截短写法
     if (form && longCheck(check, measured)) lines.push(LONG_CHECK_NOTE.replace("{seconds}", () => String(seconds)));
@@ -247,13 +268,13 @@ export function machineSummary(contract: PyValue, extraProtected: readonly strin
  * long_check（第 183 轮）：这条检查实测要跑 LONG_SELF_CHECK_SECONDS 秒以上，执行说明叫执行器只跑和改动相关的部分，全量留给
  * 验收端（缘由见 Python 的同名函数）。没实测过的不算。
  */
-function longCheck(check: PyValue, measured: ReadonlyMap<string, bigint> | null): boolean {
+export function longCheck(check: PyValue, measured: ReadonlyMap<string, bigint> | null): boolean {
   const seconds = measuredSeconds(check, measured);
   return seconds !== undefined && seconds >= LONG_SELF_CHECK_SECONDS;
 }
 
 /** 这条检查的实测最长用时（measuredCheckSeconds 的结果里按 id 取），没实测过是 undefined。 */
-function measuredSeconds(check: PyValue, measured: ReadonlyMap<string, bigint> | null): bigint | undefined {
+export function measuredSeconds(check: PyValue, measured: ReadonlyMap<string, bigint> | null): bigint | undefined {
   const id = pyItem(check, "id");
   return typeof id === "string" ? measured?.get(id) : undefined;
 }
