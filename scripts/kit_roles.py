@@ -52,8 +52,9 @@ ADAPTERS: Dict[str, Dict[str, Any]] = {
               "options": ()},
     "opencode": {"program": "opencode", "headless_roles": (), "host": False, "list_models": False, "auth": False,
                  "options": ()},
-    # r3 第 154 轮：quizs 只承载七端的岗位（hub_roles），不接四个角色的 headless
-    "quizs": {"program": "quizs", "headless_roles": (), "host": False, "list_models": False, "auth": False,
+    # r3 第 154 轮起 quizs 承载七端的岗位（hub_roles）；第 214 轮（执行端迁 Quizs 阶段 D6）接通 execution：按角色写的合同绑到
+    # quizs 时 run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗照旧只许 pi（HUB_POST_ADAPTERS，阶段 F 再放）
+    "quizs": {"program": "quizs", "headless_roles": ("execution",), "host": False, "list_models": False, "auth": False,
               "options": ("thinking",)},
 }
 HOST_ADAPTERS = tuple(name for name, spec in ADAPTERS.items() if spec["host"])
@@ -689,7 +690,8 @@ def local_command(repo: Any, config: Dict[str, Any], runtime: str) -> Tuple[Opti
 # ---------------------------------------------------------------------------
 # 配置中心的命令（设计 4.1；D3、D8、D10）。kit_config 的解析器登记这些子命令，惰性转交到这里（D12）。
 # 写入都经过 kit_config.config_transaction：配置锁、整份校验、运行中切换的确认、历史与审计（D7、D8）。
-# 显示取值之前先过共用的凭据检查（D9）；探测只运行 --version、--help、--list-models 与 auth check，不调用模型。
+# 显示取值之前先过共用的凭据检查（D9）；探测只运行 --version、--help、--list-models 与 auth check（第 214 轮起 quizs 的
+# providers list 与 live status），不调用模型。
 # ---------------------------------------------------------------------------
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
@@ -760,6 +762,8 @@ def runtime_command(repo: Any, config: Dict[str, Any], runtime_id: str,
     来源是 env、local、path 或 missing。只读，不运行命令。调度器对按角色写的合同用 resolve_pi_command 解析 pi，
     顺序与这里相同（M2 的测试两边一起核对）。adapter 给出时按它解析、不要求 runtime 仍在配置里登记：版本记录里的
     runtime 在 run 时也是这样解析的（config doctor --record，闸二总复核第 2 轮 S4）。
+
+    第 214 轮：quizs 适配器照 run 的 _quizs_exec_command：QUIZS_CMD（照 resolve_quizs_command 解析）→ 本机文件 → PATH。
     """
     adapter = adapter if adapter in ADAPTERS else _adapter_of(config, runtime_id)
     if adapter is None:
@@ -768,12 +772,17 @@ def runtime_command(repo: Any, config: Dict[str, Any], runtime_id: str,
     try:
         if adapter == "pi" and os.environ.get("PI_DISPATCH_PI_CMD"):
             return pd.resolve_pi_command(), "env", lines
+        if adapter == "quizs" and os.environ.get("QUIZS_CMD"):
+            try:
+                return pd.resolve_quizs_command(), "env", lines
+            except ValueError as exc:  # 不是 JSON：run 在这里抛 JSONDecodeError，这里照它的说法记一行，不崩
+                return None, "missing", lines + ["ERROR %s" % exc]
         command, lines = local_command(repo, config, runtime_id)
         if command is not None:
             return command, "local", lines
         if adapter == "pi":
             return pd.resolve_pi_command(), "path", lines
-    except pd.DispatchError as exc:  # PI_DISPATCH_PI_CMD 写错、PATH 上没有 pi
+    except pd.DispatchError as exc:  # PI_DISPATCH_PI_CMD 写错、PATH 上没有 pi；QUIZS_CMD 不是字符串数组（第 214 轮）
         return None, "missing", lines + ["ERROR %s" % exc]
     found = shutil.which(ADAPTERS[adapter]["program"])  # D3 的既有残余：与 doctor 的查找相同
     return ([found] if found else None), ("path" if found else "missing"), lines
@@ -828,7 +837,9 @@ def _runtime_scan(args: Any) -> int:
         path = shutil.which(spec["program"])  # D3 的既有残余：与 doctor 的查找相同
         row: Dict[str, Any] = {"adapter": adapter, "program": spec["program"], "path": path, "version": None,
                                "exit_code": None}
-        if path:
+        if path and adapter == "quizs":  # 第 214 轮：quizs 不认 --version，版本取 providers list 的 build_id
+            row["exit_code"], row["version"], _problem = _quizs_version([path], env)
+        elif path:
             row["exit_code"], row["version"] = _probe_version([path], env)  # 只运行 --version（M1）
         found.append(row)
     added: List[str] = []
@@ -965,16 +976,25 @@ def _runtime_probe(args: Any) -> int:
     if command is None:
         raise _error("找不到 runtime %s 的命令" % args.runtime_id)
     env, _removed = pd.child_env(config)
-    code, version = _probe_version(command, env)
+    problem = None
+    if adapter == "quizs":  # 第 214 轮：quizs 不认 --version，版本取 providers list 的 build_id，读不出另记问题
+        code, version, problem = _quizs_version(command, env)
+    else:
+        code, version = _probe_version(command, env)
     result: Dict[str, Any] = {"runtime": args.runtime_id, "adapter": adapter, "source": source,
                               "command": _shown_command(command), "version_exit_code": code, "version": version}
     if adapter == "pi":  # pi 另加 --help，报缺少的参数（M3）
         result["help"] = _probe_help(command, env)
-    ok = code == 0 and (adapter != "pi" or (result["help"]["exit_code"] == 0 and not result["help"]["missing_flags"]))
+    if adapter == "quizs":
+        result["version_problem"] = problem
+    ok = code == 0 and problem is None and (adapter != "pi" or (result["help"]["exit_code"] == 0
+                                                               and not result["help"]["missing_flags"]))
     if args.json:
         _print_json(dict(result, ok=ok))
     else:
         print("%s（%s，来源 %s）：%s" % (args.runtime_id, adapter, source, version or "版本未知"))
+        if problem is not None:
+            print("  %s" % problem)
         if adapter == "pi":
             missing = result["help"]["missing_flags"]
             print("  缺少的参数：%s" % ("、".join(missing) if missing else "无"))
@@ -1417,8 +1437,8 @@ def cmd_quizs(args: Any) -> int:
 
 
 def _quizs_json(command: List[str], words: List[str], env: Dict[str, str],
-                schema: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """跑一条 Quizs 的只读命令（不读凭据、不发请求），交回（输出的 JSON 对象，问题）。起不来、超时、退出码不是 0、输出不是
+                schema: str) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+    """跑一条 Quizs 的只读命令（不读凭据、不发请求），交回（输出的 JSON 对象，问题，退出码）。起不来、超时、退出码不是 0、输出不是
     这个 schema_version 的对象时对象是 None，问题里带退出码与脱敏之后的最后一行（截到 200 个字）。"""
     code, out, err = pd.run_capture(command + words, env=env, timeout=QUIZS_TIMEOUT)
     if code == 0:
@@ -1427,16 +1447,25 @@ def _quizs_json(command: List[str], words: List[str], env: Dict[str, str],
         except ValueError:
             data = None
         if isinstance(data, dict) and data.get("schema_version") == schema:
-            return data, None
+            return data, None, code
     lines = [line.strip() for line in pd.redact_secrets(err if code else out).splitlines() if line.strip()]
     detail = "退出码 %d" % code if code else "输出不是 %s 的 JSON 对象" % schema
-    return None, "quizs %s 失败（%s）%s" % (" ".join(words[:2]), detail, "：" + lines[-1][:200] if lines else "")
+    return None, "quizs %s 失败（%s）%s" % (" ".join(words[:2]), detail, "：" + lines[-1][:200] if lines else ""), code
+
+
+def _quizs_version(command: List[str], env: Dict[str, str]) -> Tuple[int, str, Optional[str]]:
+    """第 214 轮：quizs 的版本，交回（退出码, 版本, 问题）。quizs 不认 --version（Quizs 的 main.ts 用 parseArgs 严格解析，不认得的
+    旗标按用法错退出 2），版本是 providers list 交回的 build_id；读不出时版本是空串，问题照 config quizs providers 的说法。"""
+    pd.ensure_argv_safe(command)  # 同 _probe_version：本机文件给出的批处理包装，参数含特殊字符时不运行
+    data, problem, code = _quizs_json(command, ["providers", "list"], env, QUIZS_PROVIDERS_SCHEMA)
+    build = data.get("build_id") if data is not None else None
+    return code, pd.redact_secrets(build) if isinstance(build, str) else "", problem
 
 
 def _quizs_providers(args: Any) -> int:
     _kc_, _repo_, config = _open(args)
     env, _removed = pd.child_env(config)
-    data, problem = _quizs_json(quizs_command(), ["providers", "list"], env, QUIZS_PROVIDERS_SCHEMA)
+    data, problem, _code = _quizs_json(quizs_command(), ["providers", "list"], env, QUIZS_PROVIDERS_SCHEMA)
     providers = None if data is None else data.get("providers")
     if data is None or not isinstance(providers, list) or not all(isinstance(item, dict) for item in providers):
         raise _error(problem or "quizs providers list 给的 providers 不是对象的列表")
@@ -1506,8 +1535,8 @@ def _quizs_live(args: Any) -> int:
     for row in _quizs_live_sets(repo.root):
         status = None
         if row["live_dir"] is not None:
-            status, row["problem"] = _quizs_json(command, ["live", "status", "--live-dir", row["live_dir"]] + store, env,
-                                                 QUIZS_LIVE_SCHEMA)
+            status, row["problem"], _code = _quizs_json(command, ["live", "status", "--live-dir", row["live_dir"]] + store,
+                                                        env, QUIZS_LIVE_SCHEMA)
         if status is not None and status.get("state") not in QUIZS_LIVE_STATES:
             status, row["problem"] = None, "quizs live status 给的 state 不认得：%s" % _shown(status.get("state"))
         if row["provider"] is None and status is not None:
@@ -1762,11 +1791,17 @@ def _headless_readiness(repo: Any, config: Dict[str, Any], env: Dict[str, str], 
     if not row.get("connected"):
         problems.append("适配器 %s 本轮没有接通 %s" % (row.get("adapter") or "未登记", row["role"]))
     runtime = row.get("runtime")
+    quizs_notes: List[str] = []
     probe = by_runtime.get(runtime) if runtime is not None else None
     if probe is None and runtime is not None and row.get("adapter") is not None:
         command, source, lines = runtime_command(repo, config, runtime, row.get("adapter"))
         probe = {"command": command, "source": source, "notes": lines, "version": None, "version_exit_code": None}
-        if command is not None:
+        if command is not None and row["adapter"] == "quizs":
+            # 第 214 轮：quizs 不认 --version，版本取 providers list 的 build_id（同样按 runtime 缓存）；没有 --version 的退出码可查，
+            # 这一项记 0，读不出版本的问题记在 version_problem
+            _code, probe["version"], probe["version_problem"] = _quizs_version(command, env)
+            probe["version_exit_code"] = 0
+        elif command is not None:
             probe["version_exit_code"], probe["version"] = _probe_version(command, env)
             if row["adapter"] == "pi":
                 probe["help"] = _probe_help(command, env)  # 版本与 --help 按 runtime 缓存（D10）
@@ -1782,6 +1817,8 @@ def _headless_readiness(repo: Any, config: Dict[str, Any], env: Dict[str, str], 
                             "写成绝对路径" % "、".join(_shown_command(relative) or []))
         if probe["version_exit_code"] != 0:
             problems.append("%s --version 退出码 %s" % (runtime, probe["version_exit_code"]))
+        if probe.get("version_problem"):
+            problems.append(probe["version_problem"])
         if row["adapter"] == "pi" and row.get("provider") and row.get("model"):
             key = (runtime, row["provider"], row["model"])
             if key not in by_model:  # 模型列表与 auth check 按（runtime, provider, model）分别运行（D10）
@@ -1798,7 +1835,18 @@ def _headless_readiness(repo: Any, config: Dict[str, Any], env: Dict[str, str], 
                 problems.append("%s --help 退出码 %s" % (runtime, probe["help"]["exit_code"]))
             if probe["help"]["missing_flags"]:
                 problems.append("pi 缺少参数：%s" % "、".join(probe["help"]["missing_flags"]))
-    out["notes"] = probe.get("notes", [])
+        if row["adapter"] == "quizs" and row.get("provider") and row.get("model"):
+            # 第 214 轮：就绪是 run 的预检里与 attempt 无关的那几条（pd.quizs_readiness，同样的 helper）；三项事实取 live status：
+            # 档案的模型就是绑定的模型、state 是 ready、档位在档案的 thinking 里
+            executor = {key: row.get(key) for key in ("provider", "model", "thinking")}
+            found, quizs_notes, status = pd.quizs_readiness(probe["command"], executor, repo.agent_dir / "mailbox", repo.root, env)
+            profile = status.get("profile") if isinstance(status, dict) and isinstance(status.get("profile"), dict) else None
+            levels = profile.get("thinking") if profile is not None and isinstance(profile.get("thinking"), list) else []
+            out["model_listed"] = None if profile is None else profile.get("model") == row.get("model")
+            out["auth_ready"] = isinstance(status, dict) and status.get("state") == "ready"
+            out["thinking_supported"] = None if profile is None else row.get("thinking") in levels
+            problems.extend(found)
+    out["notes"] = probe.get("notes", []) + quizs_notes
     if row["role"] in ("execution", "contract") and allowed:  # 与内核同一个判定，含固定的 thinking（闸二总复核 S3）
         problem = pd.allowed_executor_check(config, row.get("provider"), row.get("model"), row.get("thinking"))
         out["allowed"] = problem is None

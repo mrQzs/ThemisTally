@@ -1,0 +1,175 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/roles-local.contract.test.ts",
+    "packages/contracts/test/roles-probe.contract.test.ts",
+    "packages/contracts/test/run-quizs.contract.test.ts",
+    "-t",
+    "quizs 的|第 214 轮|runtime_command|resolve_role_executor|config 命令绑 quizs",
+    "--no-file-parallelism",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "T01 TS 的 quizs 又不接 execution",
+      "file": "ts/packages/config/src/roles-check.ts",
+      "old": "quizs: { program: \"quizs\", headless_roles: [\"execution\"], host: false,",
+      "new": "quizs: { program: \"quizs\", headless_roles: [], host: false,"
+    },
+    {
+      "name": "T02 TS 的 runtime 命令不看 QUIZS_CMD",
+      "file": "ts/packages/config/src/roles-local.ts",
+      "old": "    if (resolved === \"quizs\" && process.env[\"QUIZS_CMD\"]) {",
+      "new": "    if (false) {"
+    },
+    {
+      "name": "T03 TS 的 QUIZS_CMD 不是 JSON 就崩",
+      "file": "ts/packages/config/src/roles-local.ts",
+      "old": "        if (!(error instanceof PyJsonError) || error.kind === \"RecursionError\") throw error;\n        return { command: null, source: \"missing\", lines: [...lines, `ERROR ${error.message}`] };",
+      "new": "        throw error;"
+    },
+    {
+      "name": "T04 TS 的 quizs 版本取错字段",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "  const build = data === null ? null : (data.get(\"build_id\") ?? null);",
+      "new": "  const build = data === null ? null : (data.get(\"schema_version\") ?? null);"
+    },
+    {
+      "name": "T05 TS 的 doctor 对 quizs 照跑 --version",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "  if (command !== null && adapter === \"quizs\") {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T06 TS 的 doctor 模型列表对比反了",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "out.set(\"model_listed\", profile === null ? null : pyEq(profile.get(\"model\") ?? null, field(\"model\")));",
+      "new": "out.set(\"model_listed\", profile === null ? null : !pyEq(profile.get(\"model\") ?? null, field(\"model\")));"
+    },
+    {
+      "name": "T07 TS 的 doctor 登录不看 ready",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "out.set(\"auth_ready\", status !== null && status.get(\"state\") === \"ready\");",
+      "new": "out.set(\"auth_ready\", status !== null && status.get(\"state\") !== \"missing\");"
+    },
+    {
+      "name": "T08 TS 的就绪不查工作区模式",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "    problems.push(...statusProblems(answer, code, error, executor, 0n, notes, false));\n  }\n  const unready = quizsWorktreeUnready(\"exec\", quizsCmd);",
+      "new": "    problems.push(...statusProblems(answer, code, error, executor, 0n, notes, false));\n  }\n  const unready = null as string | null;"
+    },
+    {
+      "name": "T09 TS 的到期在没有这一轮时也说撑不完这一轮",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "  const span = attempt ? \"撑不完这一轮\" : `已经到期或不到 ${QUIZS_CERT_MARGIN} 秒就到期`;",
+      "new": "  const span = \"撑不完这一轮\";"
+    },
+    {
+      "name": "T10 TS 的 runtime probe 不看读不出版本",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "  const ok = code === 0 && problem === null && (help === null ||",
+      "new": "  const ok = code === 0 && (help === null ||"
+    },
+    {
+      "name": "T11 TS 的 scan 对 quizs 照跑 --version",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "const [code, version] = adapter === \"quizs\" ? await quizsVersion([path], childEnvironment) : await probeVersion([path], childEnvironment);",
+      "new": "const [code, version] = false ? await quizsVersion([path], childEnvironment) : await probeVersion([path], childEnvironment);"
+    },
+    {
+      "name": "T12 TS 的 doctor 思考级别只看档案有没有档位",
+      "file": "ts/packages/config/src/roles-probe.ts",
+      "old": "out.set(\"thinking_supported\", profile === null ? null : levels.some((level) => pyEq(level, field(\"thinking\"))));",
+      "new": "out.set(\"thinking_supported\", profile === null ? null : levels.length > 0);"
+    },
+    {
+      "name": "T13 TS 的就绪不查路由与档位",
+      "file": "ts/packages/dispatcher/src/run-quizs.ts",
+      "old": "  const problems = carrierProblems(new Map([...executor, [\"tools\", []]]));",
+      "new": "  const problems: string[] = [];"
+    },
+    {
+      "name": "P01 Python 的 quizs 又不接 execution",
+      "file": "scripts/kit_roles.py",
+      "old": "    \"quizs\": {\"program\": \"quizs\", \"headless_roles\": (\"execution\",), \"host\": False,",
+      "new": "    \"quizs\": {\"program\": \"quizs\", \"headless_roles\": (), \"host\": False,"
+    },
+    {
+      "name": "P02 Python 的 runtime 命令不看 QUIZS_CMD",
+      "file": "scripts/kit_roles.py",
+      "old": "        if adapter == \"quizs\" and os.environ.get(\"QUIZS_CMD\"):",
+      "new": "        if False:"
+    },
+    {
+      "name": "P03 Python 的 QUIZS_CMD 不是 JSON 就崩",
+      "file": "scripts/kit_roles.py",
+      "old": "            except ValueError as exc:  # 不是 JSON：run 在这里抛 JSONDecodeError，这里照它的说法记一行，不崩",
+      "new": "            except KeyError as exc:  # 不是 JSON：run 在这里抛 JSONDecodeError，这里照它的说法记一行，不崩"
+    },
+    {
+      "name": "P04 Python 的 quizs 版本取错字段",
+      "file": "scripts/kit_roles.py",
+      "old": "    build = data.get(\"build_id\") if data is not None else None",
+      "new": "    build = data.get(\"schema_version\") if data is not None else None"
+    },
+    {
+      "name": "P05 Python 的 doctor 对 quizs 照跑 --version",
+      "file": "scripts/kit_roles.py",
+      "old": "        if command is not None and row[\"adapter\"] == \"quizs\":",
+      "new": "        if False:"
+    },
+    {
+      "name": "P06 Python 的 doctor 模型列表对比反了",
+      "file": "scripts/kit_roles.py",
+      "old": "out[\"model_listed\"] = None if profile is None else profile.get(\"model\") == row.get(\"model\")",
+      "new": "out[\"model_listed\"] = None if profile is None else profile.get(\"model\") != row.get(\"model\")"
+    },
+    {
+      "name": "P07 Python 的 doctor 登录不看 ready",
+      "file": "scripts/kit_roles.py",
+      "old": "out[\"auth_ready\"] = isinstance(status, dict) and status.get(\"state\") == \"ready\"",
+      "new": "out[\"auth_ready\"] = isinstance(status, dict) and status.get(\"state\") != \"missing\""
+    },
+    {
+      "name": "P08 Python 的就绪不查工作区模式",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        problems += _quizs_status_problems(status, code, error, executor, 0, notes, attempt=False)\n    unready = quizs_worktree_unready(\"exec\", quizs_cmd)",
+      "new": "        problems += _quizs_status_problems(status, code, error, executor, 0, notes, attempt=False)\n    unready = None"
+    },
+    {
+      "name": "P09 Python 的到期在没有这一轮时也说撑不完这一轮",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    span = \"撑不完这一轮\" if attempt else \"已经到期或不到 %d 秒就到期\" % QUIZS_CERT_MARGIN",
+      "new": "    span = \"撑不完这一轮\""
+    },
+    {
+      "name": "P10 Python 的 runtime probe 不看读不出版本",
+      "file": "scripts/kit_roles.py",
+      "old": "    ok = code == 0 and problem is None and (adapter != \"pi\" or",
+      "new": "    ok = code == 0 and (adapter != \"pi\" or"
+    },
+    {
+      "name": "P11 Python 的 scan 对 quizs 照跑 --version",
+      "file": "scripts/kit_roles.py",
+      "old": "        if path and adapter == \"quizs\":  # 第 214 轮",
+      "new": "        if False:  # 第 214 轮"
+    },
+    {
+      "name": "P12 Python 的 doctor 思考级别只看档案有没有档位",
+      "file": "scripts/kit_roles.py",
+      "old": "out[\"thinking_supported\"] = None if profile is None else row.get(\"thinking\") in levels",
+      "new": "out[\"thinking_supported\"] = None if profile is None else bool(levels)"
+    },
+    {
+      "name": "P13 Python 的就绪不查路由与档位",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    problems = _quizs_carrier_problems(dict(executor, tools=[]))",
+      "new": "    problems = []"
+    }
+  ]
+}

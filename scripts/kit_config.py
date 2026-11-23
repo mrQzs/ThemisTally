@@ -1609,7 +1609,8 @@ def build_parser() -> argparse.ArgumentParser:
     actions = p.add_subparsers(dest="runtime_action", required=True)
     q = actions.add_parser("list", help="已登记的 runtime、适配器与命令的来源")
     q.add_argument("--json", action="store_true")
-    q = actions.add_parser("scan", help="在 PATH 上找 pi、claude、codex、opencode、quizs，只运行 --version；--add 登记找到的")
+    q = actions.add_parser("scan", help="在 PATH 上找 pi、claude、codex、opencode、quizs，只运行 --version（quizs 跑 providers list）；"
+                                        "--add 登记找到的")
     q.add_argument("--add", action="store_true")
     q.add_argument("--json", action="store_true")
     q.add_argument("--yes", **yes)

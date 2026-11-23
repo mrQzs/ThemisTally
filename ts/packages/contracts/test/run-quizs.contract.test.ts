@@ -1,13 +1,14 @@
 // run 的 Quizs 分支（第 212 轮，执行端迁 Quizs 阶段 D4）：按角色写的合同、版本记录的 adapter 是 quizs 时，run 不起 pi，改起
 // quizs worker turn。每个场景按三份实现（Python、Node、Bun）各建一份相同的仓库（固定作者与时间，提交号相同）、合同对与 live 文件，
-// 种好版本记录（adapter quizs、provider stepfun、model step-5-preview：配置中心还没放开 quizs 的执行角色，prepare 用已有的记录、
-// 不去解析绑定，阶段 D 设计第 1 节），先用 Python 的 prepare 建好 attempt（三边相同），再跑同一条 run。quizs 一律是 tests/stub_quizs.py
+// 种好版本记录（adapter quizs、provider stepfun、model step-5-preview：prepare 用已有的记录、不去解析绑定，阶段 D 设计第 1 节；
+// 第 214 轮配置中心放开 quizs 的执行角色之后，另有一例从真的 config 命令绑起），先用 Python 的 prepare 建好 attempt（三边相同），再跑同一条 run。quizs 一律是 tests/stub_quizs.py
 // （QUIZS_CMD 指向它），原生组件是两个空文件（QUIZS_NATIVE），不调真实的 Quizs，也不碰任何提供方。比退出码、标准输出与标准错误、
 // .agent/runs 下的全部证据：路径、时间、pid、用时与交给 Quizs 的截止换成占位符；重要的值另外直接断言。不写转义序列。
 import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { PYTHON, TS_CONTEXT, json, sha } from "./attempt-fixtures.ts";
+import { CONTEXT as CONFIG_CONTEXT, run as runConfig } from "./config-cli.ts";
 import { REPO as KIT, runPythonCli } from "./harness.ts";
 import { type Json, jsonOf, mdOf } from "./plan-fixtures.ts";
 import { LF, type Runner, newRepo, normalize, put, removeCreated, runCommand, snapshotDir, tempDir } from "./repo-fixtures.ts";
@@ -87,7 +88,19 @@ interface Case {
   readonly thenStatus?: number;
   /** then 那一步的输出与复审骨架里要有的文字。 */
   readonly thenText?: string | readonly string[];
+  /** 第 214 轮：不种版本记录，先用真的 config 命令（Python）登记 quizs 的 runtime、profile 并绑 execution，prepare 自己解析绑定、写记录；
+   *  run 之前各边再跑一次 config doctor --json（同一个 QUIZS_CMD 与原生组件，各边照样比）。 */
+  readonly configured?: boolean;
 }
+
+/** 第 214 轮：configured 那一例里配置中心写的东西（照 kit_install 的忽略规则），不进 git status。 */
+const CONFIG_IGNORED = [".agent/config-history/", ".agent/audit/", ".agent/.config.lock/", ".agent/dispatch.local.json"];
+/** 第 214 轮：configured 那一例的配置命令：quizs 的 runtime 与 profile，绑 execution。 */
+const CONFIGURE: readonly (readonly string[])[] = [
+  ["runtime", "add", "qz", "--adapter", "quizs"],
+  ["profile", "add", "qexec", "--runtime", "qz", "--model", "stepfun/step-5-preview", "--thinking", "high"],
+  ["role", "set", "execution", "qexec"],
+];
 
 /** 照 run.contract 的口径换掉用时、pid、随机后缀与执行说明的哈希，再换掉交给 Quizs 的截止（各自取的时刻）。 */
 function scrub(text: string): string {
@@ -100,7 +113,22 @@ function scrub(text: string): string {
     .replace(new RegExp(`("--deadline",${LF} *")[0-9]+"`, "gu"), '$1<DEADLINE>"')
     .replace(/"deadline_ms": [0-9]+/gu, '"deadline_ms": <DEADLINE>')
     .replace(/截止 [0-9]+ 毫秒/gu, "截止 <DEADLINE> 毫秒")
+    // 第 214 轮：configured 那一例的版本记录带配置文件的哈希，各边的 worktree_root 不同
+    .replace(/"config_sha256": "[0-9a-f]{64}"/gu, '"config_sha256": "<CONFIG>"')
+    .replace(/配置 sha256 [0-9a-f]+/gu, "配置 sha256 <CONFIG>")
     .replace(/^[0-9]+$/gmu, "<PID>");
+}
+
+/** 第 214 轮：configured 那一例的配置（Python 的 config 命令，夹具，不在比较之列）；绑 execution 那一步不再警告未接通。 */
+function configure(repo: string): void {
+  withEnv({ CODEKIT_ACTOR: "user", CODEKIT_SECRET_STORE: "off" }, () => {
+    for (const step of CONFIGURE) {
+      const done = runPythonCli(["--repo", repo, "config", ...step], repo);
+      const output = done.stdout.toString("utf8") + done.stderr.toString("utf8");
+      if (done.status !== 0) throw new Error(`配置失败：${step.join(" ")}：${output}`);
+      expect(output, step.join(" ")).not.toContain("没有接通");
+    }
+  });
 }
 
 function withEnv<T>(env: Record<string, string | undefined>, body: () => T): T {
@@ -121,7 +149,7 @@ function withEnv<T>(env: Record<string, string | undefined>, body: () => T): T {
 
 /** 一份 PREPARED 的 attempt：按角色写的合同、种好的版本记录、信箱里的 live 文件，Python 的 prepare 建的（三边相同）。 */
 function prepared(runner: Runner, item: Case): { at: At; paths: Record<string, string> } {
-  const ignored = [".agent/runs/", ".agent/mailbox/", ".agent/dispatch.config.json", ""];
+  const ignored = [".agent/runs/", ".agent/mailbox/", ".agent/dispatch.config.json", ...(item.configured ? CONFIG_IGNORED : []), ""];
   const { repo, head } = newRepo(`rq-${runner}`, { ".gitignore": ignored.join(LF) });
   const wtRoot = realpathSync.native(tempDir(`rqwt-${runner}`));
   const data = jsonOf("t1", head);
@@ -130,7 +158,8 @@ function prepared(runner: Runner, item: Case): { at: At; paths: Record<string, s
   put(repo, ".agent/plans/t1.v1.md", mdOf("t1", head, { executor: "role:execution" }));
   put(repo, ".agent/plans/t1.v1.json", jsonText);
   put(repo, ".agent/dispatch.config.json", json({ worktree_root: wtRoot, kill_grace_seconds: 1 }));
-  put(repo, ".agent/runs/t1/binding-v1.json", json({ ...RECORD, contract_json_sha256: sha(jsonText), ...item.record }));
+  if (item.configured) configure(repo);
+  else put(repo, ".agent/runs/t1/binding-v1.json", json({ ...RECORD, contract_json_sha256: sha(jsonText), ...item.record }));
   const live = join(repo, ".agent", "mailbox", "quizs-live", "stepfun");
   for (const [name, base] of Object.entries(LIVE)) {
     const change = item.live?.[name];
@@ -163,6 +192,7 @@ function runCase(item: Case): void {
       QUIZS_LIVE_PLAN: undefined, QUIZS_PROVIDER_PROFILE: undefined, QUIZS_QUALIFICATION: undefined, ...item.env,
     };
     const argv = ["run", RUN_REL, ...(item.timeout === undefined ? [] : ["--timeout", String(item.timeout)])];
+    const doctor = item.configured ? withEnv(env, () => doctorOf(runner, at.repo, paths)) : null;
     const result = withEnv(env, () => runCommand(runner, at.repo, argv, { command: ["run"], run_dir: RUN_REL, timeout: item.timeout ?? null, context: TS_CONTEXT }));
     const follow = item.then === undefined ? null : withEnv(env, () => followUp(item.then as "review" | "recover", runner, at, paths));
     const evidence = Object.fromEntries(Object.entries(snapshotDir(join(at.repo, ".agent", "runs"), paths)).map(([key, value]) => [key.replace("t1/attempt-001/", ""), value]));
@@ -174,6 +204,7 @@ function runCase(item: Case): void {
     results.push({
       deadline,
       follow,
+      doctor,
       status: result.status,
       stdout: scrub(normalize(result.stdout.toString("utf8"), paths)),
       stderr: scrub(normalize(result.stderr.toString("utf8"), paths)),
@@ -206,7 +237,23 @@ function runCase(item: Case): void {
     expect(first.follow.status, shown).toBe(item.thenStatus);
     for (const wanted of typeof item.thenText === "string" ? [item.thenText] : item.thenText ?? []) expect(shown).toContain(wanted);
   }
+  if (first.doctor !== null) {
+    // config doctor 起的是 run 要起的同一个 quizs：版本取 providers list 的 build_id，就绪取 live status，execution 已接通、全部就绪
+    expect(first.doctor.status, first.doctor.stdout + first.doctor.stderr).toBe(0);
+    const answer = JSON.parse(first.doctor.stdout) as { ready: boolean; roles: Record<string, unknown>[] };
+    const row = answer.roles.find((entry) => entry["role"] === "execution") ?? {};
+    expect([answer.ready, row["adapter"], row["source"], row["version"], row["connected"], row["model_listed"], row["auth_ready"], row["thinking_supported"], row["problems"]])
+      .toEqual([true, "quizs", "env", "stub-build", true, true, true, true, []]);
+  }
   item.check?.(raw, output);
+}
+
+/** 第 214 轮：configured 那一例在 run 之前跑的 config doctor --json（照比较口径换过）。 */
+function doctorOf(runner: Runner, repo: string, paths: Record<string, string>): { status: number; stdout: string; stderr: string } {
+  const done = runConfig(runner, repo, {
+    label: "doctor --json", argv: ["doctor", "--json"], args: (root) => ({ command: ["config", "doctor"], repo: root, record: null, json: true, context: CONFIG_CONTEXT }),
+  });
+  return { status: done.status, stdout: scrub(normalize(done.stdout.toString("utf8"), paths)), stderr: scrub(normalize(done.stderr.toString("utf8"), paths)) };
 }
 
 /** run 之后的那一步（见 Case.then），交回退出码、输出与复审骨架（照比较口径换过）。 */
@@ -404,6 +451,18 @@ const CASES: Case[] = [
       expect([summary.problems, summary.quizs["isolation"]]).toEqual([[NO_RESULT, PROBE_UNKNOWN], { state: "unknown", source: "probe", exit_code: 126 }]);
       const run = parsed<{ timed_out: boolean; deadline_ms: number }>(raw, "run.json");
       expect([run.timed_out, run.deadline_ms]).toEqual([false, parsed<Started>(raw, "run-started.json").deadline_ms]);
+    },
+  },
+  // --- 第 214 轮：配置中心放开 quizs 的执行角色，从真的 config 命令绑起 ---
+  {
+    label: "config 命令绑 quizs（runtime、profile、role set execution）：doctor 就绪，prepare 写出 adapter quizs 的版本记录，run 走 Quizs 分支",
+    status: 0, state: "NEEDS_REVIEW", configured: true, text: ["RUNNING t1.v1.a001（时限 1200s）", "NEEDS_REVIEW t1.v1.a001"],
+    shows: { "run.json": '"carrier": "quizs"', "summary.md": "- quizs：退出码 0 · stop_reason COMPLETED" },
+    check: (raw) => {
+      const record = parsed<Record<string, unknown>>(raw, "t1/binding-v1.json");
+      expect([record["role"], record["profile"], record["runtime"], record["adapter"], record["provider"], record["model"], record["thinking"]])
+        .toEqual(["execution", "qexec", "qz", "quizs", "stepfun", "step-5-preview", "high"]);
+      expect(parsed<{ executor_binding: Record<string, unknown> }>(raw, "meta.json").executor_binding["adapter"]).toBe("quizs");
     },
   },
   // --- 预检不过：留在 PREPARED，不领取 ---

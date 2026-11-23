@@ -274,6 +274,33 @@ async function quizsPreflight(quizsCmd: readonly string[], workDir: string, exec
   return [result, live, plan, evidence];
 }
 
+/**
+ * quizs_readiness（第 214 轮，执行端迁 Quizs 阶段 D6）：config doctor 的 quizs 就绪，即 quizsPreflight 里与 attempt 无关的那几条，用同样的 helper：
+ * 路由与档位（工具看合同，这里不查）、live 文件与 plan、live status（ready、模型、档位、交差策略、名额）、到期（没有这一轮，见 expiryProblems）、
+ * 工作区模式。时间够不够要这一轮的时限，system.md 与上下文文件要工作树，都不查。executor 只要 provider、model、thinking。交回 [问题, 说明, live status 的回答]。
+ */
+export async function quizsReadiness(quizsCmd: readonly string[], executor: PyDict, mailbox: string, cwd: string,
+  env: ReadonlyMap<string, string>): Promise<[string[], string[], PyDict | null]> {
+  const problems = carrierProblems(new Map([...executor, ["tools", []]]));
+  const notes: string[] = [];
+  const [live, liveProblem] = quizsLiveFiles(mailbox, pyItem(executor, "provider") as string);
+  let problem = liveProblem;
+  if (live !== null) {
+    const [plan, readProblem] = quizsLivePlan(live.get("--live-plan") as string);
+    problem = plan === null ? readProblem : planProblem(plan);
+  }
+  if (problem) problems.push(problem);
+  let status: PyDict | null = null;
+  if (live !== null) {
+    const [code, answer, error] = await quizsLiveStatus(quizsCmd, live, purePathStr(mailbox, QUIZS_STATE_DIR), cwd, env);
+    status = answer;
+    problems.push(...statusProblems(answer, code, error, executor, 0n, notes, false));
+  }
+  const unready = quizsWorktreeUnready("exec", quizsCmd);
+  if (unready !== null) problems.push(unready);
+  return [problems, notes, status];
+}
+
 /** _quizs_carrier_problems：预检第 1 条：provider 是 Quizs 的路由，工具都在工作区模式的七个里，档位 Quizs 认。 */
 function carrierProblems(executor: PyDict): string[] {
   const problems: string[] = [];
@@ -297,7 +324,7 @@ function planProblem(plan: PyDict): string | null {
 
 /** quizs_live_status：问 Quizs 这套 live 文件现在能不能用（quizs live status，不用凭据、不发请求），交回 [退出码, 回答, 读不出时的原因]。 */
 async function quizsLiveStatus(quizsCmd: readonly string[], live: Map<string, string>, stateDir: string, cwd: string,
-  env: Map<string, string>): Promise<[bigint, PyDict | null, string | null]> {
+  env: ReadonlyMap<string, string>): Promise<[bigint, PyDict | null, string | null]> {
   const cmd = [...quizsCmd, "live", "status", "--live-dir", purePathParent(live.get("--qualification") as string)];
   if (isFile(purePathStr(stateDir, QUIZS_PERMIT_DB))) cmd.push("--provider-state-dir", stateDir);
   const [code, out, err] = await runCapture(cmd, { cwd, env, timeout: QUIZS_STATUS_TIMEOUT });
@@ -313,8 +340,8 @@ async function quizsLiveStatus(quizsCmd: readonly string[], live: Map<string, st
 }
 
 /** _quizs_status_problems：预检第 4、5、8 条：live status 报 ready，档案的模型与档位对得上，plan 用代码块交差，证书、plan 与档案撑得过这一轮；
- *  名额被已退出进程的请求堵住是问题，被活着的回合占满只记一条 NOTE。 */
-function statusProblems(status: PyDict | null, code: bigint, error: string | null, executor: PyDict, timeout: bigint, notes: string[]): string[] {
+ *  名额被已退出进程的请求堵住是问题，被活着的回合占满只记一条 NOTE。attempt 见 expiryProblems（第 214 轮）。 */
+function statusProblems(status: PyDict | null, code: bigint, error: string | null, executor: PyDict, timeout: bigint, notes: string[], attempt = true): string[] {
   if (status === null) return [`quizs live status 没有能读的回答（退出码 ${code}）：${error ?? "没有输出"}`];
   const problems: string[] = [];
   if (status.get("state") !== "ready") {
@@ -332,7 +359,7 @@ function statusProblems(status: PyDict | null, code: bigint, error: string | nul
   if (plan !== null && plan.get("final_response_policy") !== QUIZS_FENCED_POLICY) {
     problems.push(`live plan 的交差策略是 ${pyStrValue(plan.get("final_response_policy") ?? null)}，执行端要 ${QUIZS_FENCED_POLICY}（执行报告是最后回答里的一个 json 代码块）`);
   }
-  problems.push(...expiryProblems(profile, plan, certificate, timeout));
+  problems.push(...expiryProblems(profile, plan, certificate, timeout, attempt));
   const permits = status.get("permits");
   const counts = permits instanceof Map ? ["capacity", "occupied", "orphaned"].map((key) => permits.get(key) ?? null) : [];
   if (counts.length > 0 && counts.every((value) => typeof value === "bigint")) {
@@ -347,12 +374,14 @@ function statusProblems(status: PyDict | null, code: bigint, error: string | nul
 }
 
 /** _quizs_expiry_problems：预检第 5 条（同 hub 的 quizsUnready）：资格证书、live plan 的到期时刻与提供方档案的 valid_until 都至少在
- *  现在 + 时限 + QUIZS_CERT_MARGIN 秒之后。live status 没报出来的项不查（state 不是 ready 已经算了问题）。 */
-function expiryProblems(profile: PyDict | null, plan: PyDict | null, certificate: PyDict | null, timeout: bigint): string[] {
+ *  现在 + 时限 + QUIZS_CERT_MARGIN 秒之后。live status 没报出来的项不查（state 不是 ready 已经算了问题）。第 214 轮：attempt 为假时没有这一轮
+ *  （config doctor，timeout 给 0）：只要撑过 现在 + QUIZS_CERT_MARGIN 秒，说法里不提这一轮。 */
+function expiryProblems(profile: PyDict | null, plan: PyDict | null, certificate: PyDict | null, timeout: bigint, attempt = true): string[] {
   const need = (BigInt(Math.floor(Date.now() / 1000)) + timeout + BigInt(QUIZS_CERT_MARGIN)) * 1000n;
   const problems: string[] = [];
-  const suffix = `：这一轮的时限 ${timeout} 秒再加 ${QUIZS_CERT_MARGIN} 秒`;
-  const parts: [string, PyDict | null][] = [["资格证书撑不完这一轮（%d 毫秒时到期）", certificate], ["live plan 撑不完这一轮（%d 毫秒时到期）", plan]];
+  const span = attempt ? "撑不完这一轮" : `已经到期或不到 ${QUIZS_CERT_MARGIN} 秒就到期`;
+  const suffix = attempt ? `：这一轮的时限 ${timeout} 秒再加 ${QUIZS_CERT_MARGIN} 秒` : "";
+  const parts: [string, PyDict | null][] = [[`资格证书${span}（%d 毫秒时到期）`, certificate], [`live plan ${span}（%d 毫秒时到期）`, plan]];
   for (const [message, part] of parts) {
     const expires = part !== null ? (part.get("expires_at_ms") ?? null) : null;
     if (typeof expires === "bigint" && expires < need) problems.push(message.replace("%d", String(expires)) + suffix);
@@ -361,7 +390,7 @@ function expiryProblems(profile: PyDict | null, plan: PyDict | null, certificate
     const text = profile.get("valid_until") ?? null;
     const valid = parseIsoUtc(text);
     if (valid === null) problems.push(`提供方档案的 valid_until 读不出：${pyStrValue(text)}`);
-    else if (valid < EPOCH_MICROS + need * 1000n) problems.push(`提供方档案撑不完这一轮（valid_until ${pyStrValue(text)}）${suffix}`);
+    else if (valid < EPOCH_MICROS + need * 1000n) problems.push(`提供方档案${span}（valid_until ${pyStrValue(text)}）${suffix}`);
   }
   return problems;
 }

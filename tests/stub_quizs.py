@@ -1,5 +1,9 @@
 """Quizs CLI 的桩程序（第 212 轮，执行端迁 Quizs 阶段 D4）：不调用模型、不碰凭据，供 run 的 Quizs 分支的契约测试用（QUIZS_CMD 指向它）。
 
+providers list
+    第 214 轮：照 Quizs 的形状（quizs.providers.v1，键与真 Quizs 逐项相同）列出四条路由，build_id 是 STUB_BUILD；config doctor 与
+    runtime probe 取它当 quizs 的版本。带任何旗标都照 Quizs 按用法错退出 2。
+
 live status --live-dir DIR [--provider-state-dir DIR]
     照 DIR 里的 profile.json、plan.json、qualification.json 拼出 Quizs 的回答（quizs.live-status.v1，now_ms 固定为 STUB_NOW_MS）：
     缺文件是 missing；证书、plan 或档案在 now_ms 之前到期是 expired；证书的 implementation_digest 不是 STUB_BUILD 是 build_mismatch；
@@ -73,6 +77,25 @@ def read_json(path):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+# --- providers list ----------------------------------------------------------------------------
+
+#: 四条路由的模型（真 Quizs 的值取自各家的档案构造；这里只要键与类型对得上）
+ROUTE_MODELS = {"stepfun": "step-5-preview", "deepseek": "deepseek-flash", "minimax": "MiniMax-M3.1-Flash", "glm": "glm-5.3"}
+
+
+def providers_list(rest):
+    if rest:
+        sys.stderr.write("providers list takes no options\n")
+        return 2
+    write_line({"schema_version": "quizs.providers.v1", "build_id": STUB_BUILD, "providers": [
+        {"provider": provider, "id": profile_id, "revision": "stub", "model": ROUTE_MODELS[provider],
+         "endpoint": "https://%s.example.invalid/v1" % provider, "protocol": "openai-chat", "policy_status": "approved",
+         "thinking": ["low", "medium", "high"], "context_limit_tokens": 262144, "output_limit_tokens": 65536,
+         "billing": "plan", "pricing": "plan", "concurrency_limit": 4, "credential_import": "import-%s-env" % provider}
+        for provider, profile_id in sorted(ROUTES.items())]})
+    return 0
 
 
 # --- live status -------------------------------------------------------------------------------
@@ -292,12 +315,14 @@ def worker_turn(flags, repeated):
 
 
 def main(argv):
+    if argv[:2] == ["providers", "list"]:
+        return providers_list(argv[2:])
     if argv[:2] == ["live", "status"]:
         flags, _repeated = parse(argv[2:])
         return live_status(flags)
     if argv[:2] == ["worker", "turn"]:
         return worker_turn(*parse(argv[2:]))
-    sys.stderr.write("stub_quizs: 只认 live status 与 worker turn：%s\n" % " ".join(argv[:2]))
+    sys.stderr.write("stub_quizs: 只认 providers list、live status 与 worker turn：%s\n" % " ".join(argv[:2]))
     return 2
 
 

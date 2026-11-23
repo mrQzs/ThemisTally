@@ -131,6 +131,29 @@ describe("真内核逐字节一致（U9）", () => {
   });
 });
 
+describe("角色的 data：execution 绑 quizs（第 214 轮，执行端迁 Quizs 阶段 D6）", () => {
+  it("roles 路由的 data 与 CLI stdout 逐字节相同，execution 已接通（角色卡的“本轮未接通”只看 connected，不用改界面）", async () => {
+    const quizs = {
+      runtimes: { qz: { adapter: "quizs" } },
+      profiles: { qexec: { runtime: "qz", model: { provider: "stepfun", id: "step-5-preview" }, options: { thinking: "high" } } },
+      roles: { execution: { mode: "headless", profile: "qexec" } },
+    };
+    writeFileSync(join(repo, ".agent", "dispatch.config.json"), `${JSON.stringify(quizs, null, 2)}\n`, "utf8");
+    const running = await open();
+    const cookie = await sessionOf(running);
+    const roles = await request(running.port, "GET", "/api/v1/roles", [["Cookie", cookie]]);
+    expect(roles.status).toBe(200);
+    const envelope = envelopeOf(roles.body);
+    expect(envelope["ok"]).toBe(true);
+    const cli = spawnSync(PYTHON, [KERNEL, "--repo", repo, "config", "role", "show", "--json"], { encoding: "utf8", timeout: 120_000 });
+    expect(cli.status).toBe(0);
+    expect(rendered(envelope["data"])).toBe(cliText(cli.stdout));
+    const rows = (envelope["data"] as { roles: Record<string, unknown>[] }).roles;
+    const execution = rows.find((row) => row["role"] === "execution") ?? {};
+    expect([execution["adapter"], execution["provider"], execution["model"], execution["connected"]]).toEqual(["quizs", "stepfun", "step-5-preview", true]);
+  });
+});
+
 describe("H2 越界路径由真内核拒绝（D21）", () => {
   it("file 路由的 path 给 ../x、C:/x、a/../../x 时由内核拒绝（200 信封、ok=false、exit_code=2、data=null，正文不含夹具仓库之外的金丝雀）；..\\x 由服务回 400", async () => {
     const running = await open();

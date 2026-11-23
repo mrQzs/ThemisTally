@@ -34,8 +34,9 @@ export const ADAPTERS: Readonly<Record<string, AdapterSpec>> = {
   "claude-code": { program: "claude", headless_roles: [], host: true, list_models: false, auth: false, options: ["thinking"] },
   codex: { program: "codex", headless_roles: [], host: true, list_models: false, auth: false, options: [] },
   opencode: { program: "opencode", headless_roles: [], host: false, list_models: false, auth: false, options: [] },
-  // r3 第 154 轮：quizs 只承载七端的岗位（hub_roles），不接四个角色的 headless
-  quizs: { program: "quizs", headless_roles: [], host: false, list_models: false, auth: false, options: ["thinking"] },
+  // r3 第 154 轮起 quizs 承载七端的岗位（hub_roles）；第 214 轮（执行端迁 Quizs 阶段 D6）接通 execution：按角色写的合同绑到 quizs 时
+  // run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗照旧只许 pi（HUB_POST_ADAPTERS，阶段 F 再放）
+  quizs: { program: "quizs", headless_roles: ["execution"], host: false, list_models: false, auth: false, options: ["thinking"] },
 };
 const ADAPTER_NAMES = Object.keys(ADAPTERS);
 export const HOST_ADAPTERS = ADAPTER_NAMES.filter((name) => ADAPTERS[name]?.host);

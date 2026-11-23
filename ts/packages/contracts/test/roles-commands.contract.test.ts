@@ -207,6 +207,14 @@ const SEQUENCE: readonly Command[] = [
   hubShow(true),
   runtimeAdd("qz", "quizs"),
   profileWrite("add", "qzp", { runtime: "qz", model: "deepseek/deepseek-flash", thinking: "low" }),
+  // 第 214 轮：quizs 接通了 execution（contract 仍只给 pi）：execution 绑 quizs 不再警告、role show 报已接通；contract 绑 quizs 照旧警告。
+  // 之后改回原来的绑定，后面的步骤照旧
+  roleSet("execution", "qzp"),
+  roleSet("contract", "qzp"),
+  roleShow(),
+  roleShow(true),
+  roleSet("execution", "exec"),
+  roleSet("contract", "hostp"),
   profileWrite("edit", "hostp", { thinking: "off" }),
   profileWrite("edit", "hostp", { thinking: "max" }),
   hubSet("coordinator", "qzp", { fallback: "plain" }),
@@ -391,9 +399,20 @@ describe("写命令序列", () => {
       "max_tool_calls",
       "timeout_seconds",
       "mapped",
+      // 第 214 轮：contract 绑 quizs 照旧警告未接通
+      "WARN  contract 绑定到 quizs：这个适配器本轮没有接通 contract",
     ]) {
       expect(output, fragment).toContain(fragment);
     }
+    // 第 214 轮：execution 绑 quizs 那一步没有警告；紧接着的 role show 里 execution 那一行是已接通的（行尾没有“本轮未接通”），contract 那一行照旧
+    const stdoutOf = (label: string, offset = 0): string => {
+      const at = python.steps.findIndex((step) => (step as Record<string, unknown>)["command"] === label);
+      return String((python.steps[at + offset] as Record<string, unknown>)["stdout"]);
+    };
+    expect(stdoutOf("role set execution qzp"), "role set execution qzp").not.toContain("WARN");
+    const shownRoles = stdoutOf("role set contract qzp", 1).split(/\r?\n/u);
+    expect(shownRoles).toContain("execution        headless · profile qzp（runtime qz，quizs）deepseek/deepseek-flash · thinking low");
+    expect(shownRoles).toContain("contract         headless · profile qzp（runtime qz，quizs）deepseek/deepseek-flash · thinking low · 本轮未接通");
     for (const [index, other] of results.slice(1).entries()) {
       const differ = other.steps.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(python.steps[position]));
       expect(differ === -1 ? null : { runner: RUNNERS[index + 1], python: python.steps[differ], other: other.steps[differ] }).toEqual(null);

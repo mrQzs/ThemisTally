@@ -6486,6 +6486,30 @@ def quizs_preflight(quizs_cmd: List[str], work_dir: Path, executor: Dict[str, An
     return result, live, plan, context
 
 
+def quizs_readiness(quizs_cmd: List[str], executor: Dict[str, Any], mailbox: Path, cwd: Path,
+                    env: Dict[str, str]) -> Tuple[List[str], List[str], Optional[Dict[str, Any]]]:
+    """第 214 轮（执行端迁 Quizs 阶段 D6）：config doctor 的 quizs 就绪，即 quizs_preflight 里与 attempt 无关的那几条，用同样的
+    helper：路由与档位（工具看合同，这里不查）、live 文件与 plan、live status（ready、模型、档位、交差策略、名额）、到期（没有这一轮，
+    见 _quizs_expiry_problems）、工作区模式。时间够不够要这一轮的时限，system.md 与上下文文件要工作树，都不查。executor 只要 provider、
+    model、thinking。交回（问题, 说明, live status 的回答）。"""
+    problems = _quizs_carrier_problems(dict(executor, tools=[]))
+    notes: List[str] = []
+    live, problem = quizs_live_files(mailbox, executor["provider"])
+    if live is not None:
+        plan, problem = quizs_live_plan(live["--live-plan"])
+        problem = problem if plan is None else _quizs_plan_problem(plan)
+    if problem:
+        problems.append(problem)
+    status = None
+    if live is not None:
+        code, status, error = quizs_live_status(quizs_cmd, live, mailbox / QUIZS_STATE_DIR, cwd, env)
+        problems += _quizs_status_problems(status, code, error, executor, 0, notes, attempt=False)
+    unready = quizs_worktree_unready("exec", quizs_cmd)
+    if unready is not None:
+        problems.append(unready)
+    return problems, notes, status
+
+
 def _quizs_carrier_problems(executor: Dict[str, Any]) -> List[str]:
     """预检第 1 条：provider 是 Quizs 的路由，工具都在工作区模式的七个里，档位 Quizs 认。"""
     problems: List[str] = []
@@ -6526,9 +6550,9 @@ def quizs_live_status(quizs_cmd: List[str], live: Dict[str, str], state_dir: Pat
 
 
 def _quizs_status_problems(status: Optional[Dict[str, Any]], code: int, error: Optional[str], executor: Dict[str, Any],
-                           timeout: int, notes: List[str]) -> List[str]:
+                           timeout: int, notes: List[str], attempt: bool = True) -> List[str]:
     """预检第 4、5、8 条：live status 报 ready，档案的模型与档位对得上，plan 用代码块交差，证书、plan 与档案撑得过这一轮；名额被
-    已退出进程的请求堵住是问题，被活着的回合占满只记一条 NOTE。"""
+    已退出进程的请求堵住是问题，被活着的回合占满只记一条 NOTE。attempt 见 _quizs_expiry_problems（第 214 轮）。"""
     if status is None:
         return ["quizs live status 没有能读的回答（退出码 %s）：%s" % (code, error or "没有输出")]
     problems: List[str] = []
@@ -6546,7 +6570,7 @@ def _quizs_status_problems(status: Optional[Dict[str, Any]], code: int, error: O
     if plan is not None and plan.get("final_response_policy") != QUIZS_FENCED_POLICY:
         problems.append("live plan 的交差策略是 %s，执行端要 %s（执行报告是最后回答里的一个 json 代码块）"
                         % (plan.get("final_response_policy"), QUIZS_FENCED_POLICY))
-    problems += _quizs_expiry_problems(profile, plan, certificate, timeout)
+    problems += _quizs_expiry_problems(profile, plan, certificate, timeout, attempt)
     permits = status.get("permits")
     counts = [permits.get(key) for key in ("capacity", "occupied", "orphaned")] if isinstance(permits, dict) else []
     if counts and all(isinstance(value, int) and not isinstance(value, bool) for value in counts):
@@ -6561,15 +6585,18 @@ def _quizs_status_problems(status: Optional[Dict[str, Any]], code: int, error: O
 
 
 def _quizs_expiry_problems(profile: Optional[Dict[str, Any]], plan: Optional[Dict[str, Any]],
-                           certificate: Optional[Dict[str, Any]], timeout: int) -> List[str]:
+                           certificate: Optional[Dict[str, Any]], timeout: int, attempt: bool = True) -> List[str]:
     """预检第 5 条（同 kit_hub.quizs_unready）：资格证书、live plan 的到期时刻与提供方档案的 valid_until 都至少在 现在 + 时限 +
-    QUIZS_CERT_MARGIN 秒之后。live status 没报出来的项不查（state 不是 ready 已经算了问题）。"""
+    QUIZS_CERT_MARGIN 秒之后。live status 没报出来的项不查（state 不是 ready 已经算了问题）。第 214 轮：attempt 为假时没有这一轮
+    （config doctor，timeout 给 0）：只要撑过 现在 + QUIZS_CERT_MARGIN 秒，说法里不提这一轮。"""
     need = (int(time.time()) + timeout + QUIZS_CERT_MARGIN) * 1000
     problems: List[str] = []
-    for message, part in (("资格证书撑不完这一轮（%d 毫秒时到期）", certificate), ("live plan 撑不完这一轮（%d 毫秒时到期）", plan)):
+    span = "撑不完这一轮" if attempt else "已经到期或不到 %d 秒就到期" % QUIZS_CERT_MARGIN
+    tail = "：这一轮的时限 %d 秒再加 %d 秒" % (timeout, QUIZS_CERT_MARGIN) if attempt else ""
+    for message, part in (("资格证书%s（%%d 毫秒时到期）" % span, certificate), ("live plan %s（%%d 毫秒时到期）" % span, plan)):
         expires = part.get("expires_at_ms") if part is not None else None
         if isinstance(expires, int) and not isinstance(expires, bool) and expires < need:
-            problems.append(message % expires + "：这一轮的时限 %d 秒再加 %d 秒" % (timeout, QUIZS_CERT_MARGIN))
+            problems.append(message % expires + tail)
     if profile is not None:
         import kit_logs  # 惰性导入：kit_logs 在模块顶层导入本模块
 
@@ -6577,8 +6604,7 @@ def _quizs_expiry_problems(profile: Optional[Dict[str, Any]], plan: Optional[Dic
         if valid is None:
             problems.append("提供方档案的 valid_until 读不出：%s" % profile.get("valid_until"))
         elif valid < _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc) + _dt.timedelta(milliseconds=need):
-            problems.append("提供方档案撑不完这一轮（valid_until %s）：这一轮的时限 %d 秒再加 %d 秒"
-                            % (profile.get("valid_until"), timeout, QUIZS_CERT_MARGIN))
+            problems.append("提供方档案%s（valid_until %s）%s" % (span, profile.get("valid_until"), tail))
     return problems
 
 

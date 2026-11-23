@@ -152,6 +152,10 @@ interface Scenario {
   /** 假 pi 收到的参数（Python 那一边的记录）里必须有（expectLog）、不能有（lacksLog）的片段：T071 带不带 --provider-state-dir。 */
   readonly expectLog?: readonly string[];
   readonly lacksLog?: readonly string[];
+  /** 第 214 轮：信箱 quizs-live/stepfun/ 下写那三份 live 文件（QZ_LIVE 改这几个键；某份是 null 就不写，键的值是 null 就删掉）。 */
+  readonly quizsLive?: Record<string, Record<string, unknown> | null>;
+  /** 第 214 轮：Python 的输出里不能有的片段。 */
+  readonly lacks?: readonly string[];
 }
 
 // --- 假 quizs 的回答（r3 第 165 轮）：QUIZS_CMD 指向 fake-pi.mjs，它按 providers list 与 live status 的目录名回答 -----------------
@@ -177,6 +181,44 @@ const permits = (occupied: number, capacity: number, counts: Record<string, numb
 const rawPermits = (raw: string): Reply => ({ out: (liveStatus("ready", { permits: "@permits@" }).out as string).replace('"@permits@"', raw) });
 
 const READS = [probe("pi"), probe("pi", true), probe("cc"), probe("cc", true), models("pi"), models("pi", true), doctor(), doctor(null, true)];
+
+// --- 第 214 轮：quizs 接 execution 之后的 doctor 与 runtime probe（QUIZS_CMD 指向同一个假 pi） -------------------------------
+
+/** execution 绑 quizs；contract 改 manual、scheduler_agent 改 disabled，doctor 只探 quizs 这一个 runtime（假 pi 的记录里没有 --version）。 */
+const QZ_STEPS = [
+  ["runtime", "add", "qz", "--adapter", "quizs"],
+  ["profile", "add", "qexec", "--runtime", "qz", "--model", "stepfun/step-5-preview", "--thinking", "high"],
+  ["role", "set", "execution", "qexec"],
+  ["role", "set", "contract", "manual"],
+  ["role", "set", "scheduler_agent", "disabled"],
+];
+const QZ_RECORD = { ...RECORD, profile: "qexec", runtime: "qz", adapter: "quizs", provider: "stepfun", model: "step-5-preview", thinking: "high" };
+/** 两个空文件当原生组件（工作区模式只看在不在）；另一个空目录当找不到。 */
+const NATIVE = join(ROOT, "native");
+const NO_NATIVE = join(ROOT, "native-none");
+for (const name of ["worktree-runner.exe", "worktree-fs.exe"]) {
+  mkdirSync(NATIVE, { recursive: true });
+  writeFileSync(join(NATIVE, name), "");
+}
+mkdirSync(NO_NATIVE, { recursive: true });
+const FAR_MS = 4102444800000;
+const FENCED = "fenced_json_final_once_v1";
+/** 信箱里的那三份 live 文件（假 pi 照目录名回答 live status，只有预检读的键要对：plan 的 plan_id 与两个时长）。 */
+const QZ_LIVE: Record<string, Record<string, unknown>> = {
+  "profile.json": { id: "stepfun-cn-step-plan", model: "step-5-preview", thinking: ["low", "medium", "high"], valid_until: "2100-01-01T00:00:00.000Z" },
+  "plan.json": { plan_id: "tt-stepfun-1", turn_timeout_ms: 7200000, final_response_reserve_ms: 300000, final_response_policy: FENCED, expires_at_ms: FAR_MS },
+  "qualification.json": { expires_at_ms: FAR_MS, implementation_digest: "b1" },
+};
+/** live status 报 ready 的回答：档案、plan、证书都对得上，extra 盖在上面。 */
+const qzStatus = (state: string, extra: Record<string, unknown> = {}): Reply => liveStatus(state, {
+  profile: { id: "stepfun-cn-step-plan", revision: "r1", model: "step-5-preview", thinking: ["low", "medium", "high"], valid_until: "2100-01-01T00:00:00.000Z" },
+  plan: { plan_id: "tt-stepfun-1", purpose: "qualified", expires_at_ms: FAR_MS, turn_timeout_ms: 7200000, final_response_policy: FENCED },
+  certificate: { issued_at_ms: 1, expires_at_ms: FAR_MS, implementation_digest: "b1" },
+  ...extra,
+});
+const QZ = { ...QUIZS, QUIZS_NATIVE: NATIVE };
+const QZ_SPEC: Spec = { ...GOOD, providers: { out: JSON.stringify(PROVIDERS) }, "live:stepfun": qzStatus("ready") };
+const QZ_READS = [doctor(), doctor(null, true), probe("qz"), probe("qz", true)];
 
 const SCENARIOS: readonly Scenario[] = [
   {
@@ -356,6 +398,138 @@ const SCENARIOS: readonly Scenario[] = [
     expect: ["glm        mailbox  ready"],
     lacksLog: ["--provider-state-dir"],
   },
+  // --- 第 214 轮：quizs 接 execution 之后的 doctor 与 runtime probe ---
+  {
+    name: "quizs 的 execution（第 214 轮）：doctor 就绪，版本是 providers list 的 build_id、不跑 --version 与 --help；三项事实取 live status；--record 同样",
+    spec: QZ_SPEC,
+    extra: QZ_STEPS,
+    env: QZ,
+    quizsLive: {},
+    commands: [...QZ_READS, doctor("t-qz.v1"), doctor("t-qz.v1", true)],
+    expect: ["execution        就绪 · profile qexec · runtime qz（quizs，env node ", "fake-pi.mjs）· b1", "模型列表 是 · 登录 是 · 思考级别 是 · 允许列表 不限制 · 凭据 无 · 已接通",
+      "全部就绪", "qz（quizs，来源 env）：b1", '\\"version_problem\\": null', "版本记录 .agent/runs/t-qz/binding-v1.json"],
+    expectLog: ['["providers","list"]', '["live","status","--live-dir"'],
+    lacksLog: ["--version", "--help"],
+  },
+  {
+    name: "quizs 的 doctor：live status 报 expired、档案的模型与档位不对、plan 不是代码块交差、名额被孤儿堵住，三项事实都是否",
+    spec: {
+      ...QZ_SPEC,
+      "live:stepfun": qzStatus("expired", {
+        problem: "QUALIFICATION_EXPIRED",
+        profile: { id: "stepfun-cn-step-plan", model: "step-4", thinking: ["low"], valid_until: "2100-01-01T00:00:00.000Z" },
+        plan: { plan_id: "tt-stepfun-1", expires_at_ms: FAR_MS, final_response_policy: "last_request_without_tools" },
+        permits: permits(4, 4, { queued: 0, held: 2, dispatched: 0, unknown_remote: 2 }, 2),
+      }),
+    },
+    extra: QZ_STEPS,
+    env: QZ,
+    quizsLive: {},
+    permitStore: "file",
+    commands: [doctor(), doctor(null, true)],
+    expect: ["live status 报 expired，QUALIFICATION_EXPIRED", "Quizs 的提供方档案是 step-4 的，执行模型是 step-5-preview", "思考级别 high 不在提供方档案认的 low 里",
+      "live plan 的交差策略是 last_request_without_tools", "（容量 4、占用 4、其中已退出 2）", "模型列表 否 · 登录 否 · 思考级别 否", "有未就绪的角色"],
+    expectLog: ["--provider-state-dir"],
+  },
+  {
+    name: "quizs 的 doctor：到期按没有这一轮查（至少还有 60 秒），说法里不提这一轮",
+    spec: {
+      ...QZ_SPEC,
+      "live:stepfun": qzStatus("ready", {
+        profile: { id: "stepfun-cn-step-plan", model: "step-5-preview", thinking: ["high"], valid_until: "2020-01-01T00:00:00.000Z" },
+        plan: { plan_id: "tt-stepfun-1", expires_at_ms: 1000, final_response_policy: FENCED },
+        certificate: { expires_at_ms: 2000 },
+      }),
+    },
+    extra: QZ_STEPS,
+    env: QZ,
+    quizsLive: {},
+    commands: [doctor(), doctor(null, true)],
+    expect: ["资格证书已经到期或不到 60 秒就到期（2000 毫秒时到期）", "live plan 已经到期或不到 60 秒就到期（1000 毫秒时到期）",
+      "提供方档案已经到期或不到 60 秒就到期（valid_until 2020-01-01T00:00:00.000Z）"],
+    lacks: ["这一轮"],
+  },
+  {
+    name: "quizs 的 doctor：名额被活着的回合占满只记一条说明，照样就绪",
+    spec: { ...QZ_SPEC, "live:stepfun": qzStatus("ready", { permits: permits(2, 2, { queued: 1, held: 2, dispatched: 0, unknown_remote: 0 }, 0) }) },
+    extra: QZ_STEPS,
+    env: QZ,
+    quizsLive: {},
+    permitStore: "file",
+    commands: [doctor(), doctor(null, true)],
+    expect: ["  这一档的并发名额现在都被活着的 quizs 回合占着（容量 2、占用 2）", "全部就绪"],
+  },
+  {
+    name: "quizs 的 doctor：路由与档位照 run 的预检（profile 改成 step/step-5、thinking minimal）",
+    spec: QZ_SPEC,
+    extra: [...QZ_STEPS, ["profile", "edit", "qexec", "--model", "step/step-5", "--thinking", "minimal"]],
+    env: QZ,
+    quizsLive: {},
+    commands: [doctor(), doctor(null, true)],
+    expect: ["Quizs 没有 step 这条路由（认的是 deepseek、minimax、stepfun、glm）", "思考级别 minimal 不在 Quizs 认的范围里", "没有设 QUIZS_LIVE_PLAN"],
+  },
+  {
+    name: "quizs 的 doctor：找不到原生组件、live plan 缺 final_response_reserve_ms",
+    spec: QZ_SPEC,
+    extra: QZ_STEPS,
+    env: { ...QZ, QUIZS_NATIVE: NO_NATIVE },
+    quizsLive: { "plan.json": { final_response_reserve_ms: null } },
+    commands: [doctor(), doctor(null, true)],
+    expect: ["找不到 Quizs 的原生组件（worktree-runner.exe、worktree-fs.exe）", "live plan 里没有 final_response_reserve_ms（正整数毫秒）", "有未就绪的角色"],
+  },
+  {
+    name: "quizs 的 doctor 与 probe：providers list 退出 0 却不是那个 schema（版本读不出，问题照 config quizs providers 的说法，probe 不算 ok）；信箱里没有 live 文件、环境也没给",
+    spec: { ...QZ_SPEC, providers: { out: "not json" } },
+    extra: QZ_STEPS,
+    env: QZ,
+    commands: QZ_READS,
+    expect: ["quizs providers list 失败（输出不是 quizs.providers.v1 的 JSON 对象）：not json", "没有设 QUIZS_LIVE_PLAN", '\\"version_exit_code\\": 0', '\\"ok\\": false'],
+  },
+  {
+    name: "quizs 的 probe：providers list 退出码不是 0（报错先脱敏）",
+    spec: { ...QZ_SPEC, providers: { err: `USAGE bad option sk-${"q".repeat(24)}`, code: 2 } },
+    extra: QZ_STEPS,
+    env: QZ,
+    quizsLive: {},
+    commands: [probe("qz"), probe("qz", true), doctor()],
+    expect: ["quizs providers list 失败（退出码 2）：USAGE bad option <redacted>", '\\"version_exit_code\\": 2'],
+  },
+  {
+    name: "quizs 的 doctor 与 probe：QUIZS_CMD 不是 JSON（照 run 的说法记一行，找不到命令，不崩）",
+    spec: QZ_SPEC,
+    extra: QZ_STEPS,
+    env: { ...QZ, QUIZS_CMD: "quizs" },
+    quizsLive: {},
+    commands: QZ_READS,
+    expect: ["ERROR Expecting value: line 1 column 1 (char 0)", "找不到 runtime qz 的命令"],
+  },
+  {
+    name: "quizs 的 doctor：QUIZS_CMD 不是字符串数组",
+    spec: QZ_SPEC,
+    extra: QZ_STEPS,
+    env: { ...QZ, QUIZS_CMD: "[1]" },
+    quizsLive: {},
+    commands: [doctor(), doctor(null, true)],
+    expect: ["ERROR QUIZS_CMD 要是非空的字符串列表（JSON）", "找不到 runtime qz 的命令"],
+  },
+  {
+    name: "quizs 的 doctor 与 probe：没设 QUIZS_CMD，用本机文件里的命令（来源 local）",
+    spec: QZ_SPEC,
+    extra: [...QZ_STEPS, ["runtime", "add", "qz", "--adapter", "quizs", "--command", JSON.stringify(["node", join(BIN, "fake-pi.mjs")])]],
+    env: { QUIZS_CMD: undefined, QUIZS_NATIVE: NATIVE },
+    quizsLive: {},
+    commands: QZ_READS,
+    expect: ["就绪 · profile qexec · runtime qz（quizs，local node ", "qz（quizs，来源 local）：b1"],
+  },
+  {
+    name: "quizs 的 doctor 与 probe：没设 QUIZS_CMD、PATH 上也没有 quizs",
+    spec: QZ_SPEC,
+    extra: QZ_STEPS,
+    env: { QUIZS_CMD: undefined, QUIZS_NATIVE: NATIVE },
+    quizsLive: {},
+    commands: QZ_READS,
+    expect: ["找不到 runtime qz 的命令"],
+  },
 ];
 
 interface StepResult {
@@ -368,7 +542,18 @@ function runReads(scenario: Scenario, index: number): void {
   setup(repo, [...BASE_STEPS, ...(scenario.extra ?? [])]);
   writeRecord(repo, "t-probe", 1, RECORD);
   writeRecord(repo, "t-bad", 1, { ...RECORD, thinking: 3 });
+  writeRecord(repo, "t-qz", 1, QZ_RECORD);
   for (const name of scenario.liveDirs ?? []) mkdirSync(join(repo, ".agent", "mailbox", "quizs-live", name), { recursive: true });
+  const quizsLive = scenario.quizsLive;
+  for (const [name, base] of quizsLive === undefined ? [] : Object.entries(QZ_LIVE)) {
+    const change = quizsLive?.[name];
+    if (change === null) continue;
+    const merged: Record<string, unknown> = { ...base, ...change };
+    for (const [key, value] of Object.entries(change ?? {})) if (value === null) delete merged[key];
+    const dir = join(repo, ".agent", "mailbox", "quizs-live", "stepfun");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), JSON.stringify(merged));
+  }
   const stateDir = join(repo, ".agent", "mailbox", "quizs-state");
   if (scenario.permitStore === "plain") writeFileSync(stateDir, "不是目录");
   if (scenario.permitStore === "empty" || scenario.permitStore === "file") mkdirSync(stateDir, { recursive: true });
@@ -394,6 +579,7 @@ function runReads(scenario: Scenario, index: number): void {
     const python = results[0] as (typeof results)[number];
     const output = JSON.stringify(python.steps);
     for (const fragment of scenario.expect) expect(output, `${scenario.name}：${fragment}`).toContain(fragment);
+    for (const fragment of scenario.lacks ?? []) expect(output, `${scenario.name}：不该有 ${fragment}`).not.toContain(fragment);
     for (const fragment of scenario.expectLog ?? []) expect(python.log, `${scenario.name}：假 pi 收到 ${fragment}`).toContain(fragment);
     for (const fragment of scenario.lacksLog ?? []) expect(python.log, `${scenario.name}：假 pi 不该收到 ${fragment}`).not.toContain(fragment);
     for (const [position, other] of results.slice(1).entries()) {
@@ -436,6 +622,34 @@ describe.runIf(WIN)("runtime probe、models、doctor、quizs providers|live", ()
 });
 
 describe.runIf(WIN)("runtime scan", () => {
+  it("第 214 轮：PATH 上有 quizs（npm 样式的 .cmd）：版本是 providers list 的 build_id，不跑 --version；--add 一并登记", () => {
+    writeFileSync(join(BIN, "fake-pi.json"), JSON.stringify({ ...GOOD, providers: { out: JSON.stringify(PROVIDERS) } }));
+    const qbin = join(ROOT, "qbin");
+    mkdirSync(qbin, { recursive: true });
+    writeFileSync(join(qbin, "quizs.cmd"), ["@echo off", `node "${join(BIN, "fake-pi.mjs")}" %*`, ""].join(String.fromCharCode(13, 10)));
+    const saved = process.env["PATH"];
+    process.env["PATH"] = `${qbin};${saved ?? ""}`;
+    try {
+      const results = RUNNERS.map((runner: Runner) => {
+        const repo = gitRepo(join(ROOT, "scan-quizs", runner));
+        setup(repo, [["runtime", "add", "pi", "--adapter", "pi"]]);
+        const log = join(ROOT, "logs", `scan-quizs-${runner}.jsonl`);
+        mkdirSync(dirname(log), { recursive: true });
+        process.env["FAKE_PI_LOG"] = log;
+        const steps = [scan(), scan(false, true), scan(true)].map((command) => ({ label: command.label, result: shown(run(runner, repo, command), repo) }));
+        return { steps, state: state(repo), quizsCalls: readFileSync(log, "utf8").split(LF).filter((line) => line.includes('"providers"')).length };
+      });
+      const python = results[0] as (typeof results)[number];
+      const output = JSON.stringify(python.steps);
+      for (const fragment of ["quizs.CMD（b1）", '\\"version\\": \\"b1\\"', "已登记：claude-code、codex、quizs"]) expect(output, fragment).toContain(fragment);
+      expect(python.quizsCalls, "每次扫描问一次 providers list").toBe(3);
+      for (const other of results.slice(1)) expect(other).toEqual(python);
+    } finally {
+      delete process.env["FAKE_PI_LOG"];
+      process.env["PATH"] = saved;
+    }
+  });
+
   it("三种实现各在一个新仓库里扫描、登记：每一步的输出与最后的状态都与 Python 一致", () => {
     writeFileSync(join(BIN, "fake-pi.json"), JSON.stringify(GOOD));
     const results = RUNNERS.map((runner: Runner) => {

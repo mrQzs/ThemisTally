@@ -493,6 +493,26 @@ class Validation(RolesRepo):
         self.assertEqual((value["role"], value["runtime"], value["adapter"], value["active_preset"]),
                          ("contract", "pi", "pi", "eco"))
 
+    # 第 214 轮（执行端迁 Quizs 阶段 D6）：quizs 接通了 execution，contract 仍只给 pi
+    def test_quizs_takes_the_execution_role_only(self):
+        config = self.base()
+        config["runtimes"]["qz"] = {"adapter": "quizs"}
+        config["profiles"]["qexec"] = {"runtime": "qz", "model": {"provider": "stepfun", "id": "step-5-preview"},
+                                       "options": {"thinking": "high"}}
+        bound = dict(config, roles={"execution": {"mode": "headless", "profile": "qexec"},
+                                    "contract": {"mode": "headless", "profile": "qexec"}})
+        value, error = kit_roles.resolve_role_executor(bound, "execution")
+        self.assertIsNone(error)
+        self.assertEqual((value["runtime"], value["adapter"], value["provider"], value["model"], value["thinking"]),
+                         ("qz", "quizs", "stepfun", "step-5-preview", "high"))
+        _, error = kit_roles.resolve_role_executor(bound, "contract")
+        self.assertEqual(error["code"], pd.EXIT_BLOCKED)
+        rows = {row["role"]: row for row in kit_roles._role_rows(bound)}
+        self.assertEqual((rows["execution"]["connected"], rows["contract"]["connected"]), (True, False))
+        self.assertNotIn("本轮未接通", kit_roles._role_text(rows["execution"]))
+        self.assertEqual(kit_roles._binding_warnings(bound, "execution"), [])
+        self.assertIn("这个适配器本轮没有接通 contract", kit_roles._binding_warnings(bound, "contract")[0])
+
 
 def run_plugins(argv, repo):
     import kit_plugins  # noqa: PLC0415

@@ -43,6 +43,7 @@
     "./review-draft": "./src/review-draft.ts",
     "./run": "./src/run.ts",
     "./run-health": "./src/run-health.ts",
+    "./run-quizs": "./src/run-quizs.ts",
     "./shell-scan": "./src/shell-scan.ts",
     "./smoke": "./src/smoke.ts",
     "./status": "./src/status.ts",

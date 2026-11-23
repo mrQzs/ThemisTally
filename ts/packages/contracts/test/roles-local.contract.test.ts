@@ -188,7 +188,11 @@ describe("本机文件（read_local）", () => {
 /** check_local 要运行 git：PATH 后面接上 git 所在的目录（那里没有 pi、claude、opencode）。 */
 const GIT_DIR = dirname((spawnSync("where", ["git"], { encoding: "utf8" }).stdout.split(String.fromCharCode(10))[0] ?? "").trim());
 const runtime = (repo: string, name: string, env: Record<string, string>, adapter: string | null = null, config = CONFIG): ProbeRequest =>
-  call("runtime_command", { repo, config, runtime: name, adapter, env: { PATHEXT: null, NoDefaultCurrentDirectoryInExePath: null, PI_DISPATCH_PI_CMD: null, ...env, PATH: `${env["PATH"] ?? ""};${GIT_DIR}` } });
+  call("runtime_command", { repo, config, runtime: name, adapter, env: { PATHEXT: null, NoDefaultCurrentDirectoryInExePath: null, PI_DISPATCH_PI_CMD: null, QUIZS_CMD: null, ...env, PATH: `${env["PATH"] ?? ""};${GIT_DIR}` } });
+/** 第 214 轮：quizs 的 runtime（与上面那份配置并列，单独一份免得动到原来的条目）。 */
+const QUIZS_CONFIG = JSON.stringify({ runtimes: { pi: { adapter: "pi" }, qz: { adapter: "quizs" } } });
+const B9 = join(ROOT, "bin9"); // quizs.cmd（npm 装的那种包装，这里只看找不找得到）
+put(join(B9, "quizs.cmd"), "@echo off");
 const resolved = (source: string, command: PyValue, lines: (text: string) => boolean = (text) => text === "[]") => (value: PyValue): boolean =>
   field(value, "source") === source && JSON.stringify(field(value, "command")) === JSON.stringify(command) && lines(JSON.stringify(field(value, "lines")));
 
@@ -197,7 +201,19 @@ describe("runtime_command", () => {
     const plain = gitRepo("plain");
     const withLocal = localRepo("with-local", JSON.stringify({ runtimes: { pi: { command: ["C:/local/pi.exe"] }, oc: { command: ["C:/local/oc.exe"] } } }));
     const badLocal = localRepo("bad-local", "{not json");
+    const quizsLocal = localRepo("quizs-local", JSON.stringify({ runtimes: { qz: { command: ["C:/local/bun.exe", "C:/local/main.ts"] } } }));
+    const quizs = (repo: string, env: Record<string, string>): ProbeRequest => runtime(repo, "qz", env, null, QUIZS_CONFIG);
     verifyAll([
+      // 第 214 轮：quizs 照 run 的次序：QUIZS_CMD（照 resolve_quizs_command 解析）→ 本机文件 → PATH；QUIZS_CMD 写坏了记 run 的那句话，不崩
+      gives("quizs：QUIZS_CMD 优先，不读本机文件", quizs(quizsLocal, { QUIZS_CMD: '["C:/env/bun.exe", "C:/env/main.ts"]', PATH: B9 }), resolved("env", ["C:/env/bun.exe", "C:/env/main.ts"])),
+      gives("quizs：QUIZS_CMD 不是 JSON（run 抛 JSONDecodeError）", quizs(quizsLocal, { QUIZS_CMD: "quizs", PATH: B9 }),
+        resolved("missing", null, (text) => text.includes("ERROR Expecting value: line 1 column 1 (char 0)"))),
+      gives("quizs：QUIZS_CMD 不是字符串数组", quizs(quizsLocal, { QUIZS_CMD: '["x", 1]', PATH: B9 }), resolved("missing", null, (text) => text.includes("ERROR QUIZS_CMD 要是非空的字符串列表（JSON）"))),
+      gives("quizs：QUIZS_CMD 是空串，当没设", quizs(quizsLocal, { QUIZS_CMD: "", PATH: B9 }), resolved("local", ["C:/local/bun.exe", "C:/local/main.ts"])),
+      gives("quizs：本机文件", quizs(quizsLocal, { PATH: B9 }), resolved("local", ["C:/local/bun.exe", "C:/local/main.ts"])),
+      gives("quizs：PATH", quizs(plain, { PATH: B9 }), resolved("path", [join(B9, "quizs.CMD")])),
+      gives("quizs：找不到", quizs(plain, { PATH: B2 }), resolved("missing", null)),
+      gives("pi 不看 QUIZS_CMD", runtime(plain, "pi", { QUIZS_CMD: '["C:/env/quizs"]', PATH: B2 }), resolved("path", [join(B2, "pi.EXE")])),
       gives("pi：PI_DISPATCH_PI_CMD 优先，不读本机文件", runtime(withLocal, "pi", { PI_DISPATCH_PI_CMD: '["C:/env/pi"]', PATH: B2 }), resolved("env", ["C:/env/pi"])),
       gives("pi：本机文件", runtime(withLocal, "pi", { PATH: B2 }), resolved("local", ["C:/local/pi.exe"])),
       gives("opencode：本机文件", runtime(withLocal, "oc", { PATH: B2 }), resolved("local", ["C:/local/oc.exe"])),
@@ -215,11 +231,12 @@ describe("runtime_command", () => {
 
 // --- resolve_role_executor 与 allowed_executor_check ----------------------------------------------
 
-const RUNTIMES = { pi: { adapter: "pi" }, cc: { adapter: "claude-code" } };
+const RUNTIMES = { pi: { adapter: "pi" }, cc: { adapter: "claude-code" }, qz: { adapter: "quizs" } };
 const PROFILES = {
   exec: { runtime: "pi", model: { provider: "step", id: "step-5" }, options: { thinking: "medium" } },
   plain: { runtime: "pi", model: { provider: "step", id: "step-4" } },
   host: { runtime: "cc", model: { provider: "anthropic", id: "claude-x" } },
+  qexec: { runtime: "qz", model: { provider: "stepfun", id: "step-5-preview" }, options: { thinking: "high" } },
 };
 const roleOf = (role: unknown, config: Record<string, unknown>): ProbeRequest => call("resolve_role_executor", { role, config: JSON.stringify(config) });
 const roleError = (fragment: string, code: number) => (value: PyValue): boolean =>
@@ -243,6 +260,11 @@ describe("resolve_role_executor 与 allowed_executor_check", () => {
         (value) => field(field(value, "value"), "thinking") === "medium" && field(field(value, "value"), "active_preset") === "day" && field(value, "error") === null,
       ),
       gives("合法：thinking 缺省 high", roleOf("contract", { ...base, roles: { contract: { mode: "headless", profile: "plain" } } }), (value) => field(field(value, "value"), "thinking") === "high"),
+      // 第 214 轮：quizs 接通了 execution；contract 仍只给 pi
+      gives("quizs 接 execution", roleOf("execution", { ...base, roles: { execution: { mode: "headless", profile: "qexec" } } }),
+        (value) => field(value, "error") === null && JSON.stringify(["runtime", "adapter", "provider", "model", "thinking"].map((key) => field(field(value, "value"), key))) ===
+          JSON.stringify(["qz", "quizs", "stepfun", "step-5-preview", "high"])),
+      gives("quizs 不接 contract", roleOf("contract", { ...base, roles: { contract: { mode: "headless", profile: "qexec" } } }), roleError("绑定到 quizs（runtime qz）：这个适配器本轮没有接通 contract，不派遣", 3)),
       gives("允许列表为空", allowed([], ["step", "step-5", "high"]), is(null)),
       gives("不在允许列表", allowed([{ provider: "step", model: "step-4" }], ["step", "step-5", "high"]), is(["missing", null])),
       gives("思考级别被固定成别的", allowed([{ provider: "step", model: "step-5", thinking: "low" }], ["step", "step-5", "high"]), is(["thinking", "low"])),
