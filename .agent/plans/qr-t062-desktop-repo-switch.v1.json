@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "task_id": "qr-t062-desktop-repo-switch",
+  "plan_version": 1,
+  "title": "Quizs 回放 t062：仓库切换与单实例（同一合同、同一基线，执行端换 Quizs）",
+  "repository": "ThemisTally",
+  "base_sha": "e0182938055dc050f83a2748cb9be2c9f0cb25cc",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/shell/TitleBar.tsx",
+      "tests/test_gate_t034_baseline.py"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/live/hostRepos.ts",
+      "desktop/web/tests/live-repos.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "desktop/shell",
+      "desktop/web/src/shellpages",
+      "desktop/web/src/App.tsx",
+      "desktop/web/src/live/mode.ts",
+      "desktop/web/src/live/transport.ts",
+      "desktop/web/src/live/connection.ts",
+      "desktop/web/src/pages/SettingsPage.tsx",
+      "desktop/web/tests/shell-titlebar.test.tsx",
+      "desktop/web/tests/shellpages-first-run.test.tsx",
+      "tests/test_gate_t062_*.py"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t062_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 3780,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "真实模式的仓库菜单按清单顺序列出全部仓库（`current` 那项 `aria-checked=\"true\"`），[添加仓库…] 可点且不带「第二阶段接入」",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "用户看得见设置里有哪些仓库、当前是哪个，添加入口不再被「第二阶段接入」挡住"
+    },
+    {
+      "id": "D02",
+      "text": "宿主不可用或清单拿不到时，菜单退回只列 `repoName` 一项 + 一个禁用的 [添加仓库…]（不带 trailing）",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "没有宿主能力时界面不空、也不假装能添加"
+    },
+    {
+      "id": "D03",
+      "text": "切到别的仓库前弹「切换仓库」确认框（标题、正文、[取消]/[切换] 逐字）；点 [取消] 不调 `switchRepo`、什么都不变",
+      "evidence": [
+        "G01"
+      ],
+      "intent": "切换会停掉当前仓库的服务，必须由用户点头"
+    },
+    {
+      "id": "D04",
+      "text": "点 [切换] 调 `switchRepo(id)` 恰好一次、期间显示「正在切换…」；失败时框内 `role=\"alert\"` 显示 `reason` 原文、框不关",
+      "evidence": [
+        "G01"
+      ],
+      "intent": "切换要么真发生、要么把原因留在用户眼前"
+    },
+    {
+      "id": "D05",
+      "text": "点 [添加仓库…] 调 `addRepo` 恰好一次；成功后重读清单，新 `id` 不是当前仓库时再弹一次确认框；被拒（`not-git` / `no-agent` 等）时框内 `role=\"alert\"` 显示 `reason` 原文",
+      "evidence": [
+        "G01"
+      ],
+      "intent": "新加的仓库不会悄悄成为当前仓库，拒绝的原因看得见"
+    },
+    {
+      "id": "D06",
+      "text": "`hostRepos.ts` 是 `themisHost` 的唯一读取点，不 `declare global`、不 import api；新文件与改动文件里没有系统对话框 / 系统通知 / `openExternal` / `showItemInFolder` / `ipcMain.on` / `ipcRenderer.send` / T007 注入词 / `role=\"status\"` / 内联 style / 十六进制颜色",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "前端的取数只有一个入口，静态守卫不误红"
+    },
+    {
+      "id": "D07",
+      "text": "夹具模式的菜单与 `addRepoItem` 字面量逐字不变（T034 `S05`、T006 夹具断言照旧绿）；T034 `PROBE_SHELL` 的真实模式用例按合同改写、其余照旧",
+      "evidence": [
+        "R01"
+      ],
+      "intent": "夹具演示与旧断言不被本片推翻"
+    },
+    {
+      "id": "D08",
+      "text": "所有修改都在允许集合内",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D09",
+      "text": "没有删除、跳过或弱化既有测试",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 2,
+    "max_wall_seconds_per_attempt": 3000,
+    "max_wall_seconds_total": 6000,
+    "cost_budget": null
+  }
+}
