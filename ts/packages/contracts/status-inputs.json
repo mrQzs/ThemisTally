@@ -14,6 +14,7 @@
   ],
   "read": [
     "<task>/<attempt>/meta.json",
+    "<task>/<attempt>/contract.json",
     "<task>/<attempt>/run.json",
     "<task>/<attempt>/events-summary.json",
     "<task>/<attempt>/scope.json",
