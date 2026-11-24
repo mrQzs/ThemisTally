@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { loads } from "@themis/base/pyjson";
 import {
   QUIZS_EXEC_COMMAND_DENIALS,
+  QUIZS_EXEC_FORMAT_RECOVERIES,
   QUIZS_EXEC_RAW_OUTPUT_BYTES,
   QUIZS_INSTALL_COMMANDS,
   QUIZS_INSTALL_NOTE,
@@ -134,7 +135,7 @@ function wrapperOf(text: string, id: string): string[] {
 
 describe("Quizs 版执行说明", () => {
   it("常量与 pi_dispatch 逐项相同（起进程的旗标也要用这几个上限，说明里的“4 MiB”核不出 4194304 与 4194305 的差别）", () => {
-    const ts = { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_RAW_OUTPUT_BYTES, QUIZS_INSTALL_PROGRAMS, QUIZS_INSTALL_COMMANDS, QUIZS_INSTALL_NOTE, QUIZS_SYSTEM_MAX_BYTES };
+    const ts = { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_FORMAT_RECOVERIES, QUIZS_EXEC_RAW_OUTPUT_BYTES, QUIZS_INSTALL_PROGRAMS, QUIZS_INSTALL_COMMANDS, QUIZS_INSTALL_NOTE, QUIZS_SYSTEM_MAX_BYTES };
     const program = [
       "import json, sys",
       `sys.path.insert(0, ${JSON.stringify(join(REPO, "scripts"))})`,
@@ -207,8 +208,9 @@ describe("Quizs 版执行说明", () => {
     const tools = full.indexOf(LF + "## 这一轮的工具（Quizs 的工作区模式）" + LF);
     expect(tools).toBeGreaterThan(0);
     expect(tools).toBeLessThan(full.indexOf(LF + "## 必须遵守" + LF));
-    for (const fact of ["argv 数组（至多 64 项，每项至多 4096 字节）", "没有 shell：管道、重定向、&&、cd、变量都没有", "只能照抄“机器合同摘要”里的自检包装",
-      "调 os.remove、os.replace，只动 Scope 允许的文件", "代码超过 4096 字节就先写成工作目录里的 .py 文件再跑", "一次的参数最多 64 KiB", "git 只读", "一轮里被拒到第 13 次，回合就结束", "输出超过 4 MiB 也会结束整个回合", "它只印最后 40 行", '带上 root "inputs" 就能重读，路径是 plan.md、instruction.md',
+    for (const fact of ["argv 数组（至多 64 项，每项至多 4096 字节）", "参数只有 argv 这一个，没有 command 这类字符串参数", "没有 shell：管道、重定向、&&、cd、变量都没有", "只能照抄“机器合同摘要”里的自检包装",
+      "调 os.remove、os.replace，只动 Scope 允许的文件", "代码超过 4096 字节就先写成工作目录里的 .py 文件再跑", "一次的参数最多 64 KiB", "git 只读", "一轮里被拒到第 13 次，回合就结束",
+      "参数写错形状（例如把 argv 写成 command）的那一批调用整批退回，同样什么也没跑，一轮里到第 17 次也结束回合", "输出超过 4 MiB 也会结束整个回合", "它只印最后 40 行", '带上 root "inputs" 就能重读，路径是 plan.md、instruction.md',
       "不带工具调用的回复都算最后回答", "AGENTS.md 里给 shell 的写法（临时目录、接管道截短输出这类）在这里不适用",
       "建不了符号链接，测链接越界的用例（例如静态资源目录的 junction 指到根外）在这里可能失败、在验收端照常通过", "在 limitations 里写明是哪几条，由验收端在执行域之外复跑"]) {
       expect(full).toContain(fact);

@@ -13,7 +13,7 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJson } from "./evidence.ts";
-import { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_RAW_OUTPUT_BYTES } from "./instruction-quizs.ts";
+import { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_FORMAT_RECOVERIES, QUIZS_EXEC_RAW_OUTPUT_BYTES } from "./instruction-quizs.ts";
 import { runCapture } from "./pi-cli.ts";
 import { DispatchError } from "./repo.ts";
 
@@ -37,10 +37,10 @@ export const QUIZS_LIVE_FILES: readonly (readonly [string, string])[] = [
 export const QUIZS_WORKTREE_LIMITS: readonly (readonly [string, string])[] = [["--max-format-recoveries", "2"], ["--max-command-denials", "5"]];
 export const QUIZS_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: 262144, summary_bytes: 4096, envelope_bytes: 8192 };
 export const QUIZS_JOB_LIMITS: Readonly<Record<string, number | string>> = { activeProcessLimit: 128, memoryLimitBytes: 8589934592, basis: "tt-gate" };
-/** 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令与一条命令的原始输出用执行说明里写的那两个数
- *  （QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源），参数格式错可以重来 4 次（Quizs 上限 16）。 */
+/** 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令、参数格式错与一条命令的原始输出用执行说明里写的
+ *  那几个数（QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_FORMAT_RECOVERIES、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源；格式错第 220 轮从 4 次放到 16 次）。 */
 export const QUIZS_EXEC_WORKTREE_LIMITS: readonly (readonly [string, string])[] = [
-  ["--max-format-recoveries", "4"], ["--max-command-denials", String(QUIZS_EXEC_COMMAND_DENIALS)],
+  ["--max-format-recoveries", String(QUIZS_EXEC_FORMAT_RECOVERIES)], ["--max-command-denials", String(QUIZS_EXEC_COMMAND_DENIALS)],
 ];
 export const QUIZS_EXEC_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: QUIZS_EXEC_RAW_OUTPUT_BYTES, summary_bytes: 4096, envelope_bytes: 8192 };
 /** 第 212 轮：工作区模式的一种用途（键也是缓存根 quizs-cache/ 下的目录名）：说明里的叫法、每回合上限、输出上限、作业上限。 */

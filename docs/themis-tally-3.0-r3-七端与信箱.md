@@ -3722,6 +3722,17 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **检查**（round219/checks.txt）：锚点 276 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试 hub 450 过、内核实现 187 过；契约（Python、Node、Bun）hub-turn 10 过（含采样重放）、hub-state 14 过；变异 hub-inputs-prune.py 6/6、hub-inputs-prune.ts 6/6 抓住，挨着改动的 hub-d2 I05 1/1。
 - **没做**：输入清单的文件数离 256 还有余量，但主任务的 attempt、检查与基线越多越近（T072 一个 attempt、三次基线、一次检查是 101 个）；先记下，真撞上再定按目录合计还是改冻法。
 
+### 第 220 轮：执行端在 Quizs 上参数格式错可以重来 16 次，执行说明写明 bash 的参数只有 argv
+
+- **起因**：T072 的执行回合（Quizs 上的 step-5-preview，1247 秒、134 次请求、180 次工具调用）以 PROVIDER_FORMAT（exit 4）结束，没有执行报告，合同只做了一半。参数格式错被整批退回 5 次（19:02 一次 argv 的形状不对；19:02、19:03、19:12、19:36 四次把 bash 的 argv 写成 pi 那样的 command 字符串），前 4 次退回之后都改对了，第 5 次撞上第 212 轮定的执行端 `--max-format-recoveries 4`。退回是零副作用的，代价只是一次请求；Quizs 的上限是 16。Quizs 版执行说明只写了“bash 收的是 argv 数组”，没点名参数只有 argv 一个。
+- **改法**（Python 与 TS 两份，三边逐字节一致；pi 的模板与门禁回合的说明、门禁的两个上限都不动）：
+  - 新常量 QUIZS_EXEC_FORMAT_RECOVERIES = 16（pi_dispatch.py 与 dispatcher/instruction-quizs.ts，挨着 QUIZS_EXEC_COMMAND_DENIALS，只此一处来源）：QUIZS_EXEC_WORKTREE_LIMITS 的 `--max-format-recoveries` 与说明里的次数都取它。
+  - 说明“这一轮的工具”一节：bash 那一条补“参数只有 argv 这一个，没有 command 这类字符串参数”；被拒那一条补“参数写错形状（例如把 argv 写成 command）的那一批调用整批退回，同样什么也没跑，一轮里到第 17 次也结束回合”。
+- **测试**：instruction-quizs 契约的常量对照加新常量，说明的事实加上面两句；run-quizs 契约“正常跑完”那例的旗标从 4 改成 16。
+- **变异**：新写 exec-format-recoveries.ts.json（Python 5 条、TS 5 条：上限照旧 4、起进程的旗标写死 4、说明里少加一、漏了只有 argv 那半句、格式错不结束回合），命令用 -t 只跑执行说明一组与 run-quizs 的“正常跑完”。
+- **检查**（round220/checks.txt，树是第 219 轮之上加本轮，两轮一起落地）：锚点 277 份规格、失效 0；类型检查 0 错；元测试 16 条；内核测试调度器 54 过、内核实现 187 过、hub 450 过（这两组第一遍在 setup 报 WinError 3：pytest 的临时父目录 20:00Z 前后被不明进程当空目录删了，与改动无关，现建父目录后重跑）；契约（Python、Node、Bun）instruction-quizs 与 run-quizs 35 过；变异 exec-format-recoveries.ts 10/10 抓住。
+- **没做**：Quizs 一侧的退回说明（ARGUMENT_SCHEMA 只说“这个字段不合 schema”），bash 多出 command 时可以直接说“bash 只收 argv”；先看这一轮的说明能不能压住再定（M19 候选）。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

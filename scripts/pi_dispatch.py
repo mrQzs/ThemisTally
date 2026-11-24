@@ -4868,6 +4868,9 @@ def shlex_quote(value: str) -> str:
 #: 执行端在 Quizs 上由调度器定的两个上限（设计第 2 节；起进程时照这两个值传 --max-command-denials 与输出上限，说明里的数也从这里来）：
 #: 一轮里被拒的命令批次（再被拒一次回合就结束）、一条命令的原始输出字节（超过就结束整个回合）。argv 与 write 的上限是 Quizs 自己定死的
 QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_RAW_OUTPUT_BYTES = 12, 4194304
+#: 第 220 轮：参数格式错被整批退回的次数，第 17 次结束回合（起进程时传 --max-format-recoveries，说明里的数也从这里来；16 是 Quizs 的
+#: 上限）。T072 的执行回合 134 次请求里格式错 5 次，4 次是把 argv 写成 command 字符串，第 5 次撞上原来的 4 次结束了回合（PROVIDER_FORMAT）
+QUIZS_EXEC_FORMAT_RECOVERIES = 16
 #: Quizs 版在 pi 模板上改的几行：键是 pi 模板里那一行的开头（各对上恰好一行，对不上导入时就报错），值是换上去的几行，None 是 pi
 #: 原来那一行。占位符同 pi 的模板，另加 {reserve_minutes}：只剩这么多分钟时 Quizs 收回工具（live plan 的 final_response_reserve_ms）
 QUIZS_INSTRUCTION_EDITS: Dict[str, Tuple[Optional[str], ...]] = {
@@ -4885,8 +4888,9 @@ QUIZS_INSTRUCTION_EDITS: Dict[str, Tuple[Optional[str], ...]] = {
         "执行报告。",
         "",
         "## 这一轮的工具（Quizs 的工作区模式）",
-        "- bash 收的是 argv 数组（至多 64 项，每项至多 4096 字节），只在工作目录的根上运行，没有 shell：管道、重定向、&&、cd、变量都没有，"
-        "也跑不了 ls、cat、head、grep、rm 这类命令。看文件用 read、grep、find、ls；改文件用 edit、write。",
+        "- bash 收的是 argv 数组（至多 64 项，每项至多 4096 字节），参数只有 argv 这一个，没有 command 这类字符串参数；只在工作目录的根上"
+        "运行，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令。看文件用 read、grep、find、ls；"
+        "改文件用 edit、write。",
         "- bash 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、"
         "`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。要在别的目录跑，"
         "或者跑 npm、bun、npx，只能照抄“机器合同摘要”里的自检包装：它是一个 `python -c` 的 argv，在里面切到检查的目录、起检查的程序。",
@@ -4894,9 +4898,10 @@ QUIZS_INSTRUCTION_EDITS: Dict[str, Tuple[Optional[str], ...]] = {
         "超过 4096 字节就先写成工作目录里的 .py 文件再跑，这类临时文件交付前也这样删掉。write、edit 一次的参数最多 64 KiB（按 UTF-8"
         " 字节算），更大的文件先 write 一部分，再用 edit 接着补。",
         "- git 只读：提交、暂存、stash、checkout、reset 都会被拒。",
-        "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一轮里被拒到第 %d 次，回合就结束。一条命令的输出超过 "
+        "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一轮里被拒到第 %d 次，回合就结束。参数写错形状（例如把 "
+        "argv 写成 command）的那一批调用整批退回，同样什么也没跑，一轮里到第 %d 次也结束回合。一条命令的输出超过 "
         "%d MiB 也会结束整个回合：输出多的检查照抄自检包装，它只印最后 %d 行。"
-        % (QUIZS_EXEC_COMMAND_DENIALS + 1, QUIZS_EXEC_RAW_OUTPUT_BYTES // 1048576, SELF_CHECK_TAIL_LINES),
+        % (QUIZS_EXEC_COMMAND_DENIALS + 1, QUIZS_EXEC_FORMAT_RECOVERIES + 1, QUIZS_EXEC_RAW_OUTPUT_BYTES // 1048576, SELF_CHECK_TAIL_LINES),
         '- plan.md 与本说明在只读的 inputs 目录里另有一份：read、grep、find、ls 带上 root "inputs" 就能重读，路径是 plan.md、'
         "instruction.md。",
         "- 不带工具调用的回复都算最后回答，Quizs 收到就结束回合：中途不要只写进度文字，要么调用工具，要么交执行报告。",
@@ -10098,9 +10103,10 @@ QUIZS_LIVE_FILES = (("--live-plan", "QUIZS_LIVE_PLAN"), ("--provider-profile", "
 QUIZS_WORKTREE_LIMITS = (("--max-format-recoveries", "2"), ("--max-command-denials", "5"))
 QUIZS_OUTPUT_LIMITS = {"raw_bytes": 262144, "summary_bytes": 4096, "envelope_bytes": 8192}
 QUIZS_JOB_LIMITS = {"activeProcessLimit": 128, "memoryLimitBytes": 8589934592, "basis": "tt-gate"}
-#: 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令与一条命令的原始输出用执行说明里写的那两个数
-#: （QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源），参数格式错可以重来 4 次（Quizs 上限 16）
-QUIZS_EXEC_WORKTREE_LIMITS = (("--max-format-recoveries", "4"), ("--max-command-denials", str(QUIZS_EXEC_COMMAND_DENIALS)))
+#: 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令、参数格式错与一条命令的原始输出用执行说明里写的
+#: 那几个数（QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_FORMAT_RECOVERIES、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源；格式错第 220 轮从 4 次放到 16 次）
+QUIZS_EXEC_WORKTREE_LIMITS = (("--max-format-recoveries", str(QUIZS_EXEC_FORMAT_RECOVERIES)),
+                              ("--max-command-denials", str(QUIZS_EXEC_COMMAND_DENIALS)))
 QUIZS_EXEC_OUTPUT_LIMITS = {"raw_bytes": QUIZS_EXEC_RAW_OUTPUT_BYTES, "summary_bytes": 4096, "envelope_bytes": 8192}
 #: 第 212 轮：工作区模式按用途分开（键也是缓存根 quizs-cache/ 下的目录名）：hub 的门禁回合（"gate"，缺省）照旧，调度器起的执行回合是
 #: "exec"。值是（说明里的叫法, 每回合上限, 输出上限, 作业上限）

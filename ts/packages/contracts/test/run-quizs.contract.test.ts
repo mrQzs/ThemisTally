@@ -303,7 +303,7 @@ function checkOk(raw: Record<string, string>): void {
     "--max-response-bytes", "--max-object-bytes", "--tool-preview-bytes", "--heartbeat-ms", "--max-format-recoveries", "--max-command-denials"].map((flag) => [flag, argOf(cmd, flag)]))).toEqual({
     "--provider": "stepfun", "--model": "step-5-preview", "--thinking": "high", "--tools": TOOLS.join(","), "--session-id": "exec-t1.v1.a001",
     "--max-requests": "600", "--max-tool-calls": "512", "--max-input-bytes": "4194304", "--max-response-bytes": "8388608", "--max-object-bytes": "8388608",
-    "--tool-preview-bytes": "65536", "--heartbeat-ms": "15000", "--max-format-recoveries": "4", "--max-command-denials": "12",
+    "--tool-preview-bytes": "65536", "--heartbeat-ms": "15000", "--max-format-recoveries": "16", "--max-command-denials": "12",
   });
   expect(flags.includes("--worktree") && !flags.includes("--on-unsupported")).toBe(true);
   const run = ["<REPO>", ".agent", "runs", "t1", "attempt-001", "quizs"].join(SEP);

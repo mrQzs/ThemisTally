@@ -1,0 +1,77 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/instruction-quizs.contract.test.ts",
+  "packages/contracts/test/run-quizs.contract.test.ts",
+  "-t",
+  "Quizs 版执行说明|正常跑完",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 1800,
+ "mutations": [
+  {
+   "name": "F01 Python 上限照旧 4",
+   "file": "scripts/pi_dispatch.py",
+   "old": "QUIZS_EXEC_FORMAT_RECOVERIES = 16",
+   "new": "QUIZS_EXEC_FORMAT_RECOVERIES = 4"
+  },
+  {
+   "name": "F02 Python 起进程的旗标写死 4",
+   "file": "scripts/pi_dispatch.py",
+   "old": "(\"--max-format-recoveries\", str(QUIZS_EXEC_FORMAT_RECOVERIES))",
+   "new": "(\"--max-format-recoveries\", \"4\")"
+  },
+  {
+   "name": "F03 Python 说明里少加一",
+   "file": "scripts/pi_dispatch.py",
+   "old": "QUIZS_EXEC_FORMAT_RECOVERIES + 1, QUIZS_EXEC_RAW_OUTPUT_BYTES",
+   "new": "QUIZS_EXEC_FORMAT_RECOVERIES, QUIZS_EXEC_RAW_OUTPUT_BYTES"
+  },
+  {
+   "name": "F04 Python 说明里漏了只有 argv 那半句",
+   "file": "scripts/pi_dispatch.py",
+   "old": "，参数只有 argv 这一个，没有 command 这类字符串参数；只在工作目录的根上",
+   "new": "，只在工作目录的根上"
+  },
+  {
+   "name": "F05 Python 说明里格式错不结束回合",
+   "file": "scripts/pi_dispatch.py",
+   "old": "一轮里到第 %d 次也结束回合。",
+   "new": "一轮里到第 %d 次才提醒。"
+  },
+  {
+   "name": "G01 TS 上限照旧 4",
+   "file": "ts/packages/dispatcher/src/instruction-quizs.ts",
+   "old": "export const QUIZS_EXEC_FORMAT_RECOVERIES = 16;",
+   "new": "export const QUIZS_EXEC_FORMAT_RECOVERIES = 4;"
+  },
+  {
+   "name": "G02 TS 起进程的旗标写死 4",
+   "file": "ts/packages/dispatcher/src/quizs.ts",
+   "old": "[\"--max-format-recoveries\", String(QUIZS_EXEC_FORMAT_RECOVERIES)]",
+   "new": "[\"--max-format-recoveries\", \"4\"]"
+  },
+  {
+   "name": "G03 TS 说明里少加一",
+   "file": "ts/packages/dispatcher/src/instruction-quizs.ts",
+   "old": "(QUIZS_EXEC_FORMAT_RECOVERIES + 1) +",
+   "new": "QUIZS_EXEC_FORMAT_RECOVERIES +"
+  },
+  {
+   "name": "G04 TS 说明里漏了只有 argv 那半句",
+   "file": "ts/packages/dispatcher/src/instruction-quizs.ts",
+   "old": "，参数只有 argv 这一个，没有 command 这类字符串参数；只在工作目录的根上运行",
+   "new": "，只在工作目录的根上运行"
+  },
+  {
+   "name": "G05 TS 说明里格式错不结束回合",
+   "file": "ts/packages/dispatcher/src/instruction-quizs.ts",
+   "old": "\" 次也结束回合。一条命令的输出超过 \" +",
+   "new": "\" 次才提醒。一条命令的输出超过 \" +"
+  }
+ ]
+}

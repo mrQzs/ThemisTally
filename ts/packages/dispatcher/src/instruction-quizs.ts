@@ -22,6 +22,8 @@ const code = (text: string): string => BT + text + BT;
  */
 export const QUIZS_EXEC_COMMAND_DENIALS = 12;
 export const QUIZS_EXEC_RAW_OUTPUT_BYTES = 4194304;
+/** 第 220 轮：参数格式错被整批退回的次数，第 17 次结束回合（起进程时传 --max-format-recoveries，说明里的数也从这里来；16 是 Quizs 的上限；理由见 pi_dispatch.py）。 */
+export const QUIZS_EXEC_FORMAT_RECOVERIES = 16;
 
 /**
  * Quizs 版在 pi 模板上改的几行：键是 pi 模板里那一行的开头（各对上恰好一行，对不上导入时就报错），值是换上去的几行，null 是 pi
@@ -35,13 +37,15 @@ export const QUIZS_INSTRUCTION_EDITS: ReadonlyMap<string, readonly (string | nul
       '- 单轮时限：{timeout} 秒，到时整个回合被终止，未完成的自检与报告都会丢失；只剩 {reserve_minutes} 分钟时 Quizs 收回工具，只收最后回答。你看不到已用时间：开始时用 bash 跑 `["python","-c","import time;print(int(time.time()))"]` 记下当时的秒数；之后每次开跑一条合同检查之前、每次动手修一个新发现的问题之前，都先这样取一次，算出已用时间。用时过半前应开始修改文件，不要在动手前长时间推演；剩余不到五分之一时停止扩展，转入收尾：不再开新的修改，来不及修的问题，相关 DoD 标 not_done、在 note 里写明，executor_status 写 partial；最后一次改动之后已经通过的检查不要重跑，与改动无关的检查也不必为求稳再跑（attempt 结束后调度器会在固定候选上重跑合同的全部检查）；一条检查跑多久以这一轮实测的用时为准；这一轮还没跑过的，看机器合同摘要里的实测用时；剩下的时间跑不完就不开跑、在报告里写明，不要把自检包装里的 timeout 改得比实测用时短来截着跑；工具被收回之前把要跑的都跑完，收回之后只能交执行报告。',
       "",
       "## 这一轮的工具（Quizs 的工作区模式）",
-      "- bash 收的是 argv 数组（至多 64 项，每项至多 4096 字节），只在工作目录的根上运行，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令。看文件用 read、grep、find、ls；改文件用 edit、write。",
+      "- bash 收的是 argv 数组（至多 64 项，每项至多 4096 字节），参数只有 argv 这一个，没有 command 这类字符串参数；只在工作目录的根上运行，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令。看文件用 read、grep、find、ls；改文件用 edit、write。",
       "- bash 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。要在别的目录跑，或者跑 npm、bun、npx，只能照抄“机器合同摘要”里的自检包装：它是一个 `python -c` 的 argv，在里面切到检查的目录、起检查的程序。",
       "- 删除、改名用 `python -c` 调 os.remove、os.replace，只动 Scope 允许的文件（改名等于删掉旧名、新增新名）；`python -c` 的代码超过 4096 字节就先写成工作目录里的 .py 文件再跑，这类临时文件交付前也这样删掉。write、edit 一次的参数最多 64 KiB（按 UTF-8 字节算），更大的文件先 write 一部分，再用 edit 接着补。",
       "- git 只读：提交、暂存、stash、checkout、reset 都会被拒。",
       "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一轮里被拒到第 " +
         (QUIZS_EXEC_COMMAND_DENIALS + 1) +
-        " 次，回合就结束。一条命令的输出超过 " +
+        " 次，回合就结束。参数写错形状（例如把 argv 写成 command）的那一批调用整批退回，同样什么也没跑，一轮里到第 " +
+        (QUIZS_EXEC_FORMAT_RECOVERIES + 1) +
+        " 次也结束回合。一条命令的输出超过 " +
         Math.floor(QUIZS_EXEC_RAW_OUTPUT_BYTES / 1048576) +
         " MiB 也会结束整个回合：输出多的检查照抄自检包装，它只印最后 " +
         SELF_CHECK_TAIL_LINES +
