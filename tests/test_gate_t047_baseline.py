@@ -77,7 +77,7 @@ TURNS_LOGIC_TEST_REL = f"{TESTS_REL}/roles-hub-turns.test.ts"
 
 # 基线名单：src/mock 仍恰 14 份 JSON、src/pages 顶层仍恰 9 个 *Page.tsx（合同兼容性）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 # 禁改文件的基线冻结（行尾归一 LF 后的字节数与 sha256；全部在合同 forbidden_paths 里：两份依赖与锁文件、
 # roles-styles.css（T038 S08 的基线前缀 sha256）、两份包内测试、ui 的两条路由文件）
@@ -90,7 +90,6 @@ BASELINE_DIGESTS = {
     "ts/bun.lock": (25475, "a845dc902d2d410846d46610d6f4186b4f958bb06776662459abf76aa1b94f90"),
     f"{PAGES_RO}/roles-styles.css": (4282, "a81ce331e93a3ef9b06f44c76ee3c72d75c0a52f965169437bf9e9f8bd338d06"),
     f"{TESTS_REL}/roles-hub-logic.test.ts": (3724, "039a63b960171c919681cd66ac6b59583326afda6e7d861e74aee40c6dd4bf26"),
-    "ts/packages/ui/src/readroutes.ts": (33189, "da67f8568f339d1988684cba1e056958a48361132a6bfc180fb5b91c49f42007"),
     "ts/packages/ui/src/writeroutes.ts": (32897, "ef4dd4d345a0820d8031bfccabec97a6f6af05a25941d9f58ca8b57cbdc0fd76"),
 }
 

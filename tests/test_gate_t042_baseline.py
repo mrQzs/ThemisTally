@@ -363,8 +363,8 @@ def test_static_quizs_routes_registered():
     for old in OLD_20_SPECS:
         if old not in names:
             problems.append(f"READ_ROUTE_SPECS 里应有既有路由「{old}」（20 条一条不许少）")
-    if len(names) < 22:
-        problems.append(f"READ_ROUTE_SPECS 不应少于 22 条，实际 {len(names)}")
+    if len(names) < 23:
+        problems.append(f"READ_ROUTE_SPECS 不应少于 23，实际 {len(names)}")
     for name, path, const, seconds, allow, argv in QUIZS_ROUTES:
         row = re.search(rf'name:\s*"{re.escape(name)}"[^}}]*}}', specs_block)
         if row is None:
@@ -403,9 +403,9 @@ def test_static_quizs_routes_registered():
             problems.append(f'READ_ROUTE_ARGV 里应有 "{name}" 的模板')
         elif not _argv_written(template.group(0), *argv):
             problems.append(f'READ_ROUTE_ARGV 的 {name} 模板应恰为 {list(argv)}')
-    # 条数注释：三处 22 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
-    if len(re.findall(r"22\s*条", text)) < 3:
-        problems.append("readroutes.ts 的条数注释应有三处改成 22 条（文件头、readRoutes() 说明、登记表说明）")
+    # 条数注释：三处 23 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
+    if len(re.findall(r"23\s*条", text)) < 3:
+        problems.append("readroutes.ts 的条数注释应有三处改成 23 条（文件头、readRoutes() 说明、登记表说明）")
     if re.search(r"api\.hub\.roles\.get\s*是第\s*20\s*条", text) is None or "追加在表末" not in text:
         problems.append("readroutes.ts 应保留「api.hub.roles.get 是第 20 条（追加在表末）」这句原文（T031 门禁点名）")
     at = text.find("export const READ_ROUTE_SPECS")
@@ -511,8 +511,8 @@ def test_static_locked_routes_auth():
     m = re.search(r"expect\(listed\.length\)\.toBe\((\d+)\)", text)
     if m is None:
         problems.append("routes-auth.test.ts 应保留条数断言 expect(listed.length).toBe(…)")
-    elif int(m.group(1)) < 22:
-        problems.append(f"条数断言的值不应少于 22（新事实），实际 toBe({m.group(1)})")
+    elif int(m.group(1)) < 23:
+        problems.append(f"条数断言的值不少于 23（新事实），实际 toBe({m.group(1)})")
     problems += _no_skip_marks(strip_ts_comments(text))
     fail_if(problems, "routes-auth.test.ts（D04）")
 
@@ -536,13 +536,15 @@ def test_static_locked_kernel_runner():
         problems.append("kernel-runner.test.ts 应保留 READ_ROUTE_SPECS 时限数组的断言")
     else:
         values = [v.strip() for v in m.group(1).split(",") if v.strip()]
-        if len(values) < 22:
-            problems.append(f"时限数组不应少于 22 个值（末尾补 60、150），实际 {len(values)}")
-        if len(values) >= 2:
-            if values[-2] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):
-                problems.append(f"时限数组的倒数第二个值应是 60（providers），实际 {values[-2]}")
-            if values[-1] not in ("150", "QUIZS_LIVE_TIMEOUT"):
-                problems.append(f"时限数组的最后一个值应是 150（live），实际 {values[-1]}")
+        if len(values) < 23:
+            problems.append(f"时限数组不少于 23 个值（末尾补 60、150、30），实际 {len(values)}")
+        if len(values) >= 3:
+            if values[-3] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):
+                problems.append(f"时限数组的倒数第三个值应是 60（providers），实际 {values[-3]}")
+            if values[-2] not in ("150", "QUIZS_LIVE_TIMEOUT"):
+                problems.append(f"时限数组的倒数第二个值应是 150（live），实际 {values[-2]}")
+            if values[-1] not in ("30", "DEFAULT_TIMEOUT"):
+                problems.append(f"时限数组的最后一个值应是 30（hub status），实际 {values[-1]}")
     if re.search(r'byName\.get\("api\.quizs\.providers\.get"\)\)\.toBe\(\s*60\s*\)', code) is None:
         problems.append('那条时限用例应按名字断言 byName.get("api.quizs.providers.get") 是 60')
     if re.search(r'byName\.get\("api\.quizs\.live\.get"\)\)\.toBe\(\s*150\s*\)', code) is None:
@@ -561,8 +563,8 @@ def test_static_locked_argv_templates():
     m = re.search(r"expect\(READ_ROUTE_SPECS\)\.toHaveLength\((\d+)\)", text)
     if m is None:
         problems.append("argv-templates.test.ts 应保留 expect(READ_ROUTE_SPECS).toHaveLength(…)")
-    elif int(m.group(1)) < 22:
-        problems.append(f"READ_ROUTE_SPECS 的长度断言不应少于 22，实际 toHaveLength({m.group(1)})")
+    elif int(m.group(1)) < 23:
+        problems.append(f"READ_ROUTE_SPECS 的长度断言不应少于 23，实际 toHaveLength({m.group(1)})")
     problems += _no_skip_marks(strip_ts_comments(text))
     fail_if(problems, "argv-templates.test.ts（D04）")
 
@@ -608,14 +610,14 @@ def test_static_readme():
         if f"（{seconds} 秒）" not in row:
             problems.append(f"GET {path} 那行应写时限（{seconds} 秒）")
     # 条数的说法
-    if re.search(r"22\s*条只读数据路由", text) is None:
-        problems.append("README 的「本片加的 N 条只读数据路由」应改成 22 条")
+    if re.search(r"23\s*条只读数据路由", text) is None:
+        problems.append("README 的「本片加的 N 条只读数据路由」应改成 23 条")
     # 结构表：readroutes.ts 行的条数、redaction.ts 行补 Quizs 白名单
     for line in text.splitlines():
         if "`src/readroutes.ts`" in line and "条读路由" in line:
             m = re.search(r"(\d+)\s*条读路由", line)
-            if m is None or int(m.group(1)) < 22:
-                problems.append(f"结构表 readroutes.ts 行的条数应改成 22，实际「{line.strip()[:60]}」")
+            if m is None or int(m.group(1)) < 23:
+                problems.append(f"结构表 readroutes.ts 行的条数应改成 23，实际「{line.strip()[:60]}」")
         if "`src/redaction.ts`" in line and "|" in line:
             if "Quizs" not in line:
                 problems.append("结构表 redaction.ts 行应补上两份 Quizs 白名单")
@@ -626,8 +628,8 @@ def test_static_readme():
     else:
         bullet_end = text.find("\n- ", at)
         bullet = text[at:bullet_end if bullet_end > 0 else at + 600]
-        if re.search(r"22\s*条读路由、预览、14\s*条写路由", bullet) is None:
-            problems.append("「连接空闲超时」那一条应写成「22 条读路由、预览、14 条写路由」")
+        if re.search(r"23\s*条读路由、预览、14\s*条写路由", bullet) is None:
+            problems.append("「连接空闲超时」那一条应写成「23 条读路由、预览、14 条写路由」")
     # 历史叙述与写路由的 14 条不动
     if "第 2 片加 20 条只读数据路由" not in text:
         problems.append("首段「第 2 片加 20 条只读数据路由」是历史叙述，应保留原样")

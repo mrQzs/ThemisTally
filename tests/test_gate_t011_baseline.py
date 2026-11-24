@@ -13,7 +13,7 @@ src/mock/tasks-*.ts。分组用 T009 的 attemptGroups.ts（ATTEMPT_GROUPS、gro
 结构（编号对应合同 DoD 的 D01–D14；门禁端另加若干静态守卫和自检）：
 
 - 静态断言（不用流水线，全量 pytest 也跑）：合同 Scope 的文件都在位（tasks/ 下不多不少）、页面文件结构（PageFrame、默认导出、
-  从 ./tasks/ 引入、不再有占位行）、src/mock 仍恰 14 份 JSON 与 src/pages 顶层仍恰 9 个 *Page.tsx、源码与夹具过 §1.3 的扫描
+  从 ./tasks/ 引入、不再有占位行）、src/mock 仍恰 14 份 JSON 与 src/pages 顶层仍恰 10 个 *Page.tsx（T072 起多 HubStatusPage.tsx）、源码与夹具过 §1.3 的扫描
   （四个网络词、T007 禁用词、字体词、ServerIcon、role=status、四个禁用接口、W4 的十六进制与颜色函数）、没有内联 style、
   分组表与 UI 文档 3.4 逐个核对（17 个状态，PREPARED 与未知状态为 null）、新图标路径等于画布对应行、§8 的 CSS 取值、
   令牌与 px 注释、三份 CSS 都接进了应用、执行端 8 份测试在位且不用 skip、only、todo。
@@ -99,11 +99,11 @@ CSS_FILES = {
 # 合同“执行端测试”：八份。
 EXECUTOR_TESTS = ("tasks-logic.test.ts", "tasks-data.test.ts", "tasks-list.test.tsx", "tasks-detail.test.tsx",
                   "tasks-tabs.test.tsx", "tasks-app.test.tsx", "tasks-css.test.ts", "tasks-static.test.ts")
-# 基线：src/mock/ 恰有 14 份 JSON、3 份 .ts；src/pages/ 顶层恰有 9 个 *Page.tsx。
+# 基线：src/mock/ 恰有 14 份 JSON、3 份 .ts；src/pages/ 顶层恰有 9 个 *Page.tsx（T072 之后 10 个，见 BASELINE_PAGES 的 HubStatusPage.tsx）。
 BASELINE_JSON = ("attempt", "file-events", "file-executor-report", "history", "meta", "plugins", "preset-diff", "presets",
                  "profiles", "roles", "runtimes", "secrets", "status", "usage")
 BASELINE_MOCK_TS = ("scenario.ts", "empty.ts", "shell.ts")
-BASELINE_PAGES = ("OverviewPage.tsx", "TasksPage.tsx", "RolesPage.tsx", "RuntimesPage.tsx", "SecretsPage.tsx", "LogsPage.tsx",
+BASELINE_PAGES = ("OverviewPage.tsx", "TasksPage.tsx", "RolesPage.tsx", "HubStatusPage.tsx", "RuntimesPage.tsx", "SecretsPage.tsx", "LogsPage.tsx",
                   "PluginsPage.tsx", "HistoryPage.tsx", "SettingsPage.tsx")
 # 合同“公共约定”：静态检查禁用词（扫本片源码与夹具全文，含注释与字符串；网络词与注入词另对整个 src 扫）。
 NET_WORDS = ("fetch", "XMLHttpRequest", "EventSource", "WebSocket")
@@ -2951,7 +2951,7 @@ def assert_probe_group(pipe, key, group):
 
 def test_s1_files_in_place():
     """S1 / D14（合同 Scope、§1 文件边界）：tasks/ 下 20 个新文件与 src/mock 下 3 份夹具都在，tasks/ 下不多不少、不分子目录、
-    没有 *Page.tsx；TasksPage.tsx 用 PageFrame 并从 ./tasks/ 引入视图、不再有占位行；src/mock 仍恰 14 份 JSON、src/pages 顶层仍恰 9 个 *Page.tsx。"""
+    没有 *Page.tsx；TasksPage.tsx 用 PageFrame 并从 ./tasks/ 引入视图、不再有占位行；src/mock 仍恰 14 份 JSON、src/pages 顶层仍恰 10 个 *Page.tsx。"""
     need_new_sources()
     stray_dirs = [p.name for p in TASKS.iterdir() if p.is_dir()]
     assert not stray_dirs, f"src/pages/tasks/ 下不分子目录：{stray_dirs}"
@@ -2975,7 +2975,7 @@ def test_s1_files_in_place():
     ts = {p.name for p in (SRC / "mock").glob("*.ts")}
     assert set(BASELINE_MOCK_TS + MOCK_FILES) <= ts, f"src/mock/ 的 .ts 应含基线 3 份和本片 3 份夹具，实际 {sorted(ts)}"
     pages = sorted(p.name for p in (SRC / "pages").glob("*Page.tsx"))
-    assert pages == sorted(BASELINE_PAGES), f"src/pages/ 顶层应恰有 9 个 *Page.tsx，实际 {pages}"
+    assert pages == sorted(BASELINE_PAGES), f"src/pages/ 顶层应恰有 10 个 *Page.tsx，实际 {pages}"
 
 
 def test_s2_source_scan():

@@ -1,4 +1,4 @@
-// 快捷键（合同第 5 条 / D04）：Ctrl+1…8 与前 8 个 Tab、Ctrl+, 切设置；带 Alt/Shift/Meta 不切；Ctrl+9 不切；
+// 快捷键（合同第 5 条 / D04）：Ctrl+1…9 与前 9 个 Tab、Ctrl+, 切设置；带 Alt/Shift/Meta 不切；Ctrl+0 不切；
 // 模态对话框打开时不切；处理的键被 preventDefault，其余不管。
 import { afterEach, describe, expect, it } from 'vitest';
 import { installShortcuts, shortcutTabId } from '../src/shell/shortcuts';
@@ -12,11 +12,13 @@ function press(key: string, init: KeyboardEventInit = {}) {
 describe('快捷键', () => {
   afterEach(() => { document.body.innerHTML = ''; });
 
-  it('shortcutTabId 映射 1–8 与逗号，9 为空', () => {
+  it('shortcutTabId 映射 1–9 与逗号，0 为空', () => {
     expect(shortcutTabId('1')).toBe('overview');
-    expect(shortcutTabId('8')).toBe('history');
+    expect(shortcutTabId('4')).toBe('hub');
+    expect(shortcutTabId('8')).toBe('plugins');
+    expect(shortcutTabId('9')).toBe('history');
     expect(shortcutTabId(',')).toBe('settings');
-    expect(shortcutTabId('9')).toBeNull();
+    expect(shortcutTabId('0')).toBeNull();
   });
 
   it('Ctrl+数字/逗号触发且 preventDefault', () => {
@@ -42,10 +44,10 @@ describe('快捷键', () => {
     off();
   });
 
-  it('Ctrl+9 不触发', () => {
+  it('Ctrl+0 不触发', () => {
     const seen: string[] = [];
     const off = installShortcuts((id) => seen.push(id));
-    press('9', { ctrlKey: true });
+    press('0', { ctrlKey: true });
     expect(seen).toEqual([]);
     off();
   });

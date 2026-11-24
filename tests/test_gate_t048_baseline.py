@@ -72,7 +72,7 @@ CERT_PAGE_TEST_REL = f"{TESTS_REL}/page-hub-cert.test.tsx"
 
 # 基线名单：src/mock 仍恰 14 份 JSON、src/pages 顶层仍恰 9 个 *Page.tsx（合同兼容性）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 # 七端岗位的十一列（「证书」插在「最近一回合」与「操作」之间；前六列与「操作」一字不改）
 HUB_HEADERS_T048 = ("岗位", "运行时", "模型", "思考档位", "来源", "替补", "时限与工具", "预算", "最近一回合", "证书", "操作")

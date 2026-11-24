@@ -84,7 +84,7 @@ OLD_FORM_TEST_REL = f"{TESTS_REL}/writes-profile-form.test.tsx"
 
 # 基线名单：src/mock 恰 14 份 JSON、src/pages 顶层恰 9 个 *Page.tsx（T024 的共享面，不新增 JSON、页面）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 # 依赖冻结（合同 D11：package.json 与锁文件不变；行尾归一为 LF 后的字节数与 sha256，值与 T043 门禁一致）
 BASELINE_DIGESTS = {

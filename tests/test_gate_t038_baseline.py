@@ -110,7 +110,7 @@ PAGE_HEAD_DISABLED = 'PresetSaveAction'
 ROLES_PAGE_FORBIDDEN = ("preview", "getOperation", "usePreset", "setPluginEnabled")
 # 仓库约定：src/mock 恰 14 份 JSON（桩只能是 .ts）；src/pages 顶层恰 9 个 *Page.tsx
 MOCK_JSON_COUNT = 14
-PAGES_TSX_COUNT = 9
+PAGES_TSX_COUNT = 10
 # 合同第 3 步的六行桩（lib 探针逐字段核对的期望值，也供静态自检）
 HUB_POST_CODES = ("coordinator", "planner", "contract", "gate", "audit", "exec")
 

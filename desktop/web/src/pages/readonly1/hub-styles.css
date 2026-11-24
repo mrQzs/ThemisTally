@@ -1,0 +1,60 @@
+/* 七端与信箱页的样式（合同 B9）：颜色一律取 --tt-* 令牌，尺寸取 --tt-space-*，不写十六进制与颜色函数。
+   阶段格的六个色调照 B6：idle neutral、assigned accent、delivered success、failed danger、paused warning，
+   阶段状态是 null（没有记录）时留空，只用 --tt-border 描边。 */
+
+.hub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-4);
+}
+
+/* 页首一行未读：「显示名 数字」用「 · 」连；一个都没有时写「没有未读的信」。 */
+.hub__unread {
+  margin: 0;
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+/* 已结项那一节：折叠钮在上、表格在下，缺省收起。 */
+.hub__done {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-3);
+}
+
+/* 一个阶段格：格上没有文字，读屏念 aria-label 与 title（hub-logic 的 hubStageLabel）。 */
+.hub-cell {
+  display: inline-block;
+  width: var(--tt-space-3);
+  height: var(--tt-space-3);
+  margin-right: var(--tt-space-1);
+  border-radius: var(--tt-radius-full);
+  vertical-align: middle;
+}
+
+.hub-cell[data-status='idle'] {
+  background: var(--tt-tone-neutral-bg);
+}
+
+.hub-cell[data-status='assigned'] {
+  background: var(--tt-accent);
+}
+
+.hub-cell[data-status='delivered'] {
+  background: var(--tt-tone-success-fg);
+}
+
+.hub-cell[data-status='failed'] {
+  background: var(--tt-danger);
+}
+
+.hub-cell[data-status='paused'] {
+  background: var(--tt-tone-warning-fg);
+}
+
+/* 阶段状态是 null：没有记录，留空并用边框描出来。 */
+.hub-cell[data-status='none'] {
+  background: transparent;
+  border: 1px solid var(--tt-border);
+}

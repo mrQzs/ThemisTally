@@ -921,11 +921,12 @@ const TABS = [
   { id: 'overview', title: '总览', hint: 'Ctrl+1' },
   { id: 'tasks', title: '任务', hint: 'Ctrl+2' },
   { id: 'roles', title: '角色与模型', hint: 'Ctrl+3' },
-  { id: 'runtimes', title: 'CLI 运行时', hint: 'Ctrl+4' },
-  { id: 'secrets', title: '凭据', hint: 'Ctrl+5' },
-  { id: 'logs', title: '日志与用量', hint: 'Ctrl+6' },
-  { id: 'plugins', title: '插件', hint: 'Ctrl+7' },
-  { id: 'history', title: '历史与审计', hint: 'Ctrl+8' },
+  { id: 'hub', title: '七端与信箱', hint: 'Ctrl+4' },
+  { id: 'runtimes', title: 'CLI 运行时', hint: 'Ctrl+5' },
+  { id: 'secrets', title: '凭据', hint: 'Ctrl+6' },
+  { id: 'logs', title: '日志与用量', hint: 'Ctrl+7' },
+  { id: 'plugins', title: '插件', hint: 'Ctrl+8' },
+  { id: 'history', title: '历史与审计', hint: 'Ctrl+9' },
   { id: 'settings', title: '设置', hint: 'Ctrl+,' },
 ];
 """
@@ -942,7 +943,7 @@ describe('D01 路由与 Tab 栏', () => {
     expect(window.location.hash).toBe('');
   });
 
-  it('9 个 Tab 的顺序、文字、href、title，历史与审计和设置之间有一条分隔线，导航在内容区之前', async () => {
+  it('10 个 Tab 的顺序、文字、href、title，历史与审计和设置之间有一条分隔线，导航在内容区之前', async () => {
     await mountApp('');
     const links = tabLinks();
     expect(links.map((a) => a.getAttribute('data-tab'))).toEqual(TABS.map((t) => t.id));
@@ -955,8 +956,8 @@ describe('D01 路由与 Tab 栏', () => {
     expect(dividers.length, '应恰有一条分隔线').toBe(1);
     const divider = dividers[0];
     expect(divider.getAttribute('aria-hidden')).toBe('true');
-    expect(links[7].compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING, '分隔线在历史与审计之后').toBeTruthy();
-    expect(divider.compareDocumentPosition(links[8]) & Node.DOCUMENT_POSITION_FOLLOWING, '分隔线在设置之前').toBeTruthy();
+    expect(links[8].compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING, '分隔线在历史与审计之后').toBeTruthy();
+    expect(divider.compareDocumentPosition(links[9]) & Node.DOCUMENT_POSITION_FOLLOWING, '分隔线在设置之前').toBeTruthy();
     const h1 = document.querySelector('h1') as Element;
     expect(nav().compareDocumentPosition(h1) & Node.DOCUMENT_POSITION_FOLLOWING, 'DOM 里 nav 在内容区之前（用 order 排到最下面）').toBeTruthy();
   });
@@ -1026,7 +1027,7 @@ describe('D01 路由与 Tab 栏', () => {
   it('#/showcase 没有当前项，渲染陈列页，标题是组件陈列', async () => {
     await mountApp('#/showcase');
     expect(currentIds()).toEqual([]);
-    expect(tabLinks().length, 'Tab 栏照常在').toBe(9);
+    expect(tabLinks().length, 'Tab 栏照常在').toBe(10);
     expect(document.querySelectorAll('h1').length).toBe(1);
     expect(textOf(document.querySelector('h1'))).toBe('组件陈列');
     expect(document.title).toBe('组件陈列 · Themis Tally');
@@ -1092,10 +1093,10 @@ describe('D01 路由与 Tab 栏', () => {
 });
 
 describe('D04 快捷键', () => {
-  it('Ctrl+1…8 依次切前 8 个 Tab，Ctrl+, 切设置，处理了就 preventDefault', async () => {
+  it('Ctrl+1…9 依次切前 9 个 Tab，Ctrl+, 切设置，处理了就 preventDefault', async () => {
     await mountApp('#/overview');
-    const keys = ['2', '3', '4', '5', '6', '7', '8', '1'];
-    const ids = ['tasks', 'roles', 'runtimes', 'secrets', 'logs', 'plugins', 'history', 'overview'];
+    const keys = ['2', '3', '4', '5', '6', '7', '8', '9', '1'];
+    const ids = ['tasks', 'roles', 'hub', 'runtimes', 'secrets', 'logs', 'plugins', 'history', 'overview'];
     keys.forEach((k, i) => {
       const notPrevented = ctrl(k);
       expect(notPrevented, 'Ctrl+' + k + ' 应被 preventDefault').toBe(false);
@@ -1119,9 +1120,9 @@ describe('D04 快捷键', () => {
     }
   });
 
-  it('Ctrl+9、Ctrl+0、Ctrl+字母、Ctrl+Esc、不带 Ctrl 的数字都不管', async () => {
+  it('Ctrl+0、Ctrl+字母、Ctrl+Esc、不带 Ctrl 的数字都不管', async () => {
     await mountApp('#/overview');
-    for (const k of ['9', '0', 'a', 'Escape', 'ArrowRight']) {
+    for (const k of ['0', 'a', 'Escape', 'ArrowRight']) {
       expect(ctrl(k), 'Ctrl+' + k + ' 不该被拦').toBe(true);
       expect(window.location.hash).toBe('#/overview');
     }
@@ -1673,7 +1674,7 @@ describe('D03 Tab 栏与状态段', () => {
     await mountApp('#/showcase');
     expect(updateEl(), '陈列页没有页面状态，不渲染上次更新').toBeNull();
     expect(segment()).toBeTruthy();
-    expect(tabLinks().length).toBe(9);
+    expect(tabLinks().length).toBe(10);
   });
 });
 """
@@ -3270,7 +3271,7 @@ def assert_probe_group(pipe, key, group):
 
 def test_d01_files_in_place():
     """S1 / D01：合同要的文件都在位——api.ts、14 份夹具 JSON 与三个夹具脚本、src/shell/ 的路由与外壳文件、
-    icons/frame.tsx、陈列页的新文件、执行端的 shell-no-network 测试、9 个页面文件。"""
+    icons/frame.tsx、陈列页的新文件、执行端的 shell-no-network 测试、10 个页面文件。"""
     need_dir(f"{SRC_REL}/shell")
     problems = []
     wanted = [f"{SRC_REL}/api.ts", f"{SRC_REL}/icons/frame.tsx", f"{SRC_REL}/showcase/ShowcasePage.tsx",
@@ -3283,8 +3284,8 @@ def test_d01_files_in_place():
         if not (REPO_ROOT / rel).is_file():
             problems.append(f"{rel} 不存在")
     pages = sorted((SRC / "pages").glob("*Page.tsx")) if (SRC / "pages").is_dir() else []
-    if len(pages) != 9:
-        problems.append(f"{SRC_REL}/pages/ 下应恰有 9 个 *Page.tsx（每页一个文件），实际 {len(pages)} 个")
+    if len(pages) != 10:
+        problems.append(f"{SRC_REL}/pages/ 下应恰有 10 个 *Page.tsx（每页一个文件），实际 {len(pages)} 个")
     for path in pages:
         if "PageFrame" not in _read(path):
             problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}：每页都用 PageFrame")
@@ -3936,14 +3937,14 @@ def test_d13_pipeline_steps_pass(pipeline):
 
 
 def test_d01_probe_routes_and_tabs(pipeline):
-    """P2 / D01：空 hash 是总览；9 个 Tab 的顺序、文字、title、分隔线；只有当前项有 aria-current 与金条；点击切页后地址、当前项、h1、
+    """P2 / D01：空 hash 是总览；10 个 Tab 的顺序、文字、title、分隔线；只有当前项有 aria-current 与金条；点击切页后地址、当前项、h1、
     document.title 同步变；修饰键点击不拦；未知路由回总览且不改写地址；#/tasks/x/y 归任务；#/showcase 没有当前项并渲染陈列页；
     hashchange；?mock= 保留；内容区按路由重新挂载。"""
     assert_probe_group(pipeline, "route", "D01 路由与 Tab 栏")
 
 
 def test_d04_probe_shortcuts(pipeline):
-    """P3 / D04：Ctrl+1…8 与 Ctrl+, 切页且 keydown 被 preventDefault；带 Alt/Shift/Meta 不切；Ctrl+9 不切；输入法组合中与已被
+    """P3 / D04：Ctrl+1…9 与 Ctrl+, 切页且 keydown 被 preventDefault；带 Alt/Shift/Meta 不切；Ctrl+0 不切；输入法组合中与已被
     preventDefault 的事件不处理；模态对话框打开时不切；监听在 window 上；卸载后不再监听。"""
     assert_probe_group(pipeline, "route", "D04 快捷键")
 
@@ -3961,7 +3962,7 @@ def test_d05_probe_theme(pipeline):
 
 
 def test_d02_probe_logo_and_icons(pipeline):
-    """S3（渲染级）/ D02：Logo 的 path 与画布逐字相同；9 个 Tab 图标、仓库切换的两个图标、主题图标暗亮两态（跟随系统按实际生效的那一个）、刷新图标、添加仓库图标
+    """S3（渲染级）/ D02：Logo 的 path 与画布逐字相同；10 个 Tab 图标、仓库切换的两个图标、主题图标暗亮两态（跟随系统按实际生效的那一个）、刷新图标、添加仓库图标
     的元素与属性和 Main 画布、组件板一致。"""
     assert_probe_group(pipeline, "titlebar", "S3 Logo 与图标")
 

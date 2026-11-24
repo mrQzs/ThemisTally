@@ -495,13 +495,14 @@ def test_d08_d11_logs_and_usage_row_seven_end_sessions_not_mixed():
 
 
 def test_d08_d11_seven_ends_and_mailbox_row_replaces_four_ends_topology():
-    """A19：“四端拓扑”改为“七端与信箱”：只读，命令是 kit_hub.py status --json，现在可做为“否”。"""
+    """A19：“四端拓扑”改为“七端与信箱”：只读，命令是 config hub status --json 与 config hub show --json，现在可做为“是”（T072 起桌面端接了这条只读命令）。"""
     d11 = sec(ARCH_REL, "D11")
     assert row_by_first(d11, "四端拓扑") is None, "D11 仍有“四端拓扑”一行"
     row = must_row(d11, "七端与信箱", 4)
     assert_has(row[1], ["未读的信", "思考档位", "只读"], "D11“七端与信箱”的内容列")
-    assert "kit_hub.py status --json" in row[2], "D11“七端与信箱”的命令列没有 kit_hub.py status --json"
-    assert row[3].startswith("否"), "D11“七端与信箱”的“现在可做”不是“否”"
+    assert "config hub status --json" in row[2] and "config hub show --json" in row[2], \
+        "D11“七端与信箱”的命令列没有 config hub status --json 与 config hub show --json"
+    assert row[3].startswith("是"), "D11“七端与信箱”的“现在可做”不是“是”"
 
 
 def test_d08_d11_advance_row_wakes_models_so_not_started_by_desktop():

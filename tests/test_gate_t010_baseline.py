@@ -13,7 +13,7 @@ history-ActorTag.tsx，T014 再并走 common-icons.tsx，下面的文件清单�
 结构（编号对应合同的 D01–D12；门禁端另加若干静态守卫和自检）：
 
 - 静态断言（``test_s*``，不用流水线，全量 pytest 也跑）：文件在位、页面文件结构（PageFrame、load 与 isEmpty 是模块级标识符）、
-  14 份 JSON 与 9 个 ``*Page.tsx`` 不变、源码守卫（禁用词、井号加十六进制、颜色函数名、整词的网络接口、``role=status``、
+  14 份 JSON 与 10 个 ``*Page.tsx``（T072 起多 HubStatusPage.tsx）、源码守卫（禁用词、井号加十六进制、颜色函数名、整词的网络接口、``role=status``、
   ``ServerIcon``、字体引用、``data-page-state``、``h1``）、视图不直接调 api.ts、读取函数与夹具的位置、CSS 取值（最小宽 720/860/900/1000、
   占比条、mark、KeyDiff 的底色令牌、抽屉的 dl 与资源表、``overflow``、``min-width: 0``）、令牌与 px 注释、内联 style 只出现在占比条、
   Drawer.css 的 top、图标 fill 与 stroke、夹具只能是 ``.ts``、执行端 9 份测试在位且不用 skip、only、todo。
@@ -96,11 +96,11 @@ PAGE_FILES = {
     "plugins": "PluginsPage.tsx",
     "history": "HistoryPage.tsx",
 }
-# 基线（841e481）：src/mock/ 恰有 14 份 JSON、3 份 .ts；src/pages/ 顶层恰有 9 个 *Page.tsx。
+# 基线（841e481）：src/mock/ 恰有 14 份 JSON、3 份 .ts；src/pages/ 顶层恰有 9 个 *Page.tsx（T072 之后 10 个，见 BASELINE_PAGES 的 HubStatusPage.tsx）。
 BASELINE_JSON = ("attempt", "file-events", "file-executor-report", "history", "meta", "plugins", "preset-diff", "presets",
                  "profiles", "roles", "runtimes", "secrets", "status", "usage")
 BASELINE_MOCK_TS = ("scenario.ts", "empty.ts", "shell.ts")
-BASELINE_PAGES = ("OverviewPage.tsx", "TasksPage.tsx", "RolesPage.tsx", "RuntimesPage.tsx", "SecretsPage.tsx", "LogsPage.tsx",
+BASELINE_PAGES = ("OverviewPage.tsx", "TasksPage.tsx", "RolesPage.tsx", "HubStatusPage.tsx", "RuntimesPage.tsx", "SecretsPage.tsx", "LogsPage.tsx",
                   "PluginsPage.tsx", "HistoryPage.tsx", "SettingsPage.tsx")
 
 # 合同“公共约定”：静态检查禁用词（扫 desktop/web/src/**/*.{ts,tsx} 全文，含注释与字符串）。
@@ -751,14 +751,14 @@ def test_s2_d11_page_frame_load_and_is_empty_are_module_level():
 
 def test_s3_d11_top_level_counts_unchanged():
     """S3 / D11（合同“页面结构与边界”）：src/mock/ 仍恰有 14 份 JSON（夹具只能是 .ts），.ts 含基线 3 份和 readonly2-search、readonly2-history-entries、
-    readonly2-plugin-show 三份；src/pages/ 顶层仍恰有 9 个 *Page.tsx 且都含 PageFrame。"""
+    readonly2-plugin-show 三份；src/pages/ 顶层仍恰有 10 个 *Page.tsx 且都含 PageFrame。"""
     need_new_sources()
     jsons = sorted(p.stem for p in MOCK.glob("*.json"))
     assert jsons == sorted(BASELINE_JSON), f"src/mock/ 应恰有基线的 14 份 JSON，实际 {jsons}"
     ts = {p.name for p in MOCK.glob("*.ts")}
     assert set(BASELINE_MOCK_TS + MOCK_FILES) <= ts, f"src/mock/ 的 .ts 应含基线 3 份和本片 3 份夹具，实际 {sorted(ts)}"
     pages = sorted(p.name for p in (SRC / "pages").glob("*Page.tsx"))
-    assert pages == sorted(BASELINE_PAGES), f"src/pages/ 顶层应恰有 9 个 *Page.tsx，实际 {pages}"
+    assert pages == sorted(BASELINE_PAGES), f"src/pages/ 顶层应恰有 10 个 *Page.tsx，实际 {pages}"
     for name in pages:
         assert "PageFrame" in _read(SRC / "pages" / name), f"{name} 不含 PageFrame"
 
@@ -3870,11 +3870,11 @@ def test_gate_selfcheck_probe_templates():
 
 
 def test_gate_selfcheck_constants_match_contract():
-    """门禁自检：合同写明的文件清单——readonly2 下 22 个源码与样式文件（T013 并走两个、T014 并走一个）加 3 个夹具；页面文件 4 个；九份执行端测试；基线的 14 份 JSON 与 9 个页面文件名。"""
+    """门禁自检：合同写明的文件清单——readonly2 下 22 个源码与样式文件（T013 并走两个、T014 并走一个）加 3 个夹具；页面文件 4 个；九份执行端测试；基线的 14 份 JSON 与 10 个页面文件名（T072 起多 HubStatusPage.tsx）。"""
     assert len(R2_FILES) == 22 and len(set(R2_FILES)) == 22
     assert len(MOCK_FILES) == 3 and len(NEW_SOURCE_FILES) == 25
     assert len(EXECUTOR_TESTS) == 9 and len(set(EXECUTOR_TESTS)) == 9
-    assert len(BASELINE_JSON) == 14 and len(BASELINE_PAGES) == 9 and len(PAGE_FILES) == 4
+    assert len(BASELINE_JSON) == 14 and len(BASELINE_PAGES) == 10 and len(PAGE_FILES) == 4
     assert all(n.endswith((".tsx", ".ts", ".css")) for n in R2_FILES)
     assert not any(n.endswith("Page.tsx") for n in R2_FILES)
 

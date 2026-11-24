@@ -118,7 +118,7 @@ KERNEL_REGEX_FRAGMENTS = ("[a-z0-9-]{0,63}", "[A-Za-z0-9_]{0,127}", "[A-Za-z0-9.
 
 # 基线名单：src/mock 恰 14 份 JSON、src/pages 顶层恰 9 个 *Page.tsx（不新增 JSON、不新增页面文件）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 API_READS = ("getMeta", "getStatus", "getAttempt", "readFile", "getRoles", "getProfiles", "getPresets",
              "diffPresets", "getRuntimes", "getPlugins", "getHistory", "getUsage", "listSecrets")

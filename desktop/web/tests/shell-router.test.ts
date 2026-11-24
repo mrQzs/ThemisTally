@@ -12,9 +12,10 @@ describe('parseHash', () => {
     }
   });
 
-  it('9 个 Tab 路径各自命中，其余段原样交给页面', () => {
+  it('10 个 Tab 路径各自命中，其余段原样交给页面', () => {
     expect(parseHash('#/overview').tabId).toBe('overview');
     expect(parseHash('#/tasks').tabId).toBe('tasks');
+    expect(parseHash('#/hub').tabId).toBe('hub');
     const deep = parseHash('#/tasks/x/y');
     expect(deep.pageId).toBe('tasks');
     expect(deep.segments).toEqual(['x', 'y']);

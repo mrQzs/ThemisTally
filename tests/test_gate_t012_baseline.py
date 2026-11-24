@@ -829,12 +829,12 @@ def interface_problems(text):
 
 def test_d01_files_in_place():
     """D01 / 合同 Scope：src/shellpages/ 的 21 个新文件、src/mock/shellpages-scenarios.ts 与执行端 8 份测试都在位；
-    src/pages 顶层仍恰有 9 个 *Page.tsx 且都含 PageFrame；src/mock 仍恰 14 份 JSON。"""
+    src/pages 顶层仍恰有 10 个 *Page.tsx 且都含 PageFrame；src/mock 仍恰 14 份 JSON。"""
     problems = [f"{r} 不存在" for r in NEW_SOURCE_FILES if not (REPO_ROOT / r).is_file()]
     problems += [f"{TESTS_REL}/{n} 不存在" for n in EXECUTOR_TESTS if not (WEB / "tests" / n).is_file()]
     pages = sorted((SRC / "pages").glob("*Page.tsx"))
-    if len(pages) != 9:
-        problems.append(f"{SRC_REL}/pages/ 顶层应恰有 9 个 *Page.tsx，实际 {len(pages)}")
+    if len(pages) != 10:
+        problems.append(f"{SRC_REL}/pages/ 顶层应恰有 10 个 *Page.tsx，实际 {len(pages)}")
     for path in pages:
         if "PageFrame" not in _read(path):
             problems.append(f"{rel(path)}：每页都用 PageFrame")

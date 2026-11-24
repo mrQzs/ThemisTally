@@ -255,7 +255,7 @@ Codex 在 2026-10-18 审第 2 稿（`4b06efa`），约 3 分钟后因额度用�
 r3 改了角色的运行方式。与桌面端有关的事实：
 
 - **每个 CLI 都以后台进程调度**（r3 §0 第 2 项，第 10 行）：工人不常驻，内核监听信箱，来信时按会话号续接、只跑一个回合，交差后进程退出（第 4 项，第 12 行）。执行端由内核代办调度器的 `prepare`、`run`、`check --fresh`（§6.5，第 238–241 行）。
-- **记录只由内核写**：任务书、信件、回合记录（`turns/<名字>/<turn-id>/` 下的 `prompt.md`、`stream.jsonl`、`stderr.log`、`result.json`）与账本（`ledger/events.jsonl`、`ledger/state.json`）都在 `.agent/mailbox/` 下，Git 忽略，只有内核写（§3.1，第 68–85 行）。现有的只读命令是 `kit_hub.py status --json`（各主任务的阶段记录与各人未读数，KH:1654–1660），以及站主收信的 `take --peek`（KH:1642–1651、1721）。
+- **记录只由内核写**：任务书、信件、回合记录（`turns/<名字>/<turn-id>/` 下的 `prompt.md`、`stream.jsonl`、`stderr.log`、`result.json`）与账本（`ledger/events.jsonl`、`ledger/state.json`）都在 `.agent/mailbox/` 下，Git 忽略，只有内核写（§3.1，第 68–85 行）。现有的只读命令是 `config hub status --json`（各主任务的阶段记录与各人未读数，KH:1654–1660，内核侧同一条命令是 `kit_hub.py status --json`），以及站主收信的 `take --peek`（KH:1642–1651、1721）。
 - **思考档位**：Pi 对没有映射 xhigh / max 的模型会静默降档，stderr 没有提示，例如 GLM-5.3 要求 max、生效 high（第 14、219、294 行）。claude 的 init 事件不报告档位，会话记录里每条 assistant 记录带 `effort`（第 204、292 行）；pi 事件里 assistant 消息的 `thinkingLevel` 就是生效档位（第 219 行）。
   - hub 的回合记录与账本的 `turn.finished` 已经记了 `effort_requested` 与 `effort_effective`（KH:806–810、822–837）；
   - 调度器的事件摘要只记了要求的档位与提供商回报的档位（`requested_model.thinking`、`provider_thinking_levels`，PD:3186–3187、3236–3242），看不出静默降档，修补另做（第 313 行）；`status --json` 与 `logs show --json` 都不带档位（PD:7331–7353；KL:532–540）；
@@ -672,7 +672,7 @@ flowchart LR
 | 插件 | 列表、核对、启停（先用 `--dry-run` 预览权限差异） | `plugins …` | 是 |
 | 历史与审计 | 配置写入的历史、快照差异、回滚 | `config history …`、`config rollback` | 是 |
 | 需求与合同 | 需求、概要步骤、合同候选、审核简报、ContractReview | 等 P2、P3 的命令 | 否（推测：13.5 节已把 P3 改为更轻的形态，开工前要用户决定） |
-| 七端与信箱 | 七端各在哪个阶段、未读的信、最近的回合（含思考档位的要求与生效），只读；回合记录与信件的只读命令接入时补 | `kit_hub.py status --json`（已有，KH:1654–1660） | 否（r3 第 317 行） |
+| 七端与信箱 | 七端各在哪个阶段、未读的信、最近的回合（含思考档位的要求与生效），只读；回合记录与信件的只读命令接入时补 | `config hub status --json`（已有，KH:1654–1660，内核侧是 `kit_hub.py status --json`）与 `config hub show --json` | 是（T072） |
 | 反馈流 | 调度内核与调度代理的反馈 | 等 P2、P5 | 否（推测） |
 | 推进 | `drive` 推进到下一个需要用户的关口；会唤醒模型，属于 D6 的“花钱或集成”一档，也不由桌面端直接启动（D1） | 等 P6 | 否（推测） |
 

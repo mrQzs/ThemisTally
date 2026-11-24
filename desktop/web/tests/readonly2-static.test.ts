@@ -78,11 +78,11 @@ describe('D11 文件在位与页面接线', () => {
     expect(read(`${PAGES}/SecretsPage.tsx`)).toMatch(/refreshLabel=(?:"重新检查"|'重新检查')/);
   });
 
-  it('src/mock/ 仍恰有 14 份 JSON；src/pages/ 顶层仍恰有 9 个 *Page.tsx', () => {
+  it('src/mock/ 仍恰有 14 份 JSON；src/pages/ 顶层仍恰有 10 个 *Page.tsx', () => {
     const jsons = readdirSync(join(process.cwd(), MOCK)).filter((f) => f.endsWith('.json'));
     expect(jsons).toHaveLength(14);
     const pages = readdirSync(join(process.cwd(), PAGES)).filter((f) => f.endsWith('Page.tsx'));
-    expect(pages).toHaveLength(9);
+    expect(pages).toHaveLength(10);
   });
 });
 

@@ -95,7 +95,7 @@ QUIZS_LOGIC_TEST_REL = f"{TESTS_REL}/quizs-logic.test.ts"
 
 # 基线名单：src/mock 恰 14 份 JSON、src/pages 顶层恰 9 个 *Page.tsx（不新增 JSON、不新增页面文件）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 # 依赖冻结（合同 D10：package.json 与锁文件不变；行尾归一为 LF 后的字节数与 sha256）
 BASELINE_DIGESTS = {

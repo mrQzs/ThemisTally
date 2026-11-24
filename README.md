@@ -318,7 +318,7 @@ bash scripts/dispatch-pi.sh config role set execution step         # 按角色�
 bash scripts/dispatch-pi.sh config doctor                          # 每个角色的就绪总览，不调用模型
 bash scripts/dispatch-pi.sh config doctor --record <task-id>.v<N>   # 重试已派遣过的版本前：按它的版本记录核验
 bash scripts/dispatch-pi.sh config preset save default             # 方案：save / use / diff / list / show / remove
-bash scripts/dispatch-pi.sh config hub show                        # 七端各岗位的绑定：show / set <岗位> <profile> / unset <岗位>
+bash scripts/dispatch-pi.sh config hub show                        # 七端各岗位的绑定：show / set <岗位> <profile> / unset <岗位>；config hub status --json 看主任务与未读
 ```
 
 - 合同的 executor 写 `role:execution`（JSON 写 `{"role": "execution", …}`）时，执行模型来自绑定；第一次 prepare 记进 `.agent/runs/<task>/binding-v<N>.json`，同一版本之后沿用。写死模型的合同照旧以合同为准。

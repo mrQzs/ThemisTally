@@ -149,7 +149,7 @@ EXECUTOR_TEST_TOKENS = {
 
 # 基线名单：src/mock 恰 14 份 JSON、src/pages 顶层恰 9 个 *Page.tsx（不新增 JSON、不新增页面文件）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 # G01 的超时是 600s：夹具总预算压在 560s 以内（照 T024 门禁），用完就停下并在断言里写明，不等调度器来杀。
 PIPELINE_BUDGET = 560

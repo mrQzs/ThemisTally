@@ -1,4 +1,4 @@
-// 只读数据层：第 9 节有示例的 13 个读函数，返回 Promise<信封>。夹具来自 src/mock/*.json，
+// 只读数据层：第 9 节有示例的 14 个读函数，返回 Promise<信封>。夹具来自 src/mock/*.json，
 // 行为由 ?mock= 开关决定（src/mock/scenario.ts）。开发服务器与测试环境只走夹具（liveClient() 为 null）；
 // 生产构建里同源请求本机服务 /api/v1/…（src/live/ 下的传输层），?mock= 一律不生效。
 // 写操作（预览、执行、查终态）在真实模式下走服务的写路由，夹具模式下由 mock/writes.ts 按 ?write= 情景生成。
@@ -47,6 +47,7 @@ import { isEnvelope } from './live/transport';
 import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history-entries';
 import { PLUGIN_SHOWS, type PluginShowData } from './mock/readonly2-plugin-show';
 import { HUB_ROLES_POSTS } from './mock/hub-roles';
+import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
 
 // 信封（UI 文档 8.9 :1093–1095）：ok、exit_code、data、output、messages、command、elapsed_ms。
@@ -239,6 +240,37 @@ export interface HubPostRow {
 }
 export interface HubRolesData {
   posts: HubPostRow[];
+}
+
+// 七端与信箱一个阶段的记录（GET /api/v1/hub/status 的 data.tasks[].stages[]）：字段只用 T072 白名单登记的
+// （stage、worker、status、last_letter、assigned_at、delivered_at、paused_at）。stage 与 worker 是内核常量，
+// status 与三个时刻内核会给 null（没有记录），越界的枚举服务遮成 <redacted>，所以都按可空字符串收。
+export interface HubStatusStage {
+  stage: string;
+  worker: string;
+  status: string | null;
+  last_letter: string | null;
+  assigned_at: string | null;
+  delivered_at: string | null;
+  paused_at: string | null;
+}
+
+// 七端与信箱一个主任务（data.tasks[]）：五个短字段加九个阶段。task/slug/title/status/created_at 都可能是 null
+// （内核的 _str_or_none 对不是字符串的值给 null）。
+export interface HubStatusTask {
+  task: string | null;
+  slug: string | null;
+  title: string | null;
+  status: string | null;
+  created_at: string | null;
+  stages: HubStatusStage[];
+}
+
+// 七端与信箱整份数据（data）：schema_version、主任务列表与八个收件人的未读数。
+export interface HubStatusData {
+  schema_version: string;
+  tasks: HubStatusTask[];
+  unread: Record<string, number>;
 }
 
 // Quizs 提供方档案一行（GET /api/v1/quizs/providers 的 data.providers[]）：字段只用 T042 白名单登记的
@@ -648,6 +680,16 @@ export function getHubRoles(): Promise<Envelope<HubRolesData>> {
   if (client) return client.get<HubRolesData>('/api/v1/hub/roles', undefined, 30);
   return read(['config', 'hub', 'show', '--json'], () =>
     okEnvelope(['config', 'hub', 'show', '--json'], clone(HUB_ROLES_POSTS)),
+  );
+}
+
+// 七端与信箱：真实模式 GET /api/v1/hub/status（30 秒），服务的信封原样透传、失败不回落桩；桩模式走 read()
+// （?mock= 的 loading/error 先于情景），empty 时给空样例（一个主任务都没有、未读全 0）。
+export function getHubStatus(): Promise<Envelope<HubStatusData>> {
+  const client = liveClient();
+  if (client) return client.get<HubStatusData>('/api/v1/hub/status', undefined, 30);
+  return read(['config', 'hub', 'status', '--json'], (mode) =>
+    okEnvelope(['config', 'hub', 'status', '--json'], mode === 'empty' ? clone(EMPTY_HUB_STATUS) : clone(HUB_STATUS_DATA)),
   );
 }
 

@@ -1,5 +1,5 @@
 // Tab 栏（合同第 4 条，照 handoff :65–70 与 Main 画布 :40–58）：nav 主导航，高 tabbar-height、sidebar 底、
-// 上边框 sidebar-hover、左右 space-2；DOM 顺序放在内容区之前，用 order 排到最下。9 项图标在上文字在下，
+// 上边框 sidebar-hover、左右 space-2；DOM 顺序放在内容区之前，用 order 排到最下。10 个 Tab 图标在上文字在下，
 // 每项 <a href=#/id data-tab=id>；当前项 aria-current=page 加 3px 金条；计数胶囊只在任务一项；最右状态段
 // aria-live=polite。链接无修饰键左键点击先 preventDefault 再自己导航，保留当前 ?mock=。
 import { Fragment, useEffect, useState, type MouseEvent } from 'react';

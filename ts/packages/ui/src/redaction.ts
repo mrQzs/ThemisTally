@@ -180,6 +180,51 @@ export const HUB_ROLES_ALLOW: AllowList = [
 ];
 
 /**
+ * /hub/status 的白名单（config hub status --json 的 {"schema_version", "tasks":[…], "unread":{…}}）：内核只给这几个短字段
+ * （scripts/kit_roles.py 的 HUB_TASK_FIELDS 与 HUB_STAGE_FIELDS：主任务的 task/slug/title/status/created_at，九个阶段的
+ * status/last_letter/assigned_at/delivered_at/paused_at），阶段的 note、fields、owner_text 与主任务里的自由文本、路径都不给，
+ * 所以白名单能逐字段钉死。取值出处：schema_version 是 scripts/kit_roles.py 的 HUB_STATUS_SCHEMA；九个阶段与六个工人是同一处的
+ * HUB_STAGES；主任务与阶段的 status 是 scripts/kit_hub.py 的阶段状态；last_letter 是 kit_hub.py:78 的 WORKER_TYPES（工人信的
+ * 六种话）；八个未读收件人是 kit_roles.py 的 HUB_RECIPIENTS。阶段与工人都是常量，stage 与 worker 的枚举不带 null。
+ */
+export const HUB_STATUS_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-status.v1")],
+  [["tasks", "*", "task"], allowHubTaskId],
+  [["tasks", "*", "slug"], allowHubSlug],
+  [["tasks", "*", "title"], allowNullablePreviewText],
+  [["tasks", "*", "status"], allowEnum("active", "blocked", "done", "stopped", null)],
+  [["tasks", "*", "created_at"], allowIsoSecondUtc],
+  [["tasks", "*", "stages", "*", "stage"], allowEnum("1-plan", "2-contract", "3-gate-pre", "3j-jev", "4-audit-pre", "5-exec", "6-gate-post", "6j-jev", "7-audit-post")],
+  [["tasks", "*", "stages", "*", "worker"], allowEnum("planner-opus", "contract-glm", "gate-sonnet", "jev-judge", "audit-sonnet", "exec-step")],
+  [["tasks", "*", "stages", "*", "status"], allowEnum("idle", "assigned", "delivered", "failed", "paused", null)],
+  [["tasks", "*", "stages", "*", "last_letter"], allowEnum("交付", "返工完成", "提问", "阻塞", "交接", "进度", null)],
+  [["tasks", "*", "stages", "*", "assigned_at"], allowIsoSecondUtc],
+  [["tasks", "*", "stages", "*", "delivered_at"], allowIsoSecondUtc],
+  [["tasks", "*", "stages", "*", "paused_at"], allowIsoSecondUtc],
+  [["unread", "womovie-c8"], allowNonNegativeInt],
+  [["unread", "planner-opus"], allowNonNegativeInt],
+  [["unread", "contract-glm"], allowNonNegativeInt],
+  [["unread", "gate-sonnet"], allowNonNegativeInt],
+  [["unread", "audit-sonnet"], allowNonNegativeInt],
+  [["unread", "exec-step"], allowNonNegativeInt],
+  [["unread", "jev-judge"], allowNonNegativeInt],
+  [["unread", "站主"], allowNonNegativeInt],
+];
+
+/** 主任务号：null 放行；否则 T 加 3 到 6 位 ASCII 数字（scripts/kit_roles.py 的 HUB_TASK_RE：^T[0-9]{3,6}$）。 */
+export function allowHubTaskId(value: PyValue): boolean {
+  if (value === null) return true;
+  return typeof value === "string" && /^T[0-9]{3,6}$/u.test(value);
+}
+
+/** 主任务的 slug：null 放行；否则小写字母数字与 - 开头、至多 41 个字符，且不像凭据（照 allowBindingName 的 tokenShaped 用法）。 */
+export function allowHubSlug(value: PyValue): boolean {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  return /^[a-z0-9][a-z0-9-]{0,40}$/u.test(value) && !tokenShaped(value);
+}
+
+/**
  * Quizs 的思考档位（scripts/kit_roles.py 的 Quizs 段与站主核实的 Quizs providers 输出形状）：六个取值。 */
 export const QUIZS_THINKING_ENUM = allowEnum("off", "low", "medium", "high", "xhigh", "max");
 /** Quizs 的计费方式（站主核实的 Quizs providers 输出形状）：三个取值。 */

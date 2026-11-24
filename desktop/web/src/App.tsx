@@ -1,5 +1,5 @@
-// 根组件：应用框架（合同第 1、6、9 条与 Steps 9）。标题栏 + 内容区（按路由 key 重挂载以滚回顶部）+ 底部 Tab 栏。
-// 快捷键 Ctrl+1…8 与 Ctrl+, 切页；document.title 随页面变；外壳级 getStatus 供 Tab 栏计数；
+// 根组件：应用框架（合同第 1、6、9 条与 Steps 9）：标题栏 + 内容区（按路由 key 重挂载以滚回顶部）+ 底部 Tab 栏（10 个 Tab）。
+// 快捷键 Ctrl+1…9 与 Ctrl+, 切页；document.title 随页面变；外壳级 getStatus 供 Tab 栏计数；
 // 页面框架经 ShellStatusContext 向 Tab 栏上报加载状态。陈列页（#/showcase）不是 Tab，由 ShowcasePage 渲染。
 // #/first-run、#/service-status 由根上的外壳窗口整窗渲染，不挂服务窗口；外观（主题与密度）在根上，
 // 经 ThemePrefProvider 交给设置页。外观由桌面外壳保存：服务窗口经宿主、外壳页经桥；启动时同步读一次当前值，
@@ -132,7 +132,7 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   const [counts, setCounts] = useState<StatusCounts | null>(null);
   const [page, setPage] = useState<PageReport>({ phase: 'loading', at: null });
 
-  // 快捷键：Ctrl+1…8 切前 8 个 Tab，Ctrl+, 切设置。
+  // 快捷键：Ctrl+1…9 切前 9 个 Tab，Ctrl+, 切设置。
   useEffect(
     () =>
       installShortcuts((tabId) => {

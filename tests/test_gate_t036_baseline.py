@@ -370,7 +370,7 @@ def test_s09_non_goals_statics():
     jsons = sorted(p.name for p in (SRC / "mock").glob("*.json"))
     assert len(jsons) == 14, f"src/mock/ 应仍恰 14 份 JSON（现 {len(jsons)}）"
     pages = sorted(p.name for p in (SRC / "pages").glob("*Page.tsx"))
-    assert len(pages) == 9, f"src/pages/ 顶层应仍恰 9 个 *Page.tsx（现 {len(pages)}：{pages}）"
+    assert len(pages) == 10, f"src/pages/ 顶层应仍恰 10 个 *Page.tsx（现 {len(pages)}：{pages}）"
 
     mode = read_rel(MODE_REL)
     code = strip_ts_comments(mode)

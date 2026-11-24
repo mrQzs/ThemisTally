@@ -37,9 +37,9 @@ desktop/web/
                         #   加一节演示就新增一个 *Showcase.tsx（BaseShowcase 基础组件、FormsShowcase 表单与数据原子、
                         #   ShellShowcase 应用框架；EvidenceShowcase 留给后续片）
     shell/              # 应用框架：router/routes/shortcuts/theme、TitleBar/Logo/ShellMenu/TabBar/PageFrame/DisabledAction 等，各带 CSS
-    pages/              # 9 个页面占位（*Page.tsx），各用 PageFrame
+    pages/              # 10 个页面占位（*Page.tsx），各用 PageFrame
     mock/               # 夹具数据层：14 份 *.json（UI 文档第 9 节逐值相等）+ scenario.ts（?mock= 开关）/ empty.ts / shell.ts
-    api.ts              # 只读数据层：13 个读函数，返回 Promise<信封>，数据来自 mock/，运行时不发网络请求
+    api.ts              # 只读数据层：14 个读函数，返回 Promise<信封>，数据来自 mock/，运行时不发网络请求
     domain/
       attemptStates.ts  # 17 个已知状态 + 未知兜底
     icons/              # Lucide 图标（React 组件）：index.tsx 状态图标，icons/frame.tsx 框架图标（标题栏 / Tab 栏 / 刷新）
@@ -64,9 +64,9 @@ desktop/web/
 
 ## 应用框架、路由与数据层
 
-- 自写 hash 路由（不装 react-router，G2 也禁止它）：`#/overview` 总览、`#/tasks` 任务、`#/roles` 角色与模型、`#/runtimes` CLI 运行时、`#/secrets` 凭据、`#/logs` 日志与用量、`#/plugins` 插件、`#/history` 历史与审计、`#/settings` 设置；`#/showcase` 组件陈列（不是 Tab，没有当前项）。空、`#`、`#/` 与未知路径都显示总览，不改写地址。快捷键 Ctrl+1…8 依次切前 8 个 Tab，Ctrl+, 切设置；Tab 链接与快捷键导航都保留当前 `?mock=`。
+- 自写 hash 路由（不装 react-router，G2 也禁止它）：`#/overview` 总览、`#/tasks` 任务、`#/roles` 角色与模型、`#/hub` 七端与信箱、`#/runtimes` CLI 运行时、`#/secrets` 凭据、`#/logs` 日志与用量、`#/plugins` 插件、`#/history` 历史与审计、`#/settings` 设置；`#/showcase` 组件陈列（不是 Tab，没有当前项）。空、`#`、`#/` 与未知路径都显示总览，不改写地址。快捷键 Ctrl+1…9 依次切前 9 个 Tab，Ctrl+, 切设置；Tab 链接与快捷键导航都保留当前 `?mock=`。
 - `?mock=` 夹具开关（`src/mock/scenario.ts`，每次调用时读地址）五个取值：`data`（缺省）、`loading`、`empty`、`error`、`offline`，用来演示页面框架的五态与断线；`empty` 只对 status / runtimes / secrets / plugins / history 五个列表资源生效，`getMeta` 不受影响。接本机服务那一片会把它换成真实请求。
-- 数据层 `src/api.ts` 的 13 个读函数返回 `Promise<信封>`，数据取自 `src/mock/*.json`；运行时不发任何网络请求。`tests/shell-no-network.test.ts` 递归扫 `src` 全部文件，按整词查 fetch / XMLHttpRequest / EventSource / WebSocket，即不连服务的静态检查。
+- 数据层 `src/api.ts` 的 14 个读函数返回 `Promise<信封>`，数据取自 `src/mock/*.json`；运行时不发任何网络请求。`tests/shell-no-network.test.ts` 递归扫 `src` 全部文件，按整词查 fetch / XMLHttpRequest / EventSource / WebSocket，即不连服务的静态检查。
 
 ## 门禁探针目录（Q4）
 

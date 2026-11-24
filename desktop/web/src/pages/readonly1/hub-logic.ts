@@ -1,0 +1,173 @@
+// 七端与信箱纯函数（合同第 12 步 / B6）：未读行的拼法、主任务的分组与排序、阶段与主任务状态的中文与色调、
+// 阶段格的无障碍名称。不碰 DOM、不引计时器；从 ../../api 只 import type，形状由视图 import 这些函数渲染。
+import type { HubStatusStage, HubStatusTask } from '../../api';
+import { hubPostName } from './roles-logic';
+
+/** 阶段格的色调：六个取值加 none（留空，给 null 状态用）。 */
+export type HubTone = 'neutral' | 'info' | 'success' | 'danger' | 'warning' | 'none';
+
+// 未读的固定次序（scripts/kit_roles.py 的 HUB_RECIPIENTS）：只数 new/ 里的信，收信（take）把信移到 cur/。
+const UNREAD_ORDER: readonly string[] = ['womovie-c8', 'planner-opus', 'contract-glm', 'gate-sonnet', 'audit-sonnet', 'exec-step', 'jev-judge', '站主'];
+
+// 工人名 → 岗位码：前六个收件人经 hubPostName 换成中文岗位名（协调人、规划端、合同端、门禁端、审核端、执行端）。
+const WORKER_POSTS: Readonly<Record<string, string>> = {
+  'womovie-c8': 'coordinator',
+  'planner-opus': 'planner',
+  'contract-glm': 'contract',
+  'gate-sonnet': 'gate',
+  'audit-sonnet': 'audit',
+  'exec-step': 'exec',
+};
+
+/** 收件人的显示名：JEV 与站主写死，前六个走岗位中文名，未知名字原样。 */
+function unreadName(who: string): string {
+  if (who === 'jev-judge') return 'JEV';
+  if (who === '站主') return '站主';
+  const post = WORKER_POSTS[who];
+  return post === undefined ? who : hubPostName(post);
+}
+
+/** 未读一行：按固定次序只列未读大于 0 的收件人，「显示名 数字」用「 · 」连；一个都没有时写「没有未读的信」。 */
+export function hubUnreadText(unread: Record<string, number>): string {
+  const parts: string[] = [];
+  for (const who of UNREAD_ORDER) {
+    const count = unread[who];
+    if (typeof count === 'number' && count > 0) parts.push(`${unreadName(who)} ${count}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : '没有未读的信';
+}
+
+/** 未读是不是全 0（空态判定用：一个主任务都没有且未读全 0 才算空）。 */
+export function hubUnreadAllZero(unread: Record<string, number>): boolean {
+  return Object.values(unread).every((count) => !(typeof count === 'number' && count > 0));
+}
+
+/** 主任务号里的数字：读不出给 null（同组内排最后，保持输入顺序）。 */
+function taskNumber(task: string | null): number | null {
+  if (task === null) return null;
+  const found = /\d+/.exec(task);
+  return found === null ? null : Number(found[0]);
+}
+
+/** status 是不是 done：内核没给 status（null）或取值未知时都算没结项。 */
+function isDone(task: HubStatusTask): boolean {
+  return task.status === 'done';
+}
+
+/** 一组主任务：没结项的在上、已结项的在下；组内按任务号里的数字从大到小，读不出的排最后。 */
+function sortedGroup(tasks: readonly HubStatusTask[]): HubStatusTask[] {
+  return [...tasks].sort((a, b) => {
+    const left = taskNumber(a.task);
+    const right = taskNumber(b.task);
+    if (left === null && right === null) return 0;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return right - left;
+  });
+}
+
+/** 没结项的主任务（status 不是 done），按任务号从大到小。 */
+export function hubOpenTasks(tasks: readonly HubStatusTask[]): HubStatusTask[] {
+  return sortedGroup(tasks.filter((task) => !isDone(task)));
+}
+
+/** 已结项的主任务（status 是 done），按任务号从大到小。 */
+export function hubDoneTasks(tasks: readonly HubStatusTask[]): HubStatusTask[] {
+  return sortedGroup(tasks.filter(isDone));
+}
+
+// 九个阶段的中文名（scripts/kit_roles.py 的 HUB_STAGES 的次序与名字）；未知阶段名原样。
+const STAGE_NAMES: Readonly<Record<string, string>> = {
+  '1-plan': '规划',
+  '2-contract': '合同',
+  '3-gate-pre': '门禁（战前）',
+  '3j-jev': 'JEV（战前）',
+  '4-audit-pre': '一审',
+  '5-exec': '执行',
+  '6-gate-post': '门禁（战后）',
+  '6j-jev': 'JEV（战后）',
+  '7-audit-post': '终审',
+};
+
+/** 阶段中文名：未知原样。 */
+export function hubStageName(stage: string): string {
+  return STAGE_NAMES[stage] ?? stage;
+}
+
+// 阶段状态的中文与色调（scripts/kit_hub.py 的阶段状态）：null 是没有记录，色调留空（none）。
+const STAGE_STATUS_TEXT: Readonly<Record<string, string>> = {
+  idle: '未开始',
+  assigned: '进行中',
+  delivered: '已交付',
+  failed: '失败',
+  paused: '暂停',
+};
+
+/** 阶段状态中文：null 写「没有记录」，未知原样。 */
+export function hubStageStatusText(status: string | null): string {
+  if (status === null) return '没有记录';
+  return STAGE_STATUS_TEXT[status] ?? status;
+}
+
+const STAGE_TONES: Readonly<Record<string, HubTone>> = {
+  idle: 'neutral',
+  assigned: 'info',
+  delivered: 'success',
+  failed: 'danger',
+  paused: 'warning',
+};
+
+/** 阶段色调：null 是 none（留空），未知归 neutral。 */
+export function hubStageTone(status: string | null): HubTone {
+  if (status === null) return 'none';
+  return STAGE_TONES[status] ?? 'neutral';
+}
+
+// 主任务状态的中文与色调（scripts/kit_roles.py 的 HUB_TASK_FIELDS 的 status）：null 写「—」。
+const TASK_STATUS_TEXT: Readonly<Record<string, string>> = {
+  active: '进行中',
+  blocked: '阻塞',
+  done: '已结项',
+  stopped: '已停止',
+};
+
+/** 主任务状态中文：null 写「—」，未知原样。 */
+export function hubTaskStatusText(status: string | null): string {
+  if (status === null) return '—';
+  return TASK_STATUS_TEXT[status] ?? status;
+}
+
+const TASK_TONES: Readonly<Record<string, HubTone>> = {
+  active: 'info',
+  blocked: 'warning',
+  done: 'success',
+  stopped: 'neutral',
+};
+
+/** 主任务状态色调：null 与未知都归 neutral。 */
+export function hubTaskTone(status: string | null): HubTone {
+  if (status === null) return 'neutral';
+  return TASK_TONES[status] ?? 'neutral';
+}
+
+/** 本地时间 MM-DD HH:mm；解析不了就原样显示内核给的原文（含被遮成 <redacted> 的值）。 */
+function hubClock(value: string): string {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return value;
+  const pad = (part: number): string => String(part).padStart(2, '0');
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+/**
+ * 阶段格的无障碍名称（逐字）：`阶段中文名：阶段状态中文（工人名），开工 时刻，交付 时刻`。工人名为空时省略括号那截；
+ * 开工、交付、暂停三个时刻有哪个写哪个（暂停写成「暂停 时刻」）。
+ */
+export function hubStageLabel(stage: HubStatusStage): string {
+  const head = `${hubStageName(stage.stage)}：${hubStageStatusText(stage.status)}`;
+  const who = stage.worker === '' ? '' : `（${stage.worker}）`;
+  const times: string[] = [];
+  if (stage.assigned_at !== null) times.push(`开工 ${hubClock(stage.assigned_at)}`);
+  if (stage.delivered_at !== null) times.push(`交付 ${hubClock(stage.delivered_at)}`);
+  if (stage.paused_at !== null) times.push(`暂停 ${hubClock(stage.paused_at)}`);
+  return [head + who, ...times].join('，');
+}

@@ -31,12 +31,12 @@ function setup(props: Partial<React.ComponentProps<typeof TabBar>> = {}) {
 }
 
 describe('Tab 栏', () => {
-  it('9 项顺序、data-tab 与文字正确，历史与设置之间有分隔线', () => {
+  it('10 项顺序、data-tab 与文字正确，历史与设置之间有分隔线', () => {
     const { container } = setup();
     const tabs = Array.from(container.querySelectorAll('[data-tab]')).map((el) => el.getAttribute('data-tab'));
-    expect(tabs).toEqual(['overview', 'tasks', 'roles', 'runtimes', 'secrets', 'logs', 'plugins', 'history', 'settings']);
+    expect(tabs).toEqual(['overview', 'tasks', 'roles', 'hub', 'runtimes', 'secrets', 'logs', 'plugins', 'history', 'settings']);
     const labels = Array.from(container.querySelectorAll('[data-tab] .tt-tabbar__label')).map((el) => el.textContent);
-    expect(labels).toEqual(['总览', '任务', '角色与模型', 'CLI 运行时', '凭据', '日志与用量', '插件', '历史与审计', '设置']);
+    expect(labels).toEqual(['总览', '任务', '角色与模型', '七端与信箱', 'CLI 运行时', '凭据', '日志与用量', '插件', '历史与审计', '设置']);
     expect(container.querySelector('[data-tab-divider]')).not.toBeNull();
     // 分隔线在 history 与 settings 之间
     const all = Array.from(container.querySelector('[aria-label="主导航"]')!.children);

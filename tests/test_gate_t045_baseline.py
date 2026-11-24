@@ -90,7 +90,7 @@ EXEC_COMP_TEST_REL = f"{TESTS_REL}/writes-hub-bind.test.tsx"
 
 # 基线名单：src/mock 恰 14 份 JSON、src/pages 顶层恰 9 个 *Page.tsx（不新增 JSON、不新增页面文件）
 BASELINE_MOCK_JSON_COUNT = 14
-BASELINE_PAGE_COUNT = 9
+BASELINE_PAGE_COUNT = 10
 
 # 禁改文件的基线冻结（行尾归一 LF 后的字节数与 sha256；合同 forbidden_paths：依赖、roles-styles.css、
 # mock/profiles.json、hubChangeLines.ts 一个字节都不许动——桩的禁用数 11 与探针的期望值都依赖这些夹具；
