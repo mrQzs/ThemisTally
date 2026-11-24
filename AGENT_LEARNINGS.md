@@ -29,7 +29,7 @@
 ## 速查（每次开工先过这十四行；详细做法看第 1 节同号条目）
 
 - R01 内容和命令里不手打反斜杠：Python 用 chr(92) 一类，Bash 用 grep -F，改文件用 Edit；写完跑 `ui/bs_count.py`。
-- R02 超过一个表达式不写 `python -c`、`python -` 或 heredoc：查 JSON 用 `ui/json_peek.py`（`-` 读管道、--fields、--where、--count、--shape、--last），其余写成 ui/ 下带用法行的脚本。
+- R02 超过一个表达式不写 `python -c`、`python -` 或 heredoc：查 JSON 用 `ui/json_peek.py`（`-` 读管道、--fields、--where、--count、--shape、--last），其余写成 ui/ 下带用法行的脚本；新写之前先 `ls ui | grep <关键字>`，Write 回报 updated 就停。
 - R03 对行为下断言、给别人具体建议之前，先读代码或实跑；说“不可接受、只能等”之前，先读下游的退路（错误类、退出码、替补、定时任务）。
 - R04 写给别人看的话，每个数字和事实都有当场查过的出处；没查的写“未核实”。
 - R05 说“过了、抓住了、一致”之前，确认真走到了要测的路径：打开 M*.log 看挂在哪条断言，场景断言一句必有的文字。
@@ -38,7 +38,7 @@
 - R08 数字与名单用命令算，写上命令、数的是什么和单位。
 - R09 重活经 `ui/in_lane.py` 进车道；枢纽忙不忙看阶段，不看“在跑的执行端”。
 - R10 事件名、子命令、参数、文件名、命令收哪些状态，先在账本、--help、源码或磁盘上确认。
-- R11 每轮内核检查固定带守卫测试：mutation-specs、source-hygiene、schemas、status-inputs、test_kernel_impl。
+- R11 每轮内核检查固定带守卫测试：mutation-specs、source-hygiene、schemas、status-inputs、test_kernel_impl；排车道前 `ui/lint_round_checks.py <检查脚本>`，并先单跑直接相关的那个文件。零散 pytest 用 `ui/pytest_lane.sh`（R29）。
 - R12 脚本改文件用 read_bytes、write_bytes；改完看 git diff --stat。
 - R15 检查或变异跑着的那棵树，不改、不变基、不合入。
 - R22 测试接管道就以 `set -o pipefail;` 开头，看被测程序自己的退出码。
@@ -59,9 +59,9 @@
 - 挡板：Write、Edit 之后先跑 `ui/bs_count.py <文件…>`（或根目录的 eol.py），计数做成执行的前提，不是 0 或数不到就停下逐个找；长文件整份 Write 后，计数与 tsc 都过才写下一个；TS 每片带 source-hygiene.test.ts；生成的源码先 import、node --check 或 tsc。（11-01 起用过的 to_triple.py 在 scratchpad，没搬进 ui/。）
 
 ### R02 命令行里内联多语句 Python（python -c、python -、喂给解释器的 heredoc）
-- 次数与日期：约 68 次。11-04 ×3；11-06；11-10 ×3；11-11；11-12 ×2；11-13 ×3；11-16 ×12；11-19 ×8；11-20；11-22 ×4；11-24 ×约 30（一个会话里查 JSON 字段、数事件、看结构几乎全写成多语句 `-c`，现成的 json_peek.py 一次没用；用户当天指出“肯定有重复再犯的错误”）。
+- 次数与日期：约 70 次。11-04 ×3；11-06；11-10 ×3；11-11；11-12 ×2；11-13 ×3；11-16 ×12；11-19 ×8；11-20；11-22 ×4；11-24 ×约 32（一个会话里查 JSON 字段、数事件、看结构几乎全写成多语句 `-c`，现成的 json_peek.py 一次没用；用户当天指出“肯定有重复再犯的错误”。精简后当天又两次：读 ui-roadmap.html 写了 `-c`，而清单里就有 html_text.py；接着没 `ls` 就 Write 了同名的 html_text.py，盖掉接口不同的旧版，见回报 updated 才停，用 transcript_versions.py 取回）。
 - 后果：多是“看一眼”的顺手命令，也有占位的空 heredoc：11-16 补丁串被这一层改坏、下一行又没用 && 接，没打补丁的脚本照样跑到了 M7 worktree 上。
-- 做法：超过一个表达式就用 Write 写成 ui/ 下带用法行的脚本再跑；-c 只留给不含引号嵌套、不含特殊字符的一句求值。先用现成的：`ui/json_peek.py`（JSON、JSONL）、`ui/ledger_since.py`（账本）、`ui/spec_peek.py` 与 `ui/subset_spec.py`（变异清单）、`ui/html_text.py`、`ui/replace_line.py`（按前缀换一行）、eol.py；JSONL 的几个字段 grep -o 就够；反复的核对留成带参数的脚本。改几行用 Edit，整份用 Write，追加纯文本用 cat >> 文件 <<'EOF'；命令写完整再发，开头不放解释器；node -e 同理；切片位置在最后一次替换之后算。
+- 做法：超过一个表达式就用 Write 写成 ui/ 下带用法行的脚本再跑；-c 只留给不含引号嵌套、不含特殊字符的一句求值。先用现成的：`ui/json_peek.py`（JSON、JSONL）、`ui/ledger_since.py`（账本）、`ui/spec_peek.py` 与 `ui/subset_spec.py`（变异清单）、`ui/html_text.py`（从标记起的正文）与 `ui/html_grep.py`（按正则带上下文）、`ui/transcript_versions.py`（从会话记录取回任意路径文件的各版）、`ui/replace_line.py`（按前缀换一行）、eol.py；JSONL 的几个字段 grep -o 就够；反复的核对留成带参数的脚本。改几行用 Edit，整份用 Write，追加纯文本用 cat >> 文件 <<'EOF'；命令写完整再发，开头不放解释器；node -e 同理；切片位置在最后一次替换之后算。
 - 挡板：11-24 起 `ui/json_peek.py` 认 `-`（读管道，如 `config doctor --json | json_peek.py - roles --fields role,ready --where role=execution`）、--fields（点路径）、--where k=v、--count 字段、--shape（只看结构不看值，查来历不明的文件用它）、--first、--last：今天那三十次都是这几种，查 JSON 一律先想它。压缩上下文后的第一条 Bash 前，扫一遍有没有 python -c、python -、反斜杠；新写工具前先 `ls ui | grep <关键字>`、翻记忆的工具清单（11-19 盖掉过同名的 json_peek.py），Write 回报 updated 而我以为是新文件，就立刻停下。
 
 ### R03 没读代码、没查现场，就对行为下断言或给别人具体建议
@@ -120,9 +120,10 @@
 - 做法：事件名照 `grep -oE '"event": "[^"]+"' events.jsonl | sort | uniq -c` 核（records.committed、owner.swept、owner_sweep.exited、landing.undone、regression.swept）；子命令先看 --help，“好像没这条路”先看顶层 kit_hub.py --help，设计文档的写法不算数；照 argparse 的选项写，不照 dest；匹配工具输出前先印一行真实输出，数量抽数字比；用共用辅助先看支持的写法（globPaths 只认星号）；行号来自刚跑的 grep -n，没核过只写函数名；跑别的仓库的测试先读它 package.json 的 test 脚本（Quizs 见 Z05）；不常用的脚本先 head 看用法行。
 
 ### R11 排进车道之前，没做便宜的检查
-- 次数与日期：11 次。11-01；11-04；11-12；11-13；11-14 ×2；11-16；11-17；11-19；11-22；11-23。
+- 次数与日期：13 次。11-01；11-04；11-12；11-13；11-14 ×2；11-16；11-17；11-19；11-22；11-23；11-24 ×2（第 217 轮：没先单跑 instruction-quizs 契约，17 分钟的整套红在“多 19 行”的计数快照上；照第 216 轮改检查脚本时又删掉了守卫清单里的 kernel_impl）。
 - 后果：--carry 没进转交名单 HUB_COMMANDS，被启动器悄悄丢掉九轮，从没生效过。
-- 做法：守卫测试每轮全跑：mutation-specs、source-hygiene、schemas.test.ts、status-inputs.test.ts、tests/test_kernel_impl.py。改了命令集、参数或 --json 形状，跑 ts/packages/ui 全部测试，grep 谁在枚举解析器（build_parser、--dry-run、TS_CONFIG_COMMANDS），可预览的写命令同轮记进 writeroutes.ts 的 PENDING_WRITE_COMMAND_PATHS；动了转交名单或新增命令，补 pyargs-v1 的 Schema 与样例，在 hub-handoff 契约加一行用到新选项的调用；改了哪条 pytest 用例，就在 ts/packages/contracts/test/ grep 它的名字，命中的契约都进检查、计数快照逐个核增量。新测试先单跑（-t），新契约先 tsc；生成变异清单的脚本先空跑见 N ok；没有 node_modules 的副本测不到类型；--json 那一步的 expect 只用不带引号的词。
+- 做法：守卫测试每轮全跑：mutation-specs、source-hygiene、schemas.test.ts、status-inputs.test.ts、tests/test_kernel_impl.py。改了命令集、参数或 --json 形状，跑 ts/packages/ui 全部测试，grep 谁在枚举解析器（build_parser、--dry-run、TS_CONFIG_COMMANDS），可预览的写命令同轮记进 writeroutes.ts 的 PENDING_WRITE_COMMAND_PATHS；动了转交名单或新增命令，补 pyargs-v1 的 Schema 与样例，在 hub-handoff 契约加一行用到新选项的调用；改了哪条 pytest 用例，就在 ts/packages/contracts/test/ grep 它的名字，命中的契约都进检查、计数快照逐个核增量。新测试先单跑（-t），新契约先 tsc；生成变异清单的脚本先空跑见 N ok；没有 node_modules 的副本测不到类型；--json 那一步的 expect 只用不带引号的词。改了说明文字、清单或模板的行数，先 grep 测试里的 toBe(数字) 与 length，再单跑直接相关的那个文件。
+- 挡板（11-24 起）：检查脚本排进车道之前先跑 `python -X utf8 ui/lint_round_checks.py <检查脚本>`：守卫五项缺一项、basetemp 不在 scratchpad 就退出 1。
 
 ### R12 写文件把换行改了
 - 次数与日期：11 次。10-22；10-26；10-27；10-28；11-01 ×2；11-04；11-06；11-13 ×2；11-23。
@@ -212,9 +213,9 @@
 - 做法：land 脚本、冒烟清单、比对脚本从最近一份跑通过的复制再改（m1_land.sh、plan-t053.json），遮掩表整份带过来；给别人的循环写脚本先读它判定完成的条件。
 
 ### R29 pytest 的 basetemp 放错地方
-- 次数与日期：4 次。10-24；10-26；11-10；11-14。
-- 后果：上级目录不存在，全量 45 秒就结束（2995 个 error），变异脚本还当成了抓住。
-- 做法：basetemp 放会话 scratchpad（不在任何仓库里），先建上级目录，写进固定的检查脚本（根目录的 run_checks2.sh）；开跑后先看头一分钟输出。
+- 次数与日期：5 次。10-24；10-26；11-10；11-14；11-24（补跑 test_kernel_impl 时照 AGENTS.md 给 Codex 沙箱的写法放进 `.agent/runs/_tmp`，红 2 条 ui 发现用例，挪到 scratchpad 186 条全过）。
+- 后果：上级目录不存在，全量 45 秒就结束（2995 个 error），变异脚本还当成了抓住；放进仓库里则 kernel_impl 按设计就红，像是回归。
+- 做法：basetemp 放会话 scratchpad（不在任何仓库里），先建上级目录，写进固定的检查脚本（根目录的 run_checks2.sh）；开跑后先看头一分钟输出。零散的 pytest 一律 `bash ui/pytest_lane.sh <标签> <pytest 参数…>`（临时目录自动放 scratchpad、按标签分子目录、进车道）；检查脚本过 `ui/lint_round_checks.py`。
 
 ### R30 会改状态的命令，先动作后查看
 - 次数与日期：4 次。10-21 ×2；11-19；11-22。
