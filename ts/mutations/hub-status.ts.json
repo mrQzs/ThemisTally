@@ -1,0 +1,100 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/roles-commands.contract.test.ts",
+  "-t",
+  "hub status",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 1800,
+ "mutations": [
+  {
+   "name": "T01 改成按字符串排序",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "keys.sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)) || cmpCodePoints(left, right));",
+   "new": "keys.sort(cmpCodePoints);"
+  },
+  {
+   "name": "T02 漏掉数字检查",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "const HUB_TASK_RE = /^T[0-9]{3,6}$/u;",
+   "new": "const HUB_TASK_RE = /^T.{3,6}$/u;"
+  },
+  {
+   "name": "T03 阶段多给 note",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "const HUB_STAGE_FIELDS = [\"status\", \"last_letter\", \"assigned_at\", \"delivered_at\", \"paused_at\"];",
+   "new": "const HUB_STAGE_FIELDS = [\"status\", \"last_letter\", \"assigned_at\", \"delivered_at\", \"paused_at\", \"note\"];"
+  },
+  {
+   "name": "T04 不是字符串的值原样给",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "[field, text(found.get(field))]",
+   "new": "[field, found.get(field) ?? null]"
+  },
+  {
+   "name": "T05 未读漏了站主",
+   "file": "ts/packages/config/src/roles-check.ts",
+   "old": "\"exec-step\", \"jev-judge\", \"站主\"];",
+   "new": "\"exec-step\", \"jev-judge\"];"
+  },
+  {
+   "name": "T06 数的是 cur/",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "const box = join(inbox, name, \"new\");",
+   "new": "const box = join(inbox, name, \"cur\");"
+  },
+  {
+   "name": "T07 没有信箱时报错",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "|| isLinkOrJunction(path)) return [[], null];",
+   "new": "|| isLinkOrJunction(path)) return [[], \"没有 hub 的状态文件\"];"
+  },
+  {
+   "name": "T08 坏 JSON 时当成空",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "throw error;\n    data = null;",
+   "new": "throw error;\n    data = new Map();"
+  },
+  {
+   "name": "T09 state.json 是链接也读",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": " || lstatOrNull(path) === null || isLinkOrJunction(path)) return",
+   "new": " || lstatOrNull(path) === null) return"
+  },
+  {
+   "name": "T10 中间一级与 new/ 是链接也数",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "[mailbox, inbox, join(inbox, name), box].every(",
+   "new": "[mailbox, inbox].every("
+  },
+  {
+   "name": "T11 点开头的也数",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "entry.endsWith(\".md\") && !entry.startsWith(\".\") && lstatOrNull",
+   "new": "entry.endsWith(\".md\") && lstatOrNull"
+  },
+  {
+   "name": "T12 目录与链接也算信",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "lstatOrNull(join(box, entry))?.isFile === true",
+   "new": "lstatOrNull(join(box, entry)) !== null"
+  },
+  {
+   "name": "T13 state.json 读不出时当成空",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "if (error instanceof PyOSError) return [[], `读不出 hub 的状态文件：${path}（${error.strerror}）`];",
+   "new": "if (error instanceof PyOSError) return [[], null];"
+  },
+  {
+   "name": "T14 缺的阶段不列",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "row.set(\"stages\", HUB_STAGES.map(([stage, worker]) => {",
+   "new": "row.set(\"stages\", HUB_STAGES.filter(([stage]) => stages.has(stage)).map(([stage, worker]) => {"
+  }
+ ]
+}

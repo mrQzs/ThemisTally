@@ -1,0 +1,109 @@
+{
+ "command": [
+  "python",
+  "-m",
+  "pytest",
+  "tests/test_kit_roles.py",
+  "tests/test_kit_hub.py",
+  "-q",
+  "-x",
+  "-p",
+  "no:cacheprovider",
+  "-k",
+  "HubStatus or mirrors_the_hub_stages"
+ ],
+ "cwd": ".",
+ "timeout_seconds": 600,
+ "mutations": [
+  {
+   "name": "P01 改成按字符串排序",
+   "file": "scripts/kit_roles.py",
+   "old": "key=lambda key: (int(key[1:]), key))",
+   "new": "key=lambda key: key)"
+  },
+  {
+   "name": "P02 漏掉数字检查",
+   "file": "scripts/kit_roles.py",
+   "old": "HUB_TASK_RE = re.compile(\"T[0-9]{3,6}\")",
+   "new": "HUB_TASK_RE = re.compile(\"T.{3,6}\")"
+  },
+  {
+   "name": "P03 阶段多给 note",
+   "file": "scripts/kit_roles.py",
+   "old": "HUB_STAGE_FIELDS = (\"status\", \"last_letter\", \"assigned_at\", \"delivered_at\", \"paused_at\")",
+   "new": "HUB_STAGE_FIELDS = (\"status\", \"last_letter\", \"assigned_at\", \"delivered_at\", \"paused_at\", \"note\")"
+  },
+  {
+   "name": "P04 不是字符串的值原样给",
+   "file": "scripts/kit_roles.py",
+   "old": "def _str_or_none(value: Any) -> Optional[str]:\n    return value if isinstance(value, str) else None",
+   "new": "def _str_or_none(value: Any) -> Optional[str]:\n    return value"
+  },
+  {
+   "name": "P05 未读漏了站主",
+   "file": "scripts/kit_roles.py",
+   "old": "\"exec-step\", \"jev-judge\", \"站主\")",
+   "new": "\"exec-step\", \"jev-judge\")"
+  },
+  {
+   "name": "P06 数的是 cur/",
+   "file": "scripts/kit_roles.py",
+   "old": "box = inbox / name / \"new\"",
+   "new": "box = inbox / name / \"cur\""
+  },
+  {
+   "name": "P07 没有信箱时报错",
+   "file": "scripts/kit_roles.py",
+   "old": "or pd.is_link_or_junction(path):\n            return []",
+   "new": "or pd.is_link_or_junction(path):\n            raise _error(\"没有 hub 的状态文件\")"
+  },
+  {
+   "name": "P08 坏 JSON 时当成空",
+   "file": "scripts/kit_roles.py",
+   "old": "    except (ValueError, RecursionError):\n        data = None",
+   "new": "    except (ValueError, RecursionError):\n        data = {}"
+  },
+  {
+   "name": "P09 state.json 是链接也读",
+   "file": "scripts/kit_roles.py",
+   "old": " or _lstat(path) is None or pd.is_link_or_junction(path):",
+   "new": " or _lstat(path) is None:"
+  },
+  {
+   "name": "P10 中间一级与 new/ 是链接也数",
+   "file": "scripts/kit_roles.py",
+   "old": "for folder in (mailbox, inbox, inbox / name, box)",
+   "new": "for folder in (mailbox, inbox)"
+  },
+  {
+   "name": "P11 点开头的也数",
+   "file": "scripts/kit_roles.py",
+   "old": "if entry.name.endswith(\".md\") and not entry.name.startswith(\".\")",
+   "new": "if entry.name.endswith(\".md\")"
+  },
+  {
+   "name": "P12 目录与链接也算信",
+   "file": "scripts/kit_roles.py",
+   "old": "and not entry.name.startswith(\".\")\n                   and _regular_file(entry))",
+   "new": "and not entry.name.startswith(\".\"))"
+  },
+  {
+   "name": "P13 看不了的收件箱报错，不记 0",
+   "file": "scripts/kit_roles.py",
+   "old": "    except OSError:\n        return 0",
+   "new": "    except OSError:\n        raise"
+  },
+  {
+   "name": "P14 state.json 读不出时当成空",
+   "file": "scripts/kit_roles.py",
+   "old": "    except OSError as exc:\n        raise _error(\"读不出 hub 的状态文件：%s\" % _unreadable(path, exc))",
+   "new": "    except OSError as exc:\n        return []"
+  },
+  {
+   "name": "P15 缺的阶段不列",
+   "file": "scripts/kit_roles.py",
+   "old": "for stage, worker in HUB_STAGES]",
+   "new": "for stage, worker in HUB_STAGES if stage in stages]"
+  }
+ ]
+}

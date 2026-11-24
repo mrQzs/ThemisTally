@@ -1669,9 +1669,12 @@ def build_parser() -> argparse.ArgumentParser:
     _preview_options(q)
     p.set_defaults(func=_roles_command("cmd_role"))
 
-    p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset")
+    p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
+    q.add_argument("--json", action="store_true")
+    q = actions.add_parser("status", help="hub 的主任务、九个阶段的状态与各收件人的未读（r3 第 218 轮）：只读信箱的 state.json 与 new/，"
+                                          "不读配置")
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("set", help="<岗位> <profile>；适配器要在这个岗位允许的范围里")
     q.add_argument("post")

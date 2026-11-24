@@ -2327,5 +2327,244 @@ class QuizsFacts(RolesRepo):
         self.assertEqual([line.split()[0] for line in lines if not line.startswith("  ")], list(names))
 
 
+#: config hub status（r3 第 218 轮）：九个阶段与各自的工人、各收件人的次序，照 kit_hub 的 STAGES 与 ROSTER 加站主手写
+#: （kit_roles 另放的那两份常量由 test_kit_hub 核对）
+HUB_NINE = [("1-plan", "planner-opus"), ("2-contract", "contract-glm"), ("3-gate-pre", "gate-sonnet"), ("3j-jev", "jev-judge"),
+            ("4-audit-pre", "audit-sonnet"), ("5-exec", "exec-step"), ("6-gate-post", "gate-sonnet"), ("6j-jev", "jev-judge"),
+            ("7-audit-post", "audit-sonnet")]
+HUB_INBOXES = ["womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主"]
+
+
+class HubStatus(RolesRepo):
+    """r3 第 218 轮：config hub status 只读信箱的 state.json 与各收件人的 new/，主任务与阶段只给列出的几个键。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+        self.state_file = self.mailbox / "ledger" / "state.json"
+
+    def state(self, tasks=None, raw=None):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        data = raw if isinstance(raw, bytes) else (raw if raw is not None else json.dumps({"tasks": tasks}, ensure_ascii=False)).encode("utf-8")
+        self.state_file.write_bytes(data)
+
+    def letters(self, name, *files, box="new"):
+        folder = self.mailbox / "inbox" / name / box
+        folder.mkdir(parents=True, exist_ok=True)
+        for file in files:
+            (folder / file).write_text("信", encoding="utf-8")
+        return folder
+
+    def status(self):
+        code, out, err = run_config(["hub", "status", "--json"], self.repo)
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["schema_version", "tasks", "unread"])
+        self.assertEqual(payload["schema_version"], "hub-status.v1")
+        return payload
+
+    def refused(self, needle, reason=""):
+        """两种输出都报同一行错、退出 1、stdout 为空：“ERROR: <needle><state.json 的路径><reason>”。"""
+        for argv in (["hub", "status", "--json"], ["hub", "status"]):
+            code, out, err = run_config(argv, self.repo)
+            self.assertEqual((code, out), (1, ""), err)
+            head, tail = "ERROR: " + needle, reason + chr(10)
+            self.assertTrue(err.startswith(head) and err.endswith(tail), err)
+            self.assertEqual(os.path.normcase(err[len(head):len(err) - len(tail)]), os.path.normcase(str(self.state_file)))
+
+    def link_dir(self, link, target):
+        """目录链接：Windows 上建 junction（Python 3.12 之前 islink 认不出它），别的平台建符号链接；建不了就跳过。"""
+        try:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(target), str(link))
+            else:
+                os.symlink(str(target), str(link), target_is_directory=True)
+        except (OSError, ImportError, AttributeError):
+            self.skipTest("建不了目录链接")
+
+    def link_file(self, link, target):
+        try:
+            os.symlink(str(target), str(link))
+        except (OSError, NotImplementedError):
+            self.skipTest("建不了文件的符号链接")
+
+    @staticmethod
+    def bare(stage, worker):
+        return {"stage": stage, "worker": worker, "status": None, "last_letter": None, "assigned_at": None, "delivered_at": None,
+                "paused_at": None}
+
+    def test_only_the_listed_keys_are_given(self):
+        # 阶段的 note、fields、kind、owner_text、problems、redelivered 与主任务的 contract、notes、workspaces 等都不给：里面有自由文本与路径
+        hidden, path = "自由文本的备注", "C:/Users/someone/secret-notes.txt"
+        self.state({"T071": {
+            "task": "T071", "slug": "hub-status", "title": "七端页的读路由", "status": "active", "created_at": "2026-11-24T00:00:00Z",
+            "base_head": "a" * 40, "contract_task": "t071-hub-status", "jev_enabled": True, "contract": {"key": "t071.v1", "path": path},
+            "oracle": {"sha": "b" * 40}, "exec": {"run_dir": path}, "notes": [hidden], "workspaces": {"stage": {"path": path}},
+            "stages": {"1-plan": {"status": "delivered", "last_letter": "交付", "assigned_at": "2026-11-24T00:01:00Z",
+                                  "delivered_at": "2026-11-24T00:02:00Z", "note": hidden, "fields": {"摘要": hidden}, "kind": "交付",
+                                  "owner_text": hidden, "problems": [hidden], "redelivered": True},
+                       "2-contract": {"status": "paused", "last_letter": "提问", "paused_at": "2026-11-24T00:03:00Z", "note": path}}}})
+        self.assertIn(hidden, self.state_file.read_text(encoding="utf-8"))
+        (task,) = self.status()["tasks"]
+        self.assertEqual(list(task), ["task", "slug", "title", "status", "created_at", "stages"])
+        self.assertEqual([task[field] for field in ("task", "slug", "title", "status", "created_at")],
+                         ["T071", "hub-status", "七端页的读路由", "active", "2026-11-24T00:00:00Z"])
+        for stage in task["stages"]:
+            self.assertEqual(list(stage), ["stage", "worker", "status", "last_letter", "assigned_at", "delivered_at", "paused_at"])
+        self.assertEqual(task["stages"][0], {"stage": "1-plan", "worker": "planner-opus", "status": "delivered", "last_letter": "交付",
+                                             "assigned_at": "2026-11-24T00:01:00Z", "delivered_at": "2026-11-24T00:02:00Z",
+                                             "paused_at": None})
+        self.assertEqual(task["stages"][1], {"stage": "2-contract", "worker": "contract-glm", "status": "paused", "last_letter": "提问",
+                                             "assigned_at": None, "delivered_at": None, "paused_at": "2026-11-24T00:03:00Z"})
+        for argv in (["hub", "status", "--json"], ["hub", "status"]):
+            code, out, err = run_config(argv, self.repo)
+            self.assertEqual(code, 0, err)
+            self.assertIn("T071", out)
+            self.assertNotIn(hidden, out)
+            self.assertNotIn("secret-notes", out)
+
+    def test_main_tasks_sort_by_number_and_other_keys_are_skipped(self):
+        # T 后面按整数排（T1000 在 T999 之后）；一样大时按键名。位数不对、小写、不是 ASCII 数字、末尾带换行的键都跳过
+        wide, arabic = "T" + chr(0xFF11) + chr(0xFF12) + chr(0xFF13), "T" + chr(0x661) + chr(0x662) + chr(0x663)
+        keys = ["T1000", "T999", "T100", "T099", "T0999", "T12", "T1234567", "t100", "TX01", wide, arabic, "T100" + chr(10), "notes"]
+        self.state({key: {"task": key} for key in keys})
+        self.assertEqual([task["task"] for task in self.status()["tasks"]], ["T099", "T100", "T0999", "T999", "T1000"])
+
+    def test_values_that_are_not_strings_become_null(self):
+        self.state({
+            "T001": {"task": 1, "slug": ["a"], "title": {"t": "x"}, "status": None, "created_at": 1.5,
+                     "stages": {"1-plan": {"status": 2, "last_letter": ["交付"], "assigned_at": {"at": "x"}, "delivered_at": None,
+                                           "paused_at": True}}},
+            "T002": "主任务不是对象",
+            "T003": {"task": "T003", "stages": ["1-plan"]},
+            "T004": {"task": "T004", "stages": {"1-plan": "delivered"}}})
+        tasks = self.status()["tasks"]
+        bare = [self.bare(stage, worker) for stage, worker in HUB_NINE]
+        nothing = dict.fromkeys(("task", "slug", "title", "status", "created_at"))
+        self.assertEqual(tasks[0], dict(nothing, stages=bare))
+        self.assertEqual(tasks[1], dict(nothing, stages=bare))
+        self.assertEqual(tasks[2], dict(nothing, task="T003", stages=bare))
+        self.assertEqual(tasks[3], dict(nothing, task="T004", stages=bare))
+
+    def test_missing_stages_are_null(self):
+        self.state({"T005": {"task": "T005", "slug": "s", "status": "active",
+                             "stages": {"5-exec": {"status": "assigned", "assigned_at": "2026-11-24T01:00:00Z"}, "8-extra": {"status": "x"}}}})
+        (task,) = self.status()["tasks"]
+        self.assertEqual((task["title"], task["created_at"]), (None, None))
+        self.assertEqual([(stage["stage"], stage["worker"]) for stage in task["stages"]], HUB_NINE)
+        expected = [self.bare(stage, worker) for stage, worker in HUB_NINE]
+        expected[5].update(status="assigned", assigned_at="2026-11-24T01:00:00Z")
+        self.assertEqual(task["stages"], expected)
+
+    def test_without_a_mailbox_the_lists_are_empty_and_exit_0(self):
+        self.write({"runtimes": {"pi": {"adapter": "nope"}}})  # 配置无效也照答：不读配置
+        with kit_config.ConfigLock(pd.Repo.discover(str(self.repo))):  # 不拿配置锁：锁被占着也不等
+            self.assertEqual(self.status(), {"schema_version": "hub-status.v1", "tasks": [], "unread": dict.fromkeys(HUB_INBOXES, 0)})
+            self.assertEqual(run_config(["hub", "status"], self.repo), (0, "未读：无" + chr(10), ""))
+        # 信箱在、还没有 ledger：没有主任务，信照数
+        self.letters("站主", "a.md")
+        self.assertEqual(self.status()["tasks"], [])
+        self.assertEqual(self.status()["unread"]["站主"], 1)
+        # state.json 是合法的对象、只是没有 tasks：照 hub 的读法当作没有主任务
+        self.state(raw="{}")
+        self.assertEqual(self.status()["tasks"], [])
+
+    def test_an_unreadable_or_malformed_state_file_is_an_error(self):
+        for raw in ("{", "", "[]", '"T001"', bytes([0xFF, 0x7B, 0x7D])):
+            self.state(raw=raw)
+            self.refused("hub 的状态文件不是合法的 JSON 对象：")
+        for raw in ('{"tasks": []}', '{"tasks": null}', '{"tasks": "T001"}'):
+            self.state(raw=raw)
+            self.refused("hub 的状态文件里的 tasks 不是对象：")
+        self.state_file.unlink()
+        self.state_file.mkdir()  # 在，却读不出（OSError）
+        with self.assertRaises(OSError) as raised:
+            self.state_file.read_bytes()
+        self.refused("读不出 hub 的状态文件：", "（%s）" % raised.exception.strerror)
+
+    def test_a_ledger_that_cannot_be_examined_is_an_error_and_a_box_counts_0(self):
+        self.state({})
+        self.letters("womovie-c8", "a.md")
+        self.letters("站主", "a.md", "b.md")
+        real_lstat = os.lstat
+        blocked = set()
+
+        def guard(path, *args, **kwargs):
+            if os.path.normcase(os.fspath(path)) in blocked:
+                raise PermissionError(13, "拒绝访问（替身）", os.fspath(path))
+            return real_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(os, "lstat", guard):
+            blocked.add(os.path.normcase(str(self.mailbox / "inbox" / "站主" / "new")))
+            self.assertEqual(self.status()["unread"], dict(dict.fromkeys(HUB_INBOXES, 0), **{"womovie-c8": 1}))
+            blocked.add(os.path.normcase(str(self.state_file.parent)))
+            self.refused("读不出 hub 的状态文件：", "（拒绝访问（替身））")
+
+    def test_unread_counts_only_md_files_in_new(self):
+        self.letters("womovie-c8", "a.md", "b.md", ".hidden.md", "notes.txt", "upper.MD")
+        (self.mailbox / "inbox" / "womovie-c8" / "new" / "dir.md").mkdir()
+        self.letters("womovie-c8", "c.md", "d.md", "e.md", box="cur")  # 读过的信不算
+        self.letters("planner-opus")
+        self.letters("contract-glm", "x.md", box="cur")
+        own = self.letters("站主", "x.md")
+        self.link_file(own / "link.md", own / "x.md")  # 链接不是普通文件
+        (self.mailbox / "inbox" / "audit-sonnet").mkdir(parents=True)
+        (self.mailbox / "inbox" / "audit-sonnet" / "new").write_text("不是目录", encoding="utf-8")
+        elsewhere = self.work / "elsewhere"
+        (elsewhere / "new").mkdir(parents=True)
+        (elsewhere / "new" / "far.md").write_text("信", encoding="utf-8")
+        (self.mailbox / "inbox" / "gate-sonnet").mkdir(parents=True)
+        self.link_dir(self.mailbox / "inbox" / "gate-sonnet" / "new", elsewhere / "new")  # new/ 是链接
+        self.link_dir(self.mailbox / "inbox" / "jev-judge", elsewhere)  # 中间一级是链接
+        self.letters("exec-step", "y.md")
+        self.letters("stranger", "s.md")  # 不在名单上的收件人不列
+        unread = self.status()["unread"]
+        self.assertEqual(list(unread), HUB_INBOXES)
+        self.assertEqual(unread, {"womovie-c8": 2, "planner-opus": 0, "contract-glm": 0, "gate-sonnet": 0, "audit-sonnet": 0,
+                                  "exec-step": 1, "jev-judge": 0, "站主": 1})
+        self.assertEqual(len(list((elsewhere / "new").iterdir())), 1)  # 对照：链接那头确实有信
+
+    def test_a_linked_state_file_or_ledger_is_treated_as_absent(self):
+        tasks = {"T001": {"task": "T001", "slug": "s", "status": "active"}}
+        real = self.work / "real-ledger"
+        real.mkdir()
+        (real / "state.json").write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        self.state_file.parent.mkdir(parents=True)
+        self.link_file(self.state_file, real / "state.json")
+        self.assertEqual(self.status()["tasks"], [])
+        self.state_file.unlink()
+        self.state(tasks)  # 对照：同一份内容是普通文件就读得出
+        self.assertEqual([task["task"] for task in self.status()["tasks"]], ["T001"])
+        shutil.rmtree(str(self.state_file.parent))
+        self.link_dir(self.state_file.parent, real)
+        self.assertEqual(self.status()["tasks"], [])
+
+    def test_a_linked_mailbox_is_treated_as_absent(self):
+        elsewhere = self.work / "mailbox-elsewhere"
+        (elsewhere / "ledger").mkdir(parents=True)
+        (elsewhere / "ledger" / "state.json").write_text(json.dumps({"tasks": {"T001": {"task": "T001"}}}), encoding="utf-8")
+        (elsewhere / "inbox" / "站主" / "new").mkdir(parents=True)
+        (elsewhere / "inbox" / "站主" / "new" / "a.md").write_text("信", encoding="utf-8")
+        self.link_dir(self.mailbox, elsewhere)
+        self.assertEqual(self.status(), {"schema_version": "hub-status.v1", "tasks": [], "unread": dict.fromkeys(HUB_INBOXES, 0)})
+
+    def test_the_text_lists_one_line_per_task_and_the_unread(self):
+        self.state({"T072": {"task": "T072", "slug": None, "status": "active",
+                             "stages": {"1-plan": {"status": "delivered"}, "2-contract": {"status": "assigned"}}},
+                    "T071": {"task": "T071", "slug": "hub-status", "status": "landed",
+                             "stages": {stage: {"status": "delivered"} for stage, _worker in HUB_NINE}}})
+        self.letters("womovie-c8", "a.md")
+        self.letters("站主", "a.md", "b.md")
+        code, out, err = run_config(["hub", "status"], self.repo)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), [
+            "T071 hub-status（landed） · 1-plan delivered · 2-contract delivered · 3-gate-pre delivered · 3j-jev delivered · "
+            "4-audit-pre delivered · 5-exec delivered · 6-gate-post delivered · 6j-jev delivered · 7-audit-post delivered",
+            "T072 -（active） · 1-plan delivered · 2-contract assigned · 3-gate-pre - · 3j-jev - · 4-audit-pre - · 5-exec - · "
+            "6-gate-post - · 6j-jev - · 7-audit-post -",
+            "未读：womovie-c8 1、站主 2"])
+
+
 if __name__ == "__main__":
     unittest.main()

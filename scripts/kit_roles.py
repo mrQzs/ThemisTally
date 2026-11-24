@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -1276,7 +1277,7 @@ def _role_set(args: Any) -> int:
 # --- hub（七端的岗位绑定，r3 第 154 轮）-----------------------------------------
 
 def cmd_hub(args: Any) -> int:
-    return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset}[args.hub_action], args)
+    return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset, "status": _hub_status}[args.hub_action], args)
 
 
 def _hub_rows(config: Dict[str, Any], agent_dir: Path) -> List[Dict[str, Any]]:
@@ -1402,6 +1403,106 @@ def _hub_unset(args: Any) -> int:
     for warning in _hub_warnings(config, post):
         print("WARN  %s" % warning)
     return EXIT_OK
+
+
+# --- hub status（hub 的主任务与未读，r3 第 218 轮）---------------------------------
+
+#: 与 kit_hub 的 STAGES（阶段 → 工人）相同；HUB_RECIPIENTS 是 kit_hub 的 ROSTER 依次加上 OWNER（tests/test_kit_hub.py 有一条核对）。
+#: config hub status 要在没装 kit_hub.py 的仓库里也能用，所以这里另放一份
+HUB_STAGES = (("1-plan", "planner-opus"), ("2-contract", "contract-glm"), ("3-gate-pre", "gate-sonnet"), ("3j-jev", "jev-judge"),
+              ("4-audit-pre", "audit-sonnet"), ("5-exec", "exec-step"), ("6-gate-post", "gate-sonnet"), ("6j-jev", "jev-judge"),
+              ("7-audit-post", "audit-sonnet"))
+HUB_RECIPIENTS = ("womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主")
+HUB_STATUS_SCHEMA = "hub-status.v1"
+#: 主任务的键：T 加 3 到 6 位 ASCII 数字、整串匹配，与 TS 的正则相同（kit_hub 的 MAIN_TASK_RE 还认别的 Unicode 数字、放过末尾的换行）
+HUB_TASK_RE = re.compile("T[0-9]{3,6}")
+#: 只给内核写的这几个短字段：阶段的 note、fields、owner_text 与主任务的 contract、notes、workspaces 等里有自由文本与路径
+HUB_TASK_FIELDS = ("task", "slug", "title", "status", "created_at")
+HUB_STAGE_FIELDS = ("status", "last_letter", "assigned_at", "delivered_at", "paused_at")
+
+
+def _hub_status(args: Any) -> int:
+    """hub 的主任务、各阶段与各收件人的未读：只读信箱的 state.json 与各 new/ 目录，不读配置、不拿锁。"""
+    mailbox = _kc()._repo(args.repo).agent_dir / "mailbox"
+    tasks, unread = _hub_tasks(mailbox), _hub_unread(mailbox)
+    if args.json:
+        _print_json({"schema_version": HUB_STATUS_SCHEMA, "tasks": tasks, "unread": unread})
+        return EXIT_OK
+    for task in tasks:
+        print(_hub_task_line(task))
+    print("未读：" + ("、".join("%s %d" % (name, count) for name, count in unread.items() if count) or "无"))
+    return EXIT_OK
+
+
+def _hub_tasks(mailbox: Path) -> List[Dict[str, Any]]:
+    """state.json 里键合 HUB_TASK_RE 的主任务，按 T 后面的数排（一样大时按键名）。信箱、ledger 不是普通目录，state.json 不在或是
+    链接时没有主任务；在却读不出、不是 JSON 对象、tasks 不是对象时报错，不当成没有（那样会把 hub 的毛病藏起来）。"""
+    path = mailbox / "ledger" / "state.json"
+    try:
+        if not (_plain_dir(mailbox) and _plain_dir(path.parent)) or _lstat(path) is None or pd.is_link_or_junction(path):
+            return []
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except OSError as exc:
+        raise _error("读不出 hub 的状态文件：%s" % _unreadable(path, exc))
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        raise _error("hub 的状态文件不是合法的 JSON 对象：%s" % path)
+    tasks = data.get("tasks", {})
+    if not isinstance(tasks, dict):
+        raise _error("hub 的状态文件里的 tasks 不是对象：%s" % path)
+    keys = sorted((key for key in tasks if HUB_TASK_RE.fullmatch(key)), key=lambda key: (int(key[1:]), key))
+    return [_hub_task_row(_object(tasks[key])) for key in keys]
+
+
+def _object(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _str_or_none(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) else None
+
+
+def _hub_task_row(task: Dict[str, Any]) -> Dict[str, Any]:
+    """一个主任务：HUB_TASK_FIELDS 与九个阶段（照 HUB_STAGES 的次序）。不是字符串的值、缺的阶段与字段都给 None。"""
+    stages = _object(task.get("stages"))
+    row: Dict[str, Any] = {field: _str_or_none(task.get(field)) for field in HUB_TASK_FIELDS}
+    row["stages"] = [{"stage": stage, "worker": worker,
+                      **{field: _str_or_none(_object(stages.get(stage)).get(field)) for field in HUB_STAGE_FIELDS}}
+                     for stage, worker in HUB_STAGES]
+    return row
+
+
+def _hub_task_line(task: Dict[str, Any]) -> str:
+    """文字输出的一行：“T071 <slug>（<status>）”接九个阶段的“阶段名 状态”，都用“ · ”隔开，None 写成 -。"""
+    def shown(value: Optional[str]) -> str:
+        return "-" if value is None else value
+    head = "%s %s（%s）" % (shown(task["task"]), shown(task["slug"]), shown(task["status"]))
+    return " · ".join([head] + ["%s %s" % (stage["stage"], shown(stage["status"])) for stage in task["stages"]])
+
+
+def _hub_unread(mailbox: Path) -> Dict[str, int]:
+    """各收件人 new/ 里的信，次序照 HUB_RECIPIENTS。只数 new/：收信（take）把信移到 cur/，留在 new/ 的才是未读。"""
+    return {name: _hub_letters(mailbox, name) for name in HUB_RECIPIENTS}
+
+
+def _hub_letters(mailbox: Path, name: str) -> int:
+    """名字以 .md 结尾、不以点开头的普通文件（lstat 看）。信箱到 new/ 的每一级都要是普通目录（不是链接或 junction），不是的、
+    看不了的记 0。"""
+    inbox = mailbox / "inbox"
+    box = inbox / name / "new"
+    try:
+        if not all(_plain_dir(folder) for folder in (mailbox, inbox, inbox / name, box)):
+            return 0
+        return sum(1 for entry in box.iterdir() if entry.name.endswith(".md") and not entry.name.startswith(".")
+                   and _regular_file(entry))
+    except OSError:
+        return 0
+
+
+def _regular_file(path: Path) -> bool:
+    status = _lstat(path)
+    return status is not None and stat.S_ISREG(status.st_mode)
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------

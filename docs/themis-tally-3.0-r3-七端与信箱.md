@@ -3686,6 +3686,33 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - 命令用 -t 只跑 hub-prompt 的岗位绑定一例与 hub-contract-repo 的第 216 轮一例。挨着改动的 config-gate-quizs G01、H01，exec-quizs-d6 T01、P01，hub-e1b B14，hub-d1 D48 重跑。
 - **检查**：锚点 271 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试：hub 448 过、kit_roles 103 过（子测试 155）；契约（Python、Node、Bun 三边）：hub 的 turn、prompt、step、commands、land-scenes、runexec-scenes 与 hub-state 87 过，hub-contract-repo、hub-contract-flow 26 过，roles-commands、roles-local、roles-probe 43 过，config-launcher、config-readonly、config-write、secret-config、doctor-smoke 116 过，ui 包的 hub-routes-real、hub-routes 13 过；变异 exec-quizs-f1.ts 18/18 抓住，挨着改动的 config-gate-quizs G01、H01 2/2，exec-quizs-d6 T01、P01 2/2，hub-e1b B14 1/1，hub-d1 D48 1/1。执行岗在 pi 上与没绑时的用例一条没改，照旧过。
 
+### 第 218 轮：配置中心读 hub 的主任务与未读：config hub status（给“七端”页的读路由用）
+
+- **起因**：桌面端的“七端”页要显示各主任务走到了哪个阶段、各端有几封未读。本机服务的路由只起 `pi_dispatch.py … --json` 子进程（桌面端 D3），而 `kit_hub.py status --json` 把整份 state.json 原样吐出：阶段的 note、fields、owner_text 与主任务的 contract、notes、workspaces 里有自由文本与路径，不能整份交给界面。先由内核给一条只放短字段的只读命令，服务的路由与界面另登记（同第 165 轮的路数）。
+- **改法**（Python 与 TS 两份，Python、Node、Bun 与启动器逐字相同）：
+  - `config hub status [--json]`：只读 `<仓库>/.agent/mailbox/ledger/state.json` 与 `inbox/<收件人>/new/`，不读配置、不拿锁（配置无效、配置锁被占着都照答）。
+  - `--json` 交回 `{"schema_version": "hub-status.v1", "tasks": […], "unread": {…}}`：
+    - tasks：state.json 里键是 T 加 3 到 6 位 ASCII 数字（整串匹配）的主任务，按 T 后面的整数排，一样大时按键名（T0999 在 T999 前面）。kit_hub 的 MAIN_TASK_RE 还认别的 Unicode 数字、放过末尾的换行，hub 自己登记的号两种写法都过。
+    - 每项恰好 task、slug、title、status、created_at 与 stages；stages 照九个阶段的次序，每项 stage、worker（照 hub 的阶段表）加 status、last_letter、assigned_at、delivered_at、paused_at。值精确是字符串才原样给，否则 null；缺的阶段、主任务不是对象、stages 不是对象，都是除 stage、worker 外全 null。
+    - unread：照 hub 名册的次序加站主，数 new/ 下名字以 .md 结尾、不以点开头的普通文件（lstat）；cur/ 不数（收信把信移到 cur/）。
+  - 链接：信箱、ledger 要是普通目录，state.json 不能是链接；数信时信箱、inbox、收件人目录与 new/ 每一级都要是普通目录（不是链接或 junction）。不满足的当作没有；没有信箱、没有 state.json 时空表、全 0、退出 0。
+  - 报错：state.json 在却读不出（OSError，含看不了 ledger 那一级）报“读不出 hub 的状态文件：路径（原因）”，不是合法的 JSON 对象（含空文件、不是 UTF-8）报“hub 的状态文件不是合法的 JSON 对象：路径”，tasks 不是对象报“hub 的状态文件里的 tasks 不是对象：路径”，都退出 1；合法的对象没有 tasks 照 hub 的读法当作没有主任务。某个收件人的目录看不了只记 0。
+  - 不带 --json：每个主任务一行“T071 slug（status） · 1-plan delivered · 2-contract assigned · …”，null 写成 -；最后一行照 kit_hub 的 status 写“未读：womovie-c8 1、站主 2”（只列不是 0 的），没有就“未读：无”。
+  - kit_roles 另放阶段表与收件人清单（HUB_STAGES、HUB_RECIPIENTS），没装 kit_hub.py 的仓库也能用；test_kit_hub 核对与 kit_hub 的 STAGES、ROSTER 加 OWNER 相同，给出的主任务字段与阶段名都是 new_task_state 写下的键。TS 那份放在 roles-check.ts 的 HUB_POST_AGENTS 旁边，与 Python 逐项相同靠契约的输出比对。TS 的读取在 roles-binding.ts（hubStatusTasks、hubUnread，lstatOrNull 多交一个 isFile），命令在 roles-commands.ts。
+  - 转交名单（pi_dispatch 的 TS_CONFIG_COMMANDS、kernel-impl.ts）、pyargs-v1 的 Schema 分支、schemas.test 与 test_kernel_impl 的样例一起加；AGENTS.md“Codex 的沙箱”一节的只读命令列上 hub status；模型配置第 9 节 M3 一行补一句。
+- **测试**：
+  - test_kit_roles 新加 HubStatus 11 条：只给列出的键（塞了 note、fields、notes、contract 与路径的输入）、按数字排与跳过的键（位数不对、小写、全角与阿拉伯数字、末尾换行）、非字符串给 null、缺阶段给 null、没有信箱（配置无效、配置锁被占着也照答，信箱在没有 ledger、合法对象没有 tasks）、读不出与格式不对（五种不是 JSON 对象、三种 tasks 不是对象、state.json 是目录）、看不了 ledger 报错而看不了某个 new/ 记 0（替身让 lstat 拒绝访问）、只数 new/ 里的 .md 普通文件（cur/、点开头、大写 .MD、目录、文件链接、new/ 是文件或链接、中间一级是链接、名册外的收件人）、state.json 与 ledger 是链接、信箱是链接、文字输出。
+  - test_kit_hub 新加 1 条两份常量的核对。
+  - roles-commands 契约（Python、Node、Bun 与启动器）加 hub status 的 11 个场景：有信箱（上面那些键、链接与文件一次摆齐，另核主任务的次序与未读的整份）、没有信箱、信箱是链接、ledger 是链接、state.json 是文件链接、没有 tasks 的对象、不是 JSON、顶层是数组、不是 UTF-8、tasks 不是对象、state.json 是目录；每个场景断言 Python 输出里必有的文字，再逐字比另三种实现。读命令那条（没有配置、配置无效、不在 Git 仓库里）加 hub status 两种输出。
+- **变异**：新写 hub-status.py.json（Python 15 条）与 hub-status.ts.json（TS 14 条），每条一个文件位置：
+  - 任务书点名的八条：改成按字符串排序、漏掉数字检查、阶段多给 note、不是字符串的值原样给、未读漏了站主、数的是 cur/、没有信箱时报错、坏 JSON 时当成空；
+  - 另加：state.json 是链接也读、中间一级与 new/ 是链接也数、点开头的也数、目录与链接也算信、state.json 读不出时当成空、缺的阶段不列；Python 多一条“看不了的收件箱报错、不记 0”（TS 那一支契约造不出，见下）。
+  - Python 用 -k 只跑 HubStatus 与 test_kit_hub 的核对，TS 用 -t 只跑契约的 hub status 场景。Python 15/15、TS 14/14 全部抓住，Python 都是退出码 1：P02 漏掉数字检查之后 int('X01') 抛 ValueError，挂在排序那条用例上；P10 第一遍挂在替身那条用例上（去掉 new/ 那一级的检查，替身拦的那次 lstat 也没了），另用只选 test_unread_counts_only_md_files_in_new 的清单复核 P06、P10、P11、P12，4/4 都由它抓住。TS 的都挂在四种实现逐字比的那一句上。
+  - 挨着改动的：config-switch.py（转交名单那一段）19/19；roles-binding 的 lstatOrNull 多交一个 isFile，锚在调用它的两行上的 config-hub-turns M03、config-hub-running T01 各 1/1。
+- **检查**（round218/checks.txt）：锚点 274 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试 kit_roles 114 过（子测试 155）、hub 449 过、内核实现 187 过、调度器 54 过、项目源码 4 过；契约（Python、Node、Bun 与启动器）roles-commands 14 过（hub status 11 个场景加原有 3 条），hub-contract-repo 16 过（转交名单两边逐张相同）；ui 包解析内核 argv 的 write-argv、argv-templates 与 hub-routes、hub-routes-real 36 过；变异如上。
+- **没覆盖到的**：TS 一侧“某个收件人的目录看不了记 0”与“看不了 ledger 报错”两支没有对照：三边契约在 Windows 上造不出 lstat 被拒的目录（同第 163 轮），这两支只有 Python 的替身用例。
+- **没做**：本机服务的读路由与“七端”页（界面那一片另登记）。README 的命令一览与桌面端文档 D11 一行（“七端与信箱”写的命令仍是 `kit_hub.py status --json`）留给登记界面那一片时一并改。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

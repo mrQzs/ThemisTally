@@ -13,7 +13,7 @@ import { TASK_ID_RE, secretLikePaths } from "@themis/base/secrets";
 import { DEFAULT_THINKING, allowedExecutorCheck, executorClass, loadBindingRecord } from "@themis/dispatcher/executor";
 import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { joinPath } from "./decisions.ts";
-import { bindingTuple, effectiveBinding, hubLastTurn } from "./roles-binding.ts";
+import { bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubUnread } from "./roles-binding.ts";
 import {
   ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
@@ -561,6 +561,28 @@ function hubShow(env: RolesEnv): number {
   return EXIT_OK;
 }
 
+const HUB_STATUS_SCHEMA = "hub-status.v1";
+
+/** kit_roles._hub_status（r3 第 218 轮）：hub 的主任务、各阶段与各收件人的未读；只读信箱的 state.json 与各 new/ 目录，不读配置、不拿锁。 */
+function hubStatus(env: RolesEnv): number {
+  const agentDir = env.open().repo.agentDir;
+  const [tasks, problem] = hubStatusTasks(agentDir);
+  if (problem !== null) throw new ConfigError(problem);
+  const unread = hubUnread(agentDir);
+  if (env.args.json) return printJson(env.out, new Map<string, PyValue>([["schema_version", HUB_STATUS_SCHEMA], ["tasks", tasks], ["unread", unread]]));
+  for (const task of tasks) env.out.print(hubTaskLine(task));
+  const waiting = [...unread].filter(([, count]) => count !== 0n).map(([name, count]) => `${text(name)} ${text(count)}`);
+  env.out.print(`未读：${waiting.join("、") || "无"}`);
+  return EXIT_OK;
+}
+
+/** kit_roles._hub_task_line：“T071 <slug>（<status>）”接九个阶段的“阶段名 状态”，都用“ · ”隔开，null 写成 -。 */
+function hubTaskLine(task: PyDict): string {
+  const shown = (value: PyValue | undefined): string => (typeof value === "string" ? value : "-");
+  const stages = (task.get("stages") as PyDict[]).map((stage) => `${shown(stage.get("stage"))} ${shown(stage.get("status"))}`);
+  return [`${shown(task.get("task"))} ${shown(task.get("slug"))}（${shown(task.get("status"))}）`, ...stages].join(" · ");
+}
+
 function hubPost(args: RolesArgs): string {
   const post = args.post as string;
   if (!HUB_POSTS.includes(post)) throw new ConfigError(`岗位只能是 ${HUB_POSTS.join("、")} 之一`, EXIT_USAGE);
@@ -813,6 +835,7 @@ const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "role show": roleShow,
   "role set": roleSet,
   "hub show": hubShow,
+  "hub status": hubStatus,
   "hub set": hubSet,
   "hub unset": hubUnset,
   "preset list": presetList,

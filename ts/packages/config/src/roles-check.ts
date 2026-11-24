@@ -94,6 +94,15 @@ export const HUB_POST_AGENTS: Readonly<Record<string, readonly [string, string]>
   audit: ["audit-sonnet", "审核端"],
 };
 /**
+ * kit_roles.HUB_STAGES、HUB_RECIPIENTS（config hub status，r3 第 218 轮）：hub 的九个阶段与各自的工人（kit_hub.STAGES），收件人照
+ * kit_hub.ROSTER 的次序、最后是站主（kit_hub.OWNER）。与 Python 那份逐项相同由 roles-commands 契约的 hub status 场景核对。
+ */
+export const HUB_STAGES: readonly (readonly [string, string])[] = [
+  ["1-plan", "planner-opus"], ["2-contract", "contract-glm"], ["3-gate-pre", "gate-sonnet"], ["3j-jev", "jev-judge"], ["4-audit-pre", "audit-sonnet"],
+  ["5-exec", "exec-step"], ["6-gate-post", "gate-sonnet"], ["6j-jev", "jev-judge"], ["7-audit-post", "audit-sonnet"],
+];
+export const HUB_RECIPIENTS: readonly string[] = ["womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主"];
+/**
  * kit_roles.HUB_TURN_LIMITS：岗位一回合拿到的时限（秒）与工具面（模型配置 §6 第二条，r3 第 168 轮）：抄 hub 名册的 timeout 与 tools，
  * 名册的 allowed_rules 换掉同名的工具（规划端的 Bash 只许 npm view）。执行端的时限与工具由合同与调度器定，不列。
  */

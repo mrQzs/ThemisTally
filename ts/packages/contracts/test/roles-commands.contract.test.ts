@@ -5,8 +5,8 @@
 //     Python 那一份一致（比较口径见 config-cli.ts）。序列里有各种被拒的写法、--dry-run --json 的预览、过期的令牌、
 //     本机文件的写与删、preset use 列出的合同版本记录。
 // PATH 前面放临时目录里的假 pi、claude（只解析、不运行），后面接原来的 PATH（git、python 要用）。凭据库设 off。
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Command, CONTEXT, RUNNERS, gitRepo, run, shown, state } from "./config-cli.ts";
 import { removeDir, scratchDir } from "./harness.ts";
@@ -114,6 +114,7 @@ const roleSet = (role: string, target: string, extra: { host?: string; cadence?:
   });
 };
 const hubShow = (json = false): Command => roles(["hub", "show"], json ? ["--json"] : [], { json });
+const hubStatus = (json = false): Command => roles(["hub", "status"], json ? ["--json"] : [], { json });
 const hubSet = (post: string, profile: string, extra: { fallback?: string } & WriteOptions = {}): Command => {
   const { argv, fields } = flags(extra);
   return roles(["hub", "set"], [post, profile, ...(extra.fallback !== undefined ? ["--fallback", extra.fallback] : []), ...argv], {
@@ -433,12 +434,14 @@ describe("读命令", () => {
     writeFileSync(join(invalid, ".agent", "dispatch.config.json"), JSON.stringify({ runtimes: { pi: { adapter: "nope" } } }));
     const plain = join(ROOT, "plain");
     mkdirSync(plain, { recursive: true });
-    const reads = [runtimeList(), runtimeList(true), profileShow(), profileShow(null, true), roleShow(), roleShow(true), presetList(), presetList(true)];
+    // r3 第 218 轮：hub status 不读配置，配置无效也照答；不在 Git 仓库里照样先报找不到仓库
+    const reads = [runtimeList(), runtimeList(true), profileShow(), profileShow(null, true), roleShow(), roleShow(true), presetList(), presetList(true),
+      hubStatus(), hubStatus(true)];
     const problems: unknown[] = [];
     for (const [repo, commands] of [
       [empty, reads],
       [invalid, reads],
-      [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day")]],
+      [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true)]],
     ] as const) {
       for (const command of commands) {
         const python = shown(run("python", repo, command), repo);
@@ -473,4 +476,196 @@ describe("本机文件写不进去", () => {
     expect(String(python.steps[1]?.["stderr"])).toContain("写入失败：[WinError 5] Access is denied: ");
     for (const other of results.slice(1)) expect(other).toEqual(python);
   });
+});
+
+// --- hub status（r3 第 218 轮）：只读信箱的 state.json 与各收件人的 new/；主任务与阶段只给列出的键 --------------------------------
+
+const BS = String.fromCharCode(92);
+const LF = String.fromCharCode(10);
+/** 报错里 state.json 的路径（仓库换成 <REPO> 之后）。 */
+const STATE_SHOWN = ["<REPO>", ".agent", "mailbox", "ledger", "state.json"].join(BS);
+const mailboxOf = (repo: string): string => join(repo, ".agent", "mailbox");
+const stateOf = (repo: string): string => join(mailboxOf(repo), "ledger", "state.json");
+const put = (path: string, data: string | Uint8Array): void => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+};
+const letter = (repo: string, name: string, box: string, file: string): void => put(join(mailboxOf(repo), "inbox", name, box, file), "信");
+
+/** 主任务：键按数字排（T0999 与 T999 一样大时按键名）；note、fields、contract、notes、workspaces 里有自由文本与路径，不给；不合格的键跳过。 */
+const HUB_TASKS: Record<string, unknown> = {
+  T1000: {
+    task: "T1000", slug: "big", title: "一千号", status: "active", created_at: "2026-11-24T00:00:04Z", base_head: "a".repeat(40),
+    stages: {
+      "1-plan": {
+        status: "delivered", last_letter: "交付", assigned_at: "2026-11-24T00:01:00Z", delivered_at: "2026-11-24T00:02:00Z",
+        note: "自由文本 C:/secret/notes.txt", fields: { 摘要: "自由文本" }, kind: "交付", owner_text: "自由文本", problems: ["自由文本"], redelivered: true,
+      },
+      "2-contract": { status: "paused", last_letter: "提问", paused_at: "2026-11-24T00:03:00Z" },
+      "8-extra": { status: "extra-stage" },
+    },
+    contract: { key: "t1000.v1", path: "C:/secret/contract.md" }, notes: ["自由文本"], workspaces: { stage: { path: "C:/secret/ws" } },
+  },
+  T999: { task: "T999", slug: "s999", title: "九百九十九", status: "landed", created_at: "2026-11-24T00:00:03Z", stages: {} },
+  T0999: { task: "T0999", slug: "zero", status: "active" },
+  T099: { task: "T099", slug: null, title: 7, status: ["active"], created_at: { at: 1 }, stages: { "1-plan": { status: 3, last_letter: null, assigned_at: true, delivered_at: 1.5, paused_at: ["x"] } } },
+  T100: "主任务不是对象",
+  T200: { task: "T200", stages: ["1-plan"] },
+  T300: { task: "T300", stages: { "1-plan": "delivered" } },
+  T12: { task: "short-key" },
+  T1234567: { task: "long-key" },
+  t100: { task: "lower-key" },
+  TX01: { task: "letter-key" },
+  [`T${String.fromCodePoint(0xff11, 0xff12, 0xff13)}`]: { task: "wide-key" },
+  [`T${String.fromCodePoint(0x661, 0x662, 0x663)}`]: { task: "arabic-key" },
+  [`T100${LF}`]: { task: "newline-key" },
+  notes: [],
+};
+
+/** 有信箱：各收件人的 new/ 里放各种东西（点开头的、不是 .md 的、大写 .MD、目录、文件链接），new/ 是文件、是链接，中间一级是链接。 */
+function richMailbox(repo: string): void {
+  put(stateOf(repo), JSON.stringify({ tasks: HUB_TASKS, runners: { T1000: "C:/secret/runner" } }));
+  const inbox = join(mailboxOf(repo), "inbox");
+  for (const file of ["a.md", "b.md", ".hidden.md", "notes.txt", "upper.MD"]) letter(repo, "womovie-c8", "new", file);
+  mkdirSync(join(inbox, "womovie-c8", "new", "dir.md"));
+  for (const file of ["c.md", "d.md", "e.md"]) letter(repo, "womovie-c8", "cur", file);
+  mkdirSync(join(inbox, "planner-opus", "new"), { recursive: true });
+  letter(repo, "contract-glm", "cur", "x.md");
+  const elsewhere = join(repo, "elsewhere");
+  put(join(elsewhere, "new", "far.md"), "信");
+  mkdirSync(join(inbox, "gate-sonnet"), { recursive: true });
+  symlinkSync(join(elsewhere, "new"), join(inbox, "gate-sonnet", "new"), "junction");
+  put(join(inbox, "audit-sonnet", "new"), "不是目录");
+  letter(repo, "exec-step", "new", "y.md");
+  symlinkSync(elsewhere, join(inbox, "jev-judge"), "junction");
+  letter(repo, "站主", "new", "x.md");
+  symlinkSync(join(inbox, "站主", "new", "x.md"), join(inbox, "站主", "new", "link.md"), "file");
+  letter(repo, "stranger", "new", "s.md");
+}
+
+/** 把 state.json（带一个主任务）与站主的一封信放在 far 下面，交回 far。 */
+function farMailbox(repo: string): string {
+  const far = join(repo, "far-mailbox");
+  put(join(far, "ledger", "state.json"), JSON.stringify({ tasks: { T001: { task: "T001", slug: "far" } } }));
+  put(join(far, "inbox", "站主", "new", "a.md"), "信");
+  return far;
+}
+
+interface HubScene {
+  readonly name: string;
+  readonly setup: (repo: string) => void;
+  readonly commands: readonly Command[];
+  /** Python 每一步的退出码（缺省都是 0） */
+  readonly exit?: number;
+  /** Python 的 stdout 与 stderr 里必须有的文字 */
+  readonly expect: readonly string[];
+  readonly absent?: readonly string[];
+}
+
+const HUB_SCENES: readonly HubScene[] = [
+  {
+    name: "有信箱：主任务按数字排、只给列出的键、非字符串给 null，未读只数 new/ 里的 .md 普通文件",
+    setup: richMailbox,
+    commands: [hubStatus(true), hubStatus()],
+    expect: [
+      '"schema_version": "hub-status.v1"', '"womovie-c8": 2,', '"exec-step": 1,', '"站主": 1', '"stage": "7-audit-post"', '"paused_at": null',
+      "T1000 big（active） · 1-plan delivered · 2-contract paused · 3-gate-pre - · 3j-jev -", "T099 -（-） · 1-plan - · 2-contract -",
+      "未读：womovie-c8 2、exec-step 1、站主 1",
+    ],
+    absent: ["自由文本", "secret", "extra-stage", "-key", "stranger", "base_head", "8-extra"],
+  },
+  { name: "没有信箱：空表、未读全 0，退出 0", setup: () => undefined, commands: [hubStatus(true), hubStatus()], expect: ['"tasks": []', '"womovie-c8": 0,', '"站主": 0', "未读：无"] },
+  {
+    name: "信箱本身是链接：当作没有信箱",
+    setup: (repo) => symlinkSync(farMailbox(repo), mailboxOf(repo), "junction"),
+    commands: [hubStatus(true)],
+    expect: ['"tasks": []', '"站主": 0'],
+    absent: ["T001"],
+  },
+  {
+    name: "ledger 是链接：没有主任务，信照数",
+    setup: (repo) => {
+      const far = farMailbox(repo);
+      letter(repo, "站主", "new", "own.md");
+      symlinkSync(join(far, "ledger"), join(mailboxOf(repo), "ledger"), "junction");
+    },
+    commands: [hubStatus(true)],
+    expect: ['"tasks": []', '"站主": 1'],
+    absent: ["T001"],
+  },
+  {
+    name: "state.json 是文件链接：没有主任务",
+    setup: (repo) => {
+      const far = farMailbox(repo);
+      mkdirSync(dirname(stateOf(repo)), { recursive: true });
+      symlinkSync(join(far, "ledger", "state.json"), stateOf(repo), "file");
+    },
+    commands: [hubStatus(true), hubStatus()],
+    expect: ['"tasks": []', "未读：无"],
+    absent: ["T001"],
+  },
+  { name: "state.json 是没有 tasks 的对象：没有主任务", setup: (repo) => put(stateOf(repo), "{}"), commands: [hubStatus(true)], expect: ['"tasks": []'] },
+  {
+    name: "state.json 不是合法的 JSON：报错退出 1",
+    setup: (repo) => put(stateOf(repo), "{"),
+    commands: [hubStatus(true), hubStatus()],
+    exit: 1,
+    expect: [`ERROR: hub 的状态文件不是合法的 JSON 对象：${STATE_SHOWN}`],
+  },
+  {
+    name: "state.json 顶层是数组：报错退出 1",
+    setup: (repo) => put(stateOf(repo), "[]"),
+    commands: [hubStatus(true)],
+    exit: 1,
+    expect: [`ERROR: hub 的状态文件不是合法的 JSON 对象：${STATE_SHOWN}`],
+  },
+  {
+    name: "state.json 不是 UTF-8：报错退出 1",
+    setup: (repo) => put(stateOf(repo), Uint8Array.from([0xff, 0x7b, 0x7d])),
+    commands: [hubStatus(true)],
+    exit: 1,
+    expect: [`ERROR: hub 的状态文件不是合法的 JSON 对象：${STATE_SHOWN}`],
+  },
+  {
+    name: "tasks 不是对象：报错退出 1",
+    setup: (repo) => put(stateOf(repo), '{"tasks": []}'),
+    commands: [hubStatus(true)],
+    exit: 1,
+    expect: [`ERROR: hub 的状态文件里的 tasks 不是对象：${STATE_SHOWN}`],
+  },
+  {
+    name: "state.json 在却读不出（是个目录）：报错退出 1",
+    setup: (repo) => mkdirSync(stateOf(repo), { recursive: true }),
+    commands: [hubStatus(true)],
+    exit: 1,
+    expect: [`ERROR: 读不出 hub 的状态文件：${STATE_SHOWN}（`],
+  },
+];
+
+describe("hub status（r3 第 218 轮）", () => {
+  for (const [index, scene] of HUB_SCENES.entries()) {
+    it(scene.name, () => {
+      const repo = gitRepo(join(ROOT, `hub-status-${index}`));
+      scene.setup(repo);
+      const [python, ...others] = RUNNERS.map((runner) => scene.commands.map((command) => ({ command: command.label, ...shown(run(runner, repo, command), repo) })));
+      const steps = python as Record<string, unknown>[];
+      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.commands.map(() => scene.exit ?? 0));
+      const text = steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF);
+      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+      if (index === 0) {
+        // 键按数字排，一样大时按键名：T100 不是对象，task 是 null。未读照名册的次序，链接、文件、cur/ 都不算
+        const order = [...String(steps[0]?.["stdout"]).matchAll(/"task": "([^"]*)"/gu)].map((match) => match[1]);
+        expect(order).toEqual(["T099", "T200", "T300", "T0999", "T999", "T1000"]);
+        const unread = (JSON.parse(String(steps[0]?.["stdout"])) as { unread: Record<string, number> }).unread;
+        expect(Object.entries(unread)).toEqual([
+          ["womovie-c8", 2], ["planner-opus", 0], ["contract-glm", 0], ["gate-sonnet", 0], ["audit-sonnet", 0], ["exec-step", 1], ["jev-judge", 0], ["站主", 1],
+        ]);
+      }
+      for (const [at, other] of others.entries()) {
+        const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
+      }
+    });
+  }
 });

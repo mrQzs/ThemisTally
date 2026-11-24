@@ -10296,6 +10296,17 @@ def test_config_quizs_mirrors_the_hub_quizs_constants_and_command(monkeypatch):
         assert kit_roles.quizs_command() == kh.resolve_quizs_command(), value
 
 
+def test_config_hub_status_mirrors_the_hub_stages_and_recipients():
+    """r3 第 218 轮：config hub status 另放的一份阶段表与收件人清单和 hub 的相同（没装 kit_hub.py 的仓库里也要能用）；
+    它给的主任务字段与阶段名都是 hub 登记主任务时写下的键。"""
+    import kit_roles
+    assert kit_roles.HUB_STAGES == kh.STAGES
+    assert kit_roles.HUB_RECIPIENTS == tuple(kh.ROSTER) + (kh.OWNER,)
+    fresh = kh.new_task_state("T001", "demo", "标题", "0" * 40, False)
+    assert set(kit_roles.HUB_TASK_FIELDS) <= set(fresh)
+    assert list(fresh["stages"]) == [stage for stage, _worker in kit_roles.HUB_STAGES]
+
+
 def test_a_post_without_a_binding_runs_exactly_as_the_roster_says(engine_env):
     hub = engine_env
     assert kh.hub_bindings(hub) == {}

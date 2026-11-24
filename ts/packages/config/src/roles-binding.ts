@@ -12,7 +12,7 @@ import { pyEq } from "@themis/base/pyvalue";
 import { TASK_ID_RE } from "@themis/base/secrets";
 import { EXIT_BLOCKED, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { stateInFlight } from "@themis/dispatcher/status";
-import { ADAPTERS, HUB_POST_AGENTS, adapterOf, configErrors, shownValue } from "./roles-check.ts";
+import { ADAPTERS, HUB_POST_AGENTS, HUB_RECIPIENTS, HUB_STAGES, adapterOf, configErrors, shownValue } from "./roles-check.ts";
 
 /** 没写的角色取的默认值；execution 没写时由合同决定。 */
 const DEFAULT_ROLES: Readonly<Record<string, PyDict | null>> = {
@@ -57,12 +57,15 @@ export function sameBinding(left: (string | null)[] | null, right: (string | nul
 
 interface Lstat {
   readonly isDir: boolean;
+  /** stat.S_ISREG：普通文件（链接不算）。 */
+  readonly isFile: boolean;
 }
 
 /** 不跟随链接的 stat；不存在（ENOENT、ENOTDIR）时 null，其余错误照抛。 */
 function lstatOrNull(path: string): Lstat | null {
   try {
-    return { isDir: lstatSync(path).isDirectory() };
+    const status = lstatSync(path);
+    return { isDir: status.isDirectory(), isFile: status.isFile() };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
@@ -216,6 +219,72 @@ export function hubLastTurn(agentDir: string, post: string): PyDict | null {
     ["thinking", new Map<string, PyValue>([["requested", field("effort_requested")], ["mapped", field("effort_mapped")], ["effective", field("effort_effective")]])],
     ["fallback", field("quizs_fallback")],
   ]);
+}
+
+/** kit_roles.HUB_TASK_RE：主任务的键是 T 加 3 到 6 位 ASCII 数字，整串匹配。 */
+const HUB_TASK_RE = /^T[0-9]{3,6}$/u;
+/** kit_roles.HUB_TASK_FIELDS、HUB_STAGE_FIELDS：只给内核写的这几个短字段（note、fields、notes、contract 等里有自由文本与路径）。 */
+const HUB_TASK_FIELDS = ["task", "slug", "title", "status", "created_at"];
+const HUB_STAGE_FIELDS = ["status", "last_letter", "assigned_at", "delivered_at", "paused_at"];
+
+const objectOf = (value: PyValue | undefined): PyDict => (isDict(value) ? value : new Map());
+
+/**
+ * kit_roles._hub_tasks（config hub status，r3 第 218 轮）：state.json 里键合 HUB_TASK_RE 的主任务，按 T 后面的数排（一样大时按键名），
+ * 交回（行, 报错）。信箱、ledger 不是普通目录，state.json 不在或是链接时没有主任务；在却读不出、不是 JSON 对象、tasks 不是对象时
+ * 交回报错，调用方照它报 ConfigError。
+ */
+export function hubStatusTasks(agentDir: string): [PyDict[], string | null] {
+  const mailbox = join(agentDir, "mailbox");
+  const path = join(mailbox, "ledger", "state.json");
+  try {
+    if (!plainDir(mailbox) || !plainDir(join(mailbox, "ledger")) || lstatOrNull(path) === null || isLinkOrJunction(path)) return [[], null];
+  } catch (error) {
+    return [[], `读不出 hub 的状态文件：${unreadable(path, error)}`];
+  }
+  let data: PyValue;
+  try {
+    data = loads(pyDecodeUtf8(pyReadBytes(path)));
+  } catch (error) {
+    if (error instanceof PyOSError) return [[], `读不出 hub 的状态文件：${path}（${error.strerror}）`];
+    if (!(error instanceof PyUnicodeDecodeError || error instanceof PyJsonError)) throw error;
+    data = null;
+  }
+  if (!isDict(data)) return [[], `hub 的状态文件不是合法的 JSON 对象：${path}`];
+  const tasks = data.has("tasks") ? data.get("tasks") : new Map();
+  if (!isDict(tasks)) return [[], `hub 的状态文件里的 tasks 不是对象：${path}`];
+  const keys = [...tasks.keys()].filter((key): key is string => typeof key === "string" && HUB_TASK_RE.test(key));
+  keys.sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)) || cmpCodePoints(left, right));
+  return [keys.map((key) => hubTaskRow(objectOf(tasks.get(key)))), null];
+}
+
+/** kit_roles._hub_task_row：HUB_TASK_FIELDS 与九个阶段（照 HUB_STAGES 的次序）；不是字符串的值、缺的阶段与字段都给 null。 */
+function hubTaskRow(task: PyDict): PyDict {
+  const stages = objectOf(task.get("stages"));
+  const row = new Map<string, PyValue>(HUB_TASK_FIELDS.map((field) => [field, text(task.get(field))]));
+  row.set("stages", HUB_STAGES.map(([stage, worker]) => {
+    const found = objectOf(stages.get(stage));
+    return new Map<string, PyValue>([["stage", stage], ["worker", worker], ...HUB_STAGE_FIELDS.map((field): [string, PyValue] => [field, text(found.get(field))])]);
+  }));
+  return row;
+}
+
+/** kit_roles._hub_unread：各收件人 new/ 里的信，次序照 HUB_RECIPIENTS；个数是 Python 的 int（bigint）。只数 new/：收信把信移到 cur/。 */
+export function hubUnread(agentDir: string): PyDict {
+  const mailbox = join(agentDir, "mailbox");
+  return new Map<string, PyValue>(HUB_RECIPIENTS.map((name) => [name, BigInt(hubLetters(mailbox, name))]));
+}
+
+/** kit_roles._hub_letters：名字以 .md 结尾、不以点开头的普通文件；信箱到 new/ 的每一级都要是普通目录，不是的、看不了的记 0。 */
+function hubLetters(mailbox: string, name: string): number {
+  const inbox = join(mailbox, "inbox");
+  const box = join(inbox, name, "new");
+  try {
+    if (![mailbox, inbox, join(inbox, name), box].every((folder) => plainDir(folder))) return 0;
+    return readdirSync(box).filter((entry) => entry.endsWith(".md") && !entry.startsWith(".") && lstatOrNull(join(box, entry))?.isFile === true).length;
+  } catch {
+    return 0; // 照 Python 的 OSError：看不了的记 0
+  }
 }
 
 export interface RoleExecutorError {
