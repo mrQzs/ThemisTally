@@ -218,6 +218,8 @@ ROSTER: Dict[str, Dict[str, Any]] = {
 WORKERS = tuple(name for name in ROSTER if name != COORDINATOR)
 EXECUTOR = tuple(ROSTER["exec-step"][key] for key in ("provider", "model", "thinking"))
 CONTRACT_EXECUTOR_LINE = "- executor: %s/%s · thinking %s" % EXECUTOR
+#: 第 216 轮（执行端迁 Quizs 阶段 F1）：执行岗绑在 quizs 上时合同按角色写，执行模型在 prepare 时取 config role 的 execution
+ROLE_EXECUTOR_LINE = "- executor: role:execution"
 
 
 #: 本次进程载入的内核代码的哈希（载入时算一次）：运行中改了源文件，记录里的仍是正在跑的那一份。
@@ -2253,6 +2255,17 @@ def hub_bindings(hub: "Hub") -> Dict[str, Any]:
     return {post: binding for post, binding in found.items() if binding is not None}
 
 
+def execution_role_profile(hub: "Hub") -> Optional[str]:
+    """第 216 轮：config role 的 execution 绑的 profile（按角色写的合同派遣时取它）；没绑、配置读不了时 None。
+    只在 hub_bindings 读出执行岗绑在 quizs 上之后调用：那时 kit_roles 在、配置也整份校验过，这里不再校验一遍。"""
+    try:
+        config = pd.Repo(hub.repo).config()
+    except pd.DispatchError:
+        return None
+    binding = pd._kit_roles_module().effective_binding(config, "execution")
+    return binding.get("profile") if binding else None
+
+
 def bound_spec(agent: str, binding: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """第 154 轮：名册里这个岗位的配置，叠上配置中心的绑定。只换载体、提供方、模型、档位与替补；工具、时限、工作目录、
     流转方式是岗位的安全边界，不随配置变。执行端的载体永远是调度器，绑定只决定合同里的执行模型。"""
@@ -2279,9 +2292,12 @@ def bound_spec(agent: str, binding: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return spec
 
 
-def executor_line(bindings: Optional[Dict[str, Any]] = None) -> Tuple[Tuple[Any, Any, Any], str]:
-    """第 154 轮：合同里执行模型的三元组与那一行的写法：执行端绑了 profile 就照它，没绑照名册。"""
+def executor_line(bindings: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Tuple[Any, Any, Any]], str]:
+    """第 154 轮：合同里执行模型的三元组与那一行的写法：执行端绑了 profile 就照它，没绑照名册。
+    第 216 轮：绑的 profile 在 quizs 上时按角色写，三元组是 None（合同核对改查 config role 的 execution）。"""
     binding = (bindings or {}).get("exec")
+    if binding and binding["adapter"] == "quizs":
+        return None, ROLE_EXECUTOR_LINE
     triple = (binding["provider"], binding["model"], binding["thinking"]) if binding else EXECUTOR
     return triple, "- executor: %s/%s · thinking %s" % triple
 
@@ -2890,6 +2906,7 @@ def contract_digest(hub: Hub, ts: Dict[str, Any]) -> str:
     return sha256_text((sha256_file(md) or "") + (sha256_file(js) or ""))
 
 
+#: 冒号后面整行都算：写死的三元组与第 216 轮按角色写的 role:execution 互相改写，用的都是这一个
 EXECUTOR_LINE_RE = re.compile(r"(?m)^-[ \t]*executor:[^\n]*$")
 
 
@@ -3076,8 +3093,17 @@ def contract_requirements(hub: Hub, ts: Dict[str, Any]) -> List[str]:
                         "真要改：把那份门禁也列进 allowed_modified_files（从 forbidden_paths 拿掉），在 Steps 与 DoD 里逐字写明只删冻结"
                         "这个文件的那一项（原文从门禁里抄）；用不着改：从 allowed_modified_files、allowed_deleted_files 拿掉" % "；".join(frozen))
     executor = data.get("executor") or {}
-    wanted, wanted_line = executor_line(hub_bindings(hub))
-    if (executor.get("provider"), executor.get("model"), executor.get("thinking")) != wanted:
+    bindings = hub_bindings(hub)
+    wanted, wanted_line = executor_line(bindings)
+    if wanted is None:  # 第 216 轮：执行岗在 quizs 上，合同按角色写，派遣时执行模型取 config role 的 execution
+        if executor.get("role") != "execution":
+            problems.append("执行模型要写成：%s" % wanted_line)
+        profile, bound = bindings["exec"]["profile"], execution_role_profile(hub)
+        if bound != profile:
+            problems.append("执行岗绑的 profile 是 %s，config role 的 execution %s：合同按角色写，派遣时执行模型取 execution 的绑定。"
+                            "合同端改不了这一条，要站主对齐：config role set execution %s"
+                            % (profile, "没有绑定" if bound is None else "绑的却是 %s" % bound, profile))
+    elif (executor.get("provider"), executor.get("model"), executor.get("thinking")) != wanted:
         problems.append("执行模型要写成：%s" % wanted_line)
     integration = set((data.get("authorization") or {}).get("integration") or [])
     if not {"local_branch", "merge"} <= integration:

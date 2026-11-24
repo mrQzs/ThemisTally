@@ -35,7 +35,7 @@ export const ADAPTERS: Readonly<Record<string, AdapterSpec>> = {
   codex: { program: "codex", headless_roles: [], host: true, list_models: false, auth: false, options: [] },
   opencode: { program: "opencode", headless_roles: [], host: false, list_models: false, auth: false, options: [] },
   // r3 第 154 轮起 quizs 承载七端的岗位（hub_roles）；第 214 轮（执行端迁 Quizs 阶段 D6）接通 execution：按角色写的合同绑到 quizs 时
-  // run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗照旧只许 pi（HUB_POST_ADAPTERS，阶段 F 再放）
+  // run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗第 216 轮（阶段 F1）起也许 quizs（HUB_POST_ADAPTERS）
   quizs: { program: "quizs", headless_roles: ["execution"], host: false, list_models: false, auth: false, options: ["thinking"] },
 };
 const ADAPTER_NAMES = Object.keys(ADAPTERS);
@@ -46,6 +46,8 @@ const PRESET_KEYS = ["description", "roles"];
 /**
  * kit_roles.HUB_POST_ADAPTERS：七端的岗位 → 这个岗位现在允许的适配器（只列已经跑过的载体；r3 第 156 轮合同端、审核端加 quizs：工具映射在假提供方上跑过，真实模型的重放跑完之前不绑）。
  * r3 第 200 轮：门禁端加 quizs（GLM、工作区模式），M12 用真 GLM 重放三个门禁回合 3/3 交上。
+ * r3 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端加 quizs：绑到 quizs 上时 hub 写的合同按角色写（role:execution），派遣时取 config role 的
+ * execution，hub 的合同核对要它与执行岗绑同一个 profile。
  */
 export const HUB_POST_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
   coordinator: ["quizs", "pi"],
@@ -53,7 +55,7 @@ export const HUB_POST_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
   contract: ["pi", "quizs"],
   gate: ["pi", "quizs"],
   audit: ["pi", "quizs"],
-  exec: ["pi"],
+  exec: ["pi", "quizs"],
 };
 export const HUB_POSTS = Object.keys(HUB_POST_ADAPTERS);
 export const HUB_BINDING_KEYS = ["profile", "fallback"];

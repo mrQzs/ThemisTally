@@ -81,6 +81,7 @@ const TESTS = [
   "test_rework_contract_lets_the_executor_modify_files_added_earlier", "test_scope_notes_are_stripped_and_unparsed_check_ids_are_named",
   "test_scope_paths_missing_the_directory_prefix_are_named", "test_the_executor_letter_says_none_when_nothing_is_pending",
   "test_unsent_contracts_get_the_rostered_executor_line", "test_unverified_external_facts_wait_for_the_owner",
+  "test_a_quizs_exec_post_wants_a_role_contract_and_the_same_profile_on_the_execution_role", // 第 216 轮
 ];
 const FUNCTIONS = ["contract_paths", "scope_missing_prefix", "contract_requirements", "dod_coverage_problems", "budget_problems", "answers_question"];
 /** 读仓库的五个（contract_paths 只拼路径）：调用之间合同会被改写、runs 会多出 attempt，重放要放回调用当时的仓库（⑤e1b 时有 7 条用例因此漂移）。 */
@@ -277,6 +278,44 @@ describe("第 ⑤e1b 片：临时仓库上的手写对照", () => {
       call("contract_paths", [fx.repo, ts({ key: 3 })]), call("contract_paths", [fx.repo, new Map()]),
     ], 0.5);
     expect(results.slice(-2).map((result) => result["error"])).toEqual(["TypeError", "KeyError"]);
+  });
+
+  it("第 216 轮：执行岗绑在 quizs 上，合同要按角色写，config role 的 execution 要绑同一个 profile（没绑、绑别的都报对齐的命令）；执行岗在 pi 上照旧比三元组", () => {
+    const { repo, head } = newRepo("contract-repo-quizs-exec", { "tests/test_gate_t007_baseline.py": `def test_x():${LF}    assert True${LF}` });
+    const ts = (n: number): PyDict => {
+      const state = newTaskState("T001", "doc", "改文档", head, true, AT);
+      state.set("contract", new Map<string, PyValue>([["key", `t001-doc.v${n}`], ["version", BigInt(n)]]));
+      return state;
+    };
+    const config = (exec: string, roles: Record<string, unknown> | null): void => put(repo, ".agent/dispatch.config.json", JSON.stringify({
+      runtimes: { pi: { adapter: "pi" }, qz: { adapter: "quizs" } },
+      profiles: {
+        "pi-glm": { runtime: "pi", model: { provider: "zhipu", id: "glm-x" }, options: { thinking: "low" } },
+        "qz-step": { runtime: "qz", model: { provider: "stepfun", id: "step-5-preview" }, options: { thinking: "high" } },
+        "qz-other": { runtime: "qz", model: { provider: "stepfun", id: "step-5" } },
+      },
+      hub_roles: { exec: { profile: exec } },
+      ...(roles === null ? {} : { roles }),
+    }));
+    const role = { role: "execution", tools: ["read", "bash"], context_files: "project" };
+    const executors: unknown[] = [role, { provider: EXECUTOR[0], model: EXECUTOR[1], thinking: EXECUTOR[2] }, { ...role, role: "contract" }, null, "role:execution",
+      { provider: "zhipu", model: "glm-x", thinking: "low" }];
+    executors.forEach((executor, at) => put(repo, `.agent/plans/t001-doc.v${at + 1}.json`, contractJson(head, { executor })));
+    const round = (): ProbeResult[] => agree(executors.map((_, at) => call("contract_requirements", [repo, ts(at + 1)])), 0.6);
+    const wrong = "执行模型要写成：- executor: role:execution";
+    const tail = "：合同按角色写，派遣时执行模型取 execution 的绑定。合同端改不了这一条，要站主对齐：config role set execution qz-step";
+    const same = { execution: { mode: "headless", profile: "qz-step" } };
+    config("qz-step", same);
+    const aligned = round();
+    expect(aligned.map((result) => (result.ok ? valueOf(result) : result["error"]))).toEqual([[], [wrong], [wrong], [wrong], "AttributeError", [wrong]]);
+    config("qz-step", { execution: { mode: "headless", profile: "qz-other" } });
+    expect(valueOf(round()[0])).toEqual([`执行岗绑的 profile 是 qz-step，config role 的 execution 绑的却是 qz-other${tail}`]);
+    config("qz-step", null);
+    expect(valueOf(round()[1])).toEqual([wrong, `执行岗绑的 profile 是 qz-step，config role 的 execution 没有绑定${tail}`]);
+    // 执行岗在 pi 上：只比三元组，execution 绑的是什么不看
+    config("pi-glm", same);
+    const written = round();
+    expect([valueOf(written[0]), valueOf(written[5])]).toEqual([["执行模型要写成：- executor: zhipu/glm-x · thinking low"], []]);
   });
 });
 

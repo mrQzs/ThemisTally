@@ -473,7 +473,7 @@ export function hubPrompt(request: Record<string, unknown>, fromTagged: (tagged:
             fallback == null ? null : [fallback.adapter ?? null, fallback.provider ?? null, fallback.model ?? null, fallback.thinking ?? null],
             spec.binding_profile ?? null, [...(spec.tools ?? [])], String(spec.timeout ?? "None"), spec.workspace ?? null];
         });
-        value = new Map<string, PyValue>([["posts", [...bindings.keys()].sort()], ["specs", specs], ["executor", [[...triple], line]]]);
+        value = new Map<string, PyValue>([["posts", [...bindings.keys()].sort()], ["specs", specs], ["executor", [triple === null ? null : [...triple], line]]]); // 第 216 轮：按角色写时没有三元组
         break;
       }
       case "turn_prompt":

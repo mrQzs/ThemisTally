@@ -13,7 +13,7 @@ import { compilePy } from "@themis/base/pyregex";
 import { pyEq } from "@themis/base/pyvalue";
 import { CHECK_LINE_RE, mdSection } from "@themis/dispatcher/contract";
 import { compilePatterns, matches, reEscape } from "@themis/dispatcher/patterns";
-import { executorLine, hubBindings } from "./bindings.ts";
+import { executionRoleProfile, executorLine, hubBindings } from "./bindings.ts";
 import { MIN_ATTEMPTS_LEFT, OWNER } from "./constants.ts";
 import { HubError } from "./errors.ts";
 import { git } from "./kernel.ts";
@@ -375,8 +375,17 @@ export function contractRequirements(hub: Hub, ts: PyDict): string[] {
   }
   const executor = or(pyGet(data, "executor"), new Map());
   const declared = [pyGet(executor, "provider"), pyGet(executor, "model"), pyGet(executor, "thinking")];
-  const [wanted, wantedLine] = executorLine(hubBindings(hub.repo));
-  if (!declared.every((value, at) => pyEq(value, wanted[at] as PyValue))) problems.push(`执行模型要写成：${wantedLine}`);
+  const bindings = hubBindings(hub.repo);
+  const [wanted, wantedLine] = executorLine(bindings);
+  if (wanted === null) { // 第 216 轮：执行岗在 quizs 上，合同按角色写，派遣时执行模型取 config role 的 execution
+    if (!pyEq(pyGet(executor, "role"), "execution")) problems.push(`执行模型要写成：${wantedLine}`);
+    const profile = bindings.get("exec")?.get("profile") ?? null;
+    const bound = executionRoleProfile(hub.repo);
+    if (!pyEq(bound, profile)) {
+      problems.push(`执行岗绑的 profile 是 ${pyStrValue(profile)}，config role 的 execution ${bound === null ? "没有绑定" : `绑的却是 ${pyStrValue(bound)}`}：`
+        + `合同按角色写，派遣时执行模型取 execution 的绑定。合同端改不了这一条，要站主对齐：config role set execution ${pyStrValue(profile)}`);
+    }
+  } else if (!declared.every((value, at) => pyEq(value, wanted[at] as PyValue))) problems.push(`执行模型要写成：${wantedLine}`);
   const integration = pyIter(or(pyGet(or(pyGet(data, "authorization"), new Map()), "integration"), []));
   const unhashable = integration.find((item) => Array.isArray(item) || item instanceof Map);
   if (unhashable !== undefined) throw new PyCrash("TypeError", `unhashable type: '${pyTypeName(unhashable)}'`); // set(...)

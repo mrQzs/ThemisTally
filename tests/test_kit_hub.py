@@ -10227,7 +10227,8 @@ def test_unreadable_lines_are_not_counted_as_unreadable_deliveries():
 
 # ---- 第 154 轮：七端各岗位的绑定来自配置中心（docs/themis-tally-3.0-模型配置.md 第 3 节）----
 
-def write_hub_config(repo, hub_roles):
+def write_hub_config(repo, hub_roles, roles=None):
+    """roles 给了就另写 config role 的四个角色那一段（第 216 轮：执行岗在 quizs 上时合同核对要看 execution）。"""
     config = {"runtimes": {"pi": {"adapter": "pi"}, "qz": {"adapter": "quizs"}, "cc": {"adapter": "claude-code"}},
               "profiles": {
                   "pi-glm": {"runtime": "pi", "model": {"provider": "zhipu", "id": "glm-x"}, "options": {"thinking": "low"}},
@@ -10236,6 +10237,8 @@ def write_hub_config(repo, hub_roles):
                   "cc-sonnet": {"runtime": "cc", "model": {"provider": "anthropic", "id": "claude-sonnet-5-5"},
                                 "options": {"thinking": "high"}}},
               "hub_roles": hub_roles}
+    if roles is not None:
+        config["roles"] = roles
     (Path(repo) / ".agent").mkdir(exist_ok=True)
     (Path(repo) / ".agent" / "dispatch.config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
@@ -10341,12 +10344,103 @@ def test_the_coordinator_bound_to_pi_has_no_substitute(engine_env):
 
 def test_a_broken_config_falls_back_to_the_roster(engine_env):
     hub = engine_env
-    # quizs 不许用在执行端：整份校验不过，当作没配（r3 第 200 轮门禁端放开了 quizs，样例从门禁端换成执行端）
-    write_hub_config(hub.repo, {"exec": {"profile": "qz-step"}})
+    # pi 不许用在规划端：整份校验不过，当作没配（r3 第 200 轮门禁端放开了 quizs，样例从门禁端换成执行端；第 216 轮执行端也放开了，
+    # 再换成规划端）
+    write_hub_config(hub.repo, {"planner": {"profile": "pi-flash"}})
     assert kh.hub_bindings(hub) == {}
     (Path(hub.repo) / ".agent" / "dispatch.config.json").write_text("{不是 JSON", encoding="utf-8")
     assert kh.hub_bindings(hub) == {}
     assert kh.effective_spec("gate-sonnet", int(time.time()), hub.root, kh.hub_bindings(hub))[0] == dict(kh.ROSTER["gate-sonnet"])
+
+
+# ---- 第 216 轮（执行端迁 Quizs 阶段 F1）：执行岗可以绑到 quizs 上，hub 写的合同按角色写 ----
+
+QUIZS_EXECUTION = {"execution": {"mode": "headless", "profile": "qz-step"}}
+
+
+def test_an_exec_post_on_quizs_has_its_contracts_written_by_role(engine_env):
+    hub = engine_env
+    write_hub_config(hub.repo, {"exec": {"profile": "qz-step"}})
+    bindings = kh.hub_bindings(hub)
+    assert kh.executor_line(bindings) == (None, "- executor: role:execution") == (None, kh.ROLE_EXECUTOR_LINE)
+    assert kh.bound_spec("exec-step", bindings["exec"])["adapter"] == "dispatcher"  # 载体照旧是调度器，派遣时才走 Quizs 分支
+    assert kh.execution_role_profile(hub) is None
+    write_hub_config(hub.repo, {"exec": {"profile": "qz-step"}}, roles=QUIZS_EXECUTION)
+    assert kh.execution_role_profile(hub) == "qz-step"
+    (Path(hub.repo) / ".agent" / "dispatch.config.json").write_text("{不是 JSON", encoding="utf-8")
+    assert kh.execution_role_profile(hub) is None  # 读不了：当作没绑，不让异常穿出合同核对
+
+
+def test_a_quizs_exec_post_wants_a_role_contract_and_the_same_profile_on_the_execution_role(tmp_path):
+    # 合同按角色写，派遣时执行模型取 config role 的 execution：它要绑执行岗的同一个 profile，不然记一条问题，说清用哪条命令对齐
+    hub = kh.Hub(tmp_path)
+    ts = make_ts()
+    ts["contract"] = {"key": "t001-doc.v1"}
+    plans = tmp_path / ".agent" / "plans"
+    plans.mkdir(parents=True)
+    contract = {"scope": {"forbidden_paths": ["tests/test_gate_t001_*.py"]},
+                "checks": [{"id": "G01", "argv": ["python", "-m", "pytest", "tests/test_gate_t001_baseline.py", "-q"],
+                            "expect_on_base": "fail", "required": True}],
+                "authorization": {"integration": ["local_branch", "merge"]}}
+
+    def problems(executor, roles, post="qz-step"):
+        write_hub_config(tmp_path, {"exec": {"profile": post}}, roles=roles)
+        (plans / "t001-doc.v1.json").write_text(json.dumps(dict(contract, executor=executor)), encoding="utf-8")
+        return kh.contract_requirements(hub, ts)
+
+    role = {"role": "execution", "tools": ["read", "bash"], "context_files": "project"}
+    written = {key: kh.ROSTER["exec-step"][key] for key in ("provider", "model", "thinking")}
+    wrong = "执行模型要写成：- executor: role:execution"
+    tail = "：合同按角色写，派遣时执行模型取 execution 的绑定。合同端改不了这一条，要站主对齐：config role set execution qz-step"
+    assert problems(role, QUIZS_EXECUTION) == []
+    assert problems(written, QUIZS_EXECUTION) == [wrong]
+    assert problems(dict(role, role="contract"), QUIZS_EXECUTION) == [wrong]
+    assert problems(None, QUIZS_EXECUTION) == [wrong]
+    assert problems(role, {"execution": {"mode": "headless", "profile": "pi-glm"}}) == [
+        "执行岗绑的 profile 是 qz-step，config role 的 execution 绑的却是 pi-glm" + tail]
+    assert problems(written, {}) == [wrong, "执行岗绑的 profile 是 qz-step，config role 的 execution 没有绑定" + tail]
+    with pytest.raises(AttributeError):  # 与写死的那条路一样：executor 不是对象时照样崩
+        problems("role:execution", QUIZS_EXECUTION)
+    # 执行岗在 pi 上：照旧比三元组，不看 execution 绑的是什么
+    pi_glm = {"provider": "zhipu", "model": "glm-x", "thinking": "low"}
+    assert problems(pi_glm, {"execution": {"mode": "headless", "profile": "qz-step"}}, post="pi-glm") == []
+    assert problems(role, QUIZS_EXECUTION, post="pi-glm") == ["执行模型要写成：- executor: zhipu/glm-x · thinking low"]
+
+
+def test_an_unsent_contract_is_rewritten_by_role_once_the_exec_post_is_on_quizs(tmp_path, monkeypatch):
+    # 执行岗绑到 quizs 上之后，没派遣的合同派遣前改成 role:execution 再校验；派遣过的不动；执行岗回到名册（取消绑定）又改回三元组
+    repo, hub, ts, plans, _previous = rework_setup(tmp_path)
+    ts["exec"], ts["audit_post"] = {}, {}
+    ts["contract"].update(dispatched=False, md=".agent/plans/t001-doc.v1.md")
+    md = plans / "t001-doc.v1.md"
+    md.write_text(md.read_text(encoding="utf-8") + kh.CONTRACT_EXECUTOR_LINE + "\n", encoding="utf-8")
+    write_hub_config(repo, {"exec": {"profile": "qz-step"}}, roles=QUIZS_EXECUTION)
+    calls = []
+
+    def fake_pd(hub_, args, timeout=600):
+        calls.append(args[0] if args[0] != "prepare" else "prepare " + args[1])
+        return (9, "prepare 停在这里") if args[0] == "prepare" else (0, "ok")
+
+    monkeypatch.setattr(kh, "run_pd", fake_pd)
+    monkeypatch.setattr(kh, "contract_requirements", lambda hub_, ts_: [])
+    kh.run_exec(hub, ts)
+    assert calls == ["derive-json", "validate", "prepare t001-doc.v1"]
+    text = md.read_text(encoding="utf-8")
+    assert kh.ROLE_EXECUTOR_LINE + "\n" in text and kh.CONTRACT_EXECUTOR_LINE not in text
+    synced = [e for e in events_of(hub) if e["event"] == "contract.executor_synced"]
+    assert [e["previous"] for e in synced] == [kh.CONTRACT_EXECUTOR_LINE]
+    del calls[:]
+    kh.run_exec(hub, ts)
+    assert calls == ["prepare t001-doc.v1"]  # 已经按角色写：不再校验
+    write_hub_config(repo, {})
+    ts["contract"]["dispatched"] = True
+    assert kh.sync_executor_line(hub, ts) is None and md.read_text(encoding="utf-8") == text  # 派遣过的版本只增不改
+    ts["contract"]["dispatched"] = False
+    del calls[:]
+    kh.run_exec(hub, ts)
+    assert calls == ["derive-json", "validate", "prepare t001-doc.v1"]
+    assert kh.CONTRACT_EXECUTOR_LINE + "\n" in md.read_text(encoding="utf-8")
+    assert kh.ROLE_EXECUTOR_LINE not in md.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

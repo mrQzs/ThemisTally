@@ -222,8 +222,8 @@ const SEQUENCE: readonly Command[] = [
   hubSet("coordinator", "qzp", { fallback: "qzp" }),
   hubSet("coordinator", "plain", { fallback: "exec" }),
   hubSet("coordinator", "hostp"),
-  // r3 第 200 轮：门禁端放开了 quizs，被拒的适配器换成执行端（只许 pi）
-  hubSet("exec", "qzp"),
+  // r3 第 200 轮：门禁端放开了 quizs，被拒的适配器换成执行端；第 216 轮执行端也放开了 quizs，被拒的换成 claude-code
+  hubSet("exec", "hostp"),
   hubSet("gate", "ghost"),
   hubSet("boss", "exec"),
   hubSet("planner", "hostp"),
@@ -262,6 +262,11 @@ const SEQUENCE: readonly Command[] = [
   hubSet("gate", "qzp", { fallback: "plain" }),
   hubShow(true),
   hubUnset("gate"),
+  // 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端绑到 quizs 上：预览照常列前后，写入之后 hub show 里执行端照旧没有回合的预算；再改回 exec
+  hubSet("exec", "qzp", { dryRun: true }),
+  hubSet("exec", "qzp"),
+  hubShow(true),
+  hubSet("exec", "exec"),
   profileRemove("qzp"),
   profileRemove("plain"),
   hubUnset("planner"),

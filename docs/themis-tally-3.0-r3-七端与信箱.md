@@ -3649,6 +3649,43 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 exec-quizs-d7.ts.json（TS 3 条、Python 3 条：Quizs 的行漏写、pi 的行也写、值写错；schema 3 条：不限值、不认 carrier、要求每行都有；输入名单 1 条：漏了 contract.json）。
 - **检查**：锚点 270 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试：调度器 54 过、desktop_cli 19 过、exe_search 9 过、内核实现 186 过、项目源码 4 过、hub 445 过；契约（Python、Node、Bun 与启动器）readonly、decisions-commands、attempt-commands 157 过，hub-shadow、hub-contract-repo 30 过；ui 包的 kernel-real、events、kernel-runner、routes-auth 39 过；变异 exec-quizs-d7.ts 10/10 抓住。hub-handoff 要内核文件与 HEAD 一致才起 hub，在没提交的树上 6 例照规矩退出 3，提交之后在干净的树上重跑。
 
+### 第 216 轮：hub 的执行岗可以绑到 Quizs：合同写 role:execution，并核对 execution 角色绑的是同一个 profile（执行端迁 Quizs 阶段 F1）
+
+- **起因**：阶段 E 的第一份真合同已在 Quizs 上跑完（quizs-e1-carrier-ui）。调度器那一侧，按角色写的合同（`- executor: role:execution`）在 prepare 时冻结 config role 的 execution 绑定，绑到 quizs 时 run 走 Quizs 分支；写死三元组的合同照旧走 pi，stepfun 过不了 pi 的预检。可 hub 这一侧还接不上：执行岗只许 pi（HUB_POST_ADAPTERS），hub 写进合同的 executor 一行永远是三元组（executor_line），合同核对也只比三元组，hub 派出去的合同到不了 Quizs。
+- **改法**（Python 与 TS 两份，三边逐字节一致；执行岗在 pi 上或没绑时，executor 一行、合同核对的文字与判定一字不变）：
+  - 岗位表（kit_roles.py 的 HUB_POST_ADAPTERS、roles-check.ts）：exec 加 quizs。`config hub set exec <quizs 上的 profile>` 照常过校验，预览照常列前后；hub show 里执行端照旧没有回合的时限与预算（执行端不起回合）。第 214 轮写的“hub 的执行岗照旧只许 pi”那句注释改写。
+  - executor 一行（executor_line、executorLine）：执行岗绑的 profile 在 quizs 上时交回 (None, "- executor: role:execution")，新常量 ROLE_EXECUTOR_LINE；三元组那条路原样。
+    - 合同端提示里的“executor 行照抄”、sync_executor_line 改写没派遣的合同，都取这一行，代码不用改。
+    - EXECUTOR_LINE_RE 冒号后面整行都认，三元组与 role:execution 两个方向都改写得了（加了一行注释）；派遣过的版本照旧只增不改。
+  - 合同核对（contract_requirements、contractRequirements）：三元组是 None 时改查两条，各报各的。
+    - JSON 的 executor.role 要是 execution，不是就照旧报“执行模型要写成：- executor: role:execution”。
+    - config role 的 execution 要绑执行岗的同一个 profile。新 execution_role_profile、executionRoleProfile 读它，只在 hub_bindings 读出执行岗在 quizs 上之后调用，不再整份校验一遍；配置读不了当作没绑。execution 只有 headless 一种模式，比 profile 就够。
+    - 对不上时记一条：“执行岗绑的 profile 是 X，config role 的 execution 绑的却是 Y（没绑时：没有绑定）：合同按角色写，派遣时执行模型取 execution 的绑定。合同端改不了这一条，要站主对齐：config role set execution X”。
+  - hub 别处默认执行端是 pi 的地方逐一看过，不用改代码：
+    - 执行岗在名册里的载体是 dispatcher，bound_spec 不换载体，effective_spec 不走 quizs 的就绪与替补；
+    - run_exec 派遣前的同步与重新校验、dispatch_attempt 的 prepare 与 run 都走调度器；kernel_env 原样传下 QUIZS_* 环境变量；
+    - finish_exec 与 cut_off、unreported_gate_claims 读的 events-summary 键（final_stop_reason、两张摘录表），Quizs 分支都照写。
+    - 只是文字的几处（worker.md 里按 pi 实测的执行端吞吐、“stopReason=length”的说法等）列在交回的报告里，由协调人定。
+- **测试**：
+  - test_kit_roles：
+    - 执行端绑 qz-step 能过校验；被拒的适配器样例从 quizs 换成 claude-code，校验与 hub set 两处都换；
+    - 新加一条：hub set exec qz-step 的预览前后、写入、hub show 里的那一行（来源 config、适配器 quizs、没有回合）、unset 的预览。
+  - test_kit_hub：
+    - 整份校验不过的样例换成规划端绑 pi；write_hub_config 可以另写 roles；
+    - 执行岗在 quizs 上，executor_line 交回 role:execution 那一行，载体照旧是调度器；execution_role_profile 没绑、绑了、配置读不了三种；
+    - 合同核对：按角色写且对齐的过；三元组、role 写成 contract、executor 是 null 都报“要写成”；execution 绑别的、没绑都报对齐的命令；executor 不是对象照样崩；执行岗在 pi 上照旧比三元组；
+    - run_exec：派遣前把没派遣的合同改成 role:execution 再校验；已经是就不再校验；派遣过的不动；取消绑定之后改回三元组。
+  - 契约（Python、Node、Bun）：
+    - hub-prompt 的岗位绑定加“执行端绑 quizs”一例：executor 是 [null, role 那一行]，执行端的载体照旧是调度器，binding_profile 是 qz-step；整份校验不过的样例换成规划端绑 pi。合同端提示里照抄的是 role:execution 那一行。
+    - hub-contract-repo 加第 216 轮的手写对照（上面几种 executor，乘对齐、绑别的、没绑三种 execution，再加执行岗在 pi 上）；pytest 场景加合同核对那条用例。
+    - hub-contract-flow 加真调度器走通的一例：执行岗绑 quizs 时 revalidate_contract 把三元组改成 role:execution，derive-json 出按角色写的 JSON，validate 与内核要求都过；execution 绑别的 profile 时报对齐的命令；三边跑完之后真的 prepare 写出 adapter quizs 的版本记录，meta 的 executor_binding 也是。QUIZS_CMD 指向 tests/stub_quizs.py。pytest 场景加 run_exec 那条用例。
+    - roles-commands 的写命令序列：被拒样例 hub set exec qzp 换成 hub set exec hostp（claude-code）；新加一段：执行端绑 qzp 的预览、写入、hub show --json，再改回 exec。
+- **变异**：新写 exec-quizs-f1.ts.json，TS 9 条、Python 9 条：
+  - 执行端又只许 pi；绑 quizs 照旧写三元组；按角色写的那一行写错角色；
+  - 合同核对不看执行岗的绑定；不查是不是按角色写；不核对 execution 的 profile；没绑也说“绑的却是”；对齐的命令写成 execution 现在绑的那个；读错了角色。
+  - 命令用 -t 只跑 hub-prompt 的岗位绑定一例与 hub-contract-repo 的第 216 轮一例。挨着改动的 config-gate-quizs G01、H01，exec-quizs-d6 T01、P01，hub-e1b B14，hub-d1 D48 重跑。
+- **检查**：锚点 271 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试：hub 448 过、kit_roles 103 过（子测试 155）；契约（Python、Node、Bun 三边）：hub 的 turn、prompt、step、commands、land-scenes、runexec-scenes 与 hub-state 87 过，hub-contract-repo、hub-contract-flow 26 过，roles-commands、roles-local、roles-probe 43 过，config-launcher、config-readonly、config-write、secret-config、doctor-smoke 116 过，ui 包的 hub-routes-real、hub-routes 13 过；变异 exec-quizs-f1.ts 18/18 抓住，挨着改动的 config-gate-quizs G01、H01 2/2，exec-quizs-d6 T01、P01 2/2，hub-e1b B14 1/1，hub-d1 D48 1/1。执行岗在 pi 上与没绑时的用例一条没改，照旧过。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

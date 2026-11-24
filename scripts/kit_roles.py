@@ -53,7 +53,7 @@ ADAPTERS: Dict[str, Dict[str, Any]] = {
     "opencode": {"program": "opencode", "headless_roles": (), "host": False, "list_models": False, "auth": False,
                  "options": ()},
     # r3 第 154 轮起 quizs 承载七端的岗位（hub_roles）；第 214 轮（执行端迁 Quizs 阶段 D6）接通 execution：按角色写的合同绑到
-    # quizs 时 run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗照旧只许 pi（HUB_POST_ADAPTERS，阶段 F 再放）
+    # quizs 时 run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗第 216 轮（阶段 F1）起也许 quizs（HUB_POST_ADAPTERS）
     "quizs": {"program": "quizs", "headless_roles": ("execution",), "host": False, "list_models": False, "auth": False,
               "options": ("thinking",)},
 }
@@ -68,13 +68,15 @@ BINDING_FIELDS = ("mode", "profile", "runtime", "adapter", "provider", "model", 
 #: 要先有那个载体的工具映射并实测过，所以每个岗位只列已经跑过的载体。r3 第 156 轮：合同端、审核端加 quizs（MiniMax、仓库视图）：工具映射在假提供方上跑过；真实模型的重放（模型配置 M5）跑完之前不绑，绑定照样要站主同意。
 #: r3 第 200 轮：门禁端加 quizs（GLM、工作区模式）：第 198 轮接好内核的工作区模式，M12 用真 GLM 重放三个门禁回合 3/3 交上
 #: （只新增门禁文件、collect 都过），绑定照样要站主同意。
+#: r3 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端加 quizs：阶段 E 的第一份真合同已在 Quizs 上跑完。绑到 quizs 上时 hub 写的合同按角色写
+#: （role:execution），派遣时取 config role 的 execution，hub 的合同核对要它与执行岗绑同一个 profile。
 HUB_POST_ADAPTERS: Dict[str, Tuple[str, ...]] = {
     "coordinator": ("quizs", "pi"),
     "planner": ("claude-code",),
     "contract": ("pi", "quizs"),
     "gate": ("pi", "quizs"),
     "audit": ("pi", "quizs"),
-    "exec": ("pi",),
+    "exec": ("pi", "quizs"),
 }
 HUB_POSTS = tuple(HUB_POST_ADAPTERS)
 HUB_BINDING_KEYS = ("profile", "fallback")

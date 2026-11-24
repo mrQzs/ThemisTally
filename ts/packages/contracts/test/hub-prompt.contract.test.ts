@@ -511,18 +511,19 @@ describe("第 ⑤d1 片：按种子生成的回合输入", () => {
     expect(second[3]).toBe("没有设 QUIZS_CMD");
   });
 
-  it("第 154 轮：配了岗位绑定之后，提示按绑定写（合同端的 executor 一行；协调人绑到没有替补的 quizs 时用代码块交差）", () => {
+  it("第 154 轮：配了岗位绑定之后，提示按绑定写（合同端的 executor 一行，第 216 轮执行端绑 quizs 时是 role:execution；协调人绑到没有替补的 quizs 时用代码块交差）", () => {
     const file = join(where.repo, ".agent", "dispatch.config.json");
     const kit = promptKit(154, where);
     mkdirSync(join(where.repo, ".agent"), { recursive: true });
-    writeFileSync(file, JSON.stringify({
+    const config = {
       runtimes: { pi: { adapter: "pi" }, qz: { adapter: "quizs" } },
       profiles: {
         "pi-glm": { runtime: "pi", model: { provider: "zhipu", id: "glm-x" }, options: { thinking: "low" } },
         "qz-step": { runtime: "qz", model: { provider: "stepfun", id: "step-5" }, options: { thinking: "low" } },
       },
       hub_roles: { exec: { profile: "pi-glm" }, coordinator: { profile: "qz-step" } },
-    }));
+    };
+    writeFileSync(file, JSON.stringify(config));
     try {
       const found = new Map<string, string[]>();
       for (let round = 0; round < 8; round += 1) {
@@ -538,6 +539,17 @@ describe("第 ⑤d1 片：按种子生成的回合输入", () => {
       const coordinator = found.get(COORDINATOR) ?? [];
       expect(coordinator.length).toBeGreaterThan(0);
       expect(coordinator.every((prompt) => prompt.includes("## 交差（最后的回答写一个 json 代码块）"))).toBe(true);
+      // 第 216 轮：执行端绑到 quizs 上，合同端照抄的 executor 一行是按角色写的那一行
+      writeFileSync(file, JSON.stringify({ ...config, hub_roles: { ...config.hub_roles, exec: { profile: "qz-step" } } }));
+      const byRole: string[] = [];
+      for (let round = 0; round < 8 && !byRole.length; round += 1) {
+        const results = agree(kit.requests(kit.state()));
+        const at = Object.keys(ROSTER).indexOf("contract-glm");
+        const value = results[at]?.ok ? valueOf(results[at]) : null;
+        if (typeof value === "string" && value.includes("executor 行照抄")) byRole.push(value);
+      }
+      expect(byRole.length).toBeGreaterThan(0);
+      expect(byRole.every((prompt) => prompt.includes("executor 行照抄：`- executor: role:execution`；"))).toBe(true);
     } finally {
       rmSync(file, { force: true });
     }
@@ -547,7 +559,7 @@ describe("第 ⑤d1 片：按种子生成的回合输入", () => {
 // --- 第 154 轮：七端各岗位的绑定来自配置中心 -----------------------------------------------------------------------
 
 describe("第 154 轮：岗位绑定", () => {
-  it("没配、配了几个岗位、协调人直接绑 pi、整份校验不过、不是 JSON：绑定、叠出来的名册与 executor 一行三边相同", () => {
+  it("没配、配了几个岗位、协调人直接绑 pi、整份校验不过、不是 JSON、执行端绑 quizs：绑定、叠出来的名册与 executor 一行三边相同", () => {
     const base = {
       runtimes: { pi: { adapter: "pi" }, qz: { adapter: "quizs" }, cc: { adapter: "claude-code" } },
       profiles: {
@@ -564,9 +576,11 @@ describe("第 154 轮：岗位绑定", () => {
         gate: { profile: "pi-glm" }, planner: { profile: "cc-sonnet" }, coordinator: { profile: "qz-step", fallback: "pi-flash" }, exec: { profile: "pi-glm" },
       } })],
       ["pi-coordinator", JSON.stringify({ ...base, hub_roles: { coordinator: { profile: "pi-flash" }, audit: { profile: "pi-flash" } } })],
-      // r3 第 200 轮：门禁端放开了 quizs，整份校验不过的样例换成执行端绑 quizs（执行端只许 pi）
-      ["refused", JSON.stringify({ ...base, hub_roles: { exec: { profile: "qz-step" } } })],
+      // r3 第 200 轮：门禁端放开了 quizs，整份校验不过的样例换成执行端绑 quizs；第 216 轮执行端也放开了，再换成规划端绑 pi（规划端只许 claude-code）
+      ["refused", JSON.stringify({ ...base, hub_roles: { planner: { profile: "pi-flash" } } })],
       ["notjson", "{不是 JSON"],
+      // 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端绑 quizs：合同按角色写，没有三元组；执行端的载体照旧是调度器
+      ["quizs-exec", JSON.stringify({ ...base, hub_roles: { exec: { profile: "qz-step" } } })],
     ];
     const repos = cases.map(([name, config]) => {
       const repo = join(ROOT, "bindings", name);
@@ -576,7 +590,7 @@ describe("第 154 轮：岗位绑定", () => {
     });
     const results = agree(repos.map((repo) => call("hub_bound", [repo])), 1).map((result) => valueOf(result) as PyDict);
     const posts = results.map((result) => result.get("posts"));
-    expect(posts).toEqual([[], [], ["coordinator", "exec", "gate", "planner"], ["audit", "coordinator"], [], []]);
+    expect(posts).toEqual([[], [], ["coordinator", "exec", "gate", "planner"], ["audit", "coordinator"], [], [], ["exec"]]);
     const spec = (at: number, agent: string): PyValue[] => ((results[at]?.get("specs") as PyValue[][]).find((row) => row[0] === agent) ?? []) as PyValue[];
     // 没配时就是名册；配了只换载体、提供方、模型、档位与替补，工具、时限、工作目录不变
     expect(results[1]?.get("specs")).toEqual(results[0]?.get("specs"));
@@ -589,6 +603,8 @@ describe("第 154 轮：岗位绑定", () => {
     expect(results[2]?.get("executor")).toEqual([["zhipu", "glm-x", "low"], "- executor: zhipu/glm-x · thinking low"]);
     expect(results[4]?.get("specs")).toEqual(results[0]?.get("specs")); // 整份校验不过：当作没配
     expect(results[5]?.get("executor")).toEqual(results[0]?.get("executor"));
+    expect(results[6]?.get("executor")).toEqual([null, "- executor: role:execution"]);
+    expect(spec(6, "exec-step").slice(1, 8)).toEqual(["dispatcher", "stepfun", "step-5", "low", null, null, "qz-step"]);
   });
 });
 

@@ -134,6 +134,8 @@ export const WORKERS: readonly string[] = Object.keys(ROSTER).filter((name) => n
 const EXEC = ROSTER["exec-step"] as RosterSpec;
 export const EXECUTOR: readonly [string, string, string] = [EXEC.provider ?? "", EXEC.model ?? "", EXEC.thinking ?? ""];
 export const CONTRACT_EXECUTOR_LINE = `- executor: ${EXECUTOR[0]}/${EXECUTOR[1]} · thinking ${EXECUTOR[2]}`;
+/** 第 216 轮（执行端迁 Quizs 阶段 F1）：执行岗绑在 quizs 上时合同按角色写，执行模型在 prepare 时取 config role 的 execution。 */
+export const ROLE_EXECUTOR_LINE = "- executor: role:execution";
 
 // --- 回合审计（第 ⑤c 片）：kit_hub.py 的同名常量 ---------------------------------------------------------------------
 

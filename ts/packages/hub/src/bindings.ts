@@ -2,10 +2,11 @@
 // 岗位的工具、时限、工作目录、流转方式是安全边界，留在名册里；配置只决定载体、提供方、模型、档位与替补。
 import { pyStrValue } from "@themis/base/pyfmt";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
+import { effectiveBinding } from "@themis/config/roles-binding";
 import { HUB_POSTS, configErrors, hubBinding } from "@themis/config/roles-check";
 import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import { DispatchError, Repo } from "@themis/dispatcher/repo";
-import { EXECUTOR, ROSTER, type RosterSpec } from "./constants.ts";
+import { EXECUTOR, ROLE_EXECUTOR_LINE, ROSTER, type RosterSpec } from "./constants.ts";
 
 /** {岗位: kit_roles.hub_binding 的结果}，没配的岗位不在里面。 */
 export type HubBindings = ReadonlyMap<string, PyDict>;
@@ -30,6 +31,21 @@ export function hubBindings(repo: string): HubBindings {
     if (binding !== null) found.set(post, binding);
   }
   return found;
+}
+
+/**
+ * kit_hub.execution_role_profile（第 216 轮）：config role 的 execution 绑的 profile（按角色写的合同派遣时取它）；没绑、配置读不了时 null。
+ * 只在 hubBindings 读出执行岗绑在 quizs 上之后调用：那时配置已整份校验过，这里不再校验一遍。
+ */
+export function executionRoleProfile(repo: string): PyValue {
+  let config: PyDict;
+  try {
+    config = configWithBytes(new Repo(repo))[0];
+  } catch (error) {
+    if (error instanceof DispatchError) return null;
+    throw error;
+  }
+  return effectiveBinding(config, "execution")?.get("profile") ?? null;
 }
 
 /**
@@ -66,9 +82,13 @@ export function boundSpec(agent: string, binding: PyDict | null | undefined): Ro
   return spec as unknown as RosterSpec;
 }
 
-/** kit_hub.executor_line：合同里执行模型的三元组与那一行的写法：执行端绑了 profile 就照它，没绑照名册。 */
-export function executorLine(bindings: HubBindings | null = null): [readonly [PyValue, PyValue, PyValue], string] {
+/**
+ * kit_hub.executor_line：合同里执行模型的三元组与那一行的写法：执行端绑了 profile 就照它，没绑照名册。
+ * 第 216 轮：绑的 profile 在 quizs 上时按角色写，三元组是 null（合同核对改查 config role 的 execution）。
+ */
+export function executorLine(bindings: HubBindings | null = null): [readonly [PyValue, PyValue, PyValue] | null, string] {
   const binding = bindings?.get("exec");
+  if (binding?.get("adapter") === "quizs") return [null, ROLE_EXECUTOR_LINE];
   const triple: readonly [PyValue, PyValue, PyValue] = binding
     ? [binding.get("provider") ?? null, binding.get("model") ?? null, binding.get("thinking") ?? null]
     : EXECUTOR;

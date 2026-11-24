@@ -1447,7 +1447,7 @@ def op_hub_prompt(request):
                               None if fallback is None else [fallback.get("adapter"), fallback.get("provider"), fallback.get("model"),
                                                              fallback.get("thinking")],
                               spec.get("binding_profile"), list(spec.get("tools") or []), str(spec.get("timeout")), spec.get("workspace")])
-            value = {"posts": sorted(bindings), "specs": specs, "executor": [list(triple), line]}
+            value = {"posts": sorted(bindings), "specs": specs, "executor": [None if triple is None else list(triple), line]}  # 第 216 轮：按角色写时没有三元组
         elif fn == "turn_prompt":
             repo, ts, agent, task_id, letters, workspace, error, inputs, resume, routing_note = args
             value = kit_hub.turn_prompt(hub(repo), ts, agent, task_id, letters, Path(workspace), error, path(inputs), resume, routing_note)

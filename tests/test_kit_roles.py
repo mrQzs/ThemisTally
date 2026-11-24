@@ -1831,13 +1831,15 @@ class HubRoles(RolesRepo):
                                               planner={"profile": "cc-opus"}, gate={"profile": "pi-glm"})), [])
         # r3 第 200 轮：门禁端也能绑 quizs（工作区模式），替补照协调人的规矩
         self.assertEqual(self.errors(self.hub(gate={"profile": "qz-flash", "fallback": "pi-glm"})), [])
+        # 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端也能绑 quizs（hub 写的合同改成按角色写）
+        self.assertEqual(self.errors(self.hub(exec={"profile": "qz-step"})), [])
         cases = [
             ({"reviewer": {"profile": "pi-glm"}}, "未知岗位：reviewer"),
             ({"gate": "pi-glm"}, "hub_roles.gate 必须是对象"),
             ({"gate": {"profile": "pi-glm", "tools": ["bash"]}}, "hub_roles.gate 有未知键：tools"),
             ({"gate": {"profile": "nope"}}, "hub_roles.gate.profile 'nope' 没有登记"),
             ({"gate": {}}, "hub_roles.gate.profile （值不显示） 没有登记"),
-            ({"exec": {"profile": "qz-flash"}}, "适配器 quizs 不能用在 exec 岗位"),
+            ({"exec": {"profile": "cc-opus"}}, "适配器 claude-code 不能用在 exec 岗位"),
             ({"planner": {"profile": "pi-glm"}}, "适配器 pi 不能用在 planner 岗位"),
             ({"coordinator": {"profile": "cc-opus"}}, "适配器 claude-code 不能用在 coordinator 岗位"),
             ({"coordinator": {"profile": "pi-flash", "fallback": "pi-glm"}}, "fallback 只用于 quizs 上的岗位"),
@@ -1964,7 +1966,7 @@ class HubRoles(RolesRepo):
         self.write(self.hub(gate={"profile": "pi-glm"}))
         before = self.config_file.read_bytes()
         for argv, code_wanted, needle in (
-                (["hub", "set", "exec", "qz-flash"], 1, "不能用在 exec 岗位"),
+                (["hub", "set", "exec", "cc-opus"], 1, "不能用在 exec 岗位"),
                 (["hub", "set", "gate", "nope"], 1, "没有登记"),
                 (["hub", "set", "gate", "pi-glm", "--fallback", "pi-flash"], 1, "fallback 只用于 quizs 上的岗位"),
                 (["hub", "set", "reviewer", "pi-glm"], 2, "岗位只能是"),
@@ -2015,6 +2017,26 @@ class HubRoles(RolesRepo):
                          [{"post": "gate", "before": bound_gate, "after": default_gate}])
         self.assertEqual(self.preview(["profile", "edit", "pi-glm", "--thinking", "low"])["hub_changes"],
                          [{"post": "gate", "before": bound_gate, "after": dict(bound_gate, thinking="low")}])
+
+    def test_the_exec_post_takes_a_quizs_profile_like_the_other_posts(self):
+        # 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端绑 quizs 照常预览前后、照常写；hub show 里执行端照旧没有回合的时限与预算。
+        # hub 之后写的合同按角色写，那一段在 test_kit_hub
+        self.write(self.hub())
+        default_exec = {"source": "default", "profile": None, "runtime": None, "adapter": "pi", "provider": "cc-switch-step-fun",
+                        "model": "step-5-preview", "thinking": "high", "fallback": None}
+        bound_exec = {"source": "config", "profile": "qz-step", "runtime": "qz", "adapter": "quizs", "provider": "stepfun",
+                      "model": "step-5", "thinking": "high", "fallback": None}
+        preview = self.preview(["hub", "set", "exec", "qz-step"])
+        self.assertEqual(preview["hub_changes"], [{"post": "exec", "before": default_exec, "after": bound_exec}])
+        self.assertEqual((preview["changed"], preview["running_turns"], preview["needs_yes"]), (True, [], False))
+        code, _out, err = run_config(["hub", "set", "exec", "qz-step"], self.repo)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cfg()["hub_roles"], {"exec": {"profile": "qz-step"}})
+        row = self.rows()["exec"]
+        self.assertEqual((row["source"], row["adapter"], row["provider"], row["model"], row["turn"]),
+                         ("config", "quizs", "stepfun", "step-5", None))
+        self.assertEqual(self.preview(["hub", "unset", "exec"])["hub_changes"],
+                         [{"post": "exec", "before": bound_exec, "after": default_exec}])
 
     def test_contract_and_audit_on_one_model_get_a_warning(self):
         # 模型配置第 8 节第 2 条（r3 第 162 轮）：合同端与审核端用同一个模型时给一条警告，照样写入；只在改这两个岗位时说

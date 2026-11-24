@@ -13,7 +13,7 @@ import { CONTRACT_EXECUTOR_LINE } from "@themis/hub/constants";
 import { newTaskState } from "@themis/hub/taskstate";
 import { afterAll, describe, expect, it } from "vitest";
 import { type Tagged, fromTagged, toTagged } from "../src/tagged.ts";
-import { IMPLS, PYTHON, type ProbeRequest, type ProbeResult, REPLAY_TIMEOUT, removeDir, runBatch, runProbe, runPythonCli, scratchDir } from "./harness.ts";
+import { IMPLS, PYTHON, type ProbeRequest, type ProbeResult, REPLAY_TIMEOUT, REPO, removeDir, runBatch, runProbe, runPythonCli, scratchDir } from "./harness.ts";
 import {
   AT, BT, C, CR, LF, PIN, type Scene, agreeFlow, flow, pd, py, returned, scene, scrubResult, text, tsAfter, written,
 } from "./flow-fixtures.ts";
@@ -42,6 +42,7 @@ const TESTS = [
   "test_retry_after_failed_checks_tells_the_executor_why", "test_rework_contract_lets_the_executor_modify_files_added_earlier",
   "test_unsent_contracts_get_the_rostered_executor_line",
   "test_a_gate_delivery_skips_the_baseline_while_the_owner_wants_the_contract_redone", "test_only_an_owner_rework_before_the_gate_skips_the_baseline", // 第 164 轮
+  "test_an_unsent_contract_is_rewritten_by_role_once_the_exec_post_is_on_quizs", // 第 216 轮
 ];
 const FUNCTIONS = ["accept_contract", "revalidate_contract", "bump_contract_version", "set_contract_base", "accept_gate_pre", "sync_executor_line"];
 
@@ -344,4 +345,53 @@ describe("第 ⑤e2b 片：临时仓库上的手写对照", () => {
     expect([crlf.includes(CR), crlf.includes(`- plan_version: 1${LF}${CONTRACT_EXECUTOR_LINE}${LF}${LF}## Goal`)]).toEqual([false, true]);
     expect(text(results[7], "0/.agent/plans/t001-doc.v1.md")).toContain(`${CONTRACT_EXECUTOR_LINE}${LF}- executor: c/d · thinking low`);
   }, 300_000);
+
+  it("第 216 轮：执行岗绑在 quizs 上，revalidate_contract 用真调度器走通（executor 一行改成 role:execution、derive-json 出按角色写的 JSON、validate 与内核要求都过）；execution 绑别的 profile 时报对齐的命令；之后真的 prepare 写出 adapter quizs 的版本记录", () => {
+    // quizs 一律指向 tests/stub_quizs.py：这几步本来就不起 Quizs，指向桩是防哪一步错起了它时碰到真的 CLI
+    const quizsCmd = JSON.stringify([PYTHON.argv[0], join(REPO, "tests", "stub_quizs.py")]);
+    const wtRoot = tempDir("flow-wtroot-f1");
+    const config = (execution: string): string => JSON.stringify({
+      worktree_root: wtRoot,
+      runtimes: { qz: { adapter: "quizs" } },
+      profiles: {
+        "qz-step": { runtime: "qz", model: { provider: "stepfun", id: "step-5-preview" }, options: { thinking: "high" } },
+        "qz-other": { runtime: "qz", model: { provider: "stepfun", id: "step-5" } },
+      },
+      hub_roles: { exec: { profile: "qz-step" } },
+      roles: { execution: { mode: "headless", profile: execution } },
+    });
+    const quizs = (execution: string): Scene => scene(BASE_FILES, (repo, _wt, head) => {
+      put(repo, ".agent/plans/t001-doc.v1.md", contractMd(head));
+      put(repo, ".agent/dispatch.config.json", config(execution));
+    }, false);
+    const aligned = quizs("qz-step");
+    const other = quizs("qz-other");
+    const env = { QUIZS_CMD: quizsCmd };
+    const [ok, misaligned] = agreeFlow([
+      flow("revalidate_contract", aligned, [taskState(aligned, V1)], { env }), flow("revalidate_contract", other, [taskState(other, V1)], { env }),
+    ]);
+    expect(returned(ok)).toEqual([]);
+    expect(text(ok, "0/.agent/plans/t001-doc.v1.md")).toContain(`- integration_actions: local_branch, merge${LF}- executor: role:execution${LF}${LF}## Goal`);
+    expect((JSON.parse(text(ok, "0/.agent/plans/t001-doc.v1.json")) as Record<string, unknown>)["executor"])
+      .toEqual({ role: "execution", tools: ["read", "grep", "find", "ls", "edit", "write", "bash"], context_files: "project" });
+    const contract = tsAfter(ok).get("contract") as PyDict;
+    expect([contract.get("validated"), contract.get("problems")]).toEqual([true, []]);
+    expect(returned(misaligned)).toEqual(["执行岗绑的 profile 是 qz-step，config role 的 execution 绑的却是 qz-other：合同按角色写，派遣时执行模型取 execution 的绑定。"
+      + "合同端改不了这一条，要站主对齐：config role set execution qz-step"]);
+    // 三边跑完，仓库停在最后一边改写之后：真的 prepare 解析 execution 的绑定，写出 adapter quizs 的版本记录（run 据此走 Quizs 分支）
+    const before = process.env["QUIZS_CMD"];
+    process.env["QUIZS_CMD"] = quizsCmd;
+    try {
+      const prep = runPythonCli(["--repo", aligned.repo, "prepare", "t001-doc.v1"], aligned.repo);
+      expect(prep.status, `${prep.stdout.toString("utf8")}${prep.stderr.toString("utf8")}`).toBe(0);
+    } finally {
+      if (before === undefined) delete process.env["QUIZS_CMD"];
+      else process.env["QUIZS_CMD"] = before;
+    }
+    const record = JSON.parse(readFileSync(join(aligned.repo, ".agent", "runs", "t001-doc", "binding-v1.json"), "utf8")) as Record<string, unknown>;
+    expect(["role", "profile", "runtime", "adapter", "provider", "model", "thinking"].map((key) => record[key]))
+      .toEqual(["execution", "qz-step", "qz", "quizs", "stepfun", "step-5-preview", "high"]);
+    const meta = JSON.parse(readFileSync(join(aligned.repo, ".agent", "runs", "t001-doc", "attempt-001", "meta.json"), "utf8")) as Record<string, Record<string, unknown>>;
+    expect([meta["executor_binding"]?.["adapter"], meta["executor_binding"]?.["profile"]]).toEqual(["quizs", "qz-step"]);
+  }, 600_000);
 });

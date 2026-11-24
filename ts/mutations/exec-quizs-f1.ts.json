@@ -1,0 +1,126 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/hub-prompt.contract.test.ts",
+    "packages/contracts/test/hub-contract-repo.contract.test.ts",
+    "-t",
+    "执行端绑 quizs：绑定|执行岗绑在 quizs 上，合同要按角色写",
+    "--no-file-parallelism",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "F01 TS 执行端又只许 pi",
+      "file": "ts/packages/config/src/roles-check.ts",
+      "old": "  exec: [\"pi\", \"quizs\"],\n",
+      "new": "  exec: [\"pi\"],\n"
+    },
+    {
+      "name": "F02 Python 执行端又只许 pi",
+      "file": "scripts/kit_roles.py",
+      "old": "    \"exec\": (\"pi\", \"quizs\"),\n",
+      "new": "    \"exec\": (\"pi\",),\n"
+    },
+    {
+      "name": "F03 TS 执行端绑 quizs 照旧写三元组",
+      "file": "ts/packages/hub/src/bindings.ts",
+      "old": "  if (binding?.get(\"adapter\") === \"quizs\") return [null, ROLE_EXECUTOR_LINE];\n",
+      "new": ""
+    },
+    {
+      "name": "F04 TS 按角色写的那一行写错角色",
+      "file": "ts/packages/hub/src/constants.ts",
+      "old": "export const ROLE_EXECUTOR_LINE = \"- executor: role:execution\";",
+      "new": "export const ROLE_EXECUTOR_LINE = \"- executor: role:contract\";"
+    },
+    {
+      "name": "F05 Python 执行端绑 quizs 照旧写三元组",
+      "file": "scripts/kit_hub.py",
+      "old": "    if binding and binding[\"adapter\"] == \"quizs\":\n        return None, ROLE_EXECUTOR_LINE\n",
+      "new": ""
+    },
+    {
+      "name": "F06 Python 按角色写的那一行写错角色",
+      "file": "scripts/kit_hub.py",
+      "old": "ROLE_EXECUTOR_LINE = \"- executor: role:execution\"",
+      "new": "ROLE_EXECUTOR_LINE = \"- executor: role:contract\""
+    },
+    {
+      "name": "F07 TS 合同核对不看执行岗的绑定（照名册比三元组）",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "  const [wanted, wantedLine] = executorLine(bindings);",
+      "new": "  const [wanted, wantedLine] = executorLine(null);"
+    },
+    {
+      "name": "F08 Python 合同核对不看执行岗的绑定（照名册比三元组）",
+      "file": "scripts/kit_hub.py",
+      "old": "    wanted, wanted_line = executor_line(bindings)",
+      "new": "    wanted, wanted_line = executor_line(None)"
+    },
+    {
+      "name": "F09 TS 不查合同是不是按角色写",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "    if (!pyEq(pyGet(executor, \"role\"), \"execution\")) problems.push",
+      "new": "    if (false) problems.push"
+    },
+    {
+      "name": "F10 Python 不查合同是不是按角色写",
+      "file": "scripts/kit_hub.py",
+      "old": "        if executor.get(\"role\") != \"execution\":",
+      "new": "        if False:"
+    },
+    {
+      "name": "F11 TS 不核对 execution 绑的 profile",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "    if (!pyEq(bound, profile)) {",
+      "new": "    if (false) {"
+    },
+    {
+      "name": "F12 Python 不核对 execution 绑的 profile",
+      "file": "scripts/kit_hub.py",
+      "old": "        if bound != profile:",
+      "new": "        if False:"
+    },
+    {
+      "name": "F13 TS 没绑时也说绑的却是",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "${bound === null ? \"没有绑定\" : ",
+      "new": "${bound === undefined ? \"没有绑定\" : "
+    },
+    {
+      "name": "F14 Python 没绑时也说绑的却是",
+      "file": "scripts/kit_hub.py",
+      "old": "\"没有绑定\" if bound is None else",
+      "new": "\"没有绑定\" if bound == \"\" else"
+    },
+    {
+      "name": "F15 TS 对齐的命令写成 execution 现在绑的那个",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "config role set execution ${pyStrValue(profile)}`);",
+      "new": "config role set execution ${pyStrValue(bound)}`);"
+    },
+    {
+      "name": "F16 Python 对齐的命令写成 execution 现在绑的那个",
+      "file": "scripts/kit_hub.py",
+      "old": "\"绑的却是 %s\" % bound, profile))",
+      "new": "\"绑的却是 %s\" % bound, bound))"
+    },
+    {
+      "name": "F17 TS 读错了角色（contract 不是 execution）",
+      "file": "ts/packages/hub/src/bindings.ts",
+      "old": "  return effectiveBinding(config, \"execution\")?.get(\"profile\") ?? null;",
+      "new": "  return effectiveBinding(config, \"contract\")?.get(\"profile\") ?? null;"
+    },
+    {
+      "name": "F18 Python 读错了角色（contract 不是 execution）",
+      "file": "scripts/kit_hub.py",
+      "old": "    binding = pd._kit_roles_module().effective_binding(config, \"execution\")",
+      "new": "    binding = pd._kit_roles_module().effective_binding(config, \"contract\")"
+    }
+  ]
+}

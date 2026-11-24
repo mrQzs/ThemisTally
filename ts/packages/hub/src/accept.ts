@@ -64,6 +64,7 @@ function subn(pattern: RegExp, replacement: string, value: string): [string, num
   return [out, count];
 }
 
+/** 冒号后面整行都算：写死的三元组与第 216 轮按角色写的 role:execution 互相改写，用的都是这一个。 */
 export const EXECUTOR_LINE_RE = pyRegex(`${LINE_START}-[ ${TAB}]*executor:[^${LF}]*${LINE_END}`);
 /** re.M 下的“行首 - plan_version:、空白、数字、空白、行尾”：空白可以跨行（照抄，后面接空行时会吃掉一个换行）。 */
 const PLAN_VERSION_RE = pyRegex(`${LINE_START}- plan_version:${S}*${D}+${S}*${LINE_END}`, true);
