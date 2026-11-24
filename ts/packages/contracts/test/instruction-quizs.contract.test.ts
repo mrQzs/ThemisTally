@@ -209,7 +209,8 @@ describe("Quizs 版执行说明", () => {
     expect(tools).toBeLessThan(full.indexOf(LF + "## 必须遵守" + LF));
     for (const fact of ["argv 数组（至多 64 项，每项至多 4096 字节）", "没有 shell：管道、重定向、&&、cd、变量都没有", "只能照抄“机器合同摘要”里的自检包装",
       "调 os.remove、os.replace，只动 Scope 允许的文件", "代码超过 4096 字节就先写成工作目录里的 .py 文件再跑", "一次的参数最多 64 KiB", "git 只读", "一轮里被拒到第 13 次，回合就结束", "输出超过 4 MiB 也会结束整个回合", "它只印最后 40 行", '带上 root "inputs" 就能重读，路径是 plan.md、instruction.md',
-      "不带工具调用的回复都算最后回答", "AGENTS.md 里给 shell 的写法（临时目录、接管道截短输出这类）在这里不适用"]) {
+      "不带工具调用的回复都算最后回答", "AGENTS.md 里给 shell 的写法（临时目录、接管道截短输出这类）在这里不适用",
+      "建不了符号链接，测链接越界的用例（例如静态资源目录的 junction 指到根外）在这里可能失败、在验收端照常通过", "在 limitations 里写明是哪几条，由验收端在执行域之外复跑"]) {
       expect(full).toContain(fact);
     }
     expect(full).toContain(LF + "4. 不提交、推送、合并或部署，保持 HEAD 为基线提交：这里的 git 只读，即使合同授权了 local_commit 也不提交。");
@@ -250,10 +251,10 @@ describe("Quizs 版执行说明", () => {
     expect(interpretations(piLines)).toContain("验收端会把它和你在推理里说过的取舍逐条对照：");
     expect(interpretations(quizsLines)).toBe(interpretations(piLines).replace("在推理里说过的取舍", "在中途回复里写过的取舍"));
     const added = quizsLines.filter((line) => !piLines.includes(line));
-    // 换上去的 9 行、这一轮的工具（标题加 8 条）与报告里的 summary
-    expect(added.length).toBe(19);
-    expect(added.filter((line) => line.startsWith("- ")).length).toBe(9);
-    expect(quizsLines.length - piLines.length).toBe(11);
+    // 换上去的 9 行、这一轮的工具（标题加 9 条，第 217 轮加了执行域里的链接用例那一条）与报告里的 summary
+    expect(added.length).toBe(20);
+    expect(added.filter((line) => line.startsWith("- ")).length).toBe(10);
+    expect(quizsLines.length - piLines.length).toBe(12);
   });
 });
 

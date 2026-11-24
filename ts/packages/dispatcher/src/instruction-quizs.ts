@@ -48,6 +48,7 @@ export const QUIZS_INSTRUCTION_EDITS: ReadonlyMap<string, readonly (string | nul
         " 行。",
       '- plan.md 与本说明在只读的 inputs 目录里另有一份：read、grep、find、ls 带上 root "inputs" 就能重读，路径是 plan.md、instruction.md。',
       "- 不带工具调用的回复都算最后回答，Quizs 收到就结束回合：中途不要只写进度文字，要么调用工具，要么交执行报告。",
+      "- 执行域（低完整性令牌）里符号链接与目录链接（junction）的行为和验收端不同：建不了符号链接，测链接越界的用例（例如静态资源目录的 junction 指到根外）在这里可能失败、在验收端照常通过。只有这类用例失败、又与你的改动无关时，不要为它改代码，在 limitations 里写明是哪几条，由验收端在执行域之外复跑。",
       "- AGENTS.md 里给 shell 的写法（临时目录、接管道截短输出这类）在这里不适用，以本节为准。",
     ],
   ],
