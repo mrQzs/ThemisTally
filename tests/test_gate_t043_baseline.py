@@ -649,12 +649,13 @@ def test_s08_executor_tests():
             if old not in names:
                 problems.append(f"ROWS 的既有行「{old}」应保留（一条不删）")
     problems += _no_skip_marks(strip_ts_comments(live))
-    # page-runtimes.test.tsx：四处直接渲染都补 quizs
+    # page-runtimes.test.tsx：四处直接渲染都补 quizs。这四处不能少；之后的切片另加的渲染用例照样要带 quizs
+    # （quizs-e1-carrier-ui 加了第五处，原来的“恰有 4 处”改成“至少 4 处”）
     need_file(PAGE_RUNTIMES_TEST_REL)
     pr = read_rel(PAGE_RUNTIMES_TEST_REL)
     uses = re.findall(r"<RuntimesView[^>]*>", pr, re.S)
-    if len(uses) != 4:
-        problems.append(f"page-runtimes.test.tsx 应仍恰有 4 处 <RuntimesView …>，实际 {len(uses)}")
+    if len(uses) < 4:
+        problems.append(f"page-runtimes.test.tsx 应仍至少有 4 处 <RuntimesView …>，实际 {len(uses)}")
     for use in uses:
         if "quizs=" not in use:
             problems.append(f"每处直接渲染都应补 quizs 属性：{use[:80]}")
