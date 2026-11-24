@@ -34,6 +34,7 @@ argument-hint: "[目标描述，或 返工：<task-id> 与验收差异]"
 - worktree 从基线提交创建：AGENTS.md、被测代码和测试辅助文件必须已在基线里。AGENTS.md 未提交时提醒用户。
 - 中高风险任务：在当前工作区运行相关的现有检查，记录基线结果；已知失败写明用例与错误指纹。
 - **新方向先量钉住面**：把设计里的规则在一棵草稿 worktree 上写成最小改动（往往一行），跑全量，记下哪些测试钉住了旧行为。这些测试随 oracle 提交一起改，合同的 Repository facts 据此写死。KitExperiment task-done：一行规则让 971 个测试里恰好 1 个失败，执行器零取舍、544 秒完成。claude-adapter：注册表加一项，草稿全量里 2 个测试钉死“恰好两个 adapter”与拒绝信息，随 oracle 提交改成三项，那条检查标“基线应失败”。
+  - 来不及跑草稿全量时，至少把合同允许改的每个文件（测试文件也算）按**文件名**在守卫测试（门禁、名单、快照）里查一遍，读出每条结构约束：计数（“恰有 N 处”）、字节冻结、锚点、引入路径，逐条判断这次改动碰不碰。只按要改的文字查会漏掉结构约束。ThemisTally quizs-e1-carrier-ui：合同要在 page-runtimes.test.tsx 加一个渲染用例，规划端只 grep 了要改的文字，没看到门禁 t043 钉着“恰有 4 处 <RuntimesView …>”；fresh 检查红在这一条，规划端补提交、ACCEPTED_WITH_EXCEPTION 后由 integrate 在末端重跑核销。
 - **要真实 CLI 形状的方向，先录再写合同**：用户批准的一次最小调用（空目录、禁用工具与设置、花费上限），录下的流缩减成夹具，oracle 与 Repository facts 写真实帧的字段名。文档没提的帧（Claude Code 的 `rate_limit_event`）只有录制才发现；凭文档写死，执行器那里就是“未知帧，流不结算”。问用户的问题若建立在“录制会证实”的前提上，设计说明里写明“录制推翻就重问”，录完逐条核对：KitExperiment claude-tools 的录制显示 `result.usage` 不含被撤回的那一轮、逐消息的输出不是终值，两项重问之后用户改选 `modelUsage`。
 
 ## 2. 分清事实、假设与未决问题
