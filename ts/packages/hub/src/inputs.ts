@@ -12,7 +12,7 @@ import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import { Repo } from "@themis/dispatcher/repo";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths } from "./audit.ts";
-import { INPUTS_DIR, INPUTS_INDEX, INPUT_FILE_LIMIT } from "./constants.ts";
+import { INPUTS_DIR, INPUTS_INDEX, INPUT_FILE_LIMIT, INPUT_PRUNED_DIRS } from "./constants.ts";
 import type { Hub } from "./mailbox.ts";
 
 const LF = String.fromCharCode(10);
@@ -46,7 +46,7 @@ export function inputSources(hub: Hub, ts: PyDict): string[] {
 }
 
 /**
- * source 下的普通文件（os.walk 自上而下：先交出这一层排好序的文件，再按列目录的次序进各个子目录），不顺着链接与联接走。
+ * source 下的普通文件（os.walk 自上而下：先交出这一层排好序的文件，再按列目录的次序进各个子目录），不顺着链接与联接走，也不进 INPUT_PRUNED_DIRS。
  * 链接的判断用 base 的 isLinkOrJunction（符号链接与一切重解析点；Python 的 isjunction 只认联接，别的重解析点证据目录里不会有）。
  */
 function inputFiles(source: string): string[] {
@@ -64,7 +64,8 @@ function inputFiles(source: string): string[] {
     const files: string[] = [];
     for (const name of names) (statOrNull(join(folder, name))?.isDirectory() ? dirs : files).push(name);
     for (const name of files.sort(cmpCodePoints)) if (!lstatOrNull(join(folder, name))?.isSymbolicLink()) found.push(join(folder, name));
-    for (const name of dirs) if (!isLinkOrJunction(join(folder, name))) walk(join(folder, name));
+    const pruned = (name: string): boolean => INPUT_PRUNED_DIRS.some(([parent, dir]) => parent === purePathName(folder) && dir === name);
+    for (const name of dirs) if (!isLinkOrJunction(join(folder, name)) && !pruned(name)) walk(join(folder, name));
   };
   if (statOrNull(source)?.isDirectory()) walk(source);
   return found;

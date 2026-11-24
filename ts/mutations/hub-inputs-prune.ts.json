@@ -1,0 +1,52 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/hub-turn.contract.test.ts",
+  "-t",
+  "会话库不进",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 1800,
+ "mutations": [
+  {
+   "name": "T01 会话库照样复制",
+   "file": "ts/packages/hub/src/inputs.ts",
+   "old": "if (!isLinkOrJunction(join(folder, name)) && !pruned(name)) walk(",
+   "new": "if (!isLinkOrJunction(join(folder, name))) walk("
+  },
+  {
+   "name": "T02 别处叫 session 的目录也不进",
+   "file": "ts/packages/hub/src/inputs.ts",
+   "old": "parent === purePathName(folder) && dir === name",
+   "new": "dir === name"
+  },
+  {
+   "name": "T03 整个 quizs 目录都不进",
+   "file": "ts/packages/hub/src/inputs.ts",
+   "old": "parent === purePathName(folder) && dir === name",
+   "new": "parent === name"
+  },
+  {
+   "name": "T04 比的是整条路径，永远对不上",
+   "file": "ts/packages/hub/src/inputs.ts",
+   "old": "parent === purePathName(folder) && dir === name",
+   "new": "parent === folder && dir === name"
+  },
+  {
+   "name": "T05 上一级与目录名写反",
+   "file": "ts/packages/hub/src/constants.ts",
+   "old": "= [[\"quizs\", \"session\"]];",
+   "new": "= [[\"session\", \"quizs\"]];"
+  },
+  {
+   "name": "T06 只跳过对象目录，sqlite 照样复制",
+   "file": "ts/packages/hub/src/constants.ts",
+   "old": "= [[\"quizs\", \"session\"]];",
+   "new": "= [[\"session\", \"objects\"]];"
+  }
+ ]
+}

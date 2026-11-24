@@ -3713,6 +3713,15 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **没覆盖到的**：TS 一侧“某个收件人的目录看不了记 0”与“看不了 ledger 报错”两支没有对照：三边契约在 Windows 上造不出 lstat 被拒的目录（同第 163 轮），这两支只有 Python 的替身用例。
 - **没做**：本机服务的读路由与“七端”页（界面那一片另登记）。README 的命令一览与桌面端文档 D11 一行（“七端与信箱”写的命令仍是 `kit_hub.py status --json`）留给登记界面那一片时一并改。
 
+### 第 219 轮：回合的输入目录不复制 Quizs 执行端的会话库（T072 执行之后的协调人回合冻不了输入）
+
+- **起因**：T072 是执行端迁 Quizs 之后第一个走完整条 hub 流水线的主任务。11-24 19:36 执行结束，协调人回合没有起来：“quizs 冻结不了这一回合的输入（snapshot capture 退出码 2，SNAPSHOT_INVALID）”，内核按环境问题给站主发了阻塞信。输入清单有 1889 个文件、约 100 MB，其中 1788 个是 `.agent/runs/<合同任务>/attempt-001/quizs/session/`：调度器交给 `quizs worker turn --session-dir` 的会话库（按内容寻址的对象与 sessions.sqlite）。stage_inputs 照第 88 轮把 `.agent/runs/<合同任务>/` 整个复制进来，pi 的 attempt 目录只有几十个文件，Quizs 的多了这个库；冻目录的 `quizs snapshot capture --dir` 最多 256 个文件、64 MiB（工作目录加叠加层的冻法 8192 个、64 MiB），执行之后的协调人、战后门禁与终审都会撞上。
+- **改法**（Python 与 TS 两份，三边逐字节一致）：新常量 `INPUT_PRUNED_DIRS = (("quizs", "session"),)`：复制输入时不进上一级目录叫 quizs、自己叫 session 的目录（`_input_files` 与 TS 的 inputFiles 在 os.walk 剪枝的同一处多一个条件，按 os.path.basename 与 purePathName 比），清单里不记，SKIPPED.md 不提；quizs 下别的文件（prompt.md、system.md、inputs/、几份 json）与别处叫 session 的目录照常复制。T072 这一回合去掉会话库（1788 个文件、100073014 字节）之后是 101 个文件、2303821 字节。
+- **测试**：test_kit_hub 新加 `test_stage_inputs_leaves_out_the_quizs_session_store`（会话库的对象与 sqlite 不进、quizs 下的 prompt.md 与 inputs/plan.md 进、attempt 下的 session/ 与 checks/session/ 进、skipped 只有原来那一条），它进 hub-turn 契约的重放名单与调 stage_inputs 的名单，Node、Bun 照样重放；hub-turn 的输入目录场景加会话库、quizs/prompt.md 与 attempt 下的 session/，三边逐字比之外断言前两样的去留；常量对照（hub-state.compare）自动比到新常量。
+- **变异**：新写 hub-inputs-prune.py.json（Python 6 条）与 hub-inputs-prune.ts.json（TS 6 条）：会话库照样复制、别处叫 session 的也不进、整个 quizs 目录不进、比整条路径永远对不上、常量里两级写反、只跳过对象目录（sqlite 照样复制）。Python 用 -k 只跑新用例，TS 用 -t 只跑输入目录场景。hub-d2 的 I05（顺着联接往下走）锚在改过的那一行上，改成新写法后单独重跑。
+- **检查**（round219/checks.txt）：锚点 276 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试 hub 450 过、内核实现 187 过；契约（Python、Node、Bun）hub-turn 10 过（含采样重放）、hub-state 14 过；变异 hub-inputs-prune.py 6/6、hub-inputs-prune.ts 6/6 抓住，挨着改动的 hub-d2 I05 1/1。
+- **没做**：输入清单的文件数离 256 还有余量，但主任务的 attempt、检查与基线越多越近（T072 一个 attempt、三次基线、一次检查是 101 个）；先记下，真撞上再定按目录合计还是改冻法。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

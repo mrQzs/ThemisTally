@@ -184,6 +184,8 @@ export const INPUTS_DIR = "%s-hub-inputs";
 export const INPUTS_INDEX = "INPUTS.json";
 /** 单个文件超过这么大就不复制进输入目录，清单里记进 skipped。 */
 export const INPUT_FILE_LIMIT = 4 * 1024 * 1024;
+/** 第 219 轮：不复制进输入目录的子目录，按 [上一级目录名, 目录名] 认，清单里不记：Quizs 执行端的会话库 <attempt>/quizs/session（理由见 kit_hub.py）。 */
+export const INPUT_PRUNED_DIRS: readonly (readonly [string, string])[] = [["quizs", "session"]];
 /** 第 151 轮：quizs 回合的提示里逐个列出快照里的文件，最多这么多个；再多就按目录合计 */
 export const SNAPSHOT_MANIFEST_LIMIT = 200;
 /** 交差格式（逐字进提示词）。 */

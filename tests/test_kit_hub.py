@@ -9253,6 +9253,28 @@ def test_stage_inputs_clears_this_tasks_leftover_directories(tmp_path, monkeypat
     kh.remove_inputs(inputs)
 
 
+def test_stage_inputs_leaves_out_the_quizs_session_store(tmp_path, monkeypatch):
+    # 第 219 轮：T072 执行之后的协调人回合要带 1889 个文件、约 100 MB，其中 1788 个是执行端的会话库 <attempt>/quizs/session，
+    # quizs snapshot capture 冻不了（目录最多 256 个文件），回合没起来。会话库不复制、清单里不记；quizs 下别的文件、别处叫
+    # session 的目录照常复制
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    inputs_fixture(hub, monkeypatch, tmp_path)
+    run = hub.repo / ".agent" / "runs" / "t001-doc" / "attempt-001"
+    for rel in ("quizs/session/objects/ab", "quizs/session/sessions.sqlite", "quizs/prompt.md", "quizs/inputs/plan.md",
+                "session/notes.md", "checks/session/x.log"):
+        (run / rel).parent.mkdir(parents=True, exist_ok=True)
+        (run / rel).write_text("x", encoding="utf-8")
+    inputs, listing = kh.stage_inputs(hub, make_ts(), "T001-1-plan-q")
+    prefix = ".agent/runs/t001-doc/attempt-001/"
+    files = [item["path"] for item in json.loads((inputs / kh.INPUTS_INDEX).read_text(encoding="utf-8"))["files"]]
+    assert sorted(path[len(prefix):] for path in files if path.startswith(prefix)) == [
+        "checks/session/x.log", "quizs/inputs/plan.md", "quizs/prompt.md", "session/notes.md", "summary.md"]
+    assert not (inputs / ".agent" / "runs" / "t001-doc" / "attempt-001" / "quizs" / "session").exists()
+    assert listing["skipped"] == [{"path": prefix + "events.jsonl", "bytes": 100}]
+    kh.remove_inputs(inputs)
+
+
 # ---------------------------------------------------------------------------
 # 第 90 轮（七端改造第 1 条）：用 deliver 工具交差
 # ---------------------------------------------------------------------------

@@ -369,7 +369,8 @@ describe("第 ⑤d2 片：真的来源与 claude 的路径", () => {
 // --- 输入目录 -----------------------------------------------------------------------------------------------
 
 /** stage_inputs 的现场：本主任务的各阶段目录（另有两个只是前缀相同的）、合同的各版本（另有一个名字相近的）、runs 证据（一个超过 4 MB、
- * 一个联接、一个符号链接），worktree 根目录下这个主任务留下的旧目录与别的主任务的目录。交回（仓库，worktree 根目录）。 */
+ * 一个联接、一个符号链接、Quizs 执行端的会话库 quizs/session 与 quizs 下别的文件、别处叫 session 的目录），worktree 根目录下这个主任务
+ * 留下的旧目录与别的主任务的目录。交回（仓库，worktree 根目录）。 */
 function inputsRepo(): { repo: string; worktrees: string } {
   const dir = join(LONG, "inputs-case");
   rmSync(dir, { recursive: true, force: true });
@@ -389,6 +390,11 @@ function inputsRepo(): { repo: string; worktrees: string } {
   put(".agent/runs/t001-doc/attempt-001/run.json", "{}");
   put(".agent/runs/t001-doc/attempt-001/events.jsonl", Buffer.alloc(4 * 1024 * 1024 + 1, 120));
   put(".agent/runs/t001-doc/attempt-001/candidate.patch", "diff");
+  // 第 219 轮：会话库不复制（T072 的协调人回合因它冻不了输入）；quizs 下别的文件、别处叫 session 的目录照常复制
+  put(".agent/runs/t001-doc/attempt-001/quizs/prompt.md", "提示");
+  put(".agent/runs/t001-doc/attempt-001/quizs/session/objects/ab", "对象");
+  put(".agent/runs/t001-doc/attempt-001/quizs/session/sessions.sqlite", Buffer.from([0, 1, 2]));
+  put(".agent/runs/t001-doc/attempt-001/session/notes.md", "不是会话库");
   put("outside/secret.txt", "不该被复制");
   symlinkSync(join(repo, "outside"), join(repo, ".agent", "runs", "t001-doc", "junction"), "junction");
   symlinkSync(join(repo, "outside", "secret.txt"), join(repo, ".agent", "runs", "t001-doc", "attempt-001", "link.txt"), "file");
@@ -402,7 +408,7 @@ function inputsRepo(): { repo: string; worktrees: string } {
 }
 
 describe("第 ⑤d2 片：只读输入目录", () => {
-  it("复制的范围、超过 4 MB 的跳过、链接与联接不跟、只读位、INPUTS.json（CRLF）与 SKIPPED.md、旧目录清掉而别的主任务的不动、删得干净", () => {
+  it("复制的范围、超过 4 MB 的跳过、链接与联接不跟、会话库不进、只读位、INPUTS.json（CRLF）与 SKIPPED.md、旧目录清掉而别的主任务的不动、删得干净", () => {
     const ts = toTagged(new Map<string, PyValue>([["task", "T001"], ["contract_task", "t001-doc"]]));
     const results = IMPLS.map((impl) => {
       const { repo, worktrees } = inputsRepo();
@@ -420,6 +426,9 @@ describe("第 ⑤d2 片：只读输入目录", () => {
     expect(staged).toContain("events.jsonl");
     expect(staged).not.toContain("secret");
     expect(staged).not.toContain("T0010");
+    expect(staged).toContain("attempt-001/quizs/prompt.md");
+    expect(staged).toContain("attempt-001/session/notes.md");
+    expect(staged).not.toContain("quizs/session");
   }, 300_000);
 });
 // --- pytest 的场景 ------------------------------------------------------------------------------------------
@@ -456,6 +465,7 @@ const TURN_TESTS = [
   "test_the_runner_keeps_the_listing_and_writes_long_prompts_into_the_inputs",
   "test_stage_inputs_does_not_follow_directory_links_or_junctions",
   "test_stage_inputs_clears_this_tasks_leftover_directories",
+  "test_stage_inputs_leaves_out_the_quizs_session_store", // 第 219 轮：执行端的会话库 <attempt>/quizs/session 不复制
   "test_a_coordinator_turn_hands_in_through_deliver",
   "test_an_audit_turn_hands_in_through_deliver",
   "test_a_gate_turn_hands_in_through_deliver",
@@ -468,11 +478,12 @@ const TURN_TESTS = [
   "test_an_audit_turn_takes_english_keys_and_a_refused_turn_says_why", // 第 169 轮：英文键收成中文、退回的说法、被挡下不写 schema
 ];
 
-/** 调 stage_inputs 的用例：只调它的三条，与 TurnRunner 用例里先调它的那一条。 */
+/** 调 stage_inputs 的用例：只调它的四条，与 TurnRunner 用例里先调它的那一条。 */
 const STAGE_TESTS = [
   "test_stage_inputs_clears_this_tasks_leftover_directories",
   "test_stage_inputs_copies_this_tasks_mailbox_contracts_and_evidence_read_only",
   "test_stage_inputs_does_not_follow_directory_links_or_junctions",
+  "test_stage_inputs_leaves_out_the_quizs_session_store",
   "test_the_runner_keeps_the_listing_and_writes_long_prompts_into_the_inputs",
 ];
 

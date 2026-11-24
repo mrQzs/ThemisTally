@@ -1590,6 +1590,10 @@ INPUTS_DIR = "%s-hub-inputs"
 INPUTS_INDEX = "INPUTS.json"
 #: 单个文件超过这么大就不复制（多半是 events.jsonl、stderr.log），清单里记进 skipped
 INPUT_FILE_LIMIT = 4 * 1024 * 1024
+#: 第 219 轮：不复制进输入目录的子目录，按（上一级目录名，目录名）认，清单里不记。Quizs 执行端的会话库 <attempt>/quizs/session
+#: 是按内容寻址的对象与 sqlite（T072 的一次执行就有 1788 个文件、约 100 MB），岗位用不上；复制进来会撑破 quizs snapshot capture
+#: 的上限（冻目录 256 个文件、64 MiB），执行之后的协调人回合起不来
+INPUT_PRUNED_DIRS = (("quizs", "session"),)
 #: 第 151 轮：quizs 回合的提示里逐个列出快照里的文件，最多这么多个；再多就按目录合计
 SNAPSHOT_MANIFEST_LIMIT = 200
 
@@ -1612,13 +1616,14 @@ def input_sources(hub: Hub, ts: Dict[str, Any]) -> List[Path]:
 
 
 def _input_files(source: Path):
-    """source 下的普通文件，不顺着链接与联接走（证据目录本来就不该有，有也不跟）。"""
+    """source 下的普通文件，不顺着链接与联接走（证据目录本来就不该有，有也不跟），也不进 INPUT_PRUNED_DIRS。"""
     if source.is_file() and not source.is_symlink():
         yield source
         return
     for folder, dirs, files in os.walk(str(source)):
         dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(folder, name))
-                   and not getattr(os.path, "isjunction", lambda _p: False)(os.path.join(folder, name))]
+                   and not getattr(os.path, "isjunction", lambda _p: False)(os.path.join(folder, name))
+                   and (os.path.basename(folder), name) not in INPUT_PRUNED_DIRS]
         for name in sorted(files):
             path = Path(folder) / name
             if not path.is_symlink():

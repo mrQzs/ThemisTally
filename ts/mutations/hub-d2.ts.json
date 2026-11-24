@@ -181,8 +181,8 @@
     {
       "name": "I05 顺着联接往下走",
       "file": "ts/packages/hub/src/inputs.ts",
-      "old": "for (const name of dirs) if (!isLinkOrJunction(join(folder, name))) walk(join(folder, name));",
-      "new": "for (const name of dirs) walk(join(folder, name));"
+      "old": "for (const name of dirs) if (!isLinkOrJunction(join(folder, name)) && !pruned(name)) walk(join(folder, name));",
+      "new": "for (const name of dirs) if (!pruned(name)) walk(join(folder, name));"
     },
     {
       "name": "I06 符号链接的文件也复制",

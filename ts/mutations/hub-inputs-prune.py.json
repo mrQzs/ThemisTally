@@ -1,0 +1,54 @@
+{
+ "command": [
+  "python",
+  "-m",
+  "pytest",
+  "tests/test_kit_hub.py",
+  "-q",
+  "-x",
+  "-p",
+  "no:cacheprovider",
+  "-k",
+  "leaves_out_the_quizs_session_store"
+ ],
+ "cwd": ".",
+ "timeout_seconds": 600,
+ "mutations": [
+  {
+   "name": "Y01 会话库照样复制",
+   "file": "scripts/kit_hub.py",
+   "old": "and (os.path.basename(folder), name) not in INPUT_PRUNED_DIRS]",
+   "new": "]"
+  },
+  {
+   "name": "Y02 别处叫 session 的目录也不进",
+   "file": "scripts/kit_hub.py",
+   "old": "(os.path.basename(folder), name) not in INPUT_PRUNED_DIRS]",
+   "new": "name not in [pair[1] for pair in INPUT_PRUNED_DIRS]]"
+  },
+  {
+   "name": "Y03 整个 quizs 目录都不进",
+   "file": "scripts/kit_hub.py",
+   "old": "(os.path.basename(folder), name) not in INPUT_PRUNED_DIRS]",
+   "new": "name not in [pair[0] for pair in INPUT_PRUNED_DIRS]]"
+  },
+  {
+   "name": "Y04 比的是整条路径，永远对不上",
+   "file": "scripts/kit_hub.py",
+   "old": "(os.path.basename(folder), name) not in",
+   "new": "(folder, name) not in"
+  },
+  {
+   "name": "Y05 上一级与目录名写反",
+   "file": "scripts/kit_hub.py",
+   "old": "INPUT_PRUNED_DIRS = ((\"quizs\", \"session\"),)",
+   "new": "INPUT_PRUNED_DIRS = ((\"session\", \"quizs\"),)"
+  },
+  {
+   "name": "Y06 只跳过对象目录，sqlite 照样复制",
+   "file": "scripts/kit_hub.py",
+   "old": "INPUT_PRUNED_DIRS = ((\"quizs\", \"session\"),)",
+   "new": "INPUT_PRUNED_DIRS = ((\"session\", \"objects\"),)"
+  }
+ ]
+}
