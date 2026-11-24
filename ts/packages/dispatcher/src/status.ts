@@ -339,6 +339,11 @@ export async function cmdStatus(args: StatusArgs, out: PyOut, sessions: SessionF
       }
     }
   }
+  // 第 215 轮（执行端迁 Quizs 阶段 D7）：执行载体是 Quizs 的 attempt 在行末标出 carrier（live 里数的是心跳，界面要分得出）；绑定在 prepare 时
+  // 就记下了，还没 run 的也认得出。pi 的行没有这个键
+  for (const [index, row] of rows.entries()) {
+    if (attemptAdapter(attempts[index] as string) === "quizs") row.set("carrier", "quizs");
+  }
   if (args.json) {
     out.print(dumps(rows, { ensureAscii: false, indent: 2 }));
     for (const line of assessments) out.print(line);

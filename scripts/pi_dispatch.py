@@ -9004,6 +9004,11 @@ def cmd_status(args: argparse.Namespace) -> int:
                     line = assess_run(attempt, session, {})
                     if line:
                         assessments.append("%s：%s" % (row["attempt"], line))
+    # 第 215 轮（执行端迁 Quizs 阶段 D7）：执行载体是 Quizs 的 attempt 在行末标出 carrier（live 里数的是心跳，界面要分得出）；
+    # 绑定在 prepare 时就记下了，还没 run 的也认得出。pi 的行没有这个键
+    for row, attempt in zip(rows, attempts):
+        if attempt_adapter(attempt) == "quizs":
+            row["carrier"] = "quizs"
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         for line in assessments:

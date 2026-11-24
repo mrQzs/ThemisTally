@@ -3637,6 +3637,18 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **变异**：新写 exec-quizs-d6.ts.json（TS 13 条、Python 13 条：适配器表、QUIZS_CMD 的次序与不是 JSON 时不崩、版本取 build_id、doctor 与 scan 不跑 --version、三项事实、probe 的 ok、就绪的路由与档位、工作区模式、到期的说法），命令用 -t 只跑相关的几例；挨着改动的 config-d-roles R06、R09、R14、R22，quizs-facts P01、P04、P05 与 exec-quizs-d4 T07 重跑。
 - **检查**：锚点 269 份规格、失效 0；类型检查 0 错；变异清单与源码卫生的元测试 5 条；内核测试：调度器 54 过、hub 445 过、内核实现 186 过、项目源码 4 过、kit_roles 102 过（子测试 155）、kit_config 57 过（子测试 2）、config_profiles 12 过；契约（Python、Node、Bun 三边，配置中心的再加启动器）run-quizs、events-quizs、instruction-quizs 43 过，roles-local、roles-commands、roles-probe 43 过，config-launcher、config-readonly、config-write、secret-config、doctor-smoke 116 过，pi 的 events、collect、run-pre 71 过、run 57 过，hub 的 turn、prompt、step、commands、hub-state 与常量表 52 过，ui 包的 kernel-real、kernel-runner、routes-auth、hub-routes-real 38 过；变异 exec-quizs-d6.ts 26/26 抓住，挨着改动的 config-d-roles R06、R09、R14、R22 4/4，quizs-facts P01、P04、P05 3/3，exec-quizs-d4 T07 1/1。检查跑完之后只改了 runtime scan 的说明文字（argparse 的 help），kit_config 与 kit_roles 的内核测试重跑 一遍，159 过（子测试 157），与上面相同。调度器的 package.json 加了导出，装好戳记要刷新（bun install）。
 
+### 第 215 轮：status 的行标出 Quizs 载体（执行端迁 Quizs 阶段 D7）
+
+- **起因**：桌面端总览（overview-AttemptList.tsx）把 `live.deltas_since_last_tool` 写死成“个增量”，Quizs 的 attempt 那里其实是心跳（第 213 轮）；status-v1 的行与 live 都是 additionalProperties false，行里没有载体信息，界面分不出来。界面那一侧留给阶段 E。
+- **改法**（Python 与 TS 两份，三边逐字节一致；pi 的行一字不变）：
+  - `status --json` 的行在最后补可选键 `carrier`：只在 attempt_adapter 是 quizs 时写，值是 "quizs"。cmd_status 给运行中的行补完 live 之后另走一遍，所以运行中的行 carrier 也在 live 后面；_attempt_row、attemptRow 不动（metrics 也用它们）。版本记录的副本在 prepare 时就进了 meta，冻结合同也在，PREPARED、还没 run 的 Quizs attempt 同样认得出，照写。文本输出不变。
+  - status-v1 的 schema：items.properties 加 `"carrier": {"enum": ["quizs"]}`，不进 required，additionalProperties 照旧 false，标题跟着改；桌面端 UI 设计文档 9.2 的字段说明加一条。
+  - status 的输入名单（contracts/status-inputs.json）的 read 加 `<task>/<attempt>/contract.json`：attempt_adapter 读冻结合同判 executor 的类别，这一轮起每一行都读。第 213 轮起运行中的行就已经读它（live 的数法按载体分），守卫测试 status-inputs.test 从那时起是红的，这一轮一并补上；本机服务的监视按名单自动跟上。
+  - 消费方：kit_hub 不读 status 的行（直接读 state.json）；ui 包的 /api/v1/status 与 SSE 照原样转交（脱敏不用白名单），kernel-real 照样逐字节一致；desktop/web 的 StatusRow 类型取自 mock，运行时不按键校验，多一个键不碍事。按键严格校验的只有 status-v1 的 schema（契约测试用）与输入名单的守卫测试，都已跟上。
+- **测试**：readonly 契约加 S08c：RUNNING 与 PREPARED 的 Quizs attempt 带 carrier，是最后一个键，运行中的在 live 之后；pi 的绑定、写死的合同（meta 里有 quizs 的绑定也算 pi）与旧 attempt 都没有；Python、Node、Bun 与启动器逐字节一致，过 schema。schemas.test 加 status-v1 的 carrier（可以不写、只认 quizs、多的键照旧不收）。status-inputs.test 回到绿。
+- **变异**：新写 exec-quizs-d7.ts.json（TS 3 条、Python 3 条：Quizs 的行漏写、pi 的行也写、值写错；schema 3 条：不限值、不认 carrier、要求每行都有；输入名单 1 条：漏了 contract.json）。
+- **检查**：锚点 270 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试：调度器 54 过、desktop_cli 19 过、exe_search 9 过、内核实现 186 过、项目源码 4 过、hub 445 过；契约（Python、Node、Bun 与启动器）readonly、decisions-commands、attempt-commands 157 过，hub-shadow、hub-contract-repo 30 过；ui 包的 kernel-real、events、kernel-runner、routes-auth 39 过；变异 exec-quizs-d7.ts 10/10 抓住。hub-handoff 要内核文件与 HEAD 一致才起 hub，在没提交的树上 6 例照规矩退出 3，提交之后在干净的树上重跑。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

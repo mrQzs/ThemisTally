@@ -1176,7 +1176,8 @@ stateDiagram-v2
 字段说明：
 - 运行中的行，`events_ok` 照现状放的是实时进度字符串；新增的 `live` 是同一份数据的结构化版本，界面只用 `live`；
 - 没有检查结果时，`checks` 是 `"-"`；
-- `effort_requested` 与 `effort_effective` 是示意字段：内核补上之前没有（架构文档 D13），界面按 7.24 显示“未知”。
+- `effort_requested` 与 `effort_effective` 是示意字段：内核补上之前没有（架构文档 D13），界面按 7.24 显示“未知”；
+- 执行载体是 Quizs 的行在最后多一个 `"carrier": "quizs"`（r3 第 215 轮；还没 run 的也有）：这时 `live.deltas_since_last_tool` 数的是心跳（15 秒一个），不是增量；pi 的行没有这个键。
 
 ### 9.3 `getAttempt`（`logs show --json`）
 

@@ -372,6 +372,37 @@ const CASES: Case[] = [
     },
   },
   {
+    name: "S08c 行末的载体（Quizs，第 215 轮）：RUNNING 与 PREPARED 的 Quizs attempt 带 carrier，pi 的绑定、写死的合同与旧 attempt 都没有",
+    setup: (repo) => {
+      const attempt = (rel: string, state: string, adapter: string | null, executor: Record<string, unknown> | null): string => {
+        const base = runs(repo, rel);
+        put(base, "state.json", { state });
+        put(base, "meta.json", { task_id: rel.split("/")[0], ...(adapter === null ? {} : { executor_binding: { adapter } }) });
+        if (executor !== null) put(base, "contract.json", { executor });
+        return base;
+      };
+      const role = { role: "execution", tools: ["read"] };
+      const running = attempt("qz/attempt-001", "RUNNING", "quizs", role);
+      put(running, "events.jsonl", JSON.stringify({ call_id: "c1", name: "read", type: "tool_call" }) + C(10));
+      attempt("qz/attempt-002", "PREPARED", "quizs", role); // prepare 时版本记录的副本就进了 meta，还没 run 也认得出
+      attempt("rp/attempt-001", "PREPARED", "pi", role);
+      attempt("wr/attempt-001", "PREPARED", "quizs", { provider: "step", model: "step-5" }); // 合同写死执行模型：载体是 pi
+      attempt("old/attempt-001", "NEEDS_REVIEW", null, null);
+    },
+    ...status(null, true),
+    check: (py) => {
+      const rows = JSON.parse(text(py)) as Record<string, unknown>[];
+      expect(rows.map((row) => [row["attempt"], row["carrier"] ?? null, Object.keys(row).at(-1)])).toEqual([
+        ["old/attempt-001", null, "cost_status"],
+        ["qz/attempt-001", "quizs", "carrier"],
+        ["qz/attempt-002", "quizs", "carrier"],
+        ["rp/attempt-001", null, "cost_status"],
+        ["wr/attempt-001", null, "cost_status"],
+      ]);
+      expect(Object.keys(rows[1] ?? {}).slice(-2), "运行中的行：carrier 在 live 之后").toEqual(["live", "carrier"]);
+    },
+  },
+  {
     name: "S09 目标 task.vN：plan_version 按 Python 的 == 比较，1.0 等于 1，取编号最大的",
     setup: (repo) => {
       put(runs(repo, "delta/attempt-001"), "meta.json", { plan_version: 1 });
