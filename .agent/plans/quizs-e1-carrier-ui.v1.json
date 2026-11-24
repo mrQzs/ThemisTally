@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "task_id": "quizs-e1-carrier-ui",
+  "plan_version": 1,
+  "title": "总览按载体写心跳或增量，运行时页能担任按适配器",
+  "repository": "ThemisTally",
+  "base_sha": "d0ca33bcc859aa5cd5aefc18fe621de417cd12af",
+  "risk_level": "low",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/pages/readonly1/overview-logic.ts",
+      "desktop/web/src/pages/readonly1/overview-AttemptList.tsx",
+      "desktop/web/src/pages/readonly1/runtimes-logic.ts",
+      "desktop/web/src/pages/readonly1/runtimes-RuntimesView.tsx",
+      "desktop/web/tests/page-logic.test.ts",
+      "desktop/web/tests/page-overview.test.tsx",
+      "desktop/web/tests/page-runtimes.test.tsx"
+    ],
+    "allowed_new_files": [],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "scripts/**",
+      "ts/**",
+      "tests/**",
+      "docs/**",
+      "desktop/web/src/mock/**",
+      "desktop/web/src/api.ts",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 2400,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`idleUnit` 按 B1 与边界输入判断",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "Quizs 的 attempt 数的是心跳，不能被写成消息增量，拿不准的值一律回到 pi 的说法"
+    },
+    {
+      "id": "D02",
+      "text": "总览标签按 B2 显示，Quizs 行是“（45 个心跳）”，pi 行与现在逐字相同",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "站主一眼看出一个 Quizs 执行端空闲了多久，pi 的显示不受影响"
+    },
+    {
+      "id": "D03",
+      "text": "“能担任”按 B3、B4 按适配器显示，quizs 是“执行端”，id 与适配器不同的行显示对，改过的四个源文件过类型检查与构建",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "运行时页说清每个登记的 runtime 能担任什么，跟用户给它起的名字无关"
+    },
+    {
+      "id": "D04",
+      "text": "验收端在候选上用 mutate 做的下列变异都要被测试抓住：`idleUnit` 恒返回增量；`idleUnit` 对任何真值的 `carrier` 都返回心跳；调用点改回传 `rt.id`；`canServe('quizs')` 返回“—”；`isUnconnected` 对 `quizs` 为真",
+      "evidence": [
+        "review"
+      ],
+      "intent": "新规则有测试把守，不只是碰巧通过"
+    },
+    {
+      "id": "D05",
+      "text": "所有修改都在允许集合内，没有改依赖、夹具与 `api.ts`",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D06",
+      "text": "没有删除、跳过或弱化既有测试，原有断言一字未改",
+      "evidence": [
+        "review"
+      ]
+    },
+    {
+      "id": "D07",
+      "text": "执行报告逐项说明 D01–D06，列出自检命令与结果、遗留问题",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 2,
+    "max_wall_seconds_per_attempt": 3000,
+    "max_wall_seconds_total": 6000,
+    "cost_budget": null
+  }
+}
