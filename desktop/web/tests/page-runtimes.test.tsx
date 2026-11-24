@@ -87,6 +87,23 @@ describe('CLI 运行时表', () => {
     expect(srcs[3].querySelector('svg')?.getAttribute('width')).toBe('12');
   });
 
+  it('能担任按适配器判断，与 id 无关；只有适配器 opencode 淡显', () => {
+    const rows = [
+      { id: 'qz', adapter: 'quizs', source: 'env', command: ['quizs-cli'], notes: [] },
+      { id: 'pi-glm', adapter: 'pi', source: 'env', command: ['pi'], notes: [] },
+      { id: 'opencode', adapter: 'custom', source: 'zzz', command: ['custom-cli'], notes: [] },
+      { id: 'oc2', adapter: 'opencode', source: 'missing', command: null, notes: [] },
+    ] as any;
+    const { container } = render(<RuntimesView runtimes={rows} quizs={QUIZS} />);
+    const table = sectionNamed(container, '已登记').querySelector('table');
+    const rs = tableRows(table);
+    expect(rs.map((r) => text(r['能担任']))).toEqual(['执行端', '执行端、合同端', '—', '未接通']);
+    rs.forEach((r, i) => {
+      const dim = qa(r['能担任'], 'span.rt-dim');
+      expect(dim.length, `第 ${i + 1} 行`).toBe(i === 3 ? 1 : 0);
+    });
+  });
+
   it('命令截断与 title，版本一律 —', () => {
     const { container } = render(<RuntimesView runtimes={RUNTIMES} quizs={QUIZS} />);
     const rows = tableRows(sectionNamed(container, '已登记').querySelector('table'));

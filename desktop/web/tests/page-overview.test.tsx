@@ -82,6 +82,22 @@ describe('运行中与待集成', () => {
     expect((link as any).getAttribute('href')).toBe('#/tasks/run-a/attempt-003?tab=events');
   });
 
+  it('运行中：carrier 是 quizs 写心跳，没有 carrier 写增量', () => {
+    const rows = [
+      row({ attempt: 'run-q/attempt-001', task_id: 'run-q', state: 'RUNNING', carrier: 'quizs', live: { tool_calls: 5, elapsed_seconds: 700, deltas_since_last_tool: 45, long_idle: true } }),
+      row({ attempt: 'run-p/attempt-002', task_id: 'run-p', state: 'RUNNING', live: { tool_calls: 5, elapsed_seconds: 700, deltas_since_last_tool: 120, long_idle: true } }),
+    ];
+    const { container } = render(<OverviewView status={rows} history={env([])} navigate={noNav} />);
+    const lis = rowsOf(sectionNamed(container, '运行中'));
+    expect(lis.length).toBe(2);
+    const quizsTag = qa(lis[0], '.tt-tag').find((t: any) => text(t) === '长时间没有工具调用（45 个心跳）');
+    expect(quizsTag).toBeTruthy();
+    expect((quizsTag as any).getAttribute('data-tone')).toBe('warning');
+    const piTag = qa(lis[1], '.tt-tag').find((t: any) => text(t) === '长时间没有工具调用（120 个增量）');
+    expect(piTag).toBeTruthy();
+    expect((piTag as any).getAttribute('data-tone')).toBe('warning');
+  });
+
   it('待集成：下一步集成命令', () => {
     const { container } = render(<OverviewView status={ROWS} history={env([])} navigate={noNav} />);
     const sec = sectionNamed(container, '待集成');

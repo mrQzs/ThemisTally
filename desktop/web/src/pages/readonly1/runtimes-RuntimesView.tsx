@@ -61,7 +61,7 @@ export function RuntimesView({ runtimes, quizs, reload }: RuntimesViewProps) {
       rowId: rt.id,
       ID: rt.id,
       适配器: rt.adapter,
-      能担任: isUnconnected(rt.id) ? <span className="rt-dim">{canServe(rt.id)}</span> : canServe(rt.id),
+      能担任: isUnconnected(rt.adapter) ? <span className="rt-dim">{canServe(rt.adapter)}</span> : canServe(rt.adapter),
       命令来源: (
         <Tag tone={sourceTone(rt.source)} data-source={rt.source} title={rt.notes.length ? rt.notes.join('\n') : undefined}>
           {rt.source === 'missing' && <CircleXIcon width={12} height={12} />}

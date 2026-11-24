@@ -8,6 +8,7 @@ import {
   firstAttemptIn,
   formatDuration,
   idleDeltas,
+  idleUnit,
   liveElapsed,
   longIdle,
   metricCounts,
@@ -32,6 +33,7 @@ import {
   canServe,
   commandFull,
   commandText,
+  isUnconnected,
   shortCommand,
   sourceLabel,
   sourceTone,
@@ -112,6 +114,16 @@ describe('行文字与信息', () => {
     expect(idleDeltas(r2)).toBeNull();
   });
 
+  it('idleUnit：carrier 是 quizs 数心跳，其余一律数增量', () => {
+    expect(idleUnit(row({ carrier: 'quizs' }))).toBe('心跳');
+    expect(idleUnit(row({}))).toBe('增量');
+    expect(idleUnit(row({ carrier: 'pi' }))).toBe('增量');
+    expect(idleUnit(row({ carrier: null }))).toBe('增量');
+    expect(idleUnit(row({ carrier: 7 }))).toBe('增量');
+    expect(idleUnit(row({ carrier: ['quizs'] }))).toBe('增量');
+    expect(idleUnit(row({ carrier: { name: 'quizs' } }))).toBe('增量');
+  });
+
   it('reviewCommand 拼 /review-pi 命令', () => {
     expect(reviewCommand('rev-a/attempt-002')).toBe('/review-pi .agent/runs/rev-a/attempt-002');
   });
@@ -182,6 +194,16 @@ describe('运行时', () => {
     expect(canServe('codex')).toBe('交互式宿主');
     expect(canServe('opencode')).toBe('未接通');
     expect(canServe('custom')).toBe('—');
+  });
+
+  it('canServe：quizs 适配器是执行端', () => {
+    expect(canServe('quizs')).toBe('执行端');
+  });
+
+  it('isUnconnected：只有 opencode 为真', () => {
+    expect(isUnconnected('opencode')).toBe(true);
+    expect(isUnconnected('quizs')).toBe(false);
+    expect(isUnconnected('custom')).toBe(false);
   });
 
   it('sourceLabel/sourceTone：四种加未知', () => {

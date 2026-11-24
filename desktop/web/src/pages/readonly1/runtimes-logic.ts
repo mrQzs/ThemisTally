@@ -1,17 +1,18 @@
 // CLI 运行时纯函数（合同第 6 节）：能担任、命令来源标签与色调、命令截断、操作出现规则。
 import type { RuntimesData } from '../../api';
 
-/** 能担任：按 runtime id 对应。 */
-export function canServe(id: string): string {
-  if (id === 'pi') return '执行端、合同端';
-  if (id === 'claude-code' || id === 'codex') return '交互式宿主';
-  if (id === 'opencode') return '未接通';
+/** 能担任：按适配器对应。 */
+export function canServe(adapter: string): string {
+  if (adapter === 'pi') return '执行端、合同端';
+  if (adapter === 'claude-code' || adapter === 'codex') return '交互式宿主';
+  if (adapter === 'opencode') return '未接通';
+  if (adapter === 'quizs') return '执行端';
   return '—';
 }
 
-/** opencode 未接通用 --tt-text-3 淡显。 */
-export function isUnconnected(id: string): boolean {
-  return id === 'opencode';
+/** 按适配器对应：opencode 未接通用 --tt-text-3 淡显。 */
+export function isUnconnected(adapter: string): boolean {
+  return adapter === 'opencode';
 }
 
 const SOURCE_LABELS: Record<string, string> = {

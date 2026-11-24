@@ -26,6 +26,7 @@ type LooseRow = {
   attempt: string;
   task_id: string;
   state: string;
+  carrier?: unknown;
   plan_version?: number | null;
   wall_seconds?: number | null;
   checks?: string | null;
@@ -110,6 +111,11 @@ export function longIdle(row: StatusRow): boolean {
 export function idleDeltas(row: StatusRow): number | null {
   const l = loose(row).live;
   return l && typeof l.deltas_since_last_tool === 'number' ? l.deltas_since_last_tool : null;
+}
+
+/** long_idle 计数的单位：执行载体是 Quizs 时数的是心跳，其余是增量。 */
+export function idleUnit(row: StatusRow): '心跳' | '增量' {
+  return loose(row).carrier === 'quizs' ? '心跳' : '增量';
 }
 
 /** 给定分组里显示顺序第一行的 attempt 原文（下一步命令用）。 */

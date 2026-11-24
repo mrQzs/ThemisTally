@@ -9,7 +9,7 @@ import { Section } from './common-Section';
 import { CopyNote } from './common-CopyNote';
 import { copyText, type CopyResult } from '../../components';
 import { evidencePath, eventsPath, navHandler } from './common-links';
-import { checksInfo, idleDeltas, liveElapsed, longIdle, rowName, toolCalls } from './overview-logic';
+import { checksInfo, idleDeltas, idleUnit, liveElapsed, longIdle, rowName, toolCalls } from './overview-logic';
 
 type LinkKind = 'evidence' | 'events';
 type InfoKind = 'checks' | 'live';
@@ -36,7 +36,7 @@ function AttemptRow({ row, linkKind, infoKind, navigate }: RowProps) {
           <Tag tone="warning">
             <TriangleAlertIcon width={12} height={12} />
             长时间没有工具调用
-            {deltas != null ? <>（<span className="tt-num">{deltas}</span> 个增量）</> : null}
+            {deltas != null ? <>（<span className="tt-num">{deltas}</span> 个{idleUnit(row)}）</> : null}
           </Tag>
         )}
       </div>
