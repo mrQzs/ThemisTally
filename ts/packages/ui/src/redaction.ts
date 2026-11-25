@@ -339,3 +339,56 @@ export const PREVIEW_ALLOW: AllowList = [
   [["running_attempts", "*"], allowPreviewText],
   [["running_turns", "*"], allowPreviewText],
 ];
+
+/**
+ * 信件编号（msg_id，一封信的键）：null 放行（头部缺这个键时内核给 null）；否则是 kit_hub.py:896–898 的 new_msg_id——
+ * utc_compact（%Y%m%dT%H%M%S%fZ，即 8 位数字、T、12 位数字、Z）加 - 加发信人别名（SENDER_ALIAS：站主 owner、
+ * 内核 kernel，其余照名字）加 - 加 6 位十六进制（os.urandom(3).hex()）。
+ */
+const LETTER_MSG_ID_RE = /^[0-9]{8}T[0-9]{12}Z-(?:owner|kernel|womovie-c8|planner-opus|contract-glm|gate-sonnet|jev-judge|audit-sonnet|exec-step)-[0-9a-f]{6}$/u;
+export function allowHubLetterMsgId(value: PyValue): boolean {
+  return value === null || (typeof value === "string" && LETTER_MSG_ID_RE.test(value));
+}
+
+/**
+ * 信的事由（task_id）：null 放行；否则是主任务号（scripts/kit_roles.py 的 HUB_TASK_RE：^T[0-9]{3,6}$），或以 - 接
+ * kit_hub.py:96–106 的九个阶段之一（T072-5-exec 这种）。
+ */
+const LETTER_TASK_ID_RE = /^T[0-9]{3,6}(?:-(?:1-plan|2-contract|3-gate-pre|3j-jev|4-audit-pre|5-exec|6-gate-post|6j-jev|7-audit-post))?$/u;
+export function allowHubLetterTaskId(value: PyValue): boolean {
+  return value === null || (typeof value === "string" && LETTER_TASK_ID_RE.test(value));
+}
+
+/** 复信（in_reply_to）：null 放行；否则是字面的 none（没有复对象）或另一封信的信件编号（复用 msg_id 的校验）。 */
+export function allowHubLetterReplyTo(value: PyValue): boolean {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  return value === "none" || allowHubLetterMsgId(value);
+}
+
+/**
+ * /hub/letters 的白名单（config hub letters --task <T> --json 的 {"schema_version", "task", "letters":[…]}）：逐字段登记
+ * 一封信十个键里的九个。取值出处：schema_version 是 scripts/kit_roles.py 的 HUB_LETTERS_SCHEMA；task 是同一处的
+ * HUB_TASK_RE；msg_id 是 kit_hub.py:896–898 的 new_msg_id；at 是同一处的 _hub_letter_at（秒级 ISO 8601 UTC，开头不合
+ * 形状给 null）；from 与 to 是 kit_hub.py:77–81 的 OWNER/KERNEL/COORDINATOR 加六个工人（收件人名单是 kit_roles.py 的
+ * HUB_RECIPIENTS）；task_id 是主任务号或以 - 接 kit_hub.py:96–106 的九个阶段之一；in_reply_to 是字面的 none 或另一封的
+ * msg_id；type 是 kit_hub.py:78–81 四组信件类型的并集（15 个）；unread 只数 new/ 里的信（HUB_LETTER_BOXES：收信把信从
+ * new/ 移到 cur/）。
+ *
+ * body 不登记：正文是自由文字，照 redactJson 的默认口径过 redactSecrets（没登记的字符串只遮像凭据的片段，其余原样）。
+ * 任务书实测：2848 封信过一遍 redactSecrets 只改动 54 封（1.9%），且没有一封丢掉一半以上的字；若把正文登记成
+ * allowPreviewText，这 54 封会整封变成 <redacted>，站主反而读不到那封信。
+ */
+export const HUB_LETTERS_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-letters.v1")],
+  [["task"], allowHubTaskId],
+  [["letters", "*", "msg_id"], allowHubLetterMsgId],
+  [["letters", "*", "at"], allowIsoSecondUtc],
+  [["letters", "*", "from"], allowEnum("womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主", "内核", null)],
+  [["letters", "*", "to"], allowEnum("womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主", "内核", null)],
+  [["letters", "*", "task_id"], allowHubLetterTaskId],
+  [["letters", "*", "in_reply_to"], allowHubLetterReplyTo],
+  [["letters", "*", "type"], allowEnum("交付", "返工完成", "提问", "阻塞", "交接", "进度", "开工", "返工", "通过", "等待", "停止", "汇报", "任务", "回复", "核验", null)],
+  [["letters", "*", "unread"], allowEnum(true, false)],
+  [["letters", "*", "body_truncated"], allowEnum(true, false)],
+];

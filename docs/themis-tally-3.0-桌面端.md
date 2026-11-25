@@ -672,7 +672,7 @@ flowchart LR
 | 插件 | 列表、核对、启停（先用 `--dry-run` 预览权限差异） | `plugins …` | 是 |
 | 历史与审计 | 配置写入的历史、快照差异、回滚 | `config history …`、`config rollback` | 是 |
 | 需求与合同 | 需求、概要步骤、合同候选、审核简报、ContractReview | 等 P2、P3 的命令 | 否（推测：13.5 节已把 P3 改为更轻的形态，开工前要用户决定） |
-| 七端与信箱 | 七端各在哪个阶段、未读的信、最近的回合（含思考档位的要求与生效），只读；回合记录与信件的只读命令接入时补 | `config hub status --json`（已有，KH:1654–1660，内核侧是 `kit_hub.py status --json`）与 `config hub show --json` | 是（T072） |
+| 七端与信箱 | 七端各在哪个阶段、未读的信、最近的回合（含思考档位的要求与生效），只读；信件已接入（T073），回合记录与账本仍待接入 | `config hub status --json`（已有，KH:1654–1660，内核侧是 `kit_hub.py status --json`）与 `config hub show --json`，以及 `config hub letters --task <T> --json`（第 222 轮） | 是（T072、T073） |
 | 反馈流 | 调度内核与调度代理的反馈 | 等 P2、P5 | 否（推测） |
 | 推进 | `drive` 推进到下一个需要用户的关口；会唤醒模型，属于 D6 的“花钱或集成”一档，也不由桌面端直接启动（D1） | 等 P6 | 否（推测） |
 

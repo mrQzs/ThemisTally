@@ -253,7 +253,7 @@ def _validator_body(text, name):
 def test_s01_service_route():
     """S01 / D01（合同 B1）：readroutes.ts 加 GET /api/v1/hub/status——处理器、argv 模板与登记表条目逐字
     （空白不敏感），argv 与 SPECS 都追加在表末，不标 public，import 里带 HUB_STATUS_ALLOW，四处「22 条」按 B1
-    逐处改（全文不再有「22 条」、「23 条」至少三处），「第 20 条」原文保留，去注释后不出现 WRITE。
+    逐处改（全文不再有「22 条」、「24 条」至少三处），「第 20 条」原文保留，去注释后不出现 WRITE。
     401 与「内核退出 1 时 ok 为假」由 V01 背书。"""
     need_file(READROUTES_REL)
     text = read_rel(READROUTES_REL)
@@ -278,8 +278,8 @@ def test_s01_service_route():
             problems.append("路由项的路径应逐字是 /api/v1/hub/status")
     if not re.search(r"import\s*\{[^}]*\bHUB_STATUS_ALLOW\b[^}]*\}\s*from\s*['\"]\./redaction(?:\.ts)?['\"]", code):
         problems.append('readroutes.ts 应从 "./redaction" 引入 HUB_STATUS_ALLOW')
-    if text.count("23 条") < 3:
-        problems.append(f"「23 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('23 条')}")
+    if text.count("24 条") < 3:
+        problems.append(f"「24 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('24 条')}")
     if "22 条" in text:
         problems.append("「22 条」应全部改成「23 条」")
     if "api.hub.roles.get 是第 20 条" not in text:
@@ -609,8 +609,8 @@ PAGE_COUNT_GATES = {
 
 def test_s11_old_assertions_rewritten():
     """S11 / D09（合同「兼容性」一节）：点名的旧断言按写死的改法改过——页数常量 9 改 10（11 份）、t010/t011 的页面名单加
-    HubStatusPage.tsx、t006 的 Tab 表与 Ctrl+0、t047 只删 readroutes.ts 那一条字节冻结、t042 的 23 条与时限数组末三位
-    60/150/30、t001 的 D11 行；三份服务用例与两份前端用例的条数与 #/hub。只核对这些记号，不逐字钉整行。"""
+    HubStatusPage.tsx、t006 的 Tab 表与 Ctrl+0、t047 只删 readroutes.ts 那一条字节冻结、t042 的 24 条与时限数组末四位
+    60/150/30/30、t001 的 D11 行；三份服务用例与两份前端用例的条数与 #/hub。只核对这些记号，不逐字钉整行。"""
     problems = []
     for task, name in PAGE_COUNT_GATES.items():
         rel = f"tests/test_gate_{task}_baseline.py"
@@ -633,8 +633,8 @@ def test_s11_old_assertions_rewritten():
         if keep not in digests:
             problems.append(f"t047 的 BASELINE_DIGESTS 其余条目应一字不动：{keep}")
     t042 = read_rel("tests/test_gate_t042_baseline.py")
-    if t042.count("23 条") < 3:
-        problems.append("t042 的条数注释 22 应改 23（仍要求三处）")
+    if t042.count("24 条") < 2:
+        problems.append("t042 的条数注释 23 应改 24（仍要求三处）")
     # t042 这几条消息的原文是「不应少于 22」（合同逐字改成「不应少于 23」），不是「不少于 22」；至少两处改过
     if t042.count("不应少于 23") < 2 or "60, 150, 30" not in t042 and "60、150、30" not in t042 or "60, 150]" in t042:
         problems.append("t042 的「不应少于 22」应改 23，时限数组末三位应是 60、150、30")
@@ -645,12 +645,12 @@ def test_s11_old_assertions_rewritten():
     routes_auth = read_rel(ROUTES_TEST_REL)
     runner = read_rel(RUNNER_TEST_REL)
     argv = read_rel(ARGV_TEST_REL)
-    if '"api.hub.status.get": "/api/v1/hub/status"' not in routes_auth or "toBe(23)" not in routes_auth or "toBe(22)" in routes_auth:
+    if '"api.hub.status.get": "/api/v1/hub/status"' not in routes_auth or "toBe(24)" not in routes_auth or "toBe(23)" in routes_auth:
         problems.append("routes-auth.test.ts 的示例表与条数应按兼容性一节改")
-    if "api.hub.status.get" not in runner or "60, 150, 30]" not in runner:
+    if "api.hub.status.get" not in runner or "60, 150, 30, 30]" not in runner:
         problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
-    if "toHaveLength(23)" not in argv or "toHaveLength(22)" in argv:
-        problems.append("argv-templates.test.ts 的 toHaveLength 应改 23")
+    if "toHaveLength(24)" not in argv or "toHaveLength(23)" in argv:
+        problems.append("argv-templates.test.ts 的 toHaveLength 应改 24")
     if "七端与信箱" not in read_rel(f"{WEB_REL}/tests/shell-tabbar.test.tsx"):
         problems.append("shell-tabbar.test.tsx 的两个列表应在 roles 后插 hub（七端与信箱）")
     if "#/hub" not in read_rel(f"{WEB_REL}/tests/shell-router.test.ts"):

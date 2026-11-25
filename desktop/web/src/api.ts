@@ -48,6 +48,7 @@ import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history
 import { PLUGIN_SHOWS, type PluginShowData } from './mock/readonly2-plugin-show';
 import { HUB_ROLES_POSTS } from './mock/hub-roles';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
+import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
 
 // 信封（UI 文档 8.9 :1093–1095）：ok、exit_code、data、output、messages、command、elapsed_ms。
@@ -271,6 +272,30 @@ export interface HubStatusData {
   schema_version: string;
   tasks: HubStatusTask[];
   unread: Record<string, number>;
+}
+
+// 七端与信箱一封信（GET /api/v1/hub/letters/<T> 的 data.letters[]）：内核 _hub_letter 交出的十个键。at、from、to、
+// task_id、in_reply_to、type 缺头部键时内核给 null，越界的枚举服务遮成 <redacted>，所以都按可空字符串收；unread 只数
+// new/ 里的信；body 是正文（服务不登记，走默认脱敏）；body_truncated 是正文被截到 16000 码点的标记。
+export interface HubLetter {
+  msg_id: string;
+  at: string | null;
+  from: string | null;
+  to: string | null;
+  task_id: string | null;
+  in_reply_to: string | null;
+  type: string | null;
+  unread: boolean;
+  body: string;
+  body_truncated: boolean;
+}
+
+// 七端与信箱一个主任务的信件往来（data）：schema_version、任务号与信件列表。内核按（文件名，收件人次序）从旧到新给，
+// 界面倒序成最新的在上。
+export interface HubLettersData {
+  schema_version: string;
+  task: string | null;
+  letters: HubLetter[];
 }
 
 // Quizs 提供方档案一行（GET /api/v1/quizs/providers 的 data.providers[]）：字段只用 T042 白名单登记的
@@ -690,6 +715,16 @@ export function getHubStatus(): Promise<Envelope<HubStatusData>> {
   if (client) return client.get<HubStatusData>('/api/v1/hub/status', undefined, 30);
   return read(['config', 'hub', 'status', '--json'], (mode) =>
     okEnvelope(['config', 'hub', 'status', '--json'], mode === 'empty' ? clone(EMPTY_HUB_STATUS) : clone(HUB_STATUS_DATA)),
+  );
+}
+
+// 一个主任务的信件往来：真实模式 GET /api/v1/hub/letters/<任务号>（30 秒），服务的信封原样透传、失败不回落桩；
+// 桩模式走 read()（?mock= 的 loading/error 先于情景），empty 时给空样例（这个主任务还没有信）。
+export function getHubLetters(task: string): Promise<Envelope<HubLettersData>> {
+  const client = liveClient();
+  if (client) return client.get<HubLettersData>(`/api/v1/hub/letters/${encodeURIComponent(task)}`, undefined, 30);
+  return read(['config', 'hub', 'letters', `--task=${task}`, '--json'], (mode) =>
+    okEnvelope(['config', 'hub', 'letters', `--task=${task}`, '--json'], mode === 'empty' ? clone(EMPTY_HUB_LETTERS) : clone(HUB_LETTERS_DATA)),
   );
 }
 

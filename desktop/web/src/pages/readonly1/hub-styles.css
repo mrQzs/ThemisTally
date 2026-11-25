@@ -58,3 +58,91 @@
   background: transparent;
   border: 1px solid var(--tt-border);
 }
+
+/* 一个主任务的信件抽屉（合同 B9）：列表、每封的头一行、正文与出错。颜色一律取 --tt-* 令牌，尺寸取 --tt-space-*。 */
+.hub-letters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+/* 读取中与空态的一行提示。 */
+.hub-letters__hint {
+  margin: 0;
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+/* 出错：标题、内核报错原文（按原样换行）与「重试」。 */
+.hub-letters__error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+}
+
+.hub-letters__error-title {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+.hub-letters__error-msg {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  background: var(--tt-surface-2);
+  border-radius: var(--tt-radius-md);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 信件列表：一封一项，最新的在上（顺序由 hub-logic 的 hubLettersNewestFirst 给）。 */
+.hub-letters__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一封信的头一行：时刻、发信人 → 收信人与几枚标签，允许换行（标签多时不要挤成一排）。 */
+.hub-letter__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2);
+  margin: 0;
+}
+
+.hub-letter__at {
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-2);
+}
+
+.hub-letter__who {
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+/* 正文：缺省只显示第一行；展开后的其余各段按原样换行显示（信件正文只当纯文本）。 */
+.hub-letter__first {
+  margin: var(--tt-space-1) 0 0;
+  font: var(--tt-text-md);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+}
+
+.hub-letter__rest {
+  margin: var(--tt-space-1) 0 0;
+  font: var(--tt-text-md);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+}
+
+/* 任务号那一格的按钮：等宽字形（照 tt-table__mono 的 mono-sm，压过 tt-btn--sm 的字号）。 */
+.tt-table td .hub-task-button {
+  font: var(--tt-mono-sm);
+}

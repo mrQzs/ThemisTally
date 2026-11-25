@@ -1,4 +1,4 @@
-// 23 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
+// 24 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
 // 会话（T17），查询参数与路径参数在起子进程之前校验，不合格回 400。命令行是 [python, kernel, "--repo", repo, ...argv]
 // （组装在 kernel.ts），argv 是列表、不经 shell；选项的值一律写成 --opt=值；所有位置参数都由正则保证不以 - 开头。
 // 响应先过 redactJson，再按路由登记的白名单做约束校验（redaction.ts）；file 路由给界面的是随机不透明句柄，内核
@@ -22,6 +22,7 @@ import {
 import {
   CONFIG_ALLOW,
   EVIDENCE_ALLOW,
+  HUB_LETTERS_ALLOW,
   HUB_ROLES_ALLOW,
   HUB_STATUS_ALLOW,
   PROFILES_ALLOW,
@@ -118,6 +119,7 @@ export const READ_ROUTE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.quizs.providers.get": ["config", "quizs", "providers", "--json"],
   "api.quizs.live.get": ["config", "quizs", "live", "--json"],
   "api.hub.status.get": ["config", "hub", "status", "--json"],
+  "api.hub.letters.get": ["config", "hub", "letters", "--task=T072", "--json"],
 };
 
 /**
@@ -448,7 +450,7 @@ function withHandle(state: ReadRoutesState, task: string, attempt: string, path:
 }
 
 /**
- * 建 23 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
+ * 建 24 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
  * （路由名 → 秒），CLI 与环境变量碰不到。
  */
 export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
@@ -648,14 +650,24 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       pattern: exact("/api/v1/hub/status"),
       handle: (_state, _params, input) => jsonRoute(state, ["config", "hub", "status", "--json"], at("api.hub.status.get", DEFAULT_TIMEOUT), input, HUB_STATUS_ALLOW),
     },
+    {
+      name: "api.hub.letters.get",
+      method: "GET",
+      pattern: /^\/api\/v1\/hub\/letters\/([^/]+)$/u,
+      handle: async (_state, params, input) => {
+        const task = params[0] ?? "";
+        if (!/^T[0-9]{3,6}$/u.test(task)) return badParam("任务号不合法");
+        return jsonRoute(state, ["config", "hub", "letters", `--task=${task}`, "--json"], at("api.hub.letters.get", DEFAULT_TIMEOUT), input, HUB_LETTERS_ALLOW);
+      },
+    },
   ];
 }
 
 /**
- * 23 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
+ * 24 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
  * （追加在表末）：GET /api/v1/hub/roles → config hub show --json，时限 30 秒（DEFAULT_TIMEOUT）。后面两条是本片加的
  * Quizs 读路由（第 21、22 两条）：GET /api/v1/quizs/providers → config quizs providers --json（60 秒）与
- * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。
+ * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。
  */
 export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.meta.get", path: "/api/v1/meta", timeoutSeconds: META_TIMEOUT },
@@ -681,4 +693,5 @@ export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.quizs.providers.get", path: "/api/v1/quizs/providers", timeoutSeconds: QUIZS_PROVIDERS_TIMEOUT },
   { name: "api.quizs.live.get", path: "/api/v1/quizs/live", timeoutSeconds: QUIZS_LIVE_TIMEOUT },
   { name: "api.hub.status.get", path: "/api/v1/hub/status", timeoutSeconds: DEFAULT_TIMEOUT },
+  { name: "api.hub.letters.get", path: "/api/v1/hub/letters/T072", timeoutSeconds: DEFAULT_TIMEOUT },
 ];

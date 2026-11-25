@@ -14,6 +14,7 @@ import {
   hubUnreadAllZero,
   hubUnreadText,
 } from '../src/pages/readonly1/hub-logic';
+import { hubPostName } from '../src/pages/readonly1/roles-logic';
 
 /** 本地时间的一个时刻 → 秒级 ISO UTC 串（渲染回本地时间应当原样）。 */
 function localIso(year: number, month: number, day: number, hour: number, minute: number): string {
@@ -182,5 +183,19 @@ describe('阶段格的无障碍名称', () => {
 
   it('阶段名与工人名未知时原样', () => {
     expect(hubStageLabel(stage({ stage: '9-bogus', worker: 'nobody', status: 'bogus' }))).toBe('9-bogus：bogus（nobody）');
+  });
+});
+
+describe('信件抽屉复用的两个纯函数', () => {
+  it('阶段中文名：信件事由里的阶段后缀走它（5-exec → 执行）', () => {
+    expect(hubStageName('5-exec')).toBe('执行');
+    expect(hubStageName('2-contract')).toBe('合同');
+    expect(hubStageName('9-bogus')).toBe('9-bogus');
+  });
+
+  it('岗位中文名：信件里的六个工人名经它换（exec-step → 执行端）', () => {
+    expect(hubPostName('exec')).toBe('执行端');
+    expect(hubPostName('coordinator')).toBe('协调人');
+    expect(hubPostName('bogus')).toBe('bogus');
   });
 });

@@ -1,6 +1,6 @@
 // 七端与信箱纯函数（合同第 12 步 / B6）：未读行的拼法、主任务的分组与排序、阶段与主任务状态的中文与色调、
 // 阶段格的无障碍名称。不碰 DOM、不引计时器；从 ../../api 只 import type，形状由视图 import 这些函数渲染。
-import type { HubStatusStage, HubStatusTask } from '../../api';
+import type { HubLetter, HubStatusStage, HubStatusTask } from '../../api';
 import { hubPostName } from './roles-logic';
 
 /** 阶段格的色调：六个取值加 none（留空，给 null 状态用）。 */
@@ -170,4 +170,73 @@ export function hubStageLabel(stage: HubStatusStage): string {
   if (stage.delivered_at !== null) times.push(`交付 ${hubClock(stage.delivered_at)}`);
   if (stage.paused_at !== null) times.push(`暂停 ${hubClock(stage.paused_at)}`);
   return [head + who, ...times].join('，');
+}
+
+// --- 一个主任务的信件往来（r3 第 222 轮的 config hub letters）-----------------------------------------------
+
+// 发信人与收信人里写死的三个名字（scripts/kit_hub.py 的 OWNER/KERNEL 与 SENDER_ALIAS 的 jev-judge）。
+const LETTER_NAMES: Readonly<Record<string, string>> = {
+  '站主': '站主',
+  '内核': '内核',
+  'jev-judge': 'JEV',
+};
+
+/** 发信人与收信人的显示名：null 写「—」；站主、内核与 JEV 写死，六个工人走岗位中文名，未知原样。 */
+export function hubLetterName(who: string | null): string {
+  if (who === null) return '—';
+  const fixed = LETTER_NAMES[who];
+  if (fixed !== undefined) return fixed;
+  const post = WORKER_POSTS[who];
+  return post === undefined ? who : hubPostName(post);
+}
+
+// 事由的形状：主任务号（scripts/kit_roles.py 的 HUB_TASK_RE）加可选的「-阶段后缀」。
+const LETTER_TASK_RE = /^(T[0-9]{3,6})(?:-(.+))?$/u;
+
+/** 事由的中文：null 写「—」；主任务号写「主任务」；带阶段后缀的写阶段中文名（未知后缀原样）；整体不认原样。 */
+export function hubLetterStage(taskId: string | null): string {
+  if (taskId === null) return '—';
+  const found = LETTER_TASK_RE.exec(taskId);
+  if (found === null) return taskId;
+  const suffix = found[2];
+  return suffix === undefined ? '主任务' : hubStageName(suffix);
+}
+
+// 信件类型的色调（scripts/kit_hub.py 四组类型的并集里要紧着看的几种）。
+const LETTER_TYPE_TONES: Readonly<Record<string, HubTone>> = {
+  阻塞: 'danger',
+  返工: 'warning',
+  返工完成: 'warning',
+  交付: 'success',
+  通过: 'success',
+  核验: 'success',
+};
+
+/** 信件类型标签的色调：阻塞 danger，返工与返工完成 warning，交付、通过与核验 success，其余（含 null）neutral。 */
+export function hubLetterTypeTone(type: string | null): HubTone {
+  if (type === null) return 'neutral';
+  return LETTER_TYPE_TONES[type] ?? 'neutral';
+}
+
+/** 一封信的时刻：at 能解析成日期时写本地时间 MM-DD HH:mm（照 hubClock），at 是 null 或解析不了时写信件编号。 */
+export function hubLetterTime(at: string | null, msgId: string): string {
+  if (at === null) return msgId;
+  const parsed = new Date(at);
+  return Number.isNaN(parsed.getTime()) ? msgId : hubClock(at);
+}
+
+/** 正文拆成第一行与其余：first 是第一段（正文为空则空串），rest 是其余各段用换行连起来（没有其余则空串）。 */
+export function hubLetterBodyParts(body: string): { first: string; rest: string } {
+  const lines = body.split('\n');
+  return { first: lines[0] ?? '', rest: lines.slice(1).join('\n') };
+}
+
+/** 最新的在上：倒序的新数组，不改原数组（内核按文件名从旧到新给）。 */
+export function hubLettersNewestFirst(letters: readonly HubLetter[]): HubLetter[] {
+  return [...letters].reverse();
+}
+
+/** 正文被截断时的提示（内核按码点截到 BODY_LIMIT）：截过写一句，没截过给空串。 */
+export function hubLetterTruncatedNote(truncated: boolean): string {
+  return truncated ? '正文过长，只显示了前 16000 字' : '';
 }

@@ -1,7 +1,7 @@
 // 七端与信箱页（合同第 12 步 / B8）：一页只读——页首一行未读，下面每个主任务一行、九个阶段一格。
 // 读取中与出错由 PageFrame 管（出错时显示内核报错原文）；一个主任务都没有且未读全 0 时走空态。
 import { PageFrame } from '../shell/PageFrame';
-import { getHubStatus, type HubStatusData } from '../api';
+import { getHubLetters, getHubStatus, type HubStatusData } from '../api';
 import { HubStatusView } from './readonly1/hub-StatusView';
 import { hubUnreadAllZero } from './readonly1/hub-logic';
 
@@ -16,7 +16,7 @@ export default function HubStatusPage() {
       isEmpty={isHubStatusEmpty}
       empty={{ title: '这个仓库还没有 hub 的主任务' }}
     >
-      {(data) => <HubStatusView data={data} />}
+      {(data) => <HubStatusView data={data} getLetters={getHubLetters} />}
     </PageFrame>
   );
 }

@@ -1,5 +1,6 @@
 // 七端与信箱页面与视图测试（合同第 13 步 / D06、D07）：未读行、两张表、已结项展开、状态格的无障碍名称、
-// 空态（未读全 0 与空但有未读）、页面的出错与空态，以及导航里 hub 在 roles 之后、Ctrl+4 切到它。
+// 空态（未读全 0 与空但有未读）、页面的出错与空态，任务号按钮打开信件抽屉与焦点归还，以及导航里 hub 在 roles 之后、
+// Ctrl+4 切到它。
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import HubStatusPage from '../src/pages/HubStatusPage';
@@ -7,7 +8,8 @@ import { HubStatusView } from '../src/pages/readonly1/hub-StatusView';
 import { TABS } from '../src/shell/routes';
 import { shortcutTabId } from '../src/shell/shortcuts';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from '../src/mock/hub-status';
-import type { HubStatusData } from '../src/api';
+import { HUB_LETTERS_DATA } from '../src/mock/hub-letters';
+import type { Envelope, HubLettersData, HubStatusData } from '../src/api';
 
 beforeEach(() => {
   location.hash = '#/overview?mock=data';
@@ -26,9 +28,22 @@ function onlyUnread(unread: Record<string, number>): HubStatusData {
   return { ...EMPTY_HUB_STATUS, unread };
 }
 
+/** 信件读取的替身：抽屉打开时给它，回一份样例信封。 */
+function lettersReader(): Promise<Envelope<HubLettersData>> {
+  return Promise.resolve({
+    ok: true,
+    exit_code: 0,
+    data: HUB_LETTERS_DATA,
+    output: [],
+    messages: [],
+    command: ['config', 'hub', 'letters', '--task=T072', '--json'],
+    elapsed_ms: 0,
+  });
+}
+
 describe('七端与信箱视图', () => {
   it('页首一行未读、两张表四列、每行九个阶段格', () => {
-    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} />);
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
     expect(container.querySelector('[data-page="hub"]')).not.toBeNull();
     expect(text(container.querySelector('[data-hub-unread]'))).toBe('协调人 1 · 站主 2');
     const tables = Array.from(container.querySelectorAll('table'));
@@ -41,7 +56,7 @@ describe('七端与信箱视图', () => {
   });
 
   it('「已结项 N 个」缺省收起，点开展开第二张表', () => {
-    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} />);
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
     const button = Array.from(container.querySelectorAll('button')).find((b) => text(b).startsWith('已结项'));
     expect(button).toBeDefined();
     expect(text(button)).toBe('已结项 1 个');
@@ -56,7 +71,7 @@ describe('七端与信箱视图', () => {
   });
 
   it('状态格没有文字，aria-label 与 title 逐字相同', () => {
-    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} />);
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
     const cell = container.querySelector('.hub-cell') as HTMLElement;
     expect(text(cell)).toBe('');
     expect(cell.getAttribute('role')).toBe('img');
@@ -67,7 +82,7 @@ describe('七端与信箱视图', () => {
   });
 
   it('阶段状态是 null 的格 data-status 是 none', () => {
-    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} />);
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
     const row = container.querySelector('tbody tr[data-task="T071"]') as HTMLElement;
     const cell = row.querySelector('.hub-cell[data-stage="3j-jev"]') as HTMLElement;
     expect(cell.getAttribute('data-status')).toBe('none');
@@ -75,17 +90,67 @@ describe('七端与信箱视图', () => {
   });
 
   it('主任务为空且未读全 0：只有空态，没有表', () => {
-    const { container } = render(<HubStatusView data={EMPTY_HUB_STATUS} />);
+    const { container } = render(<HubStatusView data={EMPTY_HUB_STATUS} getLetters={lettersReader} />);
     expect(text(container.querySelector('[data-hub-unread]'))).toBe('没有未读的信');
     expect(container.querySelectorAll('table')).toHaveLength(0);
     expect(text(container.querySelector('.tt-empty__title'))).toBe('这个仓库还没有 hub 的主任务');
   });
 
   it('主任务为空但有未读：未读行照常，下面放同一个空态', () => {
-    const { container } = render(<HubStatusView data={onlyUnread({ ...EMPTY_HUB_STATUS.unread, 'jev-judge': 4, '站主': 1 })} />);
+    const { container } = render(<HubStatusView data={onlyUnread({ ...EMPTY_HUB_STATUS.unread, 'jev-judge': 4, '站主': 1 })} getLetters={lettersReader} />);
     expect(text(container.querySelector('[data-hub-unread]'))).toBe('JEV 4 · 站主 1');
     expect(container.querySelectorAll('table')).toHaveLength(0);
     expect(text(container.querySelector('.tt-empty__title'))).toBe('这个仓库还没有 hub 的主任务');
+  });
+
+  it('任务号是按钮：点开右侧抽屉看这个主任务的信，关掉后焦点回到那枚按钮', async () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
+    const button = container.querySelector('button[aria-label="查看 T072 的信件"]') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    expect(text(button)).toBe('T072');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    fireEvent.click(button);
+    await flush();
+    const drawer = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(drawer).not.toBeNull();
+    expect(text(drawer.querySelector('.tt-drawer__title'))).toBe('T072 七端与信箱只读页');
+    const items = Array.from(drawer.querySelectorAll('li'));
+    expect(items).toHaveLength(4);
+    // 最新的在上：最后一封（阻塞）在最上
+    expect(text(items[0]?.querySelector('.hub-letter__who'))).toBe('门禁端 → JEV');
+    fireEvent.click(drawer.querySelector('button[aria-label="关闭（Esc）"]') as HTMLButtonElement);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement, '关抽屉后焦点还给那枚按钮').toBe(button);
+  });
+
+  it('任务号按钮上的 Enter 不被行吃掉', async () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
+    const row = container.querySelector('tbody tr[data-task="T072"]') as HTMLElement;
+    const button = row.querySelector('button') as HTMLButtonElement;
+    button.focus();
+    // 行的 keydown 会 preventDefault：按钮的 Enter 一旦冒泡到行就会被吃掉
+    expect(fireEvent.keyDown(button, { key: 'Enter' }), '按钮的 Enter 不许被行 preventDefault').toBe(true);
+    await flush();
+  });
+
+  it('rows 换新数组不抢焦点：展开已结项之后焦点还在那一行', async () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
+    const row = container.querySelector('tbody tr[data-task="T072"]') as HTMLElement;
+    row.focus();
+    const toggle = Array.from(container.querySelectorAll('button')).find((b) => text(b).startsWith('已结项')) as HTMLButtonElement;
+    fireEvent.click(toggle);
+    await flush();
+    expect(document.activeElement).toBe(row);
+  });
+
+  it('行上的 data-task 仍是字符串；任务号是 null 或不合形状时保持纯文本', () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} />);
+    expect(Array.from(container.querySelectorAll('tbody tr')).map((tr) => tr.getAttribute('data-task'))).toEqual(['T072', 'T071', 'T068']);
+    const blank = { ...HUB_STATUS_DATA, tasks: HUB_STATUS_DATA.tasks.map((task) => ({ ...task, task: null })) };
+    const second = render(<HubStatusView data={blank} getLetters={lettersReader} />);
+    // 已结项的那个缺省收起，没结项的三行任务号都写「—」
+    expect(Array.from(second.container.querySelectorAll('tbody tr')).map((tr) => tr.getAttribute('data-task'))).toEqual(['—', '—', '—']);
+    expect(second.container.querySelectorAll('button[aria-label^="查看 "]')).toHaveLength(0);
   });
 });
 
