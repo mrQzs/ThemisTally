@@ -93,7 +93,12 @@ function landedItem(
 ): HeadItem | null {
   if (integration == null) return null;
   const root = valueOf(files, integration);
-  if (root == null) return null;
+  if (root == null) {
+    const file = files[integration];
+    // 读失败写「—」并说明是哪一份；还在读的不显示。
+    if (file != null && file.status === 'error') return { term: '落地', value: DASH, title: `没能读到 ${integration}` };
+    return null;
+  }
   const record = integrationRecordOf(root);
   if (!record.landed) return null;
   const target = record.target == null ? DASH : shortBranch(record.target);
