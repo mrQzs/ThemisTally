@@ -64,6 +64,7 @@ const TESTS = [
   "test_worker_retries_stop_when_the_output_stays_invalid", "test_worker_turn_with_violation_is_not_delivered",
   "test_a_gate_delivery_skips_the_baseline_while_the_owner_wants_the_contract_redone", // 第 164 轮
   "test_a_timed_out_read_only_turn_is_redone_in_a_new_session", // 第 180 轮
+  "test_exec_delivery_warns_the_owner_about_dirty_landing_files", // 第 221 轮
 ];
 const FLOW = [
   "Engine.escalate", "Engine.worker_job", "Engine.auto_jev", "Engine.stage_workspace", "Engine.verify_delivery", "Engine.after_delivery", "Engine.finish_kernel_stage",
@@ -146,7 +147,7 @@ describe("第 ⑤i1 片：pytest 的场景（样例只有 tests/test_kit_hub.py 
       "Engine.recheck_exec": 6,
       "Engine.stage_workspace": 4,
       "Engine.verify_delivery": 4,
-      "Engine.worker_job": 64,
+      "Engine.worker_job": 65,
       "Engine.worker_turns": 2,
       "land": 2,
       "release_dependents": 6,

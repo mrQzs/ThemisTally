@@ -1,0 +1,96 @@
+{
+ "command": [
+  "python",
+  "-m",
+  "pytest",
+  "tests/test_kit_hub.py",
+  "-q",
+  "-x",
+  "-p",
+  "no:cacheprovider",
+  "-k",
+  "dirty_landing"
+ ],
+ "cwd": ".",
+ "timeout_seconds": 300,
+ "mutations": [
+  {
+   "name": "P01 漏掉未跟踪的（解析时丢掉 ?? 的项，命令不变）",
+   "file": "scripts/kit_hub.py",
+   "old": "dirty = {item[3:] for item in status.split(chr(0)) if len(item) > 3}",
+   "new": "dirty = {item[3:] for item in status.split(chr(0)) if len(item) > 3 and item[:2] != \"??\"}"
+  },
+  {
+   "name": "P02 漏掉门禁基准测试提交",
+   "file": "scripts/kit_hub.py",
+   "old": "unlanded = [sha for sha in [ts[\"oracle\"].get(\"sha\")] + [link[\"commit\"]",
+   "new": "unlanded = [sha for sha in [link[\"commit\"]"
+  },
+  {
+   "name": "P03 漏掉返工链",
+   "file": "scripts/kit_hub.py",
+   "old": "unlanded = [sha for sha in [ts[\"oracle\"].get(\"sha\")] + [link[\"commit\"] for link in landing_chain(hub, ts, run_dir)]",
+   "new": "unlanded = [sha for sha in [ts[\"oracle\"].get(\"sha\")]"
+  },
+  {
+   "name": "P04 漏掉候选",
+   "file": "scripts/kit_hub.py",
+   "old": "\"--no-renames\", \"-z\", base, tree]",
+   "new": "\"--no-renames\", \"-z\", base, base]"
+  },
+  {
+   "name": "P05 不去重（每次都写）",
+   "file": "scripts/kit_hub.py",
+   "old": "if seen.get(\"run_dir\") == str(run_dir) and seen.get(\"paths\") == paths:",
+   "new": "if False:"
+  },
+  {
+   "name": "P06 清掉后不去掉 dirty_warned",
+   "file": "scripts/kit_hub.py",
+   "old": "        del ts[\"dirty_warned\"]",
+   "new": "        pass"
+  },
+  {
+   "name": "P07 不求交集（主工作区的改动全报）",
+   "file": "scripts/kit_hub.py",
+   "old": "return sorted(landing & dirty)",
+   "new": "return sorted(dirty)"
+  },
+  {
+   "name": "P08 执行端交付那一处不调",
+   "file": "scripts/kit_hub.py",
+   "old": "                warn_dirty_landing(self.hub, ts, \"执行端交付时\")",
+   "new": "                pass"
+  },
+  {
+   "name": "P09 rehearse_and_tell 只在预演了才调",
+   "file": "scripts/kit_hub.py",
+   "old": "    warned = warn_dirty_landing(hub, ts, why)",
+   "new": "    warned = rehearsed is not None and warn_dirty_landing(hub, ts, why)"
+  },
+  {
+   "name": "P10 去掉 --no-optional-locks",
+   "file": "scripts/kit_hub.py",
+   "old": "[\"--no-optional-locks\", \"status\", ",
+   "new": "[\"status\", "
+  },
+  {
+   "name": "P11 换了 attempt 同一组也不再写",
+   "file": "scripts/kit_hub.py",
+   "old": "if seen.get(\"run_dir\") == str(run_dir) and seen.get(\"paths\") == paths:",
+   "new": "if seen.get(\"paths\") == paths:"
+  },
+  {
+   "name": "P12 不预演时 ts 变了也不存盘",
+   "file": "scripts/kit_hub.py",
+   "old": "        if warned:",
+   "new": "        if False:"
+  },
+  {
+   "name": "P13 status 不列未跟踪的（--untracked-files=no）",
+   "file": "scripts/kit_hub.py",
+   "old": "\"--untracked-files=all\", \"--no-renames\"], hub.repo)",
+   "new": "\"--untracked-files=no\", \"--no-renames\"], hub.repo)"
+  }
+ ]
+}

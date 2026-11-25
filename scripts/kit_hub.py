@@ -5391,13 +5391,86 @@ def rehearsal_cleared_letter(hub: Hub, ts: Dict[str, Any], summary: str, before:
                  "证据": ".agent/mailbox/ledger/state.json（%s 的 rehearsal）" % ts["task"]})
 
 
+def dirty_landing_paths(hub: Hub, ts: Dict[str, Any]) -> List[str]:
+    """这次结项会写进主工作区、而主工作区里正有本地改动的路径，排好序（第 221 轮）。落地要写的：门禁的基准测试与返工链上还不在
+    分支上的提交，加上候选（candidate.json 的 base 到 tree）。结项把它们挑进主工作区，git 拒绝覆盖本地改动；落地预演在临时 worktree
+    里拼树，看不到这些：T072 的返工提交改了 README.md 一行，站主自 11-12 起在主工作区改写 README.md 没提交，三次预演都过了，11-25
+    01:43Z 结项的 cherry-pick 才被拒。本地改动取主工作区的 git status：已跟踪而有改动的、未跟踪的都算，被忽略的不算（git 覆盖它们
+    不报错）；路径逐字相同才算。候选还没有、candidate.json 读不出或缺 base、tree，或者 git 命令失败，都交回空列表：提醒不挡正常流程。"""
+    found = landing_candidate(ts)
+    if found is None:
+        return []
+    run_dir, base, tree = found
+    unlanded = [sha for sha in [ts["oracle"].get("sha")] + [link["commit"] for link in landing_chain(hub, ts, run_dir)]
+                if sha and not (on_branch(hub, sha) or empty_commit(hub, sha))]
+    try:
+        landing = set(git_names(hub, ["diff", "--name-only", "--no-renames", "-z", base, tree]))
+        for sha in unlanded:
+            landing.update(git_names(hub, ["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", sha]))
+        # 不带路径参数：Windows 的命令行有长度上限。--no-optional-locks：status 缺省会拿 .git/index.lock 刷新索引，这一刻别的主任务
+        # 正在主工作区结项（cherry-pick、reset --keep、commit）就拿不到锁、结项失败。-z 时路径原样、不加引号，第四个字符起就是路径
+        status = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], hub.repo)
+    except HubError:
+        return []
+    dirty = {item[3:] for item in status.split(chr(0)) if len(item) > 3}
+    return sorted(landing & dirty)
+
+
+def landing_candidate(ts: Dict[str, Any]) -> Optional[Tuple[Path, str, str]]:
+    """过了检查的候选：（attempt 目录, candidate.json 的 base, tree）；没有、读不出或缺 base、tree 时为 None（第 221 轮）。"""
+    run_dir = ts["exec"].get("run_dir")
+    if not run_dir or not ts["exec"].get("check_ok"):
+        return None
+    try:
+        candidate = json.loads(read_text(Path(run_dir) / "candidate.json") or "{}")
+    except ValueError:
+        return None
+    base, tree = (candidate.get("base"), candidate.get("tree")) if isinstance(candidate, dict) else (None, None)
+    if not (isinstance(base, str) and base and isinstance(tree, str) and tree):
+        return None
+    return Path(run_dir), base, tree
+
+
+def git_names(hub: Hub, args: List[str]) -> List[str]:
+    """在主工作区跑一条带 -z、列文件名的 git 命令，交回按 NUL 切开的名字（不受 core.quotepath 影响）；失败抛 HubError。"""
+    return [name for name in git(args, hub.repo).split(chr(0)) if name]
+
+
+def warn_dirty_landing(hub: Hub, ts: Dict[str, Any], why: str) -> bool:
+    """结项要改的文件在主工作区有本地改动：现在就写信告诉站主（第 221 轮），不等结项的 cherry-pick 被拒（T072 晚了 3.5 小时才知道）。
+    同一个候选、同一组路径只写一次；改动清掉了就去掉记录，站主处理之后又弄脏了会再提醒。交回 ts 有没有变化（调用方据此存 state）。"""
+    paths = dirty_landing_paths(hub, ts)
+    if not paths:
+        if "dirty_warned" not in ts:
+            return False
+        del ts["dirty_warned"]
+        return True
+    run_dir = Path(ts["exec"]["run_dir"])
+    seen = ts.get("dirty_warned") or {}
+    if seen.get("run_dir") == str(run_dir) and seen.get("paths") == paths:
+        return False
+    shown = paths[:20] + (["…另 %d 个" % (len(paths) - 20)] if len(paths) > 20 else [])
+    hub.deliver({"from": KERNEL, "to": OWNER, "task-id": ts["task"], "in-reply-to": "none", "type": "阻塞"},
+                {"摘要": "%s 结项要改的文件在主工作区有本地改动（%s）：现在结项，cherry-pick 会拒绝覆盖" % (ts["task"], why),
+                 "提交": "无", "验证": chr(10).join(shown)[:1500], "偏离": "无",
+                 "需协调人决定": "请站主在结项之前处理：提交这些改动，或者先挪开、结项之后放回（内核不碰主工作区的本地改动）",
+                 "证据": "git status（主工作区）与 %s 的 candidate.json" % run_dir.name})
+    ts["dirty_warned"] = {"run_dir": str(run_dir), "paths": paths, "at": utc_now()}
+    hub.append_event("landing.dirty", task=ts["task"], paths=paths)
+    return True
+
+
 def rehearse_and_tell(hub: Hub, state: Dict[str, Any], ts: Dict[str, Any], why: str) -> None:
     """后台的落地预演（站主提交之后、别的主任务落地之后）：预演了就存 state，没过写信给站主；同一个候选上一次没过、这次过了，
     写信告诉协调人（第 205 轮，候选 #88）：T068 在 11-22 18:39Z 的预演红在环境上，站主让协调人等新末端上的预演，20:16Z 过了
-    却谁也没叫，supervisor 空转到 21:38Z 空闲退出。"""
+    却谁也没叫，supervisor 空转到 21:38Z 空闲退出。第 221 轮：预演没预演都查一遍结项要改的文件在主工作区有没有本地改动
+    （warn_dirty_landing），ts 变了就存 state。"""
     seen = dict(ts.get("rehearsal") or {})
     rehearsed = rehearse_landing(hub, ts)
+    warned = warn_dirty_landing(hub, ts, why)
     if rehearsed is None:
+        if warned:
+            hub.save_state(state)
         return
     hub.save_state(state)
     if not rehearsed[0]:
@@ -6772,6 +6845,8 @@ class Engine:
                                   "没过，已写信给站主，站主处理之前别结项：%s" % rehearsed[1][:600])
                 if not rehearsed[0]:
                     rehearsal_letter(self.hub, ts, rehearsed[1], "执行端交付时")
+            if ts["exec"].get("check_ok"):  # 第 221 轮：结项要改的文件在主工作区有本地改动，现在就告诉站主
+                warn_dirty_landing(self.hub, ts, "执行端交付时")
             self.finish_kernel_stage(state, ts, agent, suffix, fields, ok=ts["exec"].get("check_ok", False))
             return
         if adapter == "jev":

@@ -7,13 +7,15 @@
 //   - owner_sweep：没有待跑的；没过（输出长、期间的提交多过 10 个且主题很长、跑的期间站主又动了 HEAD，pending 留着）；过了；
 //   - ts_install_if_stale：没有 ts/package.json、选择文件全是 python、戳记对得上、戳记不是 JSON 又找不到 Bun、装好了（输出长过 10 行、带非 UTF-8
 //     的字节）、装完戳记还对不上、超时（摘要长过 1500 字）；
-//   - mark_owner_moved、read_owner_sweep、rehearsal_letter、rehearse_landing 的边界与截断。
+//   - mark_owner_moved、read_owner_sweep、rehearsal_letter、rehearse_landing 的边界与截断；
+//   - 第 221 轮：dirty_landing_paths、warn_dirty_landing，以及它的两个调用点（owner_sweep 里不预演的那一次、Engine.worker_job 的执行端交付）。
 // 不写转义序列。
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { sleepSync } from "@themis/base/fsutil";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
+import { COORDINATOR } from "@themis/hub/constants";
 import { HubError } from "@themis/hub/errors";
 import { landingBlockers } from "@themis/hub/land";
 import { Hub, canonicalState } from "@themis/hub/mailbox";
@@ -24,7 +26,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { depsDigest } from "../../../tools/stamp-install.mjs";
 import { type Tagged, fromTagged, toTagged } from "../src/tagged.ts";
 import { IMPLS, PYTHON, type ProbeRequest, type ProbeResult, REPLAY_TIMEOUT, REPO, runBatch } from "./harness.ts";
-import { AT, LF, PIN, type Scene, agreeFlow, flow, kernelPython, py, returned, scene, scrub, tsAfter, written } from "./flow-fixtures.ts";
+import { letter, ran, value } from "./engine-fixtures.ts";
+import { AT, LF, PIN, type Scene, agreeFlow, flow, kernelPython, py, returned, scene, scrub, text, tsAfter, written } from "./flow-fixtures.ts";
 import { git, put, removeCreated, tempDir } from "./repo-fixtures.ts";
 
 afterAll(removeCreated);
@@ -628,5 +631,155 @@ describe("第 ⑤h2 片：rehearse_landing（手写）", () => {
     expect([(returned(states[0]) as PyValue[])[0], rehearsed.get("ok"), rehearsed.get("tree") === expected]).toEqual([true, true, true]);
     expect(rehearsed.get("tests"), "过了记下跑了哪几份门禁基准（第 172 轮）").toEqual([GATE_OK]);
     expect(expected).not.toBe(git(item.sc.repo, "rev-parse", "HEAD^{tree}"));
+  }, 600_000);
+});
+
+describe("第 221 轮：结项要改的文件在主工作区有本地改动（手写）", () => {
+  const RUN = ".agent/runs/t001-doc/attempt-001";
+  const GATE = "tests/test_gate_t001_baseline.py";
+  const STATE = "0/.agent/mailbox/ledger/state.json";
+  const README = lines("站主改写的说明");
+  interface Dirty {
+    readonly sc: Scene;
+    readonly ts: PyDict;
+    readonly runDir: string;
+  }
+  /**
+   * 场景的 head（B0）之上：门禁的基准测试提交（加 GATE）、它上面的返工提交（加 src/rework.py）都不在分支上；候选从返工提交出发，改 README.md、
+   * 加 src/new.py 与 extra 里的文件。attempt 目录里有 meta.json 与 candidate.json；ts 的 base_head 是 B0（末端没动，落地预演交回 None）。local 是
+   * 主工作区里不提交的改动；more 在拷快照之前补别的（state.json、信、.git/info/exclude、换掉 candidate.json）。
+   */
+  function dirty(local: Record<string, string>, extra: Record<string, string> = {}, more: (repo: string, ts: PyDict) => void = () => undefined): Dirty {
+    const made: { ts: PyDict } = { ts: new Map() };
+    const sc = scene({ ...BASE, "README.md": lines("说明") }, (repo, _wt, head) => {
+      const commit = (files: Record<string, string>, message: string): string => {
+        for (const [rel, content] of Object.entries(files)) put(repo, rel, content);
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", message);
+        return git(repo, "rev-parse", "HEAD");
+      };
+      const oracle = commit({ [GATE]: lines("def test_ok():", "    assert True") }, "门禁端基准测试");
+      const rework = commit({ "src/rework.py": lines("r = 1") }, "返工基线");
+      const tree = git(repo, "rev-parse", `${commit({ "README.md": lines("候选改写的说明"), "src/new.py": lines("n = 1"), ...extra }, "候选")}^{tree}`);
+      git(repo, "reset", "-q", "--hard", head);
+      put(repo, `${RUN}/meta.json`, JSON.stringify({ base_sha: rework }));
+      put(repo, `${RUN}/candidate.json`, JSON.stringify({ base: rework, tree }));
+      for (const [rel, content] of Object.entries(local)) put(repo, rel, content);
+      const ts = newTaskState("T001", "doc", "改文档", head, true, AT);
+      ts.set("exec", py({ run_dir: join(repo, ...RUN.split("/")), check_ok: true }));
+      ts.set("oracle", py({ sha: oracle, files: [GATE] }));
+      ts.set("rework_chain", py([{ from: "attempt-001", commit: rework, contract: "t001-doc.v2" }]));
+      more(repo, ts);
+      made.ts = ts;
+    }, false);
+    return { sc, ts: made.ts, runDir: join(sc.repo, ...RUN.split("/")) };
+  }
+  const toOwner = (state: Record<string, unknown> | undefined): string[] => letters(state).filter((sent) => sent.includes(`${LF}to: 站主${LF}`));
+  const warnedOf = (state: Record<string, unknown> | undefined): PyValue => tsAfter(state).get("dirty_warned") ?? null;
+  const taskOf = (state: Record<string, unknown> | undefined): Record<string, unknown> =>
+    (JSON.parse(text(state, STATE)) as { tasks: Record<string, Record<string, unknown>> }).tasks["T001"] ?? {};
+
+  it("认出 README.md 并写信（只列落地要写的）；同一个候选、同一组不再写，记下的路径或 attempt 不同就再写；改动清掉了去掉记录、不写信", () => {
+    const local = { "README.md": README, "src/doc.py": lines("站主的别的改动"), "src/other.py": lines("o = 1") };
+    const [first, same, moved, other] = [dirty(local), dirty(local), dirty(local), dirty(local)];
+    const clean = dirty({});
+    const record = (runDir: string, paths: string[]): PyValue => py({ run_dir: runDir, paths, at: AT });
+    same.ts.set("dirty_warned", record(same.runDir, ["README.md"]));
+    moved.ts.set("dirty_warned", record(moved.runDir, ["README.md", "src/new.py"]));
+    other.ts.set("dirty_warned", record(`${other.runDir}-old`, ["README.md"]));
+    clean.ts.set("dirty_warned", record(clean.runDir, ["README.md"]));
+    const states = agreeFlow([first, same, moved, other, clean].map((item) => flow("warn_dirty_landing", item.sc, [item.ts, "站主的提交之后"])));
+    expect(states.map(returned)).toEqual([true, false, true, true, true]);
+    expect(states.map((state) => toOwner(state).length)).toEqual([1, 0, 1, 1, 0]);
+    const sent = toOwner(states[0])[0] ?? "";
+    expect(sent).toContain(`摘要: T001 结项要改的文件在主工作区有本地改动（站主的提交之后）：现在结项，cherry-pick 会拒绝覆盖${LF}`);
+    expect(sent).toContain(`验证: README.md${LF}偏离: 无${LF}`);
+    expect(sent).toContain(`证据: git status（主工作区）与 attempt-001 的 candidate.json${LF}`);
+    expect(warnedOf(states[0])).toEqual(record(first.runDir, ["README.md"]));
+    expect(warnedOf(states[1]), "同一组：记录不动").toEqual(record(same.runDir, ["README.md"]));
+    expect(warnedOf(states[3]), "换了 attempt：记新的").toEqual(record(other.runDir, ["README.md"]));
+    expect(warnedOf(states[4]), "清掉了：去掉记录").toBe(null);
+  }, 600_000);
+
+  it("落地要写的三处（基准测试、返工链、候选）与本地改动：已跟踪而有改动的、未跟踪的算，被忽略的不算，不在落地里的不算", () => {
+    const all = dirty({ "README.md": README, "src/rework.py": lines("x"), [GATE]: lines("x"), "src/doc.py": lines("站主的别的改动"), "src/other.py": lines("o = 1") });
+    const added = dirty({ "src/new.py": lines("站主的同名文件") });
+    const ignored = dirty({ "src/new.py": lines("站主的同名文件") }, {}, (repo) => put(repo, ".git/info/exclude", lines("src/new.py")));
+    const states = agreeFlow([all, added, ignored].map((item) => flow("dirty_landing_paths", item.sc, [item.ts])));
+    expect(states.map(returned)).toEqual([["README.md", "src/rework.py", GATE], ["src/new.py"], []]);
+  }, 600_000);
+
+  it("主工作区的 git status 带 --no-optional-locks：别的主任务拿着 index.lock 结项时照样认出、锁原样留着（git 的 trace2 记下三边各自的 argv）", () => {
+    const trace = join(tempDir("dirty-trace"), "trace2.txt");
+    const item = dirty({ "README.md": README }, {}, (repo) => put(repo, ".git/index.lock", ""));
+    const states = agreeFlow([flow("dirty_landing_paths", item.sc, [item.ts], { env: { GIT_TRACE2: trace } })]);
+    expect([returned(states[0]), existsSync(join(item.sc.repo, ".git", "index.lock"))]).toEqual([["README.md"], true]);
+    // 不带这个选项的 git status 有锁也照样交回（只是不刷新索引），三边的结果分不出来；看 trace2 里每次起 git 的整条 argv
+    const starts = readFileSync(trace, "utf8").split(LF).filter((line) => line.includes(" status --porcelain=v1 -z "));
+    expect(starts.map((line) => line.includes("--no-optional-locks status --porcelain=v1 -z --untracked-files=all --no-renames")), "三边各一次，都带这个选项")
+      .toEqual([true, true, true]);
+  }, 600_000);
+
+  it("交回空列表、不写信：check 没过、candidate.json 坏了、缺 tree、base 不是仓库里的对象（git diff 失败）", () => {
+    const local = { "README.md": README };
+    const unchecked = dirty(local);
+    unchecked.ts.set("exec", py({ run_dir: unchecked.runDir, check_ok: false }));
+    const broken = dirty(local, {}, (repo) => put(repo, `${RUN}/candidate.json`, "{坏"));
+    const treeless = dirty(local, {}, (repo) => put(repo, `${RUN}/candidate.json`, JSON.stringify({ base: "x" })));
+    const missing = dirty(local, {}, (repo) => put(repo, `${RUN}/candidate.json`, JSON.stringify({ base: "f".repeat(40), tree: "e".repeat(40) })));
+    const items = [unchecked, broken, treeless, missing];
+    const states = agreeFlow([
+      ...items.map((item) => flow("dirty_landing_paths", item.sc, [item.ts])), ...items.map((item) => flow("warn_dirty_landing", item.sc, [item.ts, "执行端交付时"])),
+    ]);
+    expect(states.map(returned)).toEqual([[], [], [], [], false, false, false, false]);
+    expect(states.flatMap(toOwner)).toEqual([]);
+  }, 600_000);
+
+  it("信里最多列 20 个路径，多的写“…另 N 个”；整段截到 1500 字", () => {
+    const many = Object.fromEntries(Array.from({ length: 25 }, (_, at) => [`src/many/f${String(at + 1).padStart(2, "0")}.py`, lines("m")]));
+    const longName = (at: number): string => `src/long/${"长".repeat(70)}${String(at).padStart(2, "0")}.py`;
+    const long = Object.fromEntries(Array.from({ length: 20 }, (_, at) => [longName(at + 1), lines("l")]));
+    const [wide, cut] = [dirty(many, many), dirty(long, long)];
+    const states = agreeFlow([wide, cut].map((item) => flow("warn_dirty_landing", item.sc, [item.ts, "站主的提交之后"])));
+    const wideSent = toOwner(states[0])[0] ?? "";
+    const cutSent = toOwner(states[1])[0] ?? "";
+    expect([wideSent.includes(`  src/many/f20.py${LF}`), wideSent.includes("f21.py"), wideSent.includes(`  …另 5 个${LF}`)]).toEqual([true, false, true]);
+    expect([cutSent.includes(longName(17)), cutSent.includes(longName(18)), cutSent.includes("…另")]).toEqual([true, false, false]);
+    expect([((warnedOf(states[0]) as PyDict).get("paths") as string[]).length, ((warnedOf(states[1]) as PyDict).get("paths") as string[]).length]).toEqual([25, 20]);
+  }, 600_000);
+
+  it("后台预演这次不预演（末端就是 base_head）也查：站主提交之后的 owner_sweep 写信给站主、存下 dirty_warned", () => {
+    const item = dirty({ "README.md": README }, {}, (repo, ts) => {
+      put(repo, ".agent/mailbox/ledger/state.json", canonicalState(new Map([["tasks", new Map([["T001", ts]])]])));
+      const head = git(repo, "rev-parse", "HEAD");
+      put(repo, OWNER, JSON.stringify({ pending: true, head, since: head, command: ["git"], at: AT }));
+    });
+    const run = scratch(item.sc, "owner-sweep", 0, lines("1 passed in 0.01s"), [GATE]);
+    const states = agreeFlow([flow("owner_sweep", item.sc, [], scratchExtra(run))]);
+    injectedCleanly(states);
+    const told = toOwner(states[0]);
+    expect([(returned(states[0]) as PyValue[])[0], told.length, told[0]?.includes("T001 结项要改的文件在主工作区有本地改动（站主的提交之后）")]).toEqual([true, 1, true]);
+    expect([taskOf(states[0])["rehearsal"] ?? null, (taskOf(states[0])["dirty_warned"] as Record<string, unknown>)["paths"]]).toEqual([null, ["README.md"]]);
+  }, 600_000);
+
+  it("执行端交付、check 过了就查（Engine.worker_job）：写信给站主、存下 dirty_warned，交给协调人的信照旧", () => {
+    const box: { state: PyValue; path: string } = { state: null, path: "" };
+    const item = dirty({ "README.md": README }, {}, (repo, ts) => {
+      (ts.get("stages") as PyDict).set("5-exec", py({ status: "assigned", assigned_at: AT, kind: "开工" }));
+      const state = new Map<string, PyValue>([["tasks", new Map([["T001", ts]])]]);
+      put(repo, ".agent/mailbox/ledger/state.json", canonicalState(state));
+      box.path = letter(repo, "exec-step", "20261101T000000000000Z-coordinator-000000", COORDINATOR, "T001-5-exec", "开工");
+      box.state = state;
+    });
+    const [state] = agreeFlow([{
+      ...flow("Engine.worker_job", item.sc, [null, box.state, "exec-step", [box.path]]),
+      scripted: { run_exec: [value(ran("执行端跑完"))], rehearse_landing: [value(null)] },
+    }]);
+    const told = toOwner(state);
+    expect([told.length, told[0]?.includes("T001 结项要改的文件在主工作区有本地改动（执行端交付时）"), told[0]?.includes(`验证: README.md${LF}`)]).toEqual([1, true, true]);
+    const task = taskOf(state);
+    expect([(task["dirty_warned"] as Record<string, unknown>)["paths"], (task["stages"] as Record<string, Record<string, unknown>>)["5-exec"]?.["status"]])
+      .toEqual([["README.md"], "delivered"]);
+    expect(letters(state).filter((sent) => sent.includes(`${LF}to: ${COORDINATOR}${LF}`)).length, "交给协调人的信照旧").toBe(1);
   }, 600_000);
 });

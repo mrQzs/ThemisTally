@@ -26,6 +26,7 @@ import { depsDigest } from "../../../tools/stamp-install.mjs";
 import { COORDINATOR, KERNEL, OWNER } from "./constants.ts";
 import { tail } from "./contract.ts";
 import { emptyCommit, pySliceHead } from "./exec.ts";
+import { HubError } from "./errors.ts";
 import { attemptBase } from "./gatepost.ts";
 import { withHeavyLane } from "./heavy.ts";
 import { git, hubImpl } from "./kernel.ts";
@@ -36,6 +37,7 @@ import { KERNEL_IMPL_PATH, kernelEnv, kernelPytest, kernelPytestEnv } from "./ru
 import { type ExecDeps, REAL_EXEC_DEPS, execMarks, runMerged, scratchWorktree } from "./runexec.ts";
 
 const LF = String.fromCharCode(10);
+const NUL = String.fromCharCode(0);
 
 /** 落地等别的主任务执行端跑完的上限；后台回归挂标记、ts/ 重装也过这把锁。 */
 export const LAND_WAIT_SECONDS = 3600.0;
@@ -323,15 +325,94 @@ export async function rehearsalClearedLetter(hub: Hub, ts: PyDict, summary: stri
 }
 
 /**
+ * 这次结项会写进主工作区、而主工作区里正有本地改动的路径，按码点排好序（第 221 轮）。落地要写的：门禁的基准测试与返工链上还不在分支上的
+ * 提交，加上候选（candidate.json 的 base 到 tree）。结项把它们挑进主工作区，git 拒绝覆盖本地改动；落地预演在临时 worktree 里拼树，看不到
+ * 这些（T072 的返工提交改了 README.md 一行，站主在主工作区改写 README.md 没提交，三次预演都过了，结项的 cherry-pick 才被拒）。本地改动取
+ * 主工作区的 git status：已跟踪而有改动的、未跟踪的都算，被忽略的不算（git 覆盖它们不报错）；路径逐字相同才算。候选还没有、candidate.json
+ * 读不出或缺 base、tree，或者 git 命令失败（HubError），都交回空列表：提醒不挡正常流程。
+ */
+export function dirtyLandingPaths(hub: Hub, ts: PyDict): string[] {
+  const found = landingCandidate(ts);
+  if (found === null) return [];
+  const [runDir, base, tree] = found;
+  const unlanded = [pyGet(pyItem(ts, "oracle"), "sha"), ...landingChain(hub, ts, runDir).map((link) => pyItem(link, "commit"))]
+    .filter((sha) => pyTruthy(sha) && !(onBranch(hub, sha) || emptyCommit(hub, sha as string)));
+  let landing: Set<string>;
+  let status: string;
+  try {
+    landing = new Set(gitNames(hub, ["diff", "--name-only", "--no-renames", "-z", base, tree]));
+    for (const sha of unlanded) {
+      for (const name of gitNames(hub, ["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", sha as string])) landing.add(name);
+    }
+    // 不带路径参数：Windows 的命令行有长度上限。--no-optional-locks：status 缺省会拿 .git/index.lock 刷新索引，这一刻别的主任务正在主工作区
+    // 结项（cherry-pick、reset --keep、commit）就拿不到锁、结项失败。-z 时路径原样、不加引号，第四个码点起就是路径
+    status = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], hub.repo);
+  } catch (error) {
+    if (!(error instanceof HubError)) throw error;
+    return [];
+  }
+  const dirty = new Set(status.split(NUL).map((item) => codePoints(item)).filter((points) => points.length > 3).map((points) => points.slice(3).join("")));
+  return [...landing].filter((name) => dirty.has(name)).sort(cmpCodePoints);
+}
+
+/** 过了检查的候选：（attempt 目录, candidate.json 的 base, tree）；没有、读不出或缺 base、tree 时为 null（第 221 轮）。 */
+function landingCandidate(ts: PyDict): [string, string, string] | null {
+  const given = pyGet(pyItem(ts, "exec"), "run_dir");
+  if (!pyTruthy(given) || !pyTruthy(pyGet(pyItem(ts, "exec"), "check_ok"))) return null;
+  const runDir = pathArg(given);
+  let candidate: PyValue;
+  try {
+    candidate = loads(readText(purePathStr(runDir, "candidate.json")) || "{}");
+  } catch (error) {
+    if (!pyCaught(error, ["ValueError"])) throw error;
+    return null;
+  }
+  const [base, tree] = candidate instanceof Map ? [pyGet(candidate, "base"), pyGet(candidate, "tree")] : [null, null];
+  if (!(typeof base === "string" && base && typeof tree === "string" && tree)) return null;
+  return [runDir, base, tree];
+}
+
+/** 在主工作区跑一条带 -z、列文件名的 git 命令，交回按 NUL 切开的名字（不受 core.quotepath 影响）；失败抛 HubError（第 221 轮）。 */
+function gitNames(hub: Hub, args: readonly string[]): string[] {
+  return git(args, hub.repo).split(NUL).filter((name) => name !== "");
+}
+
+/**
+ * 结项要改的文件在主工作区有本地改动：现在就写信告诉站主（第 221 轮），不等结项的 cherry-pick 被拒（T072 晚了 3.5 小时才知道）。同一个
+ * 候选、同一组路径只写一次；改动清掉了就去掉记录，站主处理之后又弄脏了会再提醒。交回 ts 有没有变化（调用方据此存 state）。
+ */
+export async function warnDirtyLanding(hub: Hub, ts: PyDict, why: string): Promise<boolean> {
+  const paths = dirtyLandingPaths(hub, ts);
+  if (!paths.length) return ts.delete("dirty_warned");
+  const runDir = pathArg(pyItem(pyItem(ts, "exec"), "run_dir"));
+  const seen = or(pyGet(ts, "dirty_warned"), new Map());
+  if (pyEq(pyGet(seen, "run_dir"), runDir) && pyEq(pyGet(seen, "paths"), paths)) return false;
+  const task = pyStrValue(pyItem(ts, "task"));
+  const shown = paths.length > 20 ? [...paths.slice(0, 20), `…另 ${paths.length - 20} 个`] : paths;
+  await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", task], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
+    ["摘要", `${task} 结项要改的文件在主工作区有本地改动（${why}）：现在结项，cherry-pick 会拒绝覆盖`], ["提交", "无"], ["验证", head(shown.join(LF), 1500)],
+    ["偏离", "无"], ["需协调人决定", "请站主在结项之前处理：提交这些改动，或者先挪开、结项之后放回（内核不碰主工作区的本地改动）"],
+    ["证据", `git status（主工作区）与 ${purePathName(runDir)} 的 candidate.json`],
+  ]));
+  ts.set("dirty_warned", new Map<string, PyValue>([["run_dir", runDir], ["paths", [...paths]], ["at", utcNow()]]));
+  await hub.appendEvent("landing.dirty", [["task", pyItem(ts, "task")], ["paths", [...paths]]]);
+  return true;
+}
+
+/**
  * 后台的落地预演（站主提交之后、别的主任务落地之后）：预演了就存 state，没过写信给站主；同一个候选上一次没过、这次过了，写信告诉协调人
  * （第 205 轮，候选 #88）。T068 在 11-22 18:39Z 的预演红在环境上，站主让协调人等新末端上的预演，20:16Z 过了却谁也没叫，supervisor 空转到
- * 21:38Z 空闲退出。
+ * 21:38Z 空闲退出。第 221 轮：预演没预演都查一遍结项要改的文件在主工作区有没有本地改动（warnDirtyLanding），ts 变了就存 state。
  */
 export async function rehearseAndTell(hub: Hub, state: HubState, ts: PyDict, why: string,
   deps: Pick<SweepDeps, "rehearseLanding"> = REAL_SWEEP_DEPS): Promise<void> {
   const seen = new Map(or(pyGet(ts, "rehearsal"), new Map()) as PyDict);
   const rehearsed = await deps.rehearseLanding(hub, ts);
-  if (rehearsed === null) return;
+  const warned = await warnDirtyLanding(hub, ts, why);
+  if (rehearsed === null) {
+    if (warned) await hub.saveState(state);
+    return;
+  }
   await hub.saveState(state);
   if (!rehearsed[0]) await rehearsalLetter(hub, ts, rehearsed[1], why);
   else if (pyGet(seen, "ok") === false && pyEq(pyGet(seen, "run_dir"), pyGet(pyItem(ts, "rehearsal"), "run_dir"))) {

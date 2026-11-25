@@ -33,7 +33,7 @@ import { DirLock, type Hub, HubState, capLetters, holdLetters, keepPrevious, let
 import { spendCapProblem } from "./spend.ts";
 import { letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
 import { EXEC_LAND_RETRY_SECONDS, LandBusy, finishExec, runExec, runJev } from "./runexec.ts";
-import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, withSweepWindow } from "./sweep.ts";
+import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
 import { TurnRunner } from "./turn.ts";
 
@@ -493,6 +493,8 @@ export class Engine implements Landing {
         fields.set("落地预演", rehearsed[0] ? `通过：${rehearsed[1]}` : `没过，已写信给站主，站主处理之前别结项：${head(rehearsed[1], 600)}`);
         if (!rehearsed[0]) await rehearsalLetter(this.hub, ts, rehearsed[1], "执行端交付时");
       }
+      // 第 221 轮：结项要改的文件在主工作区有本地改动，现在就告诉站主
+      if (pyTruthy(pyGet(pyItem(ts, "exec"), "check_ok"))) await warnDirtyLanding(this.hub, ts, "执行端交付时");
       await this.finishKernelStage(state, ts, agent, suffix, fields, pyGet(pyItem(ts, "exec"), "check_ok", false));
       return;
     }

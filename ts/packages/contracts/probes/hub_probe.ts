@@ -30,8 +30,8 @@ import {
   recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
 } from "@themis/hub/land";
 import {
-  LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, gateBaselines, markOwnerMoved, ownerSweep, readOwnerSweep, regressionSweep,
-  rehearsalLetter, rehearseLanding, sweepGates, tsInstallIfStale,
+  LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, dirtyLandingPaths, gateBaselines, markOwnerMoved, ownerSweep, readOwnerSweep,
+  regressionSweep, rehearsalLetter, rehearseLanding, sweepGates, tsInstallIfStale, warnDirtyLanding,
 } from "@themis/hub/sweep";
 import { Engine, type EngineDeps, type StateLike, land, releaseDependents, resumedSession } from "@themis/hub/engine";
 import { HEAVY_WAIT_SECONDS, LAND_TRY_SECONDS, type LaneDeps, REAL_LANE_DEPS } from "@themis/hub/heavy";
@@ -1747,6 +1747,10 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
           return ownerSweep(hub, sweepDeps);
         case "ts_install_if_stale":
           return tsInstallIfStale(hub, sweepDeps);
+        case "dirty_landing_paths": // 第 221 轮
+          return dirtyLandingPaths(hub, ts);
+        case "warn_dirty_landing":
+          return warnDirtyLanding(hub, ts, textOf(args[2]));
         case "dispatch_attempt": // 以下只进手写场景
           return dispatchAttempt(hub, ts, execDeps);
         case "start_rework":

@@ -5410,6 +5410,164 @@ def test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator(tmp_path,
     assert len(letters(kh.COORDINATOR)) == 1 and len(letters(kh.OWNER)) == 2
 
 
+def dirty_landing_setup(tmp_path, monkeypatch):
+    """第 221 轮：T072 的情形。rehearsal_setup 的候选另改 README.md（T072 的返工提交 ac7795b1 改了它一行），attempt 目录里有
+    candidate.json（base 是返工提交）。结项要写进主工作区的：基准测试的 tests/test_gate_t001_baseline.py、返工链的 earlier.txt，
+    候选的 README.md、feature.txt、notes.txt。主工作区的末端还是 base_head：落地预演交回 None。"""
+    repo, hub, ts, run_dir = rehearsal_setup(tmp_path, monkeypatch)
+    rework = ts["rework_chain"][0]["commit"]
+    branch = kh.git(["rev-parse", "--abbrev-ref", "HEAD"], repo).strip()
+    kh.git(["checkout", "-q", "task"], repo)
+    land_on_main(repo, "README.md", "候选改写的说明" + chr(10), "候选也改了说明")
+    tree = kh.git(["rev-parse", "HEAD^{tree}"], repo).strip()
+    (run_dir / "candidate.patch").write_text(kh.git(["diff", "--binary", rework, "HEAD"], repo), encoding="utf-8", newline=chr(10))
+    kh.git(["checkout", "-q", branch], repo)
+    (run_dir / "candidate.json").write_text(json.dumps({"base": rework, "tree": tree}), encoding="utf-8")
+    return repo, hub, ts, run_dir
+
+
+def local_change(repo, name):
+    """主工作区里写一个文件、不提交（已跟踪的成了有改动的，没跟踪的成了未跟踪的）。"""
+    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+    (repo / name).write_text("主工作区里的改动" + chr(10), encoding="utf-8")
+
+
+def test_dirty_landing_paths_are_the_landing_files_with_local_changes(tmp_path, monkeypatch):
+    # 第 221 轮：T072 的返工提交改了 README.md 一行，站主在主工作区改写 README.md 没提交；三次落地预演都过了（临时 worktree
+    # 看不到主工作区），11-25 01:43Z 结项的 cherry-pick 才拒绝覆盖。落地要写的三处、本地改动的几种，各一例
+    repo, hub, ts, run_dir = dirty_landing_setup(tmp_path, monkeypatch)
+    assert kh.dirty_landing_paths(hub, ts) == []  # 只有 attempt 目录这些未跟踪的：不在落地的文件里
+    local_change(repo, "README.md")
+    assert kh.dirty_landing_paths(hub, ts) == ["README.md"]  # 候选改的、已跟踪而有改动的
+    # 别的主任务正在主工作区结项、拿着 index.lock：照样认出，锁原样留着。git status 不带选项也不报错（只是不刷新索引），分得出的
+    # 是 git 的 trace2 记下的 argv：带 --no-optional-locks，不去抢锁
+    lock, trace = repo / ".git" / "index.lock", tmp_path / "trace2.txt"
+    lock.write_bytes(b"")
+    monkeypatch.setenv("GIT_TRACE2", str(trace))
+    assert kh.dirty_landing_paths(hub, ts) == ["README.md"] and lock.is_file()
+    monkeypatch.delenv("GIT_TRACE2")
+    lock.unlink()
+    starts = [line for line in trace.read_text(encoding="utf-8").splitlines() if " status --porcelain=v1 -z " in line]
+    assert len(starts) == 1 and "--no-optional-locks status --porcelain=v1 -z --untracked-files=all --no-renames" in starts[0]
+    kh.git(["checkout", "--", "README.md"], repo)
+    for name in ("earlier.txt", "tests/test_gate_t001_baseline.py", "feature.txt"):  # 返工链、基准测试、候选新增的：未跟踪的同名文件
+        local_change(repo, name)
+        assert kh.dirty_landing_paths(hub, ts) == [name], name
+        (repo / name).unlink()
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text("feature.txt" + chr(10), encoding="utf-8")
+    local_change(repo, "feature.txt")
+    assert kh.dirty_landing_paths(hub, ts) == []  # 被忽略的不算：git 覆盖被忽略的文件不报错
+    land_on_main(repo, "other.txt", "一" + chr(10), "并行的一片先落地")
+    local_change(repo, "other.txt")
+    local_change(repo, "unrelated.txt")
+    assert kh.dirty_landing_paths(hub, ts) == []  # 主工作区有改动、但不在落地的文件里
+    kh.git(["checkout", "--", "other.txt"], repo)
+    kh.git(["cherry-pick", "-x", ts["oracle"]["sha"]], repo)  # 基准测试已在分支上（cherry-pick -x 的标记）：结项不再挑它
+    local_change(repo, "tests/test_gate_t001_baseline.py")
+    assert kh.dirty_landing_paths(hub, ts) == []
+
+
+def test_dirty_landing_paths_are_empty_without_a_readable_candidate(tmp_path, monkeypatch):
+    # 第 221 轮：提醒不挡正常流程。候选还没有、candidate.json 读不出或缺 base、tree，git 命令失败：交回空列表，不写信，不抛异常
+    repo, hub, ts, run_dir = dirty_landing_setup(tmp_path, monkeypatch)
+    local_change(repo, "README.md")
+    assert kh.dirty_landing_paths(hub, ts) == ["README.md"]
+    tree = json.loads((run_dir / "candidate.json").read_text(encoding="utf-8"))["tree"]
+    for exec_state in ({"run_dir": None, "check_ok": True}, {"run_dir": str(run_dir), "check_ok": False},
+                       {"run_dir": str(tmp_path / "gone"), "check_ok": True}):
+        ts["exec"] = exec_state
+        assert kh.dirty_landing_paths(hub, ts) == [] and kh.warn_dirty_landing(hub, ts, "站主的提交之后") is False, exec_state
+    ts["exec"] = {"run_dir": str(run_dir), "check_ok": True}
+    for body in ("{坏的", "[1, 2]", json.dumps({"tree": tree}), json.dumps({"base": "", "tree": tree}),
+                 json.dumps({"base": "f" * 40, "tree": tree})):  # 最后一个：base 不是仓库里的对象，git diff 失败
+        (run_dir / "candidate.json").write_text(body, encoding="utf-8")
+        assert kh.dirty_landing_paths(hub, ts) == [] and kh.warn_dirty_landing(hub, ts, "站主的提交之后") is False, body
+    assert hub.unread(kh.OWNER) == [] and "dirty_warned" not in ts
+
+
+def test_dirty_landing_files_are_told_to_the_owner_once_per_set(tmp_path, monkeypatch):
+    # 第 221 轮：重叠非空就写信给站主；同一个候选、同一组路径只写一次，路径变了、换了 attempt 再写；改动清掉了去掉记录，处理之后
+    # 又弄脏了会再提醒
+    repo, hub, ts, run_dir = dirty_landing_setup(tmp_path, monkeypatch)
+    seen = []
+
+    def told():
+        """上次看过之后新写给站主的信。"""
+        fresh = [path for path in hub.unread(kh.OWNER) if path not in seen]
+        seen.extend(fresh)
+        return [path.read_text(encoding="utf-8") for path in fresh]
+
+    assert kh.warn_dirty_landing(hub, ts, "执行端交付时") is False and "dirty_warned" not in ts and told() == []
+    local_change(repo, "README.md")
+    assert kh.warn_dirty_landing(hub, ts, "执行端交付时") is True
+    letters = told()
+    assert len(letters) == 1 and "from: 内核" in letters[0] and "type: 阻塞" in letters[0] and "task-id: T001" in letters[0]
+    assert "摘要: T001 结项要改的文件在主工作区有本地改动（执行端交付时）：现在结项，cherry-pick 会拒绝覆盖" in letters[0]
+    assert "验证: README.md" + chr(10) in letters[0] and "证据: git status（主工作区）与 attempt-002 的 candidate.json" in letters[0]
+    assert "需协调人决定: 请站主在结项之前处理：提交这些改动，或者先挪开、结项之后放回（内核不碰主工作区的本地改动）" in letters[0]
+    assert ts["dirty_warned"] == {"run_dir": str(run_dir), "paths": ["README.md"], "at": ts["dirty_warned"]["at"]}
+    events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
+    assert [(e["task"], e["paths"]) for e in events if e["event"] == "landing.dirty"] == [("T001", ["README.md"])]
+    assert kh.warn_dirty_landing(hub, ts, "站主的提交之后") is False and told() == []  # 同一组：不再写
+    local_change(repo, "feature.txt")
+    assert kh.warn_dirty_landing(hub, ts, "站主的提交之后") is True  # 路径变了：再写一封
+    letters = told()
+    assert len(letters) == 1 and "验证: README.md" + chr(10) + "  feature.txt" + chr(10) in letters[0]
+    assert ts["dirty_warned"]["paths"] == ["README.md", "feature.txt"]
+    shutil.copytree(run_dir, run_dir.with_name("attempt-003"))  # 换了 attempt：同一组路径也再写
+    ts["exec"]["run_dir"] = str(run_dir.with_name("attempt-003"))
+    assert kh.warn_dirty_landing(hub, ts, "执行端交付时") is True and len(told()) == 1
+    assert ts["dirty_warned"]["run_dir"] == str(run_dir.with_name("attempt-003"))
+    (repo / "feature.txt").unlink()
+    kh.git(["checkout", "--", "README.md"], repo)
+    assert kh.warn_dirty_landing(hub, ts, "站主的提交之后") is True and "dirty_warned" not in ts  # 清掉了：去掉记录
+    assert kh.warn_dirty_landing(hub, ts, "站主的提交之后") is False and told() == []
+    local_change(repo, "README.md")
+    assert kh.warn_dirty_landing(hub, ts, "站主的提交之后") is True and len(told()) == 1  # 处理之后又弄脏了：再提醒
+
+
+def test_exec_delivery_warns_the_owner_about_dirty_landing_files(tmp_path, monkeypatch):
+    # 第 221 轮：执行端交付、check 过了就查一遍，不等结项（T072 撞上时站主本可以早 3.5 小时知道）
+    repo, hub, ts, run_dir = dirty_landing_setup(tmp_path, monkeypatch)
+    ts["exec"] = {}
+    hub.save_state({"tasks": {"T001": ts}})
+    local_change(repo, "README.md")
+
+    def fake_exec(hub_, ts_):
+        ts_["exec"] = {"run_dir": str(run_dir), "check_ok": True}
+        return fields(摘要="执行端完成")
+
+    monkeypatch.setattr(kh, "run_exec", fake_exec)
+    hub.deliver({"from": kh.COORDINATOR, "to": "exec-step", "task-id": "T001-5-exec", "in-reply-to": "none", "type": "开工"},
+                fields())
+    kh.Engine(hub, FakeRunner([])).worker_job(hub.load_state(), "exec-step", hub.unread("exec-step"))
+    owner = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert len(owner) == 1 and "T001 结项要改的文件在主工作区有本地改动（执行端交付时）" in owner[0] and "验证: README.md" in owner[0]
+    disk = hub.load_state()["tasks"]["T001"]
+    assert disk["dirty_warned"]["paths"] == ["README.md"] and disk["stages"]["5-exec"]["status"] == "delivered"
+    assert "落地预演" not in hub.unread(kh.COORDINATOR)[-1].read_text(encoding="utf-8")  # 末端就是 base_head：没有预演
+
+
+def test_owner_sweep_checks_dirty_landing_files_even_without_a_rehearsal(tmp_path, monkeypatch):
+    # 第 221 轮：后台预演（rehearse_and_tell）这次不预演（末端就是 base_head）也查一遍、存盘；改动清掉了也存盘去掉记录
+    repo, hub, ts, run_dir = dirty_landing_setup(tmp_path, monkeypatch)
+    hub.save_state({"tasks": {"T001": ts}})
+    local_change(repo, "README.md")
+    monkeypatch.setattr(kh, "sweep_gates", lambda path: (0, "3 passed", ["tests/test_gate_t001_baseline.py"]))
+    head = kh.git(["rev-parse", "HEAD"], repo).strip()
+    kh.mark_owner_moved(hub, head, head, ["git"])
+    assert kh.owner_sweep(hub)[0]
+    disk = hub.load_state()["tasks"]["T001"]
+    assert "rehearsal" not in disk and disk["dirty_warned"]["paths"] == ["README.md"]
+    owner = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert len(owner) == 1 and "T001 结项要改的文件在主工作区有本地改动（站主的提交之后）" in owner[0] and "验证: README.md" in owner[0]
+    kh.git(["checkout", "--", "README.md"], repo)
+    kh.mark_owner_moved(hub, head, head, ["git"])
+    assert kh.owner_sweep(hub)[0] and "dirty_warned" not in hub.load_state()["tasks"]["T001"]
+    assert len(hub.unread(kh.OWNER)) == 1
+
+
 def test_landing_waits_for_a_background_gate_sweep(tmp_path, monkeypatch):
     # 第 62 轮：T011 第一次结项时 integrate 与第 61 轮的门禁回归（加站主的变异检验）同时跑，T006 的探针接连撞上
     # Vitest 的 5 秒超时，结项撤回。后台回归挂标记跑，落地等它；它也等正在落地的落完再开始

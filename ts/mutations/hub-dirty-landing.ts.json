@@ -1,0 +1,94 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/hub-sweep-scenes.contract.test.ts",
+  "-t",
+  "第 221 轮",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 900,
+ "mutations": [
+  {
+   "name": "T01 TS 漏掉未跟踪的（解析时丢掉 ?? 的项，命令不变）",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": ".filter((points) => points.length > 3)",
+   "new": ".filter((points) => points.length > 3 && points.slice(0, 2).join(\"\") !== \"??\")"
+  },
+  {
+   "name": "T02 TS 漏掉门禁基准测试提交",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "const unlanded = [pyGet(pyItem(ts, \"oracle\"), \"sha\"), ...landingChain(",
+   "new": "const unlanded = [...landingChain("
+  },
+  {
+   "name": "T03 TS 漏掉返工链",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "const unlanded = [pyGet(pyItem(ts, \"oracle\"), \"sha\"), ...landingChain(hub, ts, runDir).map((link) => pyItem(link, \"commit\"))]",
+   "new": "const unlanded = [pyGet(pyItem(ts, \"oracle\"), \"sha\")]"
+  },
+  {
+   "name": "T04 TS 漏掉候选",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "\"--no-renames\", \"-z\", base, tree]",
+   "new": "\"--no-renames\", \"-z\", base, base]"
+  },
+  {
+   "name": "T05 TS 不去重（每次都写）",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "  if (pyEq(pyGet(seen, \"run_dir\"), runDir) && pyEq(pyGet(seen, \"paths\"), paths)) return false;",
+   "new": "  void seen;"
+  },
+  {
+   "name": "T06 TS 清掉后不去掉 dirty_warned",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "  if (!paths.length) return ts.delete(\"dirty_warned\");",
+   "new": "  if (!paths.length) return ts.has(\"dirty_warned\");"
+  },
+  {
+   "name": "T07 TS 不求交集（主工作区的改动全报）",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "return [...landing].filter((name) => dirty.has(name)).sort(cmpCodePoints);",
+   "new": "return [...dirty].sort(cmpCodePoints);"
+  },
+  {
+   "name": "T08 TS 执行端交付那一处不调",
+   "file": "ts/packages/hub/src/engine.ts",
+   "old": "      if (pyTruthy(pyGet(pyItem(ts, \"exec\"), \"check_ok\"))) await warnDirtyLanding(this.hub, ts, \"执行端交付时\");",
+   "new": "      void warnDirtyLanding;"
+  },
+  {
+   "name": "T09 TS rehearseAndTell 只在预演了才调",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "  const warned = await warnDirtyLanding(hub, ts, why);",
+   "new": "  const warned = rehearsed !== null && await warnDirtyLanding(hub, ts, why);"
+  },
+  {
+   "name": "T10 TS 去掉 --no-optional-locks",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "[\"--no-optional-locks\", \"status\", ",
+   "new": "[\"status\", "
+  },
+  {
+   "name": "T11 TS 换了 attempt 同一组也不再写",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "pyEq(pyGet(seen, \"run_dir\"), runDir) && pyEq(pyGet(seen, \"paths\"), paths)",
+   "new": "pyEq(pyGet(seen, \"paths\"), paths)"
+  },
+  {
+   "name": "T12 TS 不预演时 ts 变了也不存盘",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "    if (warned) await hub.saveState(state);",
+   "new": "    void warned;"
+  },
+  {
+   "name": "T13 TS status 不列未跟踪的（--untracked-files=no）",
+   "file": "ts/packages/hub/src/sweep.ts",
+   "old": "\"-z\", \"--untracked-files=all\", \"--no-renames\"], hub.repo);",
+   "new": "\"-z\", \"--untracked-files=no\", \"--no-renames\"], hub.repo);"
+  }
+ ]
+}

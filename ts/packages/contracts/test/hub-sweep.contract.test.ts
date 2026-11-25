@@ -5,6 +5,7 @@
 // read_kernel_impl 照记录注入。ts_install_if_stale 的 runner 给了时，采样换成录制包装、按内层的 run_supervised（内层名 ts_runner）注入，样本里
 // runner 记成 None：stdout、stderr 是文件对象时记成 <temporary> 与 same，环境与各自的 kernel_env() 比，输出记原始字节、重放时原样写进 stdout。
 // read_owner_sweep 放回调用当时的快照之后三边逐字比。语料只有 tests/test_kit_hub.py 这一个来源：用例清单是 ⑤h1 挂插件跑全部用例时记下的。
+// 第 221 轮加 dirty_landing_paths、warn_dirty_landing 与它们的五条用例（下面 it 的标题照旧写“六个函数”：变异清单按它挑用例）。
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
@@ -25,10 +26,14 @@ const TESTS = [
   "test_a_failed_ts_reinstall_writes_to_the_owner", "test_a_fresh_attempt_after_a_gate_hotfix_lands_without_the_old_rework_chain",
   "test_a_red_rehearsal_reruns_the_failed_gates_alone", "test_a_rehearsal_that_clears_after_a_red_one_tells_the_coordinator",
   "test_after_land_rehearses_the_other_active_candidates", "test_after_land_reports_the_regression_to_the_owner",
-  "test_background_sweeps_hold_off_other_landings_while_they_run", "test_exclusive_marks_an_owner_sweep_only_when_head_moves",
-  "test_exec_delivery_carries_the_rehearsal_and_warns_the_owner", "test_landing_rehearsal_catches_a_gate_that_a_meanwhile_commit_breaks",
+  "test_background_sweeps_hold_off_other_landings_while_they_run",
+  "test_dirty_landing_files_are_told_to_the_owner_once_per_set", "test_dirty_landing_paths_are_empty_without_a_readable_candidate", // 第 221 轮
+  "test_dirty_landing_paths_are_the_landing_files_with_local_changes", "test_exclusive_marks_an_owner_sweep_only_when_head_moves",
+  "test_exec_delivery_carries_the_rehearsal_and_warns_the_owner", "test_exec_delivery_warns_the_owner_about_dirty_landing_files",
+  "test_landing_rehearsal_catches_a_gate_that_a_meanwhile_commit_breaks",
   "test_landing_rehearsal_reports_commits_that_no_longer_apply", "test_landing_skips_an_empty_rework_commit",
   "test_no_ts_reinstall_while_everything_runs_on_python", "test_owner_commits_get_a_gate_sweep_and_rehearsals",
+  "test_owner_sweep_checks_dirty_landing_files_even_without_a_rehearsal",
   "test_owner_sweeps_reinstall_stale_ts_dependencies_under_the_land_lock", "test_owner_sweeps_start_with_the_ts_reinstall",
   "test_regression_sweep_runs_every_gate_baseline_on_the_new_tip", "test_supervisor_counts_runners_left_by_its_previous_generation",
   "test_supervisor_keeps_going_after_a_bad_tick", "test_supervisor_picks_up_runner_json_changes_while_running",
@@ -36,7 +41,9 @@ const TESTS = [
   "test_supervisor_stays_while_a_runner_works_without_unread_letters", "test_supervisor_stays_while_letters_are_held",
   "test_supervisor_stops_restarting_a_crashing_runner", "test_supervisor_waits_for_a_settled_kernel_before_starting_runners",
 ];
-const FLOW = ["regression_sweep", "rehearse_landing", "rehearsal_letter", "mark_owner_moved", "owner_sweep", "ts_install_if_stale"];
+const FLOW = [
+  "regression_sweep", "rehearse_landing", "rehearsal_letter", "mark_owner_moved", "owner_sweep", "ts_install_if_stale", "dirty_landing_paths", "warn_dirty_landing",
+];
 const SNAPSHOT = ["read_owner_sweep"];
 
 interface Call {
@@ -93,7 +100,10 @@ describe("第 ⑤h2 片：pytest 的场景（样例只有 tests/test_kit_hub.py 
   it("改状态的六个函数：放回调用当时的快照、照记录注入后三边重放，交回值、ts、文件、账本、git 状态都与当时的结果相同", () => {
     const all = samples().filter((item) => FLOW.includes(item.fn));
     const counts = Object.fromEntries(FLOW.map((fn) => [fn, all.filter((item) => item.fn === fn).length]));
-    expect(shortOf(counts, { regression_sweep: 2, rehearse_landing: 20, rehearsal_letter: 2, mark_owner_moved: 12, owner_sweep: 11, ts_install_if_stale: 7 }), "各函数的顶层调用次数：低于下限的").toEqual([]);
+    expect(shortOf(counts, {
+      regression_sweep: 2, rehearse_landing: 21, rehearsal_letter: 2, mark_owner_moved: 14, owner_sweep: 13, ts_install_if_stale: 7, dirty_landing_paths: 18,
+      warn_dirty_landing: 17,
+    }), "各函数的顶层调用次数：低于下限的").toEqual([]);
     expect(all.filter((item) => item.skip !== null).map((item) => [item.test, item.fn, item.skip]), "采样器标的 skip").toEqual([]);
     const inner = all.flatMap((item) => item.request["inner"] as { fn: string }[]);
     const injected = Object.fromEntries([...new Set(inner.map((entry) => entry.fn))].sort().map((fn) => [fn, inner.filter((entry) => entry.fn === fn).length]));
