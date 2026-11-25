@@ -1277,7 +1277,8 @@ def _role_set(args: Any) -> int:
 # --- hub（七端的岗位绑定，r3 第 154 轮）-----------------------------------------
 
 def cmd_hub(args: Any) -> int:
-    return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset, "status": _hub_status}[args.hub_action], args)
+    return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset, "status": _hub_status,
+                 "letters": _hub_letter_list}[args.hub_action], args)
 
 
 def _hub_rows(config: Dict[str, Any], agent_dir: Path) -> List[Dict[str, Any]]:
@@ -1503,6 +1504,120 @@ def _hub_letters(mailbox: Path, name: str) -> int:
 def _regular_file(path: Path) -> bool:
     status = _lstat(path)
     return status is not None and stat.S_ISREG(status.st_mode)
+
+
+# --- hub letters（一个主任务的信件往来，r3 第 222 轮）--------------------------------
+
+HUB_LETTERS_SCHEMA = "hub-letters.v1"
+#: 正文最多交出的码点数（Python 的 str 下标）；TS 那份在 roles-binding.ts，roles-commands 契约比对
+BODY_LIMIT = 16000
+#: 收信（take）把信从 new/ 移到 cur/：new/ 里的是未读
+HUB_LETTER_BOXES = ("new", "cur")
+#: 交出的键与它在头部的键（kit_hub.render_letter 写的六行；头部的 msg-id 不交，msg_id 用文件名）
+HUB_LETTER_HEAD = (("from", "from"), ("to", "to"), ("task_id", "task-id"), ("in_reply_to", "in-reply-to"), ("type", "type"))
+#: msg-id 以投递时刻开头（kit_hub.utc_compact：%Y%m%dT%H%M%S%fZ）
+HUB_LETTER_AT_RE = re.compile("([0-9]{8})T([0-9]{6})")
+
+
+def _hub_letter_list(args: Any) -> int:
+    """一个主任务的信件往来：只读各收件人的 new/ 与 cur/，不读配置、不拿锁。"""
+    task = _hub_task_arg(args.task)
+    letters = _hub_task_letters(_kc()._repo(args.repo).agent_dir / "mailbox", task)
+    if args.json:
+        _print_json({"schema_version": HUB_LETTERS_SCHEMA, "task": task, "letters": letters})
+        return EXIT_OK
+    for letter in letters:
+        print(_hub_letter_line(letter))
+    if not letters:
+        print("没有 %s 的信" % task)
+    return EXIT_OK
+
+
+def _hub_task_arg(value: str) -> str:
+    """--task 照 hub status 挑主任务的键：T 加 3 到 6 位 ASCII 数字、整串匹配（末尾带换行也不过）。"""
+    if not HUB_TASK_RE.fullmatch(value):
+        raise _error("任务号要是 T 加 3 到 6 位数字：%s" % value, EXIT_USAGE)
+    return value
+
+
+def _hub_task_letters(mailbox: Path, task: str) -> List[Dict[str, Any]]:
+    """头部的 task-id 是这个主任务（T072）或以它加 - 开头（T072-5-exec）的信，次序照 _hub_letter_files；T0721、T07 不算。"""
+    found = []
+    for path, unread in _hub_letter_files(mailbox):
+        letter = _hub_letter(path, unread)
+        task_id = None if letter is None else letter["task_id"]
+        if task_id is not None and (task_id == task or task_id.startswith(task + "-")):
+            found.append(letter)
+    return found
+
+
+def _hub_letter_files(mailbox: Path) -> List[Tuple[Path, bool]]:
+    """（信, 未读）：各收件人 new/ 与 cur/ 里的信，按（文件名，收件人在 HUB_RECIPIENTS 里的次序，new 在 cur 前）排。文件名是
+    msg-id 加 .md，msg-id 以投递时刻开头，所以是时间先后。"""
+    found = []
+    for rank, name in enumerate(HUB_RECIPIENTS):
+        for order, box in enumerate(HUB_LETTER_BOXES):
+            found.extend((entry.name, rank, order, entry) for entry in _hub_box_files(mailbox, name, box))
+    found.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [(entry, order == 0) for _name, _rank, order, entry in found]
+
+
+def _hub_box_files(mailbox: Path, name: str, box: str) -> List[Path]:
+    """一个收件人的 new/ 或 cur/ 里的信，规矩同 _hub_letters：信箱、inbox、收件人目录与这一级都要是普通目录（不是链接或
+    junction），信是名字以小写 .md 结尾、不以点开头的普通文件（lstat 看）。不满足的、看不了的当作没有。"""
+    inbox = mailbox / "inbox"
+    folder = inbox / name / box
+    try:
+        if not all(_plain_dir(level) for level in (mailbox, inbox, folder.parent, folder)):
+            return []
+        return [entry for entry in folder.iterdir()
+                if not entry.name.startswith(".") and entry.name.endswith(".md") and _regular_file(entry)]
+    except OSError:
+        return []
+
+
+def _hub_letter(path: Path, unread: bool) -> Optional[Dict[str, Any]]:
+    """一封信交出的十个键。字节按 UTF-8 严格解码、CRLF 换成 LF；读不出、解码失败、第一行去掉首尾空白不是 ---、后面没有另一行
+    --- 的交回 None（跳过）。头部照 kit_hub.parse_letter：两条 --- 之间含冒号的行在第一个冒号处切开，键和值各去首尾空白，
+    缺的键给 None。正文是第二条 --- 之后的各行，去掉末尾只有空白的行，按码点截到 BODY_LIMIT。"""
+    try:
+        raw = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = raw.replace(chr(13) + chr(10), chr(10)).split(chr(10))
+    end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
+    if lines[0].strip() != "---" or end is None:
+        return None
+    meta: Dict[str, str] = {}
+    for line in lines[1:end]:
+        if ":" in line:
+            key, value = line.split(":", 1)
+            meta[key.strip()] = value.strip()
+    body = lines[end + 1:]
+    while body and not body[-1].strip():
+        body.pop()
+    text = chr(10).join(body)
+    msg_id = path.name[:-3]
+    return {"msg_id": msg_id, "at": _hub_letter_at(msg_id), **{field: meta.get(key) for field, key in HUB_LETTER_HEAD},
+            "unread": unread, "body": text[:BODY_LIMIT], "body_truncated": len(text) > BODY_LIMIT}
+
+
+def _hub_letter_at(msg_id: str) -> Optional[str]:
+    """msg-id 开头的投递时刻写成 YYYY-MM-DDTHH:MM:SSZ（不核日历）；开头不是 8 位数字、T、6 位数字的给 None。"""
+    match = HUB_LETTER_AT_RE.match(msg_id)
+    if match is None:
+        return None
+    day, clock = match.groups()
+    return "%s-%s-%sT%s:%s:%sZ" % (day[:4], day[4:6], day[6:], clock[:2], clock[2:4], clock[4:])
+
+
+def _hub_letter_line(letter: Dict[str, Any]) -> str:
+    """文字输出的一行：“<at，没有就 msg_id> <from> → <to> <type> <task_id>”，None 写成 -，未读的末尾加“（未读）”。"""
+    def shown(value: Optional[str]) -> str:
+        return "-" if value is None else value
+    line = "%s %s → %s %s %s" % (letter["at"] or letter["msg_id"], shown(letter["from"]), shown(letter["to"]), shown(letter["type"]),
+                                 shown(letter["task_id"]))
+    return line + ("（未读）" if letter["unread"] else "")
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------

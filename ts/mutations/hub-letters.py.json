@@ -1,0 +1,132 @@
+{
+ "command": [
+  "python",
+  "-m",
+  "pytest",
+  "tests/test_kit_roles.py",
+  "-q",
+  "-x",
+  "-p",
+  "no:cacheprovider",
+  "-k",
+  "HubLetters"
+ ],
+ "cwd": ".",
+ "timeout_seconds": 600,
+ "mutations": [
+  {
+   "name": "P01 筛选只看前缀、不要求 -（T0721 进来）",
+   "file": "scripts/kit_roles.py",
+   "old": "task_id == task or task_id.startswith(task + \"-\")",
+   "new": "task_id.startswith(task)"
+  },
+  {
+   "name": "P02 漏掉 cur/",
+   "file": "scripts/kit_roles.py",
+   "old": "HUB_LETTER_BOXES = (\"new\", \"cur\")",
+   "new": "HUB_LETTER_BOXES = (\"new\",)"
+  },
+  {
+   "name": "P03 unread 反了",
+   "file": "scripts/kit_roles.py",
+   "old": "return [(entry, order == 0) for _name, _rank, order, entry in found]",
+   "new": "return [(entry, order != 0) for _name, _rank, order, entry in found]"
+  },
+  {
+   "name": "P04 不截断",
+   "file": "scripts/kit_roles.py",
+   "old": "\"body\": text[:BODY_LIMIT], \"body_truncated\": len(text) > BODY_LIMIT}",
+   "new": "\"body\": text, \"body_truncated\": False}"
+  },
+  {
+   "name": "P05 按 UTF-8 字节截",
+   "file": "scripts/kit_roles.py",
+   "old": "\"body\": text[:BODY_LIMIT],",
+   "new": "\"body\": text.encode(\"utf-8\")[:BODY_LIMIT].decode(\"utf-8\", \"ignore\"),"
+  },
+  {
+   "name": "P06 不把 CRLF 归一",
+   "file": "scripts/kit_roles.py",
+   "old": "lines = raw.replace(chr(13) + chr(10), chr(10)).split(chr(10))",
+   "new": "lines = raw.split(chr(10))"
+  },
+  {
+   "name": "P07 点开头的也读",
+   "file": "scripts/kit_roles.py",
+   "old": "if not entry.name.startswith(\".\") and entry.name.endswith(\".md\") and _regular_file(entry)]",
+   "new": "if entry.name.endswith(\".md\") and _regular_file(entry)]"
+  },
+  {
+   "name": "P08 跟随链接",
+   "file": "scripts/kit_roles.py",
+   "old": "if not all(_plain_dir(level) for level in (mailbox, inbox, folder.parent, folder)):",
+   "new": "if not all(level.is_dir() for level in (mailbox, inbox, folder.parent, folder)):"
+  },
+  {
+   "name": "P09 不要求结束的 ---",
+   "file": "scripts/kit_roles.py",
+   "old": "if lines[index].strip() == \"---\"), None)",
+   "new": "if lines[index].strip() == \"---\"), len(lines))"
+  },
+  {
+   "name": "P10 没有信箱时报错",
+   "file": "scripts/kit_roles.py",
+   "old": "for level in (mailbox, inbox, folder.parent, folder)):\n            return []",
+   "new": "for level in (mailbox, inbox, folder.parent, folder)):\n            raise _error(\"没有信箱：%s\" % folder)"
+  },
+  {
+   "name": "P11 排序先按收件人",
+   "file": "scripts/kit_roles.py",
+   "old": "found.sort(key=lambda item: (item[0], item[1], item[2]))",
+   "new": "found.sort(key=lambda item: (item[1], item[0], item[2]))"
+  },
+  {
+   "name": "P12 任务号不核",
+   "file": "scripts/kit_roles.py",
+   "old": "if not HUB_TASK_RE.fullmatch(value):",
+   "new": "if not value:"
+  },
+  {
+   "name": "P13 不要求开头的 ---",
+   "file": "scripts/kit_roles.py",
+   "old": "if lines[0].strip() != \"---\" or end is None:",
+   "new": "if end is None:"
+  },
+  {
+   "name": "P14 头部缺键给空串",
+   "file": "scripts/kit_roles.py",
+   "old": "**{field: meta.get(key) for field, key in HUB_LETTER_HEAD}",
+   "new": "**{field: meta.get(key, \"\") for field, key in HUB_LETTER_HEAD}"
+  },
+  {
+   "name": "P15 at 不核开头",
+   "file": "scripts/kit_roles.py",
+   "old": "match = HUB_LETTER_AT_RE.match(msg_id)",
+   "new": "match = HUB_LETTER_AT_RE.search(msg_id)"
+  },
+  {
+   "name": "P16 大写 .MD 也读",
+   "file": "scripts/kit_roles.py",
+   "old": "and entry.name.endswith(\".md\") and _regular_file(entry)]",
+   "new": "and entry.name.lower().endswith(\".md\") and _regular_file(entry)]"
+  },
+  {
+   "name": "P17 不是 UTF-8 也读",
+   "file": "scripts/kit_roles.py",
+   "old": "raw = path.read_bytes().decode(\"utf-8\")",
+   "new": "raw = path.read_bytes().decode(\"utf-8\", \"replace\")"
+  },
+  {
+   "name": "P18 不去掉末尾空行",
+   "file": "scripts/kit_roles.py",
+   "old": "while body and not body[-1].strip():\n        body.pop()",
+   "new": "while False:\n        body.pop()"
+  },
+  {
+   "name": "P19 信是链接也读",
+   "file": "scripts/kit_roles.py",
+   "old": "and entry.name.endswith(\".md\") and _regular_file(entry)]",
+   "new": "and entry.name.endswith(\".md\")]"
+  }
+ ]
+}

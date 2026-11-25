@@ -1,0 +1,136 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/roles-commands.contract.test.ts",
+  "-t",
+  "hub letters",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 1800,
+ "mutations": [
+  {
+   "name": "T01 筛选只看前缀、不要求 -（T0721 进来）",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "(taskId === task || taskId.startsWith(`${task}-`))",
+   "new": "taskId.startsWith(task)"
+  },
+  {
+   "name": "T02 漏掉 cur/",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "const LETTER_BOXES = [\"new\", \"cur\"];",
+   "new": "const LETTER_BOXES = [\"new\"];"
+  },
+  {
+   "name": "T03 unread 反了",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "[path, entry, order === 0]",
+   "new": "[path, entry, order !== 0]"
+  },
+  {
+   "name": "T04 不截断",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "if (body.length <= BODY_LIMIT) return [body, false];",
+   "new": "return [body, false];"
+  },
+  {
+   "name": "T05 按 UTF-16 码元截",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "[chars.slice(0, BODY_LIMIT).join(\"\"), true]",
+   "new": "[body.slice(0, BODY_LIMIT), true]"
+  },
+  {
+   "name": "T06 不把 CRLF 归一",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "const lines = raw.split(CR + LF).join(LF).split(LF);",
+   "new": "const lines = raw.split(LF);"
+  },
+  {
+   "name": "T07 点开头的也读",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "!entry.startsWith(\".\") && entry.endsWith(\".md\") && lstatOrNull(join(folder, entry))",
+   "new": "entry.endsWith(\".md\") && lstatOrNull(join(folder, entry))"
+  },
+  {
+   "name": "T08 跟随链接",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": ".every((level) => plainDir(level))",
+   "new": ".every((level) => readdirSync(level).length >= 0)"
+  },
+  {
+   "name": "T09 不要求结束的 ---",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "|| end === -1) return null;",
+   "new": ") return null;"
+  },
+  {
+   "name": "T10 没有信箱时报错",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "for (const entry of boxFiles(mailbox, name, box))",
+   "new": "if (lstatOrNull(mailbox) === null) throw new Error(\"没有信箱\"); for (const entry of boxFiles(mailbox, name, box))"
+  },
+  {
+   "name": "T11 排序先按收件人",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "cmpCodePoints(left[0], right[0]) || left[1] - right[1] || left[2] - right[2]",
+   "new": "left[1] - right[1] || cmpCodePoints(left[0], right[0]) || left[2] - right[2]"
+  },
+  {
+   "name": "T12 任务号不核",
+   "file": "ts/packages/config/src/roles-commands.ts",
+   "old": "if (!HUB_TASK_RE.test(value)) throw new ConfigError(",
+   "new": "if (value === \"\") throw new ConfigError("
+  },
+  {
+   "name": "T13 不要求开头的 ---",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "if (pyStrip(lines[0] ?? \"\") !== \"---\" || end === -1) return null;",
+   "new": "if (end === -1) return null;"
+  },
+  {
+   "name": "T14 头部缺键给空串",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "[field, meta.get(key) ?? null]",
+   "new": "[field, meta.get(key) ?? \"\"]"
+  },
+  {
+   "name": "T15 at 不核开头",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "const LETTER_AT_RE = /^([0-9]{8})T([0-9]{6})/u;",
+   "new": "const LETTER_AT_RE = /([0-9]{8})T([0-9]{6})/u;"
+  },
+  {
+   "name": "T16 大写 .MD 也读",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "entry.endsWith(\".md\") && lstatOrNull(join(folder, entry))",
+   "new": "entry.toLowerCase().endsWith(\".md\") && lstatOrNull(join(folder, entry))"
+  },
+  {
+   "name": "T17 不是 UTF-8 也读",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "raw = pyDecodeUtf8(pyReadBytes(path));",
+   "new": "raw = new TextDecoder(\"utf-8\", { ignoreBOM: true }).decode(pyReadBytes(path));"
+  },
+  {
+   "name": "T18 不去掉末尾空行",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "while (body.length > 0 && pyStrip(body[body.length - 1] ?? \"\") === \"\") body.pop();",
+   "new": ""
+  },
+  {
+   "name": "T19 信是链接也读",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "lstatOrNull(join(folder, entry))?.isFile === true",
+   "new": "lstatOrNull(join(folder, entry)) !== null"
+  },
+  {
+   "name": "T20 头部用 JS 的 trim 去空白",
+   "file": "ts/packages/config/src/roles-binding.ts",
+   "old": "meta.set(pyStrip(line.slice(0, colon)), pyStrip(line.slice(colon + 1)));",
+   "new": "meta.set(line.slice(0, colon).trim(), line.slice(colon + 1).trim());"
+  }
+ ]
+}

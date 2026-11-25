@@ -712,7 +712,7 @@ CONFIG_SAMPLES = [
     ["config", "role", "set", "scheduler_agent", "p", "--cadence-seconds", "60"], ["config", "preset", "list"],
     ["config", "hub", "show", "--json"], ["config", "hub", "set", "coordinator", "p", "--fallback", "q"],
     ["config", "hub", "unset", "coordinator"], ["config", "hub", "status", "--json"], ["config", "quizs", "providers", "--json"],
-    ["config", "quizs", "live"],
+    ["config", "quizs", "live"], ["config", "hub", "letters", "--task", "T072", "--json"],
     ["config", "preset", "show", "day"], ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"],
     ["config", "preset", "use", "day", "--expect-state=v1;config=x"], ["config", "preset", "diff", "a", "b"],
     ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],

@@ -6,7 +6,7 @@ import { isLinkOrJunction } from "@themis/base/pypath";
 import { pyLstatStrerror } from "@themis/base/pyos";
 import { PyOSError, PyUnicodeDecodeError, pyDecodeUtf8, pyReadBytes } from "@themis/base/pyio";
 import { type PyDict, PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
-import { cmpCodePoints, pyLower } from "@themis/base/pyre";
+import { cmpCodePoints, codePoints, pyLower, pyStrip } from "@themis/base/pyre";
 import { pyStrValue } from "@themis/base/pyfmt";
 import { pyEq } from "@themis/base/pyvalue";
 import { TASK_ID_RE } from "@themis/base/secrets";
@@ -221,8 +221,8 @@ export function hubLastTurn(agentDir: string, post: string): PyDict | null {
   ]);
 }
 
-/** kit_roles.HUB_TASK_RE：主任务的键是 T 加 3 到 6 位 ASCII 数字，整串匹配。 */
-const HUB_TASK_RE = /^T[0-9]{3,6}$/u;
+/** kit_roles.HUB_TASK_RE：主任务的键是 T 加 3 到 6 位 ASCII 数字，整串匹配（hub letters 的 --task 也照它核）。 */
+export const HUB_TASK_RE = /^T[0-9]{3,6}$/u;
 /** kit_roles.HUB_TASK_FIELDS、HUB_STAGE_FIELDS：只给内核写的这几个短字段（note、fields、notes、contract 等里有自由文本与路径）。 */
 const HUB_TASK_FIELDS = ["task", "slug", "title", "status", "created_at"];
 const HUB_STAGE_FIELDS = ["status", "last_letter", "assigned_at", "delivered_at", "paused_at"];
@@ -285,6 +285,101 @@ function hubLetters(mailbox: string, name: string): number {
   } catch {
     return 0; // 照 Python 的 OSError：看不了的记 0
   }
+}
+
+/** kit_roles.BODY_LIMIT（config hub letters，r3 第 222 轮）：正文最多交出的码点数；与 Python 那份由 roles-commands 契约比对。 */
+export const BODY_LIMIT = 16000;
+/** kit_roles.HUB_LETTER_BOXES、HUB_LETTER_HEAD、HUB_LETTER_AT_RE：new/ 里的是未读；交出的键与它在头部的键；msg-id 开头的投递时刻。 */
+const LETTER_BOXES = ["new", "cur"];
+const LETTER_HEAD: readonly (readonly [string, string])[] = [["from", "from"], ["to", "to"], ["task_id", "task-id"], ["in_reply_to", "in-reply-to"], ["type", "type"]];
+const LETTER_AT_RE = /^([0-9]{8})T([0-9]{6})/u;
+const CR = String.fromCharCode(13);
+const LF = String.fromCharCode(10);
+
+/**
+ * kit_roles._hub_task_letters（config hub letters，r3 第 222 轮）：头部的 task-id 是这个主任务（T072）或以它加 - 开头（T072-5-exec）
+ * 的信，次序照 letterFiles；T0721、T07 不算。
+ */
+export function hubTaskLetters(agentDir: string, task: string): PyDict[] {
+  const found: PyDict[] = [];
+  for (const [path, name, unread] of letterFiles(join(agentDir, "mailbox"))) {
+    const letter = letterRow(path, name, unread);
+    const taskId = letter?.get("task_id");
+    if (letter !== null && typeof taskId === "string" && (taskId === task || taskId.startsWith(`${task}-`))) found.push(letter);
+  }
+  return found;
+}
+
+/** kit_roles._hub_letter_files：（路径, 文件名, 未读），按（文件名，收件人在 HUB_RECIPIENTS 里的次序，new 在 cur 前）排。 */
+function letterFiles(mailbox: string): [string, string, boolean][] {
+  const found: [string, number, number, string][] = [];
+  HUB_RECIPIENTS.forEach((name, rank) => {
+    LETTER_BOXES.forEach((box, order) => {
+      for (const entry of boxFiles(mailbox, name, box)) found.push([entry, rank, order, join(mailbox, "inbox", name, box, entry)]);
+    });
+  });
+  found.sort((left, right) => cmpCodePoints(left[0], right[0]) || left[1] - right[1] || left[2] - right[2]);
+  return found.map(([entry, , order, path]) => [path, entry, order === 0]);
+}
+
+/**
+ * kit_roles._hub_box_files：一个收件人的 new/ 或 cur/ 里的信（文件名）。信箱、inbox、收件人目录与这一级都要是普通目录，信是名字以
+ * 小写 .md 结尾、不以点开头的普通文件；不满足的、看不了的当作没有。
+ */
+function boxFiles(mailbox: string, name: string, box: string): string[] {
+  const inbox = join(mailbox, "inbox");
+  const folder = join(inbox, name, box);
+  try {
+    if (![mailbox, inbox, join(inbox, name), folder].every((level) => plainDir(level))) return [];
+    return readdirSync(folder).filter((entry) => !entry.startsWith(".") && entry.endsWith(".md") && lstatOrNull(join(folder, entry))?.isFile === true);
+  } catch {
+    return []; // 照 Python 的 OSError：看不了的目录当作没有信
+  }
+}
+
+/**
+ * kit_roles._hub_letter：一封信交出的十个键。读不出、不是 UTF-8、第一行去掉首尾空白不是 ---、后面没有另一行 --- 的交回 null（跳过）。
+ * 头部照 kit_hub.parse_letter，去空白照 Python 的 str.strip（JS 的 trim 认的空白不一样）；正文按码点截到 BODY_LIMIT。
+ */
+function letterRow(path: string, name: string, unread: boolean): PyDict | null {
+  let raw: string;
+  try {
+    raw = pyDecodeUtf8(pyReadBytes(path));
+  } catch {
+    return null; // 照 Python 的 (OSError, UnicodeDecodeError)
+  }
+  const lines = raw.split(CR + LF).join(LF).split(LF);
+  const end = lines.findIndex((line, index) => index > 0 && pyStrip(line) === "---");
+  if (pyStrip(lines[0] ?? "") !== "---" || end === -1) return null;
+  const meta = new Map<string, string>();
+  for (const line of lines.slice(1, end)) {
+    const colon = line.indexOf(":");
+    if (colon !== -1) meta.set(pyStrip(line.slice(0, colon)), pyStrip(line.slice(colon + 1)));
+  }
+  const body = lines.slice(end + 1);
+  while (body.length > 0 && pyStrip(body[body.length - 1] ?? "") === "") body.pop();
+  const [kept, truncated] = cutBody(body.join(LF));
+  const msgId = name.slice(0, -3);
+  return new Map<string, PyValue>([
+    ["msg_id", msgId], ["at", letterAt(msgId)], ...LETTER_HEAD.map(([field, key]): [string, PyValue] => [field, meta.get(key) ?? null]),
+    ["unread", unread], ["body", kept], ["body_truncated", truncated],
+  ]);
+}
+
+/** body[:BODY_LIMIT] 与截没截：按码点数（Python 的 str 下标），不按 UTF-16 码元数。 */
+function cutBody(body: string): [string, boolean] {
+  if (body.length <= BODY_LIMIT) return [body, false]; // 码元数不超过上限，码点数更不会超
+  const chars = codePoints(body);
+  return chars.length > BODY_LIMIT ? [chars.slice(0, BODY_LIMIT).join(""), true] : [body, false];
+}
+
+/** kit_roles._hub_letter_at：msg-id 开头的投递时刻写成 YYYY-MM-DDTHH:MM:SSZ（不核日历）；开头不是这样的给 null。 */
+function letterAt(msgId: string): string | null {
+  const match = LETTER_AT_RE.exec(msgId);
+  if (match === null) return null;
+  const day = match[1] ?? "";
+  const clock = match[2] ?? "";
+  return `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6)}T${clock.slice(0, 2)}:${clock.slice(2, 4)}:${clock.slice(4)}Z`;
 }
 
 export interface RoleExecutorError {

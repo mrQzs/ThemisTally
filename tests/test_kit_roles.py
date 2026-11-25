@@ -2566,5 +2566,197 @@ class HubStatus(RolesRepo):
             "未读：womovie-c8 1、站主 2"])
 
 
+#: config hub letters（r3 第 222 轮）：一封信的头部照 kit_hub.render_letter 的六行；每封交出的十个键依次是 LETTER_KEYS
+LF, CR = chr(10), chr(13)
+LETTER_HEAD = {"msg-id": "x", "from": "womovie-c8", "to": "planner-opus", "task-id": "T072", "in-reply-to": "none", "type": "开工"}
+LETTER_KEYS = ["msg_id", "at", "from", "to", "task_id", "in_reply_to", "type", "unread", "body", "body_truncated"]
+
+
+def letter_text(head=None, body=("正文",), drop=(), newline=LF):
+    """一封信：头部是 LETTER_HEAD 改上 head、去掉 drop 里的键（键: 值，一行一个），正文各行接在第二条 --- 之后，行尾都是 newline。"""
+    fields = {**LETTER_HEAD, **(head or {})}
+    lines = ["---"] + ["%s: %s" % (key, value) for key, value in fields.items() if key not in drop] + ["---"] + list(body)
+    return newline.join(lines) + newline
+
+
+class HubLetters(RolesRepo):
+    """r3 第 222 轮：config hub letters 只读各收件人的 new/ 与 cur/，给一个主任务的信，每封恰好十个键。"""
+
+    link_dir = HubStatus.link_dir
+    link_file = HubStatus.link_file
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+
+    def put(self, name, file, data, box="new"):
+        """inbox/<name>/<box>/<file>：字符串按 UTF-8 写，bytes 原样写。"""
+        path = self.mailbox / "inbox" / name / box / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return path
+
+    def letters(self, task="T072"):
+        code, out, err = run_config(["hub", "letters", "--task", task, "--json"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["schema_version", "task", "letters"])
+        self.assertEqual((payload["schema_version"], payload["task"]), ("hub-letters.v1", task))
+        for letter in payload["letters"]:
+            self.assertEqual(list(letter), LETTER_KEYS)
+        return payload["letters"]
+
+    def ids(self, task="T072"):
+        return [letter["msg_id"] for letter in self.letters(task)]
+
+    def test_each_letter_gives_exactly_the_ten_keys(self):
+        # 头部多出来的键（自由文本、路径）不给；头部的 msg-id 也不给，msg_id 用文件名
+        path = self.put("planner-opus", "20261124T010203123456Z-c8-a1b2c3.md", letter_text(
+            {"msg-id": "header-id-unused", "secret-note": "自由文本 C:/secret/notes.txt", "x-extra": "1"}, body=["开工：照合同做", "第二行"]))
+        self.assertIn("自由文本", path.read_text(encoding="utf-8"))
+        (letter,) = self.letters()
+        self.assertEqual(letter, {"msg_id": "20261124T010203123456Z-c8-a1b2c3", "at": "2026-11-24T01:02:03Z", "from": "womovie-c8",
+                                  "to": "planner-opus", "task_id": "T072", "in_reply_to": "none", "type": "开工", "unread": True,
+                                  "body": "开工：照合同做" + LF + "第二行", "body_truncated": False})
+        for argv in (["hub", "letters", "--task", "T072", "--json"], ["hub", "letters", "--task", "T072"]):
+            code, out, err = run_config(argv, self.repo)
+            self.assertEqual((code, err), (0, ""))
+            for hidden in ("自由文本", "secret", "x-extra", "header-id-unused"):
+                self.assertNotIn(hidden, out)
+
+    def test_letters_are_picked_by_the_task_id_in_the_head(self):
+        # task-id 等于主任务号或以它加 - 开头才算（值去掉首尾空白）；前缀相同的 T0721、短的 T07、none、大小写不同的、缺 task-id 的都不算
+        picked = {"a": "T072", "b": "T072-5-exec", "c": "  T072  "}
+        others = {"d": "T0721", "e": "T07", "f": "none", "g": "t072", "h": "T072x", "i": "XT072", "j": ""}
+        for stem, task_id in {**picked, **others}.items():
+            self.put("womovie-c8", stem + ".md", letter_text({"task-id": task_id}))
+        self.put("womovie-c8", "k.md", letter_text(drop=("task-id",)))
+        self.put("womovie-c8", "l.md", letter_text({"Task-Id": "T072"}, drop=("task-id",)))
+        letters = self.letters()
+        self.assertEqual([(letter["msg_id"], letter["task_id"]) for letter in letters], [("a", "T072"), ("b", "T072-5-exec"), ("c", "T072")])
+        self.assertEqual(self.ids("T0721"), ["d"])
+
+    def test_order_is_file_name_then_roster_then_new_before_cur(self):
+        same = "20261124T000002000000Z-c8-000002.md"
+        for name, box in (("站主", "new"), ("planner-opus", "cur"), ("planner-opus", "new"), ("womovie-c8", "cur")):
+            self.put(name, same, letter_text({"to": name}, body=["%s/%s" % (name, box)]), box=box)
+        self.put("站主", "20261124T000001000000Z-owner-000001.md", letter_text({"from": "站主", "to": "womovie-c8"}), box="cur")
+        self.put("audit-sonnet", "20261124T000003000000Z-c8-000003.md", letter_text({"to": "audit-sonnet"}))
+        self.assertEqual([(letter["msg_id"][-6:], letter["body"], letter["unread"]) for letter in self.letters()], [
+            ("000001", "正文", False), ("000002", "womovie-c8/cur", False), ("000002", "planner-opus/new", True),
+            ("000002", "planner-opus/cur", False), ("000002", "站主/new", True), ("000003", "正文", True)])
+
+    def test_the_body_is_normalized_and_cut_by_code_points(self):
+        # CRLF 换成 LF；去掉末尾只有空白的行，中间的空行留着；按码点截到 BODY_LIMIT，跨在边界上的 emoji 整个留着
+        limit, emoji = kit_roles.BODY_LIMIT, chr(0x1F600)
+        self.assertEqual(limit, 16000)
+        self.put("womovie-c8", "a.md", letter_text(body=["第一段", "", "  第二段", "", "  ", chr(9), ""], newline=CR + LF))
+        self.put("womovie-c8", "b.md", letter_text(body=["x" * limit]))
+        self.put("womovie-c8", "c.md", letter_text(body=["x" * (limit + 1)]))
+        self.put("womovie-c8", "d.md", letter_text(body=["y" * (limit - 1) + emoji + "尾巴"]))
+        self.put("womovie-c8", "e.md", letter_text(body=[emoji * limit]))
+        self.put("womovie-c8", "f.md", letter_text(body=["中" * limit, "第二行"]))
+        self.put("womovie-c8", "g.md", letter_text(body=[]))
+        self.assertIn(CR + LF, (self.mailbox / "inbox" / "womovie-c8" / "new" / "a.md").read_bytes().decode("utf-8"))
+        a, b, c, d, e, f, g = self.letters()
+        self.assertEqual((a["task_id"], a["type"]), ("T072", "开工"))  # CRLF 的头部照样读得出
+        self.assertEqual([(x["body"], x["body_truncated"]) for x in (a, b, c, d, e, f, g)], [
+            ("第一段" + LF + LF + "  第二段", False), ("x" * limit, False), ("x" * limit, True), ("y" * (limit - 1) + emoji, True),
+            (emoji * limit, False), ("中" * limit, True), ("", False)])
+
+    def test_missing_head_keys_are_null_and_at_comes_from_the_msg_id(self):
+        bare = "---" + LF + "task-id: T072" + LF + "---" + LF + "正文" + LF
+        wide = "".join(chr(0xFF10 + int(digit)) for digit in "20261124")
+        names = {"20261124T010203123456Z-c8-a.md": "2026-11-24T01:02:03Z", "20261124T010203-short.md": "2026-11-24T01:02:03Z",
+                 "99999999T999999Z-x.md": "9999-99-99T99:99:99Z", "2026112T010203-seven.md": None, "20261124T01020-five.md": None,
+                 "20261124-010203-dash.md": None, "x20261124T010203-prefixed.md": None, wide + "T010203-wide.md": None}
+        for name in names:
+            self.put("exec-step", name, bare)
+        letters = self.letters()
+        self.assertEqual({letter["msg_id"] + ".md": letter["at"] for letter in letters}, names)
+        for letter in letters:
+            self.assertEqual([letter[key] for key in ("from", "to", "in_reply_to", "type")], [None] * 4, letter["msg_id"])
+
+    def test_letters_that_do_not_parse_or_are_not_lowercase_md_files_are_skipped(self):
+        good = letter_text()
+        self.put("womovie-c8", "good.md", good)
+        self.put("womovie-c8", "no-opening.md", "注释" + LF + "task-id: T072" + LF + "---" + LF + "正文" + LF)
+        self.put("womovie-c8", "no-closing.md", "---" + LF + "task-id: T072" + LF + "from: womovie-c8" + LF + "正文没有结束线" + LF)
+        self.put("womovie-c8", "not-utf8.md", good.encode("utf-8") + bytes([0xFF]))
+        self.put("womovie-c8", "bom.md", chr(0xFEFF) + good)  # str.strip 不去 BOM：第一行不是 ---
+        self.put("womovie-c8", "empty.md", "")
+        self.put("womovie-c8", ".hidden.md", good)
+        self.put("womovie-c8", "upper.MD", good)
+        self.put("womovie-c8", "notes.txt", good)
+        (self.mailbox / "inbox" / "womovie-c8" / "new" / "dir.md").mkdir()
+        self.put("stranger", "s.md", good)  # 名册外的收件人不读
+        self.assertEqual(self.ids(), ["good"])
+
+    def test_a_linked_letter_is_skipped(self):
+        outside = self.work / "outside.md"
+        outside.write_bytes(letter_text().encode("utf-8"))
+        own = self.put("站主", "own.md", letter_text())
+        self.link_file(own.parent / "link.md", outside)
+        self.assertEqual(self.ids(), ["own"])
+
+    def test_a_linked_box_or_recipient_folder_is_skipped(self):
+        elsewhere = self.work / "elsewhere"
+        (elsewhere / "new").mkdir(parents=True)
+        (elsewhere / "new" / "far.md").write_bytes(letter_text().encode("utf-8"))
+        self.put("womovie-c8", "own.md", letter_text())
+        self.put("gate-sonnet", "cur-own.md", letter_text(), box="cur")
+        self.link_dir(self.mailbox / "inbox" / "gate-sonnet" / "new", elsewhere / "new")  # new/ 是链接，旁边的 cur/ 照读
+        self.link_dir(self.mailbox / "inbox" / "jev-judge", elsewhere)  # 收件人目录是链接
+        self.assertEqual(self.ids(), ["cur-own", "own"])
+        self.assertTrue((self.mailbox / "inbox" / "jev-judge" / "new" / "far.md").exists())  # 对照：经链接看得到那封信
+
+    def test_a_linked_inbox_gives_no_letters(self):
+        elsewhere = self.work / "inbox-elsewhere"
+        (elsewhere / "womovie-c8" / "new").mkdir(parents=True)
+        (elsewhere / "womovie-c8" / "new" / "far.md").write_bytes(letter_text().encode("utf-8"))
+        self.mailbox.mkdir(parents=True)
+        self.link_dir(self.mailbox / "inbox", elsewhere)
+        self.assertTrue((self.mailbox / "inbox" / "womovie-c8" / "new" / "far.md").exists())
+        self.assertEqual(self.letters(), [])
+
+    def test_a_linked_mailbox_gives_no_letters(self):
+        elsewhere = self.work / "mailbox-elsewhere"
+        (elsewhere / "inbox" / "womovie-c8" / "new").mkdir(parents=True)
+        (elsewhere / "inbox" / "womovie-c8" / "new" / "far.md").write_bytes(letter_text().encode("utf-8"))
+        self.link_dir(self.mailbox, elsewhere)
+        self.assertTrue((self.mailbox / "inbox" / "womovie-c8" / "new" / "far.md").exists())
+        self.assertEqual(self.letters(), [])
+
+    def test_without_a_mailbox_the_list_is_empty_and_exit_0(self):
+        self.write({"runtimes": {"pi": {"adapter": "nope"}}})  # 配置无效也照答：不读配置
+        with kit_config.ConfigLock(pd.Repo.discover(str(self.repo))):  # 不拿配置锁：锁被占着也不等
+            self.assertEqual(self.letters(), [])
+            self.assertEqual(run_config(["hub", "letters", "--task", "T072"], self.repo), (0, "没有 T072 的信" + LF, ""))
+        self.put("站主", "a.md", letter_text({"task-id": "T071"}))  # 信箱在、这个主任务没有信：一样
+        self.assertEqual(self.letters(), [])
+        self.assertEqual(self.ids("T071"), ["a"])
+
+    def test_a_task_that_is_not_t_and_3_to_6_ascii_digits_is_a_usage_error(self):
+        wide = "T" + chr(0xFF10) + chr(0xFF17) + chr(0xFF12)
+        for value in ("T07", "T0721234", "t072", "T072" + LF, "072", "T 072", "", wide, "T072-5-exec"):
+            for argv in (["hub", "letters", "--task", value, "--json"], ["hub", "letters", "--task", value]):
+                self.assertEqual(run_config(argv, self.repo), (2, "", "ERROR: 任务号要是 T 加 3 到 6 位数字：%s" % value + LF))
+        plain = self.work / "plain"
+        plain.mkdir()
+        self.assertEqual(run_config(["hub", "letters", "--task", "T07"], plain)[:2], (2, ""))  # 先核任务号，再找仓库
+        self.assertIn("任务号要是", run_config(["hub", "letters", "--task", "T07"], plain)[2])
+        self.assertIn("不在 Git 仓库里", run_config(["hub", "letters", "--task", "T072"], plain)[2])
+
+    def test_the_text_lists_one_line_per_letter(self):
+        self.put("planner-opus", "20261124T010203000001Z-c8-a.md", letter_text())
+        self.put("womovie-c8", "20261124T010204000001Z-planner-b.md",
+                 letter_text({"from": "planner-opus", "to": "womovie-c8", "task-id": "T072-1-plan", "type": "交付"}), box="cur")
+        self.put("站主", "x-no-time.md", letter_text(drop=("from", "type")))
+        self.assertEqual(run_config(["hub", "letters", "--task", "T072"], self.repo), (0, LF.join([
+            "2026-11-24T01:02:03Z womovie-c8 → planner-opus 开工 T072（未读）",
+            "2026-11-24T01:02:04Z planner-opus → womovie-c8 交付 T072-1-plan",
+            "x-no-time - → planner-opus - T072（未读）"]) + LF, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

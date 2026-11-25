@@ -226,6 +226,7 @@ TS_CONFIG_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
     ("config", "role", "set"): ("repo", "role", "target", "host", "cadence_seconds", "yes", "dry_run", "json", "expect_state"),
     ("config", "hub", "show"): ("repo", "json"),
     ("config", "hub", "status"): ("repo", "json"),
+    ("config", "hub", "letters"): ("repo", "task", "json"),
     ("config", "hub", "set"): ("repo", "post", "profile", "fallback", "yes", "dry_run", "json", "expect_state"),
     ("config", "hub", "unset"): ("repo", "post", "yes", "dry_run", "json", "expect_state"),
     ("config", "quizs", "providers"): ("repo", "json"),

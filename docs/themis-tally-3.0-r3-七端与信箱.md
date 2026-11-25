@@ -3733,6 +3733,28 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **检查**（round220/checks.txt，树是第 219 轮之上加本轮，两轮一起落地）：锚点 277 份规格、失效 0；类型检查 0 错；元测试 16 条；内核测试调度器 54 过、内核实现 187 过、hub 450 过（这两组第一遍在 setup 报 WinError 3：pytest 的临时父目录 20:00Z 前后被不明进程当空目录删了，与改动无关，现建父目录后重跑）；契约（Python、Node、Bun）instruction-quizs 与 run-quizs 35 过；变异 exec-format-recoveries.ts 10/10 抓住。
 - **没做**：Quizs 一侧的退回说明（ARGUMENT_SCHEMA 只说“这个字段不合 schema”），bash 多出 command 时可以直接说“bash 只收 argv”；先看这一轮的说明能不能压住再定（M19 候选）。
 
+### 第 222 轮：配置中心读一个主任务的信件往来：config hub letters（给“七端与信箱”页的读路由用）
+
+- **起因**：桌面端 UI 设计第 6.11 节写着“接入之后七端与信箱只读信箱、回合记录与账本”。第 218 轮给了主任务、阶段与未读（config hub status），这一页还要能看一个主任务的信件往来。本机服务的路由只起 `pi_dispatch.py … --json` 子进程，先由内核给一条只读命令，服务的路由与界面另登记（同第 218 轮的路数）。任务书给的实测（11-25，主仓库信箱）：73 个主任务、2848 封信，一个主任务最多 125 封；单封最长 5832 字符，99% 在 3440 以内。
+- **改法**（Python 与 TS 两份，Python、Node、Bun 与启动器逐字相同）：
+  - `config hub letters --task <T> [--json]`：只读 `<仓库>/.agent/mailbox/inbox/<收件人>/new/` 与 `cur/`，不读配置、不拿锁（配置无效、配置锁被占着都照答）。收件人只认第 218 轮的 HUB_RECIPIENTS（hub 名册的次序加站主）。
+  - `--task` 必填，整串匹配第 218 轮挑主任务键的 HUB_TASK_RE（T 加 3 到 6 位 ASCII 数字，末尾带换行也不过）；不合规报一行“任务号要是 T 加 3 到 6 位数字：<原值>”，退出码是用法错误 2（EXIT_USAGE），先于找仓库。原值照写，不经 _shown（它只放小写的 ID，T 开头的一律隐去）；打印那一层照旧遮令牌形状。
+  - 链接规则同 hub status：信箱、inbox、收件人目录、new/、cur/ 每一级都要是普通目录（不是链接或 junction），信要是 lstat 下的普通文件、名字以小写 .md 结尾、不以点开头；不满足的、看不了的当作没有。
+  - 每封信：字节按 UTF-8 严格解码，读不出（OSError）或解码失败的跳过；CRLF 换成 LF 之后按 LF 分行，第一行去掉首尾空白要是 ---、后面还要有一行 ---，否则跳过。头部照 kit_hub.parse_letter：两条 --- 之间含冒号的行在第一个冒号处切开，键和值各去首尾空白（TS 用照 Python str.strip 的 pyStrip：JS 的 trim 不去 0x1c 到 0x1f、0x85，却去 BOM）。头部的 task-id 等于 T 或以 T 加 - 开头才算：T072、T072-5-exec 算，T0721、T07、none 不算。
+  - `--json` 交回 `{"schema_version": "hub-letters.v1", "task": "<T>", "letters": […]}`：letters 按（文件名，收件人在 HUB_RECIPIENTS 里的次序，new 在 cur 前）排，文件名是 msg-id 加 .md、msg-id 以投递时刻开头，所以是时间先后。每封恰好 msg_id、at、from、to、task_id、in_reply_to、type、unread、body、body_truncated 十个键：msg_id 是文件名去掉 .md；at 是 msg_id 开头的 8 位数字、T、6 位数字写成 YYYY-MM-DDTHH:MM:SSZ（不核日历），不是这样开头的给 null；五个头部键缺了给 null；unread 是在不在 new/；body 是第二条 --- 之后的行用 LF 连起来、去掉末尾只有空白的行，按 Unicode 码点截到 BODY_LIMIT = 16000（Python、TS 各一份，契约比对；TS 不按 UTF-16 码元截），body_truncated 是截没截。没有信箱、这个主任务没有信时 letters 是 []，退出 0。
+  - 不带 --json：每封一行“<at，没有就 msg_id> <from> → <to> <type> <task_id>”，null 写成 -，未读的末尾加“（未读）”；一封都没有时只一行“没有 <T> 的信”。
+  - Python 在 kit_roles（_hub_letter_list 与下面几个小函数，常量 BODY_LIMIT、HUB_LETTER_BOXES、HUB_LETTER_HEAD、HUB_LETTER_AT_RE），TS 的读取在 roles-binding.ts（hubTaskLetters；HUB_TASK_RE 改成导出，给 --task 用），命令在 roles-commands.ts（hubLetterList）。第 218 轮数未读的 _hub_letters 与这一轮列信的 _hub_box_files 规矩相同，没有合成一个：合了要动第 218 轮的变异锚点。转交名单（pi_dispatch 的 TS_CONFIG_COMMANDS、kernel-impl.ts）、pyargs-v1 的 Schema 分支、schemas.test 与 test_kernel_impl 的样例一起加；AGENTS.md“Codex 的沙箱”一节的只读命令列上 hub letters；模型配置第 9 节 M3 一行补一句。
+- **测试**：
+  - test_kit_roles 新加 HubLetters 13 条：只给十个键（头部多出来的键与头部的 msg-id 不给）；按 task-id 筛（T072、T072-5-exec、带首尾空白的进，T0721、T07、none、t072、T072x、XT072、空值、缺 task-id、键写成 Task-Id 的不进）；跨收件人与 new/cur 的排序和 unread；正文（CRLF、末尾的空行、恰好 16000、16001、跨在边界上的 emoji、16000 个 emoji、中文、空正文）；缺键给 null 与 at 的好坏前缀（不核日历、全角数字）；跳过的（没有开头或结束的 ---、不是 UTF-8、BOM 开头、空文件、点开头、大写 .MD、.txt、目录、名册外的收件人）；文件链接；new/ 与收件人目录是链接（旁边的 cur/ 照读）；inbox 是链接；信箱是链接；没有信箱（配置无效、配置锁被占着也照答，信箱在而没有这个主任务的信）；--task 不合规的退出码与文字（九种值，先于找仓库）；文字输出。
+  - roles-commands 契约（Python、Node、Bun 与启动器）加 hub letters 的 6 个场景与 1 条常量对照：有信箱（上面那些形态一次摆齐，另加 task-id 末尾带 0x1f 的：Python 的 strip 去掉、JS 的 trim 不去；另核整份次序与 unread、每封的十个键、同名四封的次序、T0721 只拿到自己那封）、没有信箱、信箱是链接、inbox 是链接、截断与 emoji（四封各核码点数与截没截）、--task 不合规（六种值，退出 2）；每个场景断言 Python 输出里必有的文字（Windows 上 Python 写 CRLF，查之前换成 LF），再逐字比另三种实现；BODY_LIMIT 两边相同。读命令那条（没有配置、配置无效、不在 Git 仓库里）加 hub letters 两种输出，不在 Git 仓库里另加一条任务号不合规的（先报任务号）。
+- **变异**：新写 hub-letters.py.json（Python 19 条）与 hub-letters.ts.json（TS 20 条），每条一个文件位置：
+  - 任务书点名的十一条：筛选只看前缀、不要求 -（T0721 进来），漏掉 cur/，unread 反了，不截断，按 UTF-8 字节截（Python）、按 UTF-16 码元截（TS），不把 CRLF 归一，点开头的也读，跟随链接，不要求结束的 ---，没有信箱时报错，排序先按收件人；
+  - 另加：任务号不核、不要求开头的 ---、头部缺键给空串、at 不核开头、大写 .MD 也读、不是 UTF-8 也读、不去掉末尾空行、信是链接也读；TS 多一条头部用 JS 的 trim 去空白。
+  - Python 用 -k 只跑 HubLetters，TS 用 -t 只跑契约的 hub letters 场景。Python 19/19、TS 20/20 全部抓住，都是退出码 1：Python 的都挂在断言上（“没有信箱时报错”第一处挂在 new/ 是链接的那条用例：变异让缺任何一级目录都报错）；TS 的都挂在四种实现逐字比的那一句上（两条截断在“截断与 emoji”，没有信箱时报错在“没有信箱”，任务号不核在“--task 不合规”，其余在“有信箱”）。
+  - 挨着改动的：config-switch.py（转交名单那一段）19/19；roles-binding 的 HUB_TASK_RE 那一行加了 export，锚在它上面的 hub-status.ts T02 1/1。
+- **检查**（round222/checks.txt）：锚点 279 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试 kit_roles 127 过（子测试 155）、内核实现 188 过、kit_config 57 过、调度器 54 过、hub 450 过、项目源码 4 过；契约（Python、Node、Bun 与启动器）roles-commands 21 过（hub letters 6 个场景与 1 条常量对照，加原有 14 条），hub-contract-repo 16 过（转交名单两边逐张相同）；命令集变了，ui 包整个跑（43 个文件 371 条过）；变异如上。另用 ui/r222_fuzz.py 随机造 400 与 1200 封信（各种空白、BOM、孤立的 CR、CRLF、码点边界上的正文），三个主任务号的 --json 与文字输出 Python、Node、Bun 逐字节相同。
+- **没做**：本机服务的读路由与“七端与信箱”页（界面那一片另登记）；README 的命令一览与桌面端文档 D11 一行留给界面那一片。读一个主任务的信要把各收件人 new/ 与 cur/ 下的信都读一遍（task-id 只在信里）：用 ui/r222_timing.py 在合成信箱上量过（2848 封、要的主任务 162 封，不读真实信箱），直接起 kit_config.py 的 Python 中位 0.343 秒（空信箱 0.136 秒），Node 0.657 秒（0.423 秒），Bun 0.524 秒（0.208 秒），JSON 输出 916891 字节；经 pi_dispatch 启动器还要加它自己的启动。信再多一个量级，再考虑先按账本的 letter.delivered（记着 msg_id 与 task_id）挑出要读的信。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

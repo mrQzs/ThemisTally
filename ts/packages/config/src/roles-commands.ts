@@ -13,7 +13,7 @@ import { TASK_ID_RE, secretLikePaths } from "@themis/base/secrets";
 import { DEFAULT_THINKING, allowedExecutorCheck, executorClass, loadBindingRecord } from "@themis/dispatcher/executor";
 import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { joinPath } from "./decisions.ts";
-import { bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubUnread } from "./roles-binding.ts";
+import { HUB_TASK_RE, bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubTaskLetters, hubUnread } from "./roles-binding.ts";
 import {
   ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
@@ -44,6 +44,8 @@ export interface RolesArgs {
   readonly post?: string;
   readonly profile?: string;
   readonly fallback?: string | null;
+  /** hub letters 的 --task（主任务号） */
+  readonly task?: string;
   readonly host?: string | null;
   readonly cadence_seconds?: bigint | number | null;
   readonly name?: string;
@@ -583,6 +585,32 @@ function hubTaskLine(task: PyDict): string {
   return [`${shown(task.get("task"))} ${shown(task.get("slug"))}（${shown(task.get("status"))}）`, ...stages].join(" · ");
 }
 
+const HUB_LETTERS_SCHEMA = "hub-letters.v1";
+
+/** kit_roles._hub_letter_list（r3 第 222 轮）：一个主任务的信件往来；只读各收件人的 new/ 与 cur/，不读配置、不拿锁。 */
+function hubLetterList(env: RolesEnv): number {
+  const task = hubTaskArg(env.args.task ?? "");
+  const letters = hubTaskLetters(env.open().repo.agentDir, task);
+  if (env.args.json) return printJson(env.out, new Map<string, PyValue>([["schema_version", HUB_LETTERS_SCHEMA], ["task", task], ["letters", letters]]));
+  for (const letter of letters) env.out.print(hubLetterLine(letter));
+  if (letters.length === 0) env.out.print(`没有 ${task} 的信`);
+  return EXIT_OK;
+}
+
+/** kit_roles._hub_task_arg：--task 照 hub status 挑主任务的键（T 加 3 到 6 位 ASCII 数字、整串匹配）。 */
+function hubTaskArg(value: string): string {
+  if (!HUB_TASK_RE.test(value)) throw new ConfigError(`任务号要是 T 加 3 到 6 位数字：${value}`, EXIT_USAGE);
+  return value;
+}
+
+/** kit_roles._hub_letter_line：“<at，没有就 msg_id> <from> → <to> <type> <task_id>”，null 写成 -，未读的末尾加“（未读）”。 */
+function hubLetterLine(letter: PyDict): string {
+  const shown = (value: PyValue | undefined): string => (typeof value === "string" ? value : "-");
+  const at = letter.get("at");
+  const line = `${typeof at === "string" ? at : shown(letter.get("msg_id"))} ${shown(letter.get("from"))} → ${shown(letter.get("to"))} ${shown(letter.get("type"))} ${shown(letter.get("task_id"))}`;
+  return letter.get("unread") === true ? `${line}（未读）` : line;
+}
+
 function hubPost(args: RolesArgs): string {
   const post = args.post as string;
   if (!HUB_POSTS.includes(post)) throw new ConfigError(`岗位只能是 ${HUB_POSTS.join("、")} 之一`, EXIT_USAGE);
@@ -836,6 +864,7 @@ const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "role set": roleSet,
   "hub show": hubShow,
   "hub status": hubStatus,
+  "hub letters": hubLetterList,
   "hub set": hubSet,
   "hub unset": hubUnset,
   "preset list": presetList,

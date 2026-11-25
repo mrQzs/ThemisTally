@@ -5,11 +5,13 @@
 //     Python 那一份一致（比较口径见 config-cli.ts）。序列里有各种被拒的写法、--dry-run --json 的预览、过期的令牌、
 //     本机文件的写与删、preset use 列出的合同版本记录。
 // PATH 前面放临时目录里的假 pi、claude（只解析、不运行），后面接原来的 PATH（git、python 要用）。凭据库设 off。
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { BODY_LIMIT } from "@themis/config/roles-binding";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Command, CONTEXT, RUNNERS, gitRepo, run, shown, state } from "./config-cli.ts";
-import { removeDir, scratchDir } from "./harness.ts";
+import { REPO, removeDir, scratchDir } from "./harness.ts";
 
 const ROOT = realpathSync.native(scratchDir("roles-cmd"));
 const BIN = join(ROOT, "bin");
@@ -115,6 +117,7 @@ const roleSet = (role: string, target: string, extra: { host?: string; cadence?:
 };
 const hubShow = (json = false): Command => roles(["hub", "show"], json ? ["--json"] : [], { json });
 const hubStatus = (json = false): Command => roles(["hub", "status"], json ? ["--json"] : [], { json });
+const hubLetters = (task: string, json = false): Command => roles(["hub", "letters"], ["--task", task, ...(json ? ["--json"] : [])], { task, json });
 const hubSet = (post: string, profile: string, extra: { fallback?: string } & WriteOptions = {}): Command => {
   const { argv, fields } = flags(extra);
   return roles(["hub", "set"], [post, profile, ...(extra.fallback !== undefined ? ["--fallback", extra.fallback] : []), ...argv], {
@@ -435,13 +438,14 @@ describe("读命令", () => {
     const plain = join(ROOT, "plain");
     mkdirSync(plain, { recursive: true });
     // r3 第 218 轮：hub status 不读配置，配置无效也照答；不在 Git 仓库里照样先报找不到仓库
+    // r3 第 222 轮：hub letters 同 hub status；不在 Git 仓库里而任务号不合规时，先报任务号
     const reads = [runtimeList(), runtimeList(true), profileShow(), profileShow(null, true), roleShow(), roleShow(true), presetList(), presetList(true),
-      hubStatus(), hubStatus(true)];
+      hubStatus(), hubStatus(true), hubLetters("T072"), hubLetters("T072", true)];
     const problems: unknown[] = [];
     for (const [repo, commands] of [
       [empty, reads],
       [invalid, reads],
-      [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true)]],
+      [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true), hubLetters("T072", true), hubLetters("T07", true)]],
     ] as const) {
       for (const command of commands) {
         const python = shown(run("python", repo, command), repo);
@@ -662,6 +666,184 @@ describe("hub status（r3 第 218 轮）", () => {
           ["womovie-c8", 2], ["planner-opus", 0], ["contract-glm", 0], ["gate-sonnet", 0], ["audit-sonnet", 0], ["exec-step", 1], ["jev-judge", 0], ["站主", 1],
         ]);
       }
+      for (const [at, other] of others.entries()) {
+        const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
+      }
+    });
+  }
+});
+
+// --- hub letters（r3 第 222 轮）：只读各收件人的 new/ 与 cur/；一个主任务的信，每封恰好十个键 ------------------------------------
+
+const CR = String.fromCharCode(13);
+const EMOJI = String.fromCodePoint(0x1f600);
+const LETTER_HEAD: Record<string, string> = { "msg-id": "x", from: "womovie-c8", to: "planner-opus", "task-id": "T072", "in-reply-to": "none", type: "开工" };
+
+/** 一封信：头部照 kit_hub.render_letter（键: 值，一行一个），是 LETTER_HEAD 改上 head、去掉给 null 的键；正文各行接在第二条 --- 之后，行尾都是 newline。 */
+function letterText(head: Record<string, string | null> = {}, body: readonly string[] = ["正文"], newline = LF): string {
+  const fields = Object.entries({ ...LETTER_HEAD, ...head }).filter((entry): entry is [string, string] => entry[1] !== null);
+  return ["---", ...fields.map(([key, value]) => `${key}: ${value}`), "---", ...body].join(newline) + newline;
+}
+const mail = (repo: string, name: string, box: string, file: string, data: string | Uint8Array = letterText()): void =>
+  put(join(mailboxOf(repo), "inbox", name, box, file), data);
+
+/** 有信箱时这个主任务的信，依次是（msg_id, unread）：按文件名，同名的按名册的次序、new 在 cur 前。 */
+const SAME = "20261124T010005000000Z-c8-000005";
+const T072_LETTERS: readonly (readonly [string, boolean])[] = [
+  ["20261124T010001000000Z-c8-000001", true], ["20261124T010002000000Z-planner-000002", false],
+  [SAME, false], [SAME, true], [SAME, false], [SAME, true],
+  ["20261124T010006000000Z-x-000006", true], ["20261124T010007000000Z-x-000007", true], ["x20261124T010008-bad-at", false],
+];
+
+/**
+ * 有信箱：一次摆齐按任务筛（T072-1-plan 进，T0721、T07、none、缺 task-id 的不进）、跨收件人与 new/cur 的排序、CRLF、末尾的空行、头部多出与缺的键、
+ * task-id 末尾的 0x1f（Python 的 strip 去掉、JS 的 trim 不去）、at 的坏前缀；该跳过的都以 skip- 开头：没有开头或结束的 ---、不是 UTF-8、BOM 开头、
+ * 目录、文件链接、点开头、大写 .MD、不是 .md、名册外的收件人，以及经链接的 new/ 与收件人目录里的信。
+ */
+function letterMailbox(repo: string): void {
+  mail(repo, "womovie-c8", "new", "20261124T010001000000Z-c8-000001.md",
+    letterText({ "msg-id": "header-id-unused", "secret-note": "自由文本 C:/secret/notes.txt" }, ["开工：照合同做", "", "第二段", "", "  ", ""]));
+  mail(repo, "planner-opus", "cur", "20261124T010002000000Z-planner-000002.md",
+    letterText({ from: "planner-opus", to: "womovie-c8", "task-id": "T072-1-plan", type: "交付" }, ["交付：做完了", "第二行"], CR + LF));
+  mail(repo, "站主", "new", "20261124T010003000000Z-kernel-000003.md", letterText({ from: "内核", to: "站主", "task-id": "T0721", type: "核验" }));
+  mail(repo, "contract-glm", "cur", "20261124T010004000000Z-c8-000004a.md", letterText({ "task-id": "T07" }));
+  mail(repo, "gate-sonnet", "cur", "20261124T010004000000Z-c8-000004b.md", letterText({ "task-id": "none" }));
+  mail(repo, "audit-sonnet", "new", "20261124T010004000000Z-c8-000004c.md", letterText({ "task-id": null }));
+  for (const [name, box] of [["站主", "new"], ["planner-opus", "cur"], ["planner-opus", "new"], ["womovie-c8", "cur"]] as const) {
+    mail(repo, name, box, `${SAME}.md`, letterText({ to: name }, [`${name}/${box}`]));
+  }
+  mail(repo, "exec-step", "new", "20261124T010006000000Z-x-000006.md", ["---", "task-id: T072", "---", "只有任务号", ""].join(LF));
+  mail(repo, "exec-step", "new", "20261124T010007000000Z-x-000007.md", letterText({ "task-id": `T072${String.fromCharCode(0x1f)}`, type: "提问" }));
+  mail(repo, "exec-step", "cur", "x20261124T010008-bad-at.md", letterText({ type: "进度" }));
+  const box = join(mailboxOf(repo), "inbox", "womovie-c8", "new");
+  mail(repo, "womovie-c8", "new", "skip-noopen.md", ["注释", "task-id: T072", "---", "正文", ""].join(LF));
+  mail(repo, "womovie-c8", "new", "skip-noclose.md", ["---", "task-id: T072", "from: womovie-c8", "正文没有结束线", ""].join(LF));
+  mail(repo, "womovie-c8", "new", "skip-badutf8.md", Buffer.concat([Buffer.from(letterText(), "utf8"), Buffer.from([0xff])]));
+  mail(repo, "womovie-c8", "new", "skip-bom.md", `${String.fromCharCode(0xfeff)}${letterText()}`);
+  mail(repo, "womovie-c8", "new", ".skip-hidden.md");
+  mail(repo, "womovie-c8", "new", "skip-upper.MD");
+  mail(repo, "womovie-c8", "new", "skip-notes.txt");
+  mkdirSync(join(box, "skip-dir.md"));
+  put(join(repo, "outside-letter.md"), letterText());
+  symlinkSync(join(repo, "outside-letter.md"), join(box, "skip-link.md"), "file");
+  mail(repo, "stranger", "new", "skip-stranger.md");
+  const elsewhere = join(repo, "elsewhere");
+  put(join(elsewhere, "new", "skip-far.md"), letterText());
+  symlinkSync(join(elsewhere, "new"), join(mailboxOf(repo), "inbox", "gate-sonnet", "new"), "junction");
+  symlinkSync(elsewhere, join(mailboxOf(repo), "inbox", "jev-judge"), "junction");
+}
+
+/** 在 inbox 这个目录里放一个收件箱（站主的 new/ 里一封这个主任务的信），交回 inbox。 */
+function farLetter(inbox: string): string {
+  put(join(inbox, "站主", "new", "skip-far.md"), letterText());
+  return inbox;
+}
+
+interface LetterScene extends HubScene {
+  /** Python 每一步的 stdout 上另加的断言 */
+  readonly check?: (stdouts: readonly string[]) => void;
+}
+
+const lettersOf = (stdout: string): Record<string, unknown>[] => (JSON.parse(stdout) as { letters: Record<string, unknown>[] }).letters;
+
+const LETTER_SCENES: readonly LetterScene[] = [
+  {
+    name: "有信箱：按任务筛、按文件名与名册排、每封十个键，读不出与不是普通 .md 文件的、经链接的都跳过",
+    setup: letterMailbox,
+    commands: [hubLetters("T072", true), hubLetters("T072"), hubLetters("T0721", true)],
+    expect: [
+      '"schema_version": "hub-letters.v1"', '"task": "T072"', '"task_id": "T072-1-plan"', `"body": "开工：照合同做${BS}n${BS}n第二段"`,
+      `"body": "交付：做完了${BS}n第二行"`, '"from": null', '"at": null', '"at": "<AT>"', '"unread": false', '"body_truncated": false',
+      "<AT> womovie-c8 → planner-opus 开工 T072（未读）", "<AT> planner-opus → womovie-c8 交付 T072-1-plan", "<AT> - → - - T072（未读）",
+      "x20261124T010008-bad-at womovie-c8 → planner-opus 进度 T072", '"task_id": "T0721"',
+    ],
+    absent: ["自由文本", "secret", "header-id-unused", '"msg-id"', "skip-"],
+    check: ([json, , other]) => {
+      const letters = lettersOf(json ?? "");
+      expect(letters.map((letter) => [letter["msg_id"], letter["unread"]])).toEqual(T072_LETTERS);
+      expect(letters.map((letter) => Object.keys(letter))).toEqual(letters.map(() => ["msg_id", "at", "from", "to", "task_id", "in_reply_to", "type", "unread", "body", "body_truncated"]));
+      expect(letters.slice(2, 6).map((letter) => letter["body"])).toEqual(["womovie-c8/cur", "planner-opus/new", "planner-opus/cur", "站主/new"]);
+      expect(letters[7]?.["task_id"], "task-id 末尾的 0x1f 照 Python 的 strip 去掉").toBe("T072");
+      expect(lettersOf(other ?? "").map((letter) => letter["msg_id"])).toEqual(["20261124T010003000000Z-kernel-000003"]);
+    },
+  },
+  {
+    name: "没有信箱：空表，退出 0；文字只有一行",
+    setup: () => undefined,
+    commands: [hubLetters("T072", true), hubLetters("T072")],
+    expect: ['"letters": []', "没有 T072 的信"],
+  },
+  {
+    name: "信箱本身是链接：当作没有信箱",
+    setup: (repo) => {
+      farLetter(join(repo, "far-mailbox", "inbox"));
+      symlinkSync(join(repo, "far-mailbox"), mailboxOf(repo), "junction");
+    },
+    commands: [hubLetters("T072", true)],
+    expect: ['"letters": []'],
+    absent: ["skip-"],
+  },
+  {
+    name: "inbox 是链接：当作没有信",
+    setup: (repo) => {
+      mkdirSync(mailboxOf(repo), { recursive: true });
+      symlinkSync(farLetter(join(repo, "far-inbox")), join(mailboxOf(repo), "inbox"), "junction");
+    },
+    commands: [hubLetters("T072", true), hubLetters("T072")],
+    expect: ['"letters": []', "没有 T072 的信"],
+    absent: ["skip-"],
+  },
+  {
+    name: "截断与 emoji：正文按码点截到 BODY_LIMIT，跨在边界上的 emoji 整个留着",
+    setup: (repo) => {
+      mail(repo, "womovie-c8", "new", "20261124T020001000000Z-c8-a.md", letterText({}, [`${"a".repeat(BODY_LIMIT - 1)}${EMOJI}尾巴`]));
+      mail(repo, "womovie-c8", "new", "20261124T020002000000Z-c8-b.md", letterText({}, [EMOJI.repeat(BODY_LIMIT)]));
+      mail(repo, "womovie-c8", "new", "20261124T020003000000Z-c8-c.md", letterText({}, ["中".repeat(BODY_LIMIT), "第二行"]));
+      mail(repo, "womovie-c8", "new", "20261124T020004000000Z-c8-d.md", letterText({}, ["x".repeat(BODY_LIMIT)]));
+    },
+    commands: [hubLetters("T072", true)],
+    expect: ['"body_truncated": true', '"body_truncated": false', `a${EMOJI}"`],
+    absent: ["尾巴", "第二行"],
+    check: ([json]) => {
+      const letters = lettersOf(json ?? "");
+      expect(letters.map((letter) => [[...String(letter["body"])].length, letter["body_truncated"]])).toEqual([
+        [BODY_LIMIT, true], [BODY_LIMIT, false], [BODY_LIMIT, true], [BODY_LIMIT, false],
+      ]);
+      expect(String(letters[0]?.["body"]).endsWith(`a${EMOJI}`), "跨在边界上的 emoji 整个留着").toBe(true);
+    },
+  },
+  {
+    name: "--task 不合规：报一行错，退出 2",
+    setup: () => undefined,
+    commands: [hubLetters("T07", true), hubLetters("T0721234"), hubLetters("t072", true), hubLetters(`T072${LF}`, true), hubLetters("T072-5-exec"),
+      hubLetters(`T${String.fromCodePoint(0xff10, 0xff17, 0xff12)}`, true)],
+    exit: 2,
+    expect: ["ERROR: 任务号要是 T 加 3 到 6 位数字：T07", "数字：T0721234", "数字：t072", `数字：T072${LF}${LF}`, "数字：T072-5-exec"],
+    absent: ['"letters"'],
+  },
+];
+
+describe("hub letters（r3 第 222 轮）", () => {
+  it("BODY_LIMIT 与 kit_roles 的相同", () => {
+    const program = ["import json, sys", `sys.path.insert(0, ${JSON.stringify(join(REPO, "scripts"))})`, "import kit_roles", "print(json.dumps(kit_roles.BODY_LIMIT))"];
+    const done = spawnSync(process.env["THEMIS_PYTHON"] ?? "python", ["-c", program.join(LF)], { encoding: "utf8" });
+    expect(done.status, done.stderr).toBe(0);
+    expect(JSON.parse(done.stdout)).toBe(BODY_LIMIT);
+  });
+
+  for (const [index, scene] of LETTER_SCENES.entries()) {
+    it(scene.name, () => {
+      const repo = gitRepo(join(ROOT, `hub-letters-${index}`));
+      scene.setup(repo);
+      const [python, ...others] = RUNNERS.map((runner) => scene.commands.map((command) => ({ command: command.label, ...shown(run(runner, repo, command), repo) })));
+      const steps = python as Record<string, unknown>[];
+      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.commands.map(() => scene.exit ?? 0));
+      // Windows 上 Python 的 print 写 CRLF：查必有的文字之前换成 LF（四种实现之间照原样逐字比）
+      const text = steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF).split(CR + LF).join(LF);
+      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+      scene.check?.(steps.map((step) => String(step["stdout"])));
       for (const [at, other] of others.entries()) {
         const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
         expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
