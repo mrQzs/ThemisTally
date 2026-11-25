@@ -7667,7 +7667,7 @@ def test_a_quizs_overload_is_held_as_an_overload_not_a_rate_limit(tmp_path, monk
 def test_a_quizs_upstream_connection_error_is_held_as_a_transient(tmp_path, monkeypatch):
     # 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应，退出码 4、error_class UPSTREAM_CONNECTION）原来
     # 直接标 failed、写阻塞信给站主（11-20 T063 的终审、T062 的一审各一次）。归第 158 轮的临时报错一类：5、10、20 分钟扣信，
-    # 第 4 次才交给站主、计数清零；别的退出码 4（例如格式错）照旧不扣
+    # 第 4 次才交给站主、计数清零；同是上游错、证书或主机名校验失败的（UPSTREAM_TLS）照旧不扣（单纯的 UPSTREAM 第 225 轮起也扣，见下一条）
     hub = kh.Hub(tmp_path)
     hub.ensure()
     monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, dict(BARE_COORDINATOR, adapter="quizs", provider="deepseek",
@@ -7689,7 +7689,7 @@ def test_a_quizs_upstream_connection_error_is_held_as_a_transient(tmp_path, monk
                 "thinking": {"requested": "high", "mapped": "high", "effective": None}, "final_text": ""}
 
     upstream = result(kh.QUIZS_UPSTREAM_CONNECTION)
-    outputs = [[init, upstream], [init, upstream], [init, upstream], [init, upstream], [init, result("UPSTREAM")]]
+    outputs = [[init, upstream], [init, upstream], [init, upstream], [init, upstream], [init, result("UPSTREAM_TLS")]]
 
     def launcher(cmd, cwd, env, out, err, timeout):
         out.write((newline.join(json.dumps(event, ensure_ascii=False) for event in outputs.pop(0)) + newline).encode("utf-8"))
@@ -7706,9 +7706,118 @@ def test_a_quizs_upstream_connection_error_is_held_as_a_transient(tmp_path, monk
     assert seen[:3] == [(300, kh.TRANSIENT_HOLD_REASON, shown), (600, kh.TRANSIENT_HOLD_REASON, shown),
                         (1200, kh.TRANSIENT_HOLD_REASON, shown)]
     assert seen[3][:2] == (None, None) and "内核已经连着扣信重试过 3 次" in seen[3][2]  # 第 4 次交给站主
-    assert seen[4] == (None, None, "quizs 退出码 4（UPSTREAM）")  # 同是上游错、不是连接错的不扣
+    assert seen[4] == (None, None, "quizs 退出码 4（UPSTREAM_TLS）")  # 证书或主机名校验失败的不扣
     session = hub.agent_record(kh.COORDINATOR)["sessions"]["T001"]
     assert "transients" not in session and "overloads" not in session
+
+
+def test_a_plain_quizs_upstream_error_is_held_as_a_transient(tmp_path, monkeypatch):
+    # 第 225 轮：11-25 10:18Z T074 的合同端前 6 个请求都是 200，第 7 个没拿到回应，Quizs 以退出码 4、单纯的 UPSTREAM（上游结果不明）
+    # 结束，内核把阶段标 failed、写阻塞信给站主；同一天 08:38Z T075 的一审是 UPSTREAM_CONNECTION，就照第 202 轮扣信重做了。单纯的
+    # UPSTREAM 也归临时报错一类：5、10、20 分钟扣信，第 4 次才交给站主。带具体原因的上游错、排队超时的说明（里面带着 500）、
+    # Quizs 给了解除时刻的、别的载体报错里出现同样字样的，都照旧
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, dict(BARE_COORDINATOR, adapter="quizs", provider="deepseek",
+                                                      model="deepseek-flash", tools=["read", "grep", "find", "ls"]))
+    newline = chr(10)
+    inputs = tmp_path / "inputs"
+    (inputs / ".agent").mkdir(parents=True)
+    (inputs / ".agent" / "letter.md").write_text("开工", encoding="utf-8")
+    fake = tmp_path / "fake_quizs.py"
+    fake.write_text(newline.join([
+        "import json",
+        "print(json.dumps({'manifest_ref': 'a' * 64, 'files': 1, 'bytes': 6, 'skipped': []}))",
+        ""]), encoding="utf-8")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(fake)]))
+    init = {"type": "init", "tools": [{"name": name} for name in ("find", "grep", "ls", "read")]}
+
+    def result(code, error_class, **extra):
+        return dict({"type": "result", "exit_code": code, "error_class": error_class, "actual_model": "deepseek-flash",
+                     "thinking": {"requested": "high", "mapped": "high", "effective": None}, "final_text": ""}, **extra)
+
+    retry_at = "2026-11-25T11:00:00Z"
+    outputs = [[init, result(4, "UPSTREAM")]] * 4 + [
+        [init, result(4, "UPSTREAM", error_details={"provider_code": "server_error", "decoder_reason": "STREAM_ERROR"})],
+        [init, result(5, "QUEUE_TIMEOUT")],
+        # 现在的 Quizs 只对 RATE_LIMIT、QUOTA 给退出码 3 与 retry_at；这一步钉住先后：给了解除时刻就照它扣，不按临时报错加倍试探
+        [init, result(3, "UPSTREAM", retry_at=retry_at)],
+    ]
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        out.write((newline.join(json.dumps(event, ensure_ascii=False) for event in outputs.pop(0)) + newline).encode("utf-8"))
+        return {"exit_code": 0, "timed_out": False, "wall_seconds": 1.0}
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+    seen = []
+    for _ in range(7):
+        before = int(time.time())
+        turn = runner.run(kh.COORDINATOR, "T001", tmp_path, "角色", "输入", inputs=inputs)
+        until = turn.get("rate_limited_until")
+        seen.append((None if until is None else round((until - before) / 300) * 300, turn.get("hold_reason"), turn["api_error"]))
+    shown, hold = "quizs 退出码 4（UPSTREAM）", kh.TRANSIENT_HOLD_REASON
+    assert seen[:3] == [(300, hold, shown), (600, hold, shown), (1200, hold, shown)]
+    assert seen[3] == (None, None, shown + "（临时报错，内核已经连着扣信重试过 3 次）")  # 第 4 次交给站主
+    assert seen[4] == (None, None, "quizs 退出码 4（UPSTREAM，STREAM_ERROR）")  # 带具体原因的不扣
+    assert seen[5] == (None, None, kh.QUIZS_PERMIT_HELD)  # 说明里带着 500，也不扣（没有替补，不去问名额被谁占着）
+    assert seen[6][1:] == (None, "quizs 退出码 3（UPSTREAM）") and turn["rate_limited_until"] == (
+        int(kh._dt.datetime(2026, 11, 25, 11, tzinfo=kh._dt.timezone.utc).timestamp()) + kh.THROTTLE_RESET_MARGIN)
+    session = hub.agent_record(kh.COORDINATOR)["sessions"]["T001"]
+    assert "transients" not in session and "overloads" not in session
+    # 别的载体（这里是 pi 上的合同端）照 loose 的规则判：报错里有同样的字样不算，没有超时、5xx 这类字样就照旧交站主
+    spec = kh.ROSTER["contract-glm"]
+    pi_error = "provider error（UPSTREAM）"
+    outputs.append([{"type": "message_end", "message": {"role": "assistant", "provider": spec["provider"], "model": spec["model"],
+                                                        "content": [], "stopReason": "error", "errorMessage": pi_error}}])
+    other = runner.run("contract-glm", "T001-2-contract", tmp_path, "角色", "输入")
+    assert (other["rate_limited_until"], other.get("hold_reason"), other["api_error"]) == (None, None, pi_error)
+
+
+def test_a_contract_turn_ending_in_a_plain_quizs_upstream_error_holds_its_letters(engine_env, monkeypatch):
+    # 第 225 轮：照 T074 的样子走调度循环（真的 TurnRunner、假的 Quizs）：合同端在 quizs 上连着以单纯的 UPSTREAM 结束，前 3 次扣信
+    # （letters.held，原因“模型接口临时报错”），阶段停在 paused、不是 failed，站主信箱里没有信；第 4 次照旧标 failed、写阻塞信给站主
+    import subprocess
+    hub = engine_env
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], adapter="quizs", provider="minimax"))
+    subprocess.run(["git", "init", "-q", str(hub.repo / "ws")], check=True)  # 合同端在 quizs 上读工作目录冻成的整棵树（第 156 轮）
+    newline = chr(10)
+    fake = hub.repo / "fake_quizs.py"
+    fake.write_text(newline.join([
+        "import json",
+        "print(json.dumps({'manifest_ref': 'a' * 64, 'files': 1, 'bytes': 6, 'skipped': []}))",
+        ""]), encoding="utf-8")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(fake)]))
+    upstream = {"type": "result", "exit_code": 4, "error_class": "UPSTREAM", "actual_model": "MiniMax-M3.1-Flash",
+                "thinking": {"requested": "high", "mapped": "high", "effective": None}, "final_text": ""}
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        out.write((json.dumps(upstream) + newline).encode("utf-8"))
+        return {"exit_code": 0, "timed_out": False, "wall_seconds": 1.0}
+
+    state = hub.load_state()
+    ts = state["tasks"]["T001"]
+    ts["stages"]["1-plan"]["status"] = "delivered"
+    ts["stages"]["2-contract"]["status"] = "assigned"
+    hub.save_state(state)
+    hub.deliver({"from": kh.COORDINATOR, "to": "contract-glm", "task-id": "T001-2-contract", "in-reply-to": "none",
+                 "type": "开工"}, fields())
+    engine = kh.Engine(hub, kh.TurnRunner(hub, launcher=launcher))
+    for _ in range(3):
+        engine.step()
+        ts = hub.load_state()["tasks"]["T001"]
+        stage = ts["stages"]["2-contract"]
+        assert stage["status"] == "paused" and stage["note"].startswith(kh.TRANSIENT_HOLD_REASON + "：")
+        assert ts["status"] == "active" and hub.unread(kh.OWNER) == []
+        make_held_due(hub)
+        assert kh.release_held(hub) == ["T001"]
+    engine.step()
+    ts = hub.load_state()["tasks"]["T001"]
+    assert ts["stages"]["2-contract"]["status"] == "failed" and ts["status"] == "blocked" and not ts.get("held")
+    letters = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert len(letters) == 1 and "type: 阻塞" in letters[0]
+    assert "quizs 退出码 4（UPSTREAM）（临时报错，内核已经连着扣信重试过 3 次）" in letters[0]
+    held = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines() if '"letters.held"' in line]
+    assert [(event["agent"], event["reason"]) for event in held] == [("contract-glm", kh.TRANSIENT_HOLD_REASON)] * 3
 
 
 def test_a_queue_timeout_held_by_gone_workers_falls_back_for_an_hour(tmp_path, monkeypatch):

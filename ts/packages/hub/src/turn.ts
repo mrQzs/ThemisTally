@@ -28,7 +28,7 @@ import {
 import {
   CLAUDE_SETTINGS, CLAUDE_WORKER_ENV, DELIVER_TOOL, DEPENDENCY_DIRS, INPUTS_INDEX, MAX_INLINE_PROMPT, ROSTER, type RosterSpec, STRUCTURED_TOOL,
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_ROLES, QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_PERMIT_HELD, QUIZS_PERMIT_ORPHANED,
-  EXIT_BLOCKED, QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS, QUIZS_REPO_VIEW_ROLES, QUIZS_STATE_DIR, QUIZS_TURN_BUDGETS, QUIZS_TURN_PLAN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_TOOL_PREVIEW, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_INDEX, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS, THROTTLE_MAX_HOLDS, TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_OVERLOADED, QUIZS_UPSTREAM_CONNECTION, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET, TOOL_SCHEMA_FILE,
+  EXIT_BLOCKED, QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS, QUIZS_REPO_VIEW_ROLES, QUIZS_STATE_DIR, QUIZS_TURN_BUDGETS, QUIZS_TURN_PLAN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_TOOL_PREVIEW, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_INDEX, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS, THROTTLE_MAX_HOLDS, TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_OVERLOADED, QUIZS_UPSTREAM, QUIZS_UPSTREAM_CONNECTION, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET, TOOL_SCHEMA_FILE,
 } from "./constants.ts";
 import { boundSpec, hubBindings } from "./bindings.ts";
 import { DELIVERY_SHA256, deliveredOutput, deliveryProblem, interfaceProblem, toolSchema, workerEnv, workerFileProblem } from "./delivery.ts";
@@ -274,8 +274,11 @@ export class TurnRunner {
     // 第 181 轮：Quizs 回报的提供方过载归第 179 轮的过载一类（同样从 5 分钟起加倍，扣信不写信给站主），不按限流扣
     const quizsOverloaded = quizs && pyGet(audit, "rate_limited_until") === null && error.includes(QUIZS_OVERLOADED);
     // 第 202 轮：Quizs 回报的上游连接错归第 158 轮的临时报错一类（扣信 5 分钟起加倍，连着 3 次再交站主），与过载各算各的
+    // 第 225 轮：单纯的上游错（QUIZS_UPSTREAM，11-25 T074 的合同端）也归这一类，照样看错误类别的记号，不走 TRANSIENT 的文字匹配。
+    // 重跑没有外部副作用：走 quizs 的协调人、合同、审核、门禁回合只经交差交付（最后回答里的 json 代码块），报错的回合什么也没交上，
+    // 信件与状态由内核在回合之后照交差改（门禁工作区里留下的改动下一回合接着看得到，与第 158、202 轮的扣信重做一样）；执行端走调度器，不经这里
     const quizsTransient = quizs && pyGet(audit, "rate_limited_until") === null && !quizsOverloaded
-      && (error.includes(QUIZS_UPSTREAM_CONNECTION) || orphans !== null);
+      && (error.includes(QUIZS_UPSTREAM_CONNECTION) || error.includes(QUIZS_UPSTREAM) || orphans !== null);
     // quizs 退出码 3 带了 retry_at 的，审计已经给出解除时刻（第 137 轮），不再走限流正则
     const throttled = !quizsOverloaded && !claude && pyGet(audit, "rate_limited_until") === null && THROTTLE.search(error) !== null;
     if (throttled) {

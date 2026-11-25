@@ -39,8 +39,8 @@
     {
       "name": "R04 TS 被孤儿名额堵住时不扣信",
       "file": "ts/packages/hub/src/turn.ts",
-      "old": "&& (error.includes(QUIZS_UPSTREAM_CONNECTION) || orphans !== null);",
-      "new": "&& error.includes(QUIZS_UPSTREAM_CONNECTION);"
+      "old": "|| error.includes(QUIZS_UPSTREAM) || orphans !== null);",
+      "new": "|| error.includes(QUIZS_UPSTREAM));"
     },
     {
       "name": "R05 TS 账本事件改名",

@@ -454,6 +454,7 @@ const TURN_TESTS = [
   "test_a_quizs_turn_reads_a_frozen_snapshot_and_hands_in_a_json_block",
   "test_a_quizs_overload_is_held_as_an_overload_not_a_rate_limit", // 第 181 轮：Quizs 回报的 overloaded_error 归过载一类，不按限流扣
   "test_a_quizs_upstream_connection_error_is_held_as_a_transient", // 第 202 轮：Quizs 回报的 UPSTREAM_CONNECTION 归临时报错一类，扣 3 次再交站主
+  "test_a_plain_quizs_upstream_error_is_held_as_a_transient", // 第 225 轮：单纯的 UPSTREAM 也归这一类，扣 3 次再交站主；带原因的、排队超时、给了解除时刻的、pi 上同样字样的照旧
   "test_a_queue_timeout_held_by_gone_workers_falls_back_for_an_hour", // 第 204 轮：排队超时问 Quizs 名额被谁占着，被已退出的堵住就歇一小时、走替补
   "test_a_quizs_role_falls_back_to_pi_when_its_certificate_runs_out",
   "test_quizs_repository_view_for_reading_posts", // 第 156 轮：合同端在 quizs 上读工作目录冻成的整棵树（三边算出的树要一样）

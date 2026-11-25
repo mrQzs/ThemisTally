@@ -655,6 +655,12 @@ QUIZS_BEHAVIOR_ERRORS = {
 #: error_class。11-20 T063 的终审、T062 的一审各撞上一次，前几次请求都是 200；原来阶段直接标 failed、写阻塞信给站主，站主
 #: 只能回“照原样重做”。现在归第 158 轮的临时报错一类扣信重试
 QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION"
+#: 第 225 轮：单纯的上游错（error_class 恰是 UPSTREAM、没带具体原因：上游的结果不明）也归这一类。11-25 10:18Z T074 的合同端
+#: （MiniMax-M3.1-Flash 走 Quizs）前 6 个请求都是 200，第 7 个没拿到回应，Quizs 以退出码 4、UPSTREAM 结束，内核把阶段标 failed、
+#: 写阻塞信，站主只能回“照原样重做”；同一天 08:38Z T075 的一审以 UPSTREAM_CONNECTION 结束，就扣信 5 分钟后自动重做了。
+#: 记号是 api_error（“quizs 退出码 4（UPSTREAM）”）里带全角括号的整段：光写 UPSTREAM 还会命中 UPSTREAM_CONNECTION（上一条已认）、
+#: UPSTREAM_TLS（证书或主机名校验失败，不是临时的）与带具体原因的（“UPSTREAM，STREAM_ERROR”这类，这一轮不动）
+QUIZS_UPSTREAM = "（UPSTREAM）"
 #: 第 142 轮：quizs 排队超时＝提供方的并发名额被占（Quizs 对一个提供方账户只开 1 个名额；结果不明的请求一直占着，要站主核实后释放）
 QUIZS_PERMIT_HELD = (
     "quizs 退出码 5（QUEUE_TIMEOUT）：提供方的并发名额被占着。要么另一个 quizs 回合正在用（等它结束即可）；"
@@ -2781,8 +2787,11 @@ class TurnRunner:
         # 第 181 轮：Quizs 回报的提供方过载归第 179 轮的过载一类（同样从 5 分钟起加倍，扣信不写信给站主），不按限流扣
         quizs_overloaded = quizs and audit.get("rate_limited_until") is None and QUIZS_OVERLOADED in error
         # 第 202 轮：Quizs 回报的上游连接错归第 158 轮的临时报错一类（扣信 5 分钟起加倍，连着 3 次再交站主），与过载各算各的
+        # 第 225 轮：单纯的上游错（QUIZS_UPSTREAM，11-25 T074 的合同端）也归这一类，照样看错误类别的记号，不走 TRANSIENT_RE 的文字匹配。
+        # 重跑没有外部副作用：走 quizs 的协调人、合同、审核、门禁回合只经交差交付（最后回答里的 json 代码块），报错的回合什么也没交上，
+        # 信件与状态由内核在回合之后照交差改（门禁工作区里留下的改动下一回合接着看得到，与第 158、202 轮的扣信重做一样）；执行端走调度器，不经这里
         quizs_transient = (quizs and audit.get("rate_limited_until") is None and not quizs_overloaded
-                           and (QUIZS_UPSTREAM_CONNECTION in error or orphans is not None))
+                           and (QUIZS_UPSTREAM_CONNECTION in error or QUIZS_UPSTREAM in error or orphans is not None))
         # quizs 退出码 3 带了 retry_at 的，审计已经给出解除时刻（第 137 轮），不再走限流正则
         throttled = (not quizs_overloaded and spec["adapter"] != "claude" and audit.get("rate_limited_until") is None
                      and bool(THROTTLE_RE.search(error)))

@@ -290,6 +290,10 @@ export const QUIZS_BEHAVIOR_ERRORS: Readonly<Record<string, string>> = {
 };
 /** 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应）的 error_class，api_error 里带它；归第 158 轮的临时报错一类扣信重试。 */
 export const QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION";
+/** 第 225 轮：单纯的上游错（error_class 恰是 UPSTREAM、没带具体原因：上游的结果不明）也归第 158 轮的临时报错一类（11-25 10:18Z T074 的合同端
+ *  在 Quizs 上以退出码 4、UPSTREAM 结束，阶段标了 failed）。记号是 api_error（“quizs 退出码 4（UPSTREAM）”）里带全角括号的整段：光写 UPSTREAM
+ *  还会命中 UPSTREAM_CONNECTION（上一条已认）、UPSTREAM_TLS（证书或主机名校验失败，不是临时的）与带具体原因的（“UPSTREAM，STREAM_ERROR”这类）。 */
+export const QUIZS_UPSTREAM = "（UPSTREAM）";
 /** 第 142 轮：quizs 排队超时＝提供方的并发名额被占（Quizs 对一个提供方账户只开 1 个名额；结果不明的请求一直占着，要站主核实后释放）。 */
 export const QUIZS_PERMIT_HELD = "quizs 退出码 5（QUEUE_TIMEOUT）：提供方的并发名额被占着。要么另一个 quizs 回合正在用（等它结束即可）；"
   + "要么之前有一次请求结果不明（例如 DeepSeek 回了 500 或连接中途断开），Quizs 不判定它已结束，名额一直占着，之后的回合都会排队超时。"

@@ -35,8 +35,8 @@
     {
       "name": "O04 被孤儿名额堵住时不扣信",
       "file": "scripts/kit_hub.py",
-      "old": "and (QUIZS_UPSTREAM_CONNECTION in error or orphans is not None))",
-      "new": "and QUIZS_UPSTREAM_CONNECTION in error)"
+      "old": "or QUIZS_UPSTREAM in error or orphans is not None))",
+      "new": "or QUIZS_UPSTREAM in error))"
     },
     {
       "name": "O05 账本不记 quizs.permits_orphaned",

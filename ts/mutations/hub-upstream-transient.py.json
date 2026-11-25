@@ -1,0 +1,48 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-x",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "plain_quizs_upstream"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "T01 去掉新条件：单纯的 UPSTREAM 又不扣信，阶段标 failed、写阻塞信",
+      "file": "scripts/kit_hub.py",
+      "old": "QUIZS_UPSTREAM_CONNECTION in error or QUIZS_UPSTREAM in error",
+      "new": "QUIZS_UPSTREAM_CONNECTION in error"
+    },
+    {
+      "name": "T02 记号放宽成 UPSTREAM：带具体原因的上游错（与 UPSTREAM_TLS）也被扣信",
+      "file": "scripts/kit_hub.py",
+      "old": "QUIZS_UPSTREAM = \"（UPSTREAM）\"",
+      "new": "QUIZS_UPSTREAM = \"UPSTREAM\""
+    },
+    {
+      "name": "T03 记号少了右括号：带具体原因的上游错也被扣信",
+      "file": "scripts/kit_hub.py",
+      "old": "QUIZS_UPSTREAM = \"（UPSTREAM）\"",
+      "new": "QUIZS_UPSTREAM = \"（UPSTREAM\""
+    },
+    {
+      "name": "T04 对非 quizs 的回合也生效：pi 报错里有同样字样也被扣信",
+      "file": "scripts/kit_hub.py",
+      "old": "quizs_transient = (quizs and audit.get(",
+      "new": "quizs_transient = (audit.get("
+    },
+    {
+      "name": "T05 去掉 rate_limited_until 的前提：Quizs 给了解除时刻也按临时报错加倍扣",
+      "file": "scripts/kit_hub.py",
+      "old": "quizs_transient = (quizs and audit.get(\"rate_limited_until\") is None and not quizs_overloaded",
+      "new": "quizs_transient = (quizs and not quizs_overloaded"
+    }
+  ]
+}

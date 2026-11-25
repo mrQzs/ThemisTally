@@ -3818,6 +3818,33 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **检查**（round224/checks.txt，树是 themis-3.0 的 98aec63e 之上加本轮；检查跑的时候第 223 轮已落地成 467d49c7，落地时变基）：锚点 283 份规格、失效 0；检查脚本过 lint；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）17 条；内核测试：内核实现 188 过、desktop_cli 23 过、exe_search 9 过、调度器 54 过、门禁 t001 基准 59 过（钉着桌面端文档的思考档位一节）；契约（Python、Node、Bun 与启动器）：readonly 96 过，events 与 events-quizs 23 过（含主仓库真实的 pi 与 Quizs 事件流），collect 与 repo-commands 71 过（metrics 也建 attempt 行），run 与 run-quizs 82 过；--json 的形状变了，ui 包整个跑（43 个文件，163 加 208 共 371 条过）；变异如上。检查跑完之后只改了 test_desktop_cli 新用例里两处手打的换行转义（改成 chr(10)，同一个字符串），补跑 test_desktop_cli 23 过、status-effort.py 14/14 抓住（同一份 checks.txt 的 recheck 几行）。
 - **没做**：logs show --json 仍不带档位；角色绑定（config role show）取哪一次运行的生效档位（D13“另做”的第三项）没做；第 224 轮之前收集的 pi attempt 生效档位是 null（界面“未知”），不回头重读 events.jsonl。hub 回合的 effective_levels 是排序去重的，status 照任务书按首次出现的次序。桌面端 UI 设计 9.2 的字段说明（门禁 t001 钉着“示意”）没改。
 
+### 第 225 轮：Quizs 回报的单纯上游错（UPSTREAM）也归临时报错一类，扣信重试，不再一次就标 failed、写阻塞信
+
+- **起因**：
+  - 11-25 10:18Z，T074 的合同端（contract-glm，MiniMax-M3.1-Flash 走 Quizs，回合 20261125T101731943358Z-fe4a）前 6 个请求都是 HTTP 200、协议完整，第 7 个请求（10:18:08Z）没有 transport 事件，7 秒后 Quizs 以退出码 4、error_class UPSTREAM 结束，result 里没有 error_details；回合的 api_error 是“quizs 退出码 4（UPSTREAM）”。内核把阶段标 failed、给站主写阻塞信（账本第 19089 行），站主只能回“照原样重做”。
+  - 同一天 08:38Z，T075 的一审（audit-sonnet，同一个模型走 Quizs）以退出码 4、UPSTREAM_CONNECTION 结束，照第 202 轮扣信 5 分钟后自动重做了。
+  - 原因：quizs_transient 只认 QUIZS_UPSTREAM_CONNECTION 与孤儿名额（第 204 轮），第 202 轮特意把单纯的 UPSTREAM 留在了外面。
+- **改法**（Python 与 TS 两份）：
+  - 新常量 QUIZS_UPSTREAM = “（UPSTREAM）”：api_error（“quizs 退出码 %s（%s）”）里带全角括号的整段，只在 error_class 恰是 UPSTREAM、没带具体原因时出现。光写 UPSTREAM 还会命中 UPSTREAM_CONNECTION（上一条已认）、UPSTREAM_TLS（证书或主机名校验失败，不是临时的）与带具体原因的（“UPSTREAM，STREAM_ERROR”这类）。
+  - quizs_transient 照旧要求 quizs、还没有解除时刻、不是过载，然后 UPSTREAM_CONNECTION、QUIZS_UPSTREAM、孤儿名额三者有一。overloaded、throttled、非 quizs 的 loose 与 TRANSIENT_RE 一个字不改；照样看错误类别的记号，不走文字匹配（QUIZS_PERMIT_HELD 的说明里带着 500）。
+  - 扣信的次数与退避照旧（TRANSIENT_MAX_HOLDS 3：5、10、20 分钟，扣信不写信），连着 3 次还是 UPSTREAM 就交站主、计数清零；它与 UPSTREAM_CONNECTION 记在同一个 transients 计数里。
+  - 重跑没有外部副作用：走 quizs 的协调人、合同、审核、门禁回合只经交差（最后回答里的 json 代码块）交付，报错的回合什么也没交上，信件与状态由内核在回合之后照交差改；门禁工作区里留下的改动下一回合照样看得到，与第 158、202 轮的扣信重做一样；执行端走调度器，不经这里。
+- **测试**：
+  - 第 202 轮的 `test_a_quizs_upstream_connection_error_is_held_as_a_transient` 前 4 步不动（UPSTREAM_CONNECTION 照旧扣 3 次、第 4 次交站主）；原来钉“单纯 UPSTREAM 不扣”的第 5 步换成 UPSTREAM_TLS 不扣（第 202 轮 U02、V02 两条变异靠它抓）。
+  - 新增 `test_a_plain_quizs_upstream_error_is_held_as_a_transient`（TurnRunner）：假 Quizs 连着回 4 次单纯的 UPSTREAM，前三次扣信 300、600、1200 秒、理由“模型接口临时报错”，第 4 次交站主、api_error 注明“内核已经连着扣信重试过 3 次”；之后带 STREAM_ERROR 的上游错、排队超时（QUIZS_PERMIT_HELD，说明里带着 500）不扣；退出码 3 带 retry_at 的照解除时刻扣、不按临时报错加倍（现在的 Quizs 只对 RATE_LIMIT、QUOTA 给退出码 3，这一步钉住先后）；pi 上的合同端报错里有“（UPSTREAM）”照 loose 的规则判，不扣。
+  - 新增 `test_a_contract_turn_ending_in_a_plain_quizs_upstream_error_holds_its_letters`（调度循环，真 TurnRunner、假 Quizs，照 T074 的样子）：合同端在 quizs 上连着以单纯的 UPSTREAM 结束，前 3 次 letters.held（原因“模型接口临时报错”）、阶段 paused、主任务 active、站主信箱空；第 4 次阶段 failed、主任务 blocked、站主收到一封阻塞信，带着“quizs 退出码 4（UPSTREAM）（临时报错，内核已经连着扣信重试过 3 次）”。
+- **契约**（Python、Node、Bun）：hub-turn 的重放名单加 TurnRunner 那一条；第 202 轮那条换了第 5 步，照旧在名单里。
+- **变异**：新写 hub-upstream-transient 两份，新条件的每条规则各一条，全部抓住、都是退出码 1：
+  - py 5 条（-k plain_quizs_upstream）：去掉新条件，挂在前三次扣信的断言上；记号放宽成 UPSTREAM、记号少了右括号，都挂在“带 STREAM_ERROR 的不扣”上；对非 quizs 也生效，挂在 pi 那一步；去掉 rate_limited_until 的前提，挂在退出码 3 带 retry_at 那一步。
+  - ts 5 条（hub-turn 契约重放）：去掉新条件挂在新用例的第 1 个回合（第 99 条记录）；放宽成 UPSTREAM、少了右括号都先挂在第 202 轮那条的 UPSTREAM_TLS 一步（第 98 条）；对非 quizs 也生效挂在 pi 那一步（第 106 条）；去掉前提挂在退出码 3 那一步（第 105 条）。
+  - “宽写法”分得出，不算等价：UPSTREAM_TLS 与带具体原因的上游错都不该扣。
+  - 照跑的旧清单：第 202 轮 hub-quizs-upstream py 2/2、ts 2/2（py 的 U02 挂在第一条断言上：那条用例拿 QUIZS_UPSTREAM_CONNECTION 造假 Quizs 的 error_class，常量一改输入跟着变，第 202 轮起就这样；ts 的 V02 挂在重放的 UPSTREAM_TLS 一步）；第 204 轮锚点挪过的 O04 1/1、R04 1/1；第 181 轮 hub-quizs-overload py 4/4；第 158 轮 hub-k4 py 10/10。合计 30 条全部抓住，mutate 没留下改过的文件。
+  - 第 204 轮 hub-quizs-orphans 两份的 O04、R04 锚在被改的那一行上，改成新式子里“QUIZS_UPSTREAM 一支加孤儿名额一支”的末尾，变异照旧是去掉孤儿名额那一支。
+- **检查**（round225/checks.txt，树是 themis-3.0 的 313b4758 之上加本轮）：锚点 285 份规格、失效 0；检查脚本 lint 通过；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核实现 188 过；内核测试 hub 460 过（原有 458 加新 2 条）；契约 hub-turn 10 过（新用例与改过的第 202 轮那条三边重放）。车道被 hub 的基线检查占得久，r225_checks.sh 跑完头两份变异后按 PID 停掉（下一份还只在排队，树是干净的），其余六份用 r225_rest.sh 在一个车道时段里接着跑完。
+- **没做**：
+  - 带具体原因的上游错（UPSTREAM，STREAM_ERROR：流里报错；UPSTREAM，FINISH_INTERRUPTED：回应被打断）照旧交站主，这一轮只收单纯的。
+  - 单纯的 UPSTREAM 里也有不是临时的（按 C:/Code/Quizs 当前源码；hub 用的 Quizs 是不是同一版未核实）：MiniMax 等提供方的 HTTP 400（参数被拒，Quizs 确认是拒绝，分类照样落到 UPSTREAM）、上下文窗口超限（provider_code CONTEXT_WINDOW_LIMIT，quizs_error_reason 不带出来），api_error 都只显示“quizs 退出码 4（UPSTREAM）”，这一轮起要扣 3 次（35 分钟）才交站主。要分开得让 api_error 带上 Quizs 回报的 provider_code 或 http_status。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

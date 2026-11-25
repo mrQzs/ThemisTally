@@ -1,0 +1,46 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/hub-turn.contract.test.ts",
+    "-t",
+    "pi：交差成功|记下的 TurnRunner.run",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "W01 TS 去掉新条件：单纯的 UPSTREAM 又不扣信",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "error.includes(QUIZS_UPSTREAM_CONNECTION) || error.includes(QUIZS_UPSTREAM)",
+      "new": "error.includes(QUIZS_UPSTREAM_CONNECTION)"
+    },
+    {
+      "name": "W02 TS 记号放宽成 UPSTREAM",
+      "file": "ts/packages/hub/src/constants.ts",
+      "old": "export const QUIZS_UPSTREAM = \"（UPSTREAM）\";",
+      "new": "export const QUIZS_UPSTREAM = \"UPSTREAM\";"
+    },
+    {
+      "name": "W03 TS 记号少了右括号",
+      "file": "ts/packages/hub/src/constants.ts",
+      "old": "export const QUIZS_UPSTREAM = \"（UPSTREAM）\";",
+      "new": "export const QUIZS_UPSTREAM = \"（UPSTREAM\";"
+    },
+    {
+      "name": "W04 TS 对非 quizs 的回合也生效",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "const quizsTransient = quizs && pyGet(",
+      "new": "const quizsTransient = pyGet("
+    },
+    {
+      "name": "W05 TS 去掉 rate_limited_until 的前提",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "const quizsTransient = quizs && pyGet(audit, \"rate_limited_until\") === null && !quizsOverloaded",
+      "new": "const quizsTransient = quizs && !quizsOverloaded"
+    }
+  ]
+}
