@@ -572,15 +572,15 @@ def test_s09_docs():
 
 
 def test_s10_readmes():
-    """S10 / D08（合同 B10）：根 README 的 config hub 一行补 status；ui README 的 redaction 行加 /hub/status、条数改 23、
+    """S10 / D08（合同 B10）：根 README 写 config hub status --json；ui README 的 redaction 行加 /hub/status、条数改 23、
     路由表加 GET /api/v1/hub/status（30 秒）；desktop/web README 页面数改 10、路由清单加 #/hub、快捷键 Ctrl+1…9，
     原有 9 个 #/… 都留。"""
     root = read_rel(ROOT_README_REL)
     ui = read_rel(UI_README_REL)
     web = read_rel(WEB_README_REL)
     problems = []
-    if not re.search(r"config hub show[^\n]*\bstatus\b", root):
-        problems.append("根 README 的 config hub 一行应补上 status")
+    if "config hub status --json" not in root:
+        problems.append("根 README 应写 config hub status --json（主任务与未读的只读命令）")
     for piece in ("/hub/status", "23 条读路由"):
         if piece not in ui:
             problems.append(f"ui README 应含「{piece}」")
