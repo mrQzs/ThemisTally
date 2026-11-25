@@ -512,7 +512,7 @@ def test_static_locked_routes_auth():
     if m is None:
         problems.append("routes-auth.test.ts 应保留条数断言 expect(listed.length).toBe(…)")
     elif int(m.group(1)) < 23:
-        problems.append(f"条数断言的值不少于 23（新事实），实际 toBe({m.group(1)})")
+        problems.append(f"条数断言的值不应少于 23（新事实），实际 toBe({m.group(1)})")
     problems += _no_skip_marks(strip_ts_comments(text))
     fail_if(problems, "routes-auth.test.ts（D04）")
 
@@ -537,7 +537,7 @@ def test_static_locked_kernel_runner():
     else:
         values = [v.strip() for v in m.group(1).split(",") if v.strip()]
         if len(values) < 23:
-            problems.append(f"时限数组不少于 23 个值（末尾补 60、150、30），实际 {len(values)}")
+            problems.append(f"时限数组不应少于 23 个值（末尾补 60、150、30），实际 {len(values)}")
         if len(values) >= 3:
             if values[-3] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):
                 problems.append(f"时限数组的倒数第三个值应是 60（providers），实际 {values[-3]}")
