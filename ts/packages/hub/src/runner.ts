@@ -162,11 +162,13 @@ export function codeFingerprint(files: readonly string[] | null = null): string 
   return digest.digest("hex");
 }
 
-/** git status --porcelain -- <路径…>，在第一个路径所在的目录跑：交回 [起不来时的 Python 文字 | null, 退出码, stdout]。 */
+/** git --no-optional-locks status --porcelain -- <路径…>，在第一个路径所在的目录跑：交回 [起不来时的 Python 文字 | null, 退出码, stdout]。 */
 function gitStatus(paths: readonly string[]): [string | null, number, Buffer] {
   if (paths.length === 0) throw new PyCrash("IndexError", "list index out of range");
   const cwd = dirname(paths[0] as string);
-  const done = spawnSync("git", ["status", "--porcelain", "--", ...paths], { cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 1024 * 1024 * 1024 });
+  // --no-optional-locks（第 223 轮）：status 缺省会拿 .git/index.lock 刷新索引；hub 从主工作区跑时这就是主工作区的仓库，supervisor 定时调到的
+  // 这一刻别的主任务正在结项（cherry-pick、reset --keep、commit）就拿不到锁、结项失败。kernelDirty、kernelChanges 都经这里
+  const done = spawnSync("git", ["--no-optional-locks", "status", "--porcelain", "--", ...paths], { cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, maxBuffer: 1024 * 1024 * 1024 });
   if (done.error) {
     // Windows 上 cwd 不存在时 Python 报 NotADirectoryError（WinError 267），找不到 git 报 WinError 2；都不带路径（同 kernel.ts 的 git）
     return [pyWinErrorMessage(isDirectory(cwd) ? 2 : 267), -1, Buffer.alloc(0)];

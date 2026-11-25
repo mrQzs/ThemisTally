@@ -1,0 +1,36 @@
+{
+ "command": [
+  "python",
+  "-m",
+  "pytest",
+  "tests/test_kit_hub.py",
+  "-q",
+  "-x",
+  "-p",
+  "no:cacheprovider",
+  "-k",
+  "index_lock"
+ ],
+ "cwd": ".",
+ "timeout_seconds": 300,
+ "mutations": [
+  {
+   "name": "P01 kernel_dirty 去掉 --no-optional-locks",
+   "file": "scripts/kit_hub.py",
+   "old": "结项失败\n        proc = subprocess.run([\"git\", \"--no-optional-locks\", \"status\", ",
+   "new": "结项失败\n        proc = subprocess.run([\"git\", \"status\", "
+  },
+  {
+   "name": "P02 kernel_changes 去掉 --no-optional-locks",
+   "file": "scripts/kit_hub.py",
+   "old": "可能正在主工作区结项\n        proc = subprocess.run([\"git\", \"--no-optional-locks\", \"status\", ",
+   "new": "可能正在主工作区结项\n        proc = subprocess.run([\"git\", \"status\", "
+  },
+  {
+   "name": "P03 uncommitted_references 去掉 --no-optional-locks",
+   "file": "scripts/kit_hub.py",
+   "old": "elif git([\"--no-optional-locks\", \"status\", \"--porcelain\", \"--\", path], repo, check=False)",
+   "new": "elif git([\"status\", \"--porcelain\", \"--\", path], repo, check=False)"
+  }
+ ]
+}

@@ -170,7 +170,10 @@ export function cmdInit(args: CommandArgs, out: CommandOut = new PyOut()): numbe
   return EXIT_OK;
 }
 
-/** 任务书里用反引号写的仓库路径，工作区里有、任务基线里没有或有未提交改动的。被 Git 忽略的不算。 */
+/**
+ * 任务书里用反引号写的仓库路径，工作区里有、任务基线里没有或有未提交改动的。被 Git 忽略的不算。git status 带 --no-optional-locks（第 223 轮）：
+ * 站主登记的这一刻别的主任务可能正在主工作区结项，不去抢 .git/index.lock。
+ */
 export function uncommittedReferences(repo: string, brief: string): string[] {
   const problems: string[] = [];
   const found = [...new Set(BRIEF_PATH_RE.finditer(brief).map((match) => match.group.slice(1, -1)))].sort(cmpCodePoints);
@@ -181,7 +184,7 @@ export function uncommittedReferences(repo: string, brief: string): string[] {
     if (path.includes(NUL) || !existsSync(purePathStr(repo, path))) continue;
     if (runCode(["git", "check-ignore", "-q", "--", path], repo, "ignore") === 0) continue;
     if (!pyStrip(git(["ls-tree", "HEAD", "--", path], repo, false))) problems.push(`${path} 没有提交`);
-    else if (pyStrip(git(["status", "--porcelain", "--", path], repo, false))) problems.push(`${path} 有未提交的改动`);
+    else if (pyStrip(git(["--no-optional-locks", "status", "--porcelain", "--", path], repo, false))) problems.push(`${path} 有未提交的改动`);
   }
   return problems;
 }

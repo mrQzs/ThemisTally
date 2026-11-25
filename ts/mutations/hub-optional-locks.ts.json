@@ -1,0 +1,29 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/hub-runner-scenes.contract.test.ts",
+  "packages/contracts/test/hub-commands-scenes.contract.test.ts",
+  "-t",
+  "第 223 轮",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 900,
+ "mutations": [
+  {
+   "name": "T01 TS gitStatus（kernelDirty、kernelChanges）去掉 --no-optional-locks",
+   "file": "ts/packages/hub/src/runner.ts",
+   "old": "spawnSync(\"git\", [\"--no-optional-locks\", \"status\", ",
+   "new": "spawnSync(\"git\", [\"status\", "
+  },
+  {
+   "name": "T02 TS uncommittedReferences 去掉 --no-optional-locks",
+   "file": "ts/packages/hub/src/commands.ts",
+   "old": "git([\"--no-optional-locks\", \"status\", ",
+   "new": "git([\"status\", "
+  }
+ ]
+}

@@ -71,8 +71,8 @@
   {
    "name": "P10 去掉 --no-optional-locks",
    "file": "scripts/kit_hub.py",
-   "old": "[\"--no-optional-locks\", \"status\", ",
-   "new": "[\"status\", "
+   "old": "[\"--no-optional-locks\", \"status\", \"--porcelain=v1\", ",
+   "new": "[\"status\", \"--porcelain=v1\", "
   },
   {
    "name": "P11 换了 attempt 同一组也不再写",

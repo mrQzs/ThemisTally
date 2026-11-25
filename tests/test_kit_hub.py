@@ -4039,6 +4039,26 @@ def test_task_brief_must_not_reference_uncommitted_paths(tmp_path, monkeypatch):
     assert "T002" in kh.Hub(repo).load_state()["tasks"]
 
 
+def test_task_brief_check_leaves_the_index_lock_to_landings(tmp_path, monkeypatch):
+    # 第 223 轮：站主登记主任务（task new）时核对任务书里的路径，在主工作区跑 git status；别的主任务这时可能正在结项、拿着
+    # .git/index.lock。照样认出有改动的路径，锁原样留着；git status 不带选项也照样交回，分得出的是 git 的 trace2 记下的 argv
+    repo, _head = git_repo(tmp_path)
+    (repo / "docs").mkdir()
+    for name in ("a.md", "b.md"):
+        (repo / "docs" / name).write_text(name + chr(10), encoding="utf-8")
+    kh.git(["add", "docs"], repo)
+    kh.git(["commit", "-q", "-m", "docs"], repo)
+    (repo / "docs" / "a.md").write_text("改了没提交" + chr(10), encoding="utf-8")
+    lock, trace = repo / ".git" / "index.lock", tmp_path / "trace2.txt"
+    lock.write_bytes(b"")
+    monkeypatch.setenv("GIT_TRACE2", str(trace))
+    assert kh.uncommitted_references(repo, "照 `docs/a.md` 与 `docs/b.md` 实现") == ["docs/a.md 有未提交的改动"] and lock.is_file()
+    monkeypatch.delenv("GIT_TRACE2")
+    lock.unlink()
+    starts = [line for line in trace.read_text(encoding="utf-8").splitlines() if " status --porcelain -- " in line]
+    assert len(starts) == 2 and all("--no-optional-locks status --porcelain -- docs/" in line for line in starts), starts
+
+
 def test_coordinator_runs_at_high_effort():
     # 用户 2026-10-19 同意：协调人从 max 降到 high（T001 里每回合 1–4.5 分钟，大头是思考输出）
     assert kh.ROSTER[kh.COORDINATOR]["thinking"] == "high"
@@ -10354,6 +10374,33 @@ def test_kernel_changes_counts_a_git_error_as_changed(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "no-such-git-dir"))
     changes = REAL_KERNEL_CHANGES([repo / "README.md"])
     assert len(changes) == 1 and "退出码" in changes[0]
+
+
+def test_kernel_status_leaves_the_index_lock_to_landings(tmp_path, monkeypatch):
+    # 第 223 轮：supervisor 定时调 kernel_dirty，起 hub 之前调 kernel_changes；hub 从主工作区跑时，它们的 git status 就在主工作区的
+    # 仓库里跑。status 缺省会拿 .git/index.lock 刷新索引，这一刻别的主任务正在结项（cherry-pick、reset --keep、commit）就拿不到锁
+    # （第 221 轮给 dirty_landing_paths 补的是同一个选项）。git status 不带选项也照样交回，分得出的是 git 的 trace2 记下的 argv
+    repo, _head = git_repo(tmp_path)
+    readme, trace = repo / "README.md", tmp_path / "trace2.txt"
+    readme.write_text("主工作区里的改动" + chr(10), encoding="utf-8")
+    monkeypatch.setenv("GIT_TRACE2", str(trace))
+    assert kh.kernel_dirty([readme]) is True and REAL_KERNEL_CHANGES([readme]) == [" M README.md"]
+    monkeypatch.delenv("GIT_TRACE2")
+    starts = [line for line in trace.read_text(encoding="utf-8").splitlines() if " status --porcelain -- " in line]
+    assert len(starts) == 2 and all("--no-optional-locks status --porcelain -- " in line for line in starts), starts
+
+
+def test_kernel_status_answers_while_a_landing_holds_the_index_lock(tmp_path):
+    # 第 223 轮：别的主任务正在主工作区结项、拿着 .git/index.lock：kernel_dirty、kernel_changes 照样交回正确的结果，锁原样留着
+    repo, _head = git_repo(tmp_path)
+    readme, extra, lock = repo / "README.md", repo / "kernel_extra.py", repo / ".git" / "index.lock"
+    lock.write_bytes(b"")
+    assert kh.kernel_dirty([readme]) is False and REAL_KERNEL_CHANGES([readme]) == [] and lock.is_file()
+    readme.write_text("主工作区里的改动" + chr(10), encoding="utf-8")
+    extra.write_text("# 新放进来的" + chr(10), encoding="utf-8")
+    assert kh.kernel_dirty([readme, extra]) is True and lock.is_file()
+    assert REAL_KERNEL_CHANGES([readme, extra]) == [" M README.md", "?? kernel_extra.py"] and lock.is_file()
+    lock.unlink()
 
 
 def events_of(hub):

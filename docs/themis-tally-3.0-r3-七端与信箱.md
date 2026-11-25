@@ -3772,6 +3772,24 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **检查**（round222/checks.txt）：锚点 279 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试 kit_roles 127 过（子测试 155）、内核实现 188 过、kit_config 57 过、调度器 54 过、hub 450 过、项目源码 4 过；契约（Python、Node、Bun 与启动器）roles-commands 21 过（hub letters 6 个场景与 1 条常量对照，加原有 14 条），hub-contract-repo 16 过（转交名单两边逐张相同）；命令集变了，ui 包整个跑（43 个文件 371 条过）；变异如上。另用 ui/r222_fuzz.py 随机造 400 与 1200 封信（各种空白、BOM、孤立的 CR、CRLF、码点边界上的正文），三个主任务号的 --json 与文字输出 Python、Node、Bun 逐字节相同。
 - **没做**：本机服务的读路由与“七端与信箱”页（界面那一片另登记）；README 的命令一览与桌面端文档 D11 一行留给界面那一片。读一个主任务的信要把各收件人 new/ 与 cur/ 下的信都读一遍（task-id 只在信里）：用 ui/r222_timing.py 在合成信箱上量过（2848 封、要的主任务 162 封，不读真实信箱），直接起 kit_config.py 的 Python 中位 0.343 秒（空信箱 0.136 秒），Node 0.657 秒（0.423 秒），Bun 0.524 秒（0.208 秒），JSON 输出 916891 字节；经 pi_dispatch 启动器还要加它自己的启动。信再多一个量级，再考虑先按账本的 letter.delivered（记着 msg_id 与 task_id）挑出要读的信。
 
+### 第 223 轮：内核自检的 git status 不再抢主工作区的 index.lock（kernel_dirty、kernel_changes，加上 task new 的任务书核对）
+
+- **起因**：第 221 轮（f723b275）给 dirty_landing_paths 的 git status 加了 --no-optional-locks：status 缺省会拿 .git/index.lock 刷新索引，它拿着锁的那一刻，别的主任务在主工作区结项的 git 命令（cherry-pick、reset --keep、commit）拿不到锁，报“Unable to create …index.lock: File exists”，结项失败（反过来 status 拿不到锁只是不刷新索引，不报错）。做第 221 轮的子代理顺带发现，kernel_dirty、kernel_changes 也在内核所在的仓库跑不带这个选项的 git status：supervisor 起主任务的 runner 之前（supervise_tick）、起 owner sweep 之前（owner_sweep_tick）都调 kernel_dirty，内核指纹变了等落定（kernel_settled）时一直调；起 hub 之前 refuse_dirty_kernel 调 kernel_changes。hub 从主工作区跑时，这就是主工作区的仓库。主仓库的账本（events.jsonl，18847 行）里搜 index.lock 0 条，还没撞上过，这一轮是预防。
+- **改法**（Python 与 TS 两份，三边起 git 的 argv 逐字相同；输出解析、交回值、事件与报错文字一个字不变）：
+  - 逐处判了在仓库里跑 git status 的地方（Python：kit_hub.py，与它在进程内调的 pi_dispatch、codekit；TS：packages/hub/src）。改的三处都不在落地锁里、在主工作区跑、只读，位置照第 221 轮写成 `git --no-optional-locks status …`：
+    - kernel_dirty、kernel_changes：`git --no-optional-locks status --porcelain -- <内核文件…>`（TS 两个都经 runner.ts 的 gitStatus，改一处）；
+    - uncommitted_references（TS 叫 uncommittedReferences）：站主 task new 时核对任务书里反引号写的路径，`git --no-optional-locks status --porcelain -- <路径>`。这一处不在起因的名单里，照同一条规矩判进来：站主登记的那一刻，别的主任务可能正在主工作区结项。
+  - 不改的：commit_records（TS 叫 commitRecords）在结项里、持着落地锁，紧接着自己就 add、commit；workspace_status（TS 叫 workspaceStatus）跑在阶段与 attempt 的 worktree 里，链接 worktree 的索引与锁是自己的（.git/worktrees/<名>/index.lock），碰不到主工作区的锁；dirty_landing_paths（TS 叫 dirtyLandingPaths）第 221 轮已带；调度器（Python 的 pi_dispatch、TS 的 dispatcher）跑 status 的几处都经它的 git()，没另给环境，缺省的 git_env 已设 GIT_OPTIONAL_LOCKS=0（与这个选项等价），pi_dispatch 的那几处（unindexable_paths、prepare、run、doctor）kit_hub 只经调度器的子进程调；codekit 的 baseline 取样也设了 GIT_OPTIONAL_LOCKS=0，kit_hub 不在进程内调它；`quizs … live status` 不是 git。
+- **测试**：test_kit_hub 新加 3 条（名字都带 index_lock）：
+  - kernel_dirty、kernel_changes：GIT_TRACE2 记下 git 的 argv，两次 status 都带 --no-optional-locks；
+  - 主工作区先放一个 .git/index.lock：干净时、改了 README.md 又新放一个文件时，kernel_dirty 与 kernel_changes 都照样交回正确结果，锁原样还在；
+  - uncommitted_references：index.lock 被拿着时照样认出有改动的 docs/a.md，锁原样还在，trace2 里两次 status 都带这个选项。
+  - 不带这个选项的 status 有锁也照样交回（只是不刷新索引），分得出的只有 argv。
+- **契约**（Python、Node、Bun）：hub-runner-scenes 加第 223 轮手写场景 1 条（kernel_changes、kernel_dirty），hub-commands-scenes 加 1 条（uncommitted_references）。主工作区先放好 index.lock，三边各用自己的 GIT_TRACE2 文件，交回值三边逐字比，断言必有的结果（`[" M scripts/hub/deliver.ts"]` 与 true；`["docs/a.md 有未提交的改动"]`）与锁还在，再断言三边的 trace2 里各两次 status 都带 --no-optional-locks。
+- **变异**：新写 hub-optional-locks.py.json（Python 3 条，-k index_lock 只跑新用例）与 hub-optional-locks.ts.json（TS 2 条，-t 只跑两份契约的第 223 轮场景），每处改动一条“去掉 --no-optional-locks”；kernel_dirty 与 kernel_changes 起 git 的那一行一模一样，锚点各带上它上面一行注释的末尾。第 221 轮 hub-dirty-landing.py 的 P10 锚点原来是 `["--no-optional-locks", "status", `，uncommitted_references 改了之后在 kit_hub.py 里出现两次，加长到带 `"--porcelain=v1"`（那份清单的别处一个字节不动）。
+- **检查**（round223/checks.txt，树是 themis-3.0 的 98aec63e 之上加本轮）：锚点 283 份规格、失效 0；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）16 条；内核测试 hub 458 过（原有 455 加新 3 条）、内核实现 188 过；契约（Python、Node、Bun）hub-runner 与 hub-runner-scenes 27 过（采样 3 条；手写 24 条，其中第 223 轮 1 条）、hub-commands 与 hub-commands-scenes 25 过（采样 3 条；手写 22 条，其中第 223 轮 1 条）；变异 hub-optional-locks.py 3/3、hub-optional-locks.ts 2/2 抓住，都是退出码 1：Python 的 kernel_dirty、kernel_changes 两条挂在 trace2 的 argv 断言上（两次 status 里少带的正是被改的那一次），uncommitted_references 那条挂在它自己那条用例的 argv 断言上；TS 两条挂在各自场景的 trace2 断言上（Python 那一边带、Node 与 Bun 两边不带），三边的交回值照样逐字相同。锚点挪过的 hub-dirty-landing.py P10 单跑 1/1，挂在第 221 轮那条用例的 argv 断言上。
+- **没做**：结项那一方（cherry-pick、reset --keep、commit）撞上 index.lock 时不重试：内核之外的进程（编辑器的 git 插件、站主手动跑的 git status）照样会拿这把锁，真撞上再看。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

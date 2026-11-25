@@ -5,6 +5,8 @@
 //   - 用例经 REAL_KERNEL_CHANGES 调、采样器包不到的 kernel_changes（7873、7893），与同样几种情形的 kernel_dirty；
 //   - E3：选择文件的 hub 是 ts 时内核文件多出 TS 的源码与依赖清单（只有 TS 有）；
 //   - 变异检验补的：采样、跑到静止都走不到的分支（剧本交回内层函数，记下的调用三边比），每条 it 的标题后写了对着哪几条变异。
+//   - 第 223 轮：kernel_changes、kernel_dirty 的 git status 带 --no-optional-locks（主工作区的 index.lock 被别的主任务拿着时照样交回、
+//     锁原样留着；git 的 trace2 记下三边各自的 argv）。
 // 不写转义序列。
 import type { ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -540,4 +542,25 @@ describe("第 ⑤j2 片：E3 内核文件（⑤j 设计稿第 6 节）", () => {
     expect(onTs[1], "hub 是 ts 时 ts-node 与 Python").toEqual(onTs[0]);
     expect(onTs[2], "hub 是 ts 时 bun 与 Python").toEqual(onTs[0]);
   }, 600_000);
+});
+
+describe("第 223 轮：内核自检的 git status 带 --no-optional-locks（手写）", () => {
+  it("kernel_changes、kernel_dirty：别的主任务拿着主工作区的 index.lock 结项时照样交回、锁原样留着；git 的 trace2 记下三边各自的 argv 都带这个选项", () => {
+    const kernel = { "scripts/kit_hub.py": `# kernel${LF}`, "scripts/hub/deliver.ts": `// deliver${LF}` };
+    const { repo } = newRepo("kernel-locked", kernel);
+    put(repo, "scripts/hub/deliver.ts", `// changed${LF}`);
+    put(repo, ".git/index.lock", "");
+    const files = Object.keys(kernel).map((rel) => join(repo, ...rel.split("/")));
+    const traces = IMPLS.map((impl) => join(tempDir(`kernel-trace-${impl.name}`), "trace2.txt"));
+    const [python, ...others] = IMPLS.map((impl, at) => runBatch(impl, ["kernel_changes", "kernel_dirty"].map((fn): ProbeRequest => ({
+      op: "hub.contract", fn, args: [toTagged(py(files))], env: { GIT_TRACE2: traces[at] as string },
+    })), REPLAY_TIMEOUT));
+    for (const other of others) expect(other).toEqual(python);
+    const values = (python ?? []).map((result) => (result["ok"] ? fromTagged(result["value"] as Tagged) : [result["error"], result["message"]]));
+    expect([...values, existsSync(join(repo, ".git", "index.lock"))]).toEqual([[" M scripts/hub/deliver.ts"], true, true]);
+    // 不带这个选项的 git status 有锁也照样交回（只是不刷新索引），三边的结果分不出来；看 trace2 里每次起 git 的整条 argv
+    const starts = traces.map((trace) => readFileSync(trace, "utf8").split(LF).filter((line) => line.includes(" status --porcelain -- ")));
+    expect(starts.map((lines) => lines.map((line) => line.includes("--no-optional-locks status --porcelain -- "))), "三边各两次（kernel_changes、kernel_dirty），都带这个选项")
+      .toEqual([[true, true], [true, true], [true, true]]);
+  }, 1_800_000);
 });

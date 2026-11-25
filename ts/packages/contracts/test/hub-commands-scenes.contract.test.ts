@@ -3,20 +3,22 @@
 //   - 整份测试里没有用例调的 cmd_init、cmd_take、cmd_exec_recheck；
 //   - 采样跳过的那一次：status 时 T002 的 runner 锁被另一个进程（真的 Python 子进程，kit_hub.DirLock）拿着；lock_alive 的几种 owner.json；
 //     runner.json 的几种写法；
-//   - task_quiet：主任务的 runner 锁有活的持有者时先打印“等 … 办完手上这一步”再等；supervisor 拿着总锁时只等主任务的锁。
+//   - task_quiet：主任务的 runner 锁有活的持有者时先打印“等 … 办完手上这一步”再等；supervisor 拿着总锁时只等主任务的锁；
+//   - 第 223 轮：uncommitted_references 的 git status 带 --no-optional-locks（主工作区的 index.lock 被别的主任务拿着时照样认出、锁原样留着；
+//     git 的 trace2 记下三边各自的 argv）。
 // 不写转义序列。
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { COORDINATOR, OWNER } from "@themis/hub/constants";
 import { Hub, canonicalState } from "@themis/hub/mailbox";
 import { newTaskState } from "@themis/hub/taskstate";
 import { afterAll, describe, expect, it } from "vitest";
-import { toTagged } from "../src/tagged.ts";
-import { REPO, REPLAY_TIMEOUT } from "./harness.ts";
+import { type Tagged, fromTagged, toTagged } from "../src/tagged.ts";
+import { IMPLS, REPO, REPLAY_TIMEOUT, runBatch } from "./harness.ts";
 import { AT, BT, LF, type Scene, agreeFlow, flow, kernelPython, pd, py, returned, scene, written } from "./flow-fixtures.ts";
-import { put, removeCreated, tempDir } from "./repo-fixtures.ts";
+import { newRepo, put, removeCreated, tempDir } from "./repo-fixtures.ts";
 import { BASE_FILES, BOX, failure, letter, lettersTo, setStage, stateAfter } from "./engine-fixtures.ts";
 import { holdLock } from "./runner-fixtures.ts";
 
@@ -446,5 +448,25 @@ describe("第 ⑤j1 片：themistally-04 抽查补的场景（手写，标题里
     ]);
     const parsed = (at: number) => JSON.parse(stdoutOf(states[at])) as { turns: { task: string }[]; exec: Record<string, { attempts: number }> };
     expect([parsed(0).turns.map((row) => row.task), stdoutOf(states[1]).split(LF)[0], parsed(2).exec["T001"]?.attempts]).toEqual([["?"], "## ?", 1]);
+  }, 600_000);
+});
+
+describe("第 223 轮：task new 核对任务书的 git status 带 --no-optional-locks（手写）", () => {
+  it("uncommitted_references：别的主任务拿着主工作区的 index.lock 结项时照样认出有改动的路径、锁原样留着；git 的 trace2 记下三边各自的 argv 都带这个选项", () => {
+    const { repo } = newRepo("brief-locked", { "docs/a.md": `a${LF}`, "docs/b.md": `b${LF}` });
+    put(repo, "docs/a.md", `改了没提交${LF}`);
+    put(repo, ".git/index.lock", "");
+    const brief = `照 ${BT}docs/a.md${BT} 与 ${BT}docs/b.md${BT} 实现${LF}`;
+    const traces = IMPLS.map((impl) => join(tempDir(`brief-trace-${impl.name}`), "trace2.txt"));
+    const [python, ...others] = IMPLS.map((impl, at) => runBatch(impl, [{
+      op: "hub.contract", fn: "uncommitted_references", args: [toTagged(py(repo)), toTagged(py(brief))], env: { GIT_TRACE2: traces[at] as string },
+    }], REPLAY_TIMEOUT));
+    for (const other of others) expect(other).toEqual(python);
+    const values = (python ?? []).map((result) => (result["ok"] ? fromTagged(result["value"] as Tagged) : [result["error"], result["message"]]));
+    expect([...values, existsSync(join(repo, ".git", "index.lock"))]).toEqual([["docs/a.md 有未提交的改动"], true]);
+    // 不带这个选项的 git status 有锁也照样交回（只是不刷新索引），三边的结果分不出来；看 trace2 里每次起 git 的整条 argv
+    const starts = traces.map((trace) => readFileSync(trace, "utf8").split(LF).filter((line) => line.includes(" status --porcelain -- ")));
+    expect(starts.map((lines) => lines.map((line) => line.includes("--no-optional-locks status --porcelain -- docs/"))), "三边各两次（两个路径），都带这个选项")
+      .toEqual([[true, true], [true, true], [true, true]]);
   }, 600_000);
 });

@@ -514,7 +514,9 @@ def kernel_dirty(files: Optional[Sequence[Path]] = None) -> bool:
     """内核文件有没有未提交的改动。不在 Git 仓库里、git 出错都按“有”算：说不清是哪一份代码，就不自动重启。"""
     paths = list(files if files is not None else kernel_files())
     try:
-        proc = subprocess.run(["git", "status", "--porcelain", "--"] + [str(p) for p in paths],
+        # --no-optional-locks（第 223 轮）：status 缺省会拿 .git/index.lock 刷新索引；hub 从主工作区跑时这就是主工作区的仓库，
+        # supervisor 定时调到的这一刻别的主任务正在结项（cherry-pick、reset --keep、commit）就拿不到锁、结项失败
+        proc = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "--"] + [str(p) for p in paths],
                               cwd=str(paths[0].parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL)
     except OSError:
@@ -526,7 +528,8 @@ def kernel_changes(files: Optional[Sequence[Path]] = None) -> List[str]:
     """内核文件里没提交的改动（git status --porcelain 的行；git 出错时给一句说明）。"""
     paths = list(files if files is not None else kernel_files())
     try:
-        proc = subprocess.run(["git", "status", "--porcelain", "--"] + [str(p) for p in paths],
+        # --no-optional-locks：同 kernel_dirty（第 223 轮），起 hub 的这一刻别的主任务可能正在主工作区结项
+        proc = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "--"] + [str(p) for p in paths],
                               cwd=str(paths[0].parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL)
     except OSError as exc:
@@ -7216,7 +7219,8 @@ BRIEF_PATH_RE = re.compile(r"`([^`\n]+)`")
 
 def uncommitted_references(repo: Path, brief: str) -> List[str]:
     """任务书里用反引号写的仓库路径，工作区里有、任务基线里没有或有未提交改动的：工人在任务基线的 worktree 里
-    看不到它们（T002：设计稿没入库）。被 Git 忽略的路径（证据之类）不算，claude 工人能读主工作区。"""
+    看不到它们（T002：设计稿没入库）。被 Git 忽略的路径（证据之类）不算，claude 工人能读主工作区。git status 带
+    --no-optional-locks（第 223 轮）：站主登记的这一刻别的主任务可能正在主工作区结项，不去抢 .git/index.lock。"""
     problems: List[str] = []
     for raw in sorted(set(BRIEF_PATH_RE.findall(brief))):
         path = raw.strip().rstrip("/")
@@ -7232,7 +7236,7 @@ def uncommitted_references(repo: Path, brief: str) -> List[str]:
             continue
         if not git(["ls-tree", "HEAD", "--", path], repo, check=False).strip():
             problems.append("%s 没有提交" % path)
-        elif git(["status", "--porcelain", "--", path], repo, check=False).strip():
+        elif git(["--no-optional-locks", "status", "--porcelain", "--", path], repo, check=False).strip():
             problems.append("%s 有未提交的改动" % path)
     return problems
 
