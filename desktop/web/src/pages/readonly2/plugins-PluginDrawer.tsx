@@ -9,7 +9,6 @@ import {
   drawerWarning,
   joinList,
   lockView,
-  verifyFailureText,
   verifyNotPassedWords,
   verifyPassed,
   type PluginRow,
@@ -18,10 +17,9 @@ import './plugins-styles.css';
 
 export type PluginReader = (id: string) => Promise<Envelope<PluginShowData>>;
 
-/** 抽屉里的核对失败（只由视图传进来；没有时不显示）。 */
+/** 抽屉里的核对失败（只由视图传进来；没有时不显示；text 是视图写好的一行文字）。 */
 export interface PluginDrawerVerifyFailure {
-  command: readonly string[];
-  exit_code: number | null;
+  text: string;
   messages: readonly string[];
 }
 
@@ -109,7 +107,7 @@ export function PluginDrawer({
       )}
       {verifyFailure !== undefined && (
         <div className="r2-drawer__error">
-          <p className="r2-drawer__error-cmd">{verifyFailureText(verifyFailure)}</p>
+          <p className="r2-drawer__error-cmd">{verifyFailure.text}</p>
           {verifyFailure.messages.length > 0 && (
             <pre className="r2-drawer__error-msg">{verifyFailure.messages.join('\n')}</pre>
           )}

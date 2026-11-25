@@ -4,7 +4,7 @@
 // 「一致/漂移/无效/本轮不支持」四值，resource 取「一致/不一致」或 null（链接类失败）；problems 是自由文字，
 // 这里只写普通文字（不放像凭据的内容，脱敏会整条遮掉）。
 // 纯类型导入（编译后擦除，不产生运行时循环）。
-import type { PluginsVerifyData, PluginsVerifyRow } from '../api';
+import type { PluginsVerifyData } from '../api';
 
 // 三行：两行锁与资源都是一致，docs-checks 漂移且资源不一致（问题只写一句普通文字）。
 export const PLUGINS_VERIFY_DATA: PluginsVerifyData = {
@@ -27,19 +27,3 @@ export const EMPTY_PLUGINS_VERIFY: PluginsVerifyData = {
   not_installed: [],
   problems: [],
 };
-
-/** 深拷贝一份：桩数据不许被上一次读改坏（照 api.ts 的 clone 口径）。 */
-export function copyPluginsVerify(data: PluginsVerifyData): PluginsVerifyData {
-  return {
-    ok: data.ok,
-    plugins_root_link: data.plugins_root_link,
-    plugins: data.plugins.map((row: PluginsVerifyRow) => ({ ...row, problems: [...row.problems] })),
-    not_installed: [...data.not_installed],
-    problems: [...data.problems],
-  };
-}
-
-/** 桩按 id 过滤：id 在表里只给那一行，不在表里给 null。 */
-export function pluginsVerifyRow(id: string): PluginsVerifyRow | null {
-  return PLUGINS_VERIFY_DATA.plugins.find((row) => row.id === id) ?? null;
-}

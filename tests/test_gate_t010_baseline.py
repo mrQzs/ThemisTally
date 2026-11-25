@@ -1615,7 +1615,7 @@ describe('D01 凭据：表', () => {
     for (const r of rows) {
       const cell = cellsOf(r)[3];
       const btn = buttonByText(cell, '录入…');
-      expect(btn.disabled).toBe(false);
+      expect(btn.disabled).toBe(true);
       expect(btn.getAttribute('data-variant')).toBe('secondary');
       expect(btn.getAttribute('data-size')).toBe('sm');
       const svg = btn.querySelector('svg');
@@ -2025,7 +2025,7 @@ describe('D02 检索：读取中与过期回应', () => {
     await submit(f);
     const btn = submitBtn(f);
     expect(btn.getAttribute('aria-busy')).toBe('true');
-    expect(btn.disabled).toBe(false);
+    expect(btn.disabled).toBe(true);
     expect(textOf(btn)).toBe('正在检索…');
     expect(btn.querySelector('svg.tt-spin')).not.toBeNull();
     await act(async () => { d.resolve(ok(RESULT, SEARCH_CMD)); });

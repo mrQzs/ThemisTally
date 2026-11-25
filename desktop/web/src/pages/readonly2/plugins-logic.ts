@@ -91,12 +91,3 @@ export function verifyNotPassedWords(result: PluginsVerifyRow): string {
   if (result.resource !== '一致') parts.push(`资源${result.resource ?? '未核对'}`);
   return parts.join('、');
 }
-
-/**
- * 核对失败的一行文字：有命令与退出码写「没能核对：命令（...）返回退出码 N。」，没有收到回应时只写那一句
- * （请求被拒时命令是空数组、退出码是 null，照 PageFrame 出错块的口径）。
- */
-export function verifyFailureText(failure: { command: readonly string[]; exit_code: number | null }): string {
-  if (failure.command.length === 0 || failure.exit_code === null) return '没有收到服务的回应';
-  return `没能核对：命令（${failure.command.join(' ')}）返回退出码 ${failure.exit_code}。`;
-}

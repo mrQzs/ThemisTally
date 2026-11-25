@@ -403,7 +403,7 @@ def test_static_quizs_routes_registered():
             problems.append(f'READ_ROUTE_ARGV 里应有 "{name}" 的模板')
         elif not _argv_written(template.group(0), *argv):
             problems.append(f'READ_ROUTE_ARGV 的 {name} 模板应恰为 {list(argv)}')
-    # 条数注释：三处 24 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
+    # 条数注释：三处 25 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
     if len(re.findall(r"25\s*条", text)) < 3:
         problems.append("readroutes.ts 的条数注释应有三处改成 25 条（文件头、readRoutes() 说明、登记表说明）")
     if re.search(r"api\.hub\.roles\.get\s*是第\s*20\s*条", text) is None or "追加在表末" not in text:

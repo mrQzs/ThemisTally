@@ -11,13 +11,12 @@ import {
   lockView,
   pluginAction,
   statusTone,
-  verifyFailureText,
   verifyNotPassedWords,
   verifyPassed,
   verifyRowMatches,
   type PluginRow,
 } from './plugins-logic';
-import { PluginDrawer, type PluginDrawerVerifyFailure, type PluginReader } from './plugins-PluginDrawer';
+import { PluginDrawer, type PluginReader } from './plugins-PluginDrawer';
 import { useWriteFlow, type WriteSpec } from '../../writes/useWriteFlow';
 import { WriteFlow } from '../../writes/WriteConfirmDialog';
 import type { PluginVerifyState } from './plugins-verify';
@@ -53,6 +52,12 @@ const LOCK_ICONS = {
 };
 
 const noReload = (): Promise<void> => Promise.resolve();
+
+// 核对失败的一行文字：有命令与退出码写「没能核对：命令（...）返回退出码 N。」，没有收到回应时只写那一句。
+function verifyFailureText(failure: { command: readonly string[]; exit_code: number | null }): string {
+  if (failure.command.length === 0 || failure.exit_code === null) return '没有收到服务的回应';
+  return `没能核对：命令（${failure.command.join(' ')}）返回退出码 ${failure.exit_code}。`;
+}
 
 function LockCell({ value, reason }: { value: string; reason: string }) {
   const view = lockView(value, reason);
@@ -206,7 +211,7 @@ export function PluginsView({
     : null;
   const drawerFailure =
     openRow !== null && verifyState?.failedId === openRow.id && verifyState.failure !== null
-      ? (verifyState.failure as PluginDrawerVerifyFailure)
+      ? { text: verifyFailureText(verifyState.failure), messages: verifyState.failure.messages }
       : undefined;
   const reverify = () => {
     if (verifyState === undefined || openRow === null) return;

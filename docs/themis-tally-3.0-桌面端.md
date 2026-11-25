@@ -722,6 +722,7 @@ flowchart LR
   - **改由事务层实现**（D2 内核第 114 轮，themistally-15 同意）：拆纯函数的目的是写入与预览共用一份修改逻辑。改为让 `ConfigTransaction` 多一种预览形态：不拿锁读入，handler 照原样修改再 `publish`；预览的 `publish` 照常整份校验，把变化与运行中切换的扫描（D8 的同一个判定，只扫描、不拒绝）记下，不写文件、不存快照、不记审计。handler 不用拆，修改代码只有一份，不会分成两条慢慢分叉的路；代价是预览时收起 handler 原有的文字输出（只留 WARN 行进预览），stdout 只有一份 JSON，由一条通用用例逐条命令核对“`.agent/` 前后逐字节一致、stdout 恰好一份 JSON”。
 - **KP**：`plugins enable|disable` 现有的 `--dry-run` 在写入事务里运行（KP:627–653），改成同样的纯读路径，并补 `--json` 与 `state`；接受 `--expect-state`（它们写的是配置的 `plugins` 段）。
   - **实现说明**（D2 内核第 116 轮）：走第 114 轮的事务层预览。不带 `--json` 的 `--dry-run` 仍是原有的文字预览，一字不差（§8：现有命令的输出不变），只是不再拿配置锁；`--dry-run --json` 是与 config 写命令同一形状的预览 JSON，权限差异放在 `notes`。
+  - 只读的 `plugins verify --json`（T076）：插件页的 [核对全部] 与抽屉里的 [重新核对] 点一下经本机服务跑内核的这条命令（GET /api/v1/plugins-verify，可选查询参数 id），核对结果写在列表的「状态」格里，失败时显示命令、退出码与内核报错原文并附「重试」；只读，不写操作。
 - **PD**：
   - `status --json` 给运行中的 attempt 补 `live` 对象（D7），文本输出不变；
   - 新增公开的 `redact_json`（就是现有的 `_redact_json`，按键名处理），供安全读取与服务的二道脱敏使用（r4-B1）。现有 `redact_obj` 的调用点不在本文范围，另记一条待办；
