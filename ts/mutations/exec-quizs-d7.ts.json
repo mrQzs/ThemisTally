@@ -66,8 +66,8 @@
     {
       "name": "S03 schema 要求每一行都有 carrier",
       "file": "ts/packages/contracts/schemas/status-v1.schema.json",
-      "old": "      \"cost_status\"\n    ],",
-      "new": "      \"cost_status\",\n      \"carrier\"\n    ],"
+      "old": "      \"effort_effective\"\n    ],",
+      "new": "      \"effort_effective\",\n      \"carrier\"\n    ],"
     },
     {
       "name": "S04 status 的输入名单漏了 contract.json（载体按冻结合同判）",

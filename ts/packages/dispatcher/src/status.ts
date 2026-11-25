@@ -7,6 +7,7 @@ import { type PyDict, type PyValue, dumps } from "@themis/base/pyjson";
 import { displayPath, firstLinkComponent, isLinkOrJunction, isWithin, pyResolve } from "@themis/base/pypath";
 import { D, PY_END, cmpCodePoints, codePoints, pyIntParse, pyRegex } from "@themis/base/pyre";
 import { DECISIONS_RECORD } from "./decision-records.ts";
+import { executorClass } from "./executor.ts";
 import { repoConfig } from "./kernel-config.ts";
 import { attemptAdapter } from "./metrics.ts";
 import { DispatchError, EXIT_OK, EXIT_USAGE, Repo, readJsonOr } from "./repo.ts";
@@ -148,12 +149,13 @@ export function attemptRow(repo: Repo, runDir: string): PyDict {
     checksText = `${passed}/${pyLenValue(results)}`;
   }
   const usage = pyTruthy(pyGet(events, "usage")) ? pyGet(events, "usage") : new Map();
+  const state = getState(runDir);
   return new Map<string, PyValue>([
     ["attempt", displayPath(runDir, repo.runsDir)],
     ["task_id", pyGet(meta, "task_id")],
     ["plan_version", pyGet(meta, "plan_version")],
     ["attempt_no", pyGet(meta, "attempt_no")],
-    ["state", getState(runDir)],
+    ["state", state],
     ["started", isDir(path.join(runDir, "claim"))],
     ["exit_code", pyGet(run, "exit_code")],
     ["wall_seconds", pyGet(run, "wall_seconds")],
@@ -167,7 +169,45 @@ export function attemptRow(repo: Repo, runDir: string): PyDict {
     ["tokens", pyGet(usage, "totalTokens")],
     ["cost", pyGet(cost, "total")],
     ["cost_status", pyTruthy(events) ? pyGet(cost, "status") : null],
+    // 第 224 轮（桌面端 D11）：每一行都有这两个键，界面按有没有键分出“未知”；运行中的 attempt 还没有生效档位
+    ["effort_requested", requestedEffort(runDir, meta, events)],
+    ["effort_effective", state === "RUNNING" ? null : effectiveEffort(events)],
   ]);
+}
+
+/** 第 224 轮：值是对象时取键；不是对象、没有这个键都给 null（档位取不到就当没有，不照 dict.get 抛错）。 */
+function lookup(value: PyValue | undefined, key: string): PyValue {
+  return value instanceof Map ? (value.get(key) ?? null) : null;
+}
+
+/** pi_dispatch._effort_level（第 224 轮）：思考档位的取值，非空字符串原样，别的都当作没有（null）。 */
+function effortLevel(value: PyValue): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/**
+ * pi_dispatch._requested_effort（第 224 轮）：attempt 要求的思考档位。先看 events-summary.json 的 requested_model.thinking（collect 之后
+ * 才有）；没有就看 prepare 记下的：冻结合同按角色写时是 meta.json 里版本记录副本 executor_binding 的 thinking，别的合同是 contract.json
+ * 里 executor 写明的 thinking。哪一处不是非空字符串就看下一处，都没有是 null。
+ */
+function requestedEffort(runDir: string, meta: PyValue, events: PyValue): string | null {
+  const level = effortLevel(lookup(lookup(events, "requested_model"), "thinking"));
+  if (level !== null) return level;
+  const executor = lookup(readJsonOr(path.join(runDir, "contract.json"), new Map()), "executor");
+  if (executorClass(executor) === "role") return effortLevel(lookup(lookup(meta, "executor_binding"), "thinking"));
+  return effortLevel(lookup(executor, "thinking"));
+}
+
+/**
+ * pi_dispatch._effective_effort（第 224 轮）：只取内核记下、collect 写进 events-summary.json 的值，不拿要求的档位或提供方回报的档位
+ * 顶替。pi 是 assistant_thinking_levels（collect 已按首次出现的次序去重）用逗号连起来；Quizs 的摘要（carrier 是 quizs）是
+ * quizs.thinking.mapped。没有这些字段（第 224 轮之前收集的、还没收集的）都是 null。
+ */
+function effectiveEffort(events: PyValue): string | null {
+  if (lookup(events, "carrier") === "quizs") return effortLevel(lookup(lookup(lookup(events, "quizs"), "thinking"), "mapped"));
+  const levels = lookup(events, "assistant_thinking_levels");
+  const shown = Array.isArray(levels) ? levels.map(effortLevel).filter((level): level is string => level !== null) : [];
+  return shown.length ? shown.join(",") : null;
 }
 
 /** for item in value：list 逐项，dict 逐键，str 逐字符；别的类型照 Python 报 TypeError。 */

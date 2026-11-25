@@ -3541,6 +3541,9 @@ def summarize_events(events_path: Path, work_dir: Path, executor: Dict[str, Any]
     response_models = sorted({str(m.get("responseModel")) for m in assistant if m.get("responseModel")})
     provider_levels = sorted({str(m.get("providerThinkingLevel")) for m in assistant
                               if m.get("providerThinkingLevel")})
+    # 第 224 轮：assistant 消息的 thinkingLevel 是 pi 给这条消息实际用的档位（没有映射的档位会静默降档，桌面端 D11 的生效档位）；
+    # providerThinkingLevel 是提供方回报的，照旧另记。按首次出现的次序去重
+    thinking_levels = list(dict.fromkeys(str(m["thinkingLevel"]) for m in assistant if m.get("thinkingLevel")))
     model_match = bool(assistant) and all(pair == requested for pair in actual)
     stderr_flags: List[str] = []
     if stderr_path is not None and stderr_path.exists():
@@ -3593,6 +3596,7 @@ def summarize_events(events_path: Path, work_dir: Path, executor: Dict[str, Any]
         "actual_models": [{"provider": p, "model": m} for p, m in actual],
         "response_models": response_models,
         "provider_thinking_levels": provider_levels,
+        "assistant_thinking_levels": thinking_levels,
         "thinking_evidence": ("provider_reported" if provider_levels else
                               "not_reported：该协议或配置不回报 providerThinkingLevel，只能确认请求的级别；"
                               "实际发送形式取决于协议（例如 anthropic-messages 预算模式把 high 映射为 thinking 预算）"),
@@ -3866,6 +3870,8 @@ def summarize_quizs_events(events_path: Path, executor: Dict[str, Any], plan_tex
         "actual_models": [{"provider": p, "model": m} for p, m in actual],
         "response_models": response_models,
         "provider_thinking_levels": levels,
+        # 第 224 轮：键序同 pi 的摘要。Quizs 的事件不按消息记档位：实际发出的档位是 quizs.thinking.mapped，status 读它
+        "assistant_thinking_levels": [],
         "thinking_evidence": "provider_reported" if levels else QUIZS_THINKING_UNREPORTED,
         "model_match": model_match,
         "assistant_messages": assistant,
@@ -8914,10 +8920,11 @@ def _attempt_row(repo: Repo, run_dir: Path) -> Dict[str, Any]:
     results = checks.get("results", [])
     verdict = latest_verdict(run_dir)
     cost = events.get("cost") or {}
+    state = get_state(run_dir)
     return {
         "attempt": display_path(run_dir, repo.runs_dir), "task_id": meta.get("task_id"),
         "plan_version": meta.get("plan_version"), "attempt_no": meta.get("attempt_no"),
-        "state": get_state(run_dir), "started": (run_dir / "claim").is_dir(), "exit_code": run.get("exit_code"),
+        "state": state, "started": (run_dir / "claim").is_dir(), "exit_code": run.get("exit_code"),
         "wall_seconds": run.get("wall_seconds"), "events_ok": events.get("ok"),
         "violations": len(scope.get("violations", [])) if scope else None,
         "checks": "%d/%d" % (sum(1 for r in results if r.get("passed")), len(results)) if results else "-",
@@ -8926,7 +8933,45 @@ def _attempt_row(repo: Repo, run_dir: Path) -> Dict[str, Any]:
         "human_minutes": verdict.get("human_minutes"),
         "tokens": (events.get("usage") or {}).get("totalTokens"),
         "cost": cost.get("total"), "cost_status": cost.get("status") if events else None,
+        # 第 224 轮（桌面端 D11）：每一行都有这两个键，界面按有没有键分出“未知”；运行中的 attempt 还没有生效档位
+        "effort_requested": _requested_effort(run_dir, meta, events),
+        "effort_effective": None if state == "RUNNING" else _effective_effort(events),
     }
+
+
+def _effort_level(value: Any) -> Optional[str]:
+    """第 224 轮：思考档位的取值：非空字符串原样，别的都当作没有（None）。"""
+    return value if isinstance(value, str) and value else None
+
+
+def _requested_effort(run_dir: Path, meta: Dict[str, Any], events: Dict[str, Any]) -> Optional[str]:
+    """第 224 轮：status 每行的 effort_requested，attempt 要求的思考档位。先看 events-summary.json 的 requested_model.thinking
+    （collect 之后才有）；没有就看 prepare 记下的：冻结合同（contract.json）按角色写时是 meta.json 里版本记录副本 executor_binding
+    的 thinking，别的合同是 contract.json 里 executor 写明的 thinking（没写的要到 run 才由 PI_EXEC_THINKING 或缺省补上，这里不猜）。
+    哪一处不是非空字符串就看下一处，都没有是 None。"""
+    requested = events.get("requested_model")
+    level = _effort_level(requested.get("thinking") if isinstance(requested, dict) else None)
+    if level is not None:
+        return level
+    executor = load_raw_executor(run_dir)
+    if executor_class(executor) == "role":
+        binding = meta.get("executor_binding")
+        return _effort_level(binding.get("thinking") if isinstance(binding, dict) else None)
+    return _effort_level(executor.get("thinking") if isinstance(executor, dict) else None)
+
+
+def _effective_effort(events: Dict[str, Any]) -> Optional[str]:
+    """第 224 轮：status 每行的 effort_effective。只取内核记下、collect 写进 events-summary.json 的值，不拿要求的档位或提供方回报的
+    档位（pi 的 providerThinkingLevel、Quizs 的 thinking.effective）顶替。pi 是 assistant 消息的 thinkingLevel（assistant_thinking_levels，
+    collect 已按首次出现的次序去重），有几个就用逗号连起来；Quizs 的摘要（carrier 是 quizs）是 quizs.thinking.mapped，Quizs 照提供方
+    档案映射之后实际发出的档位。第 224 轮之前收集的 pi 摘要没有 assistant_thinking_levels，还没收集的没有摘要，都是 None。"""
+    if events.get("carrier") == "quizs":
+        block = events.get("quizs")
+        thinking = block.get("thinking") if isinstance(block, dict) else None
+        return _effort_level(thinking.get("mapped") if isinstance(thinking, dict) else None)
+    levels = events.get("assistant_thinking_levels")
+    shown = [level for level in levels if _effort_level(level)] if isinstance(levels, list) else []
+    return ",".join(shown) or None
 
 
 def _format_cost(row: Dict[str, Any]) -> str:

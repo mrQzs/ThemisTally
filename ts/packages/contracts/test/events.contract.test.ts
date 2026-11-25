@@ -359,6 +359,32 @@ describe("summarize_events", () => {
     expect(python.some((result) => !result.ok && result.error === "OverflowError")).toBe(true);
   });
 
+  it("第 224 轮：assistant 消息的 thinkingLevel 按首次出现的次序去重，别的类型照 str()，假值与别的角色不算，providerThinkingLevel 另记", () => {
+    const work = STREAMS[0]?.work ?? ROOT;
+    const end = (fields: Record<string, unknown>, role = "assistant"): string =>
+      JSON.stringify({ type: "message_end", message: { role, content: "x", provider: "step", model: "step-5-preview", stopReason: "stop", ...fields } });
+    const raw = (value: string): string => `{"type": "message_end", "message": {"role": "assistant", "content": "x", "thinkingLevel": ${value}}}`;
+    const streams: [string, string[], unknown[]][] = [
+      ["order", [end({ thinkingLevel: "xhigh", providerThinkingLevel: "low" }), end({ thinkingLevel: "high" }), end({ thinkingLevel: "xhigh" }),
+        end({ providerThinkingLevel: "max" }), end({ thinkingLevel: "high" }), end({ thinkingLevel: "medium" })], ["xhigh", "high", "medium"]],
+      ["types", [end({ thinkingLevel: 3 }), end({ thinkingLevel: true }), end({ thinkingLevel: [1, "a"] }), end({ thinkingLevel: { a: 1 } }),
+        end({ thinkingLevel: "True" }), end({ thinkingLevel: ch(0x4e2d) })], ["3", "True", "[1, 'a']", "{'a': 1}", ch(0x4e2d)]],
+      ["falsy", [end({ thinkingLevel: "" }), end({ thinkingLevel: 0 }), end({ thinkingLevel: null }), end({ thinkingLevel: [] }),
+        end({ thinkingLevel: false }), end({ thinkingLevel: {} }), end({})], []],
+      ["roles", [end({ thinkingLevel: "minimal" }, "toolResult"), end({ thinkingLevel: "max" }, "user"), end({ thinkingLevel: "low" })], ["low"]],
+      // Python 认、JSON.stringify 写不出的原文：-0.0 是假值；1.50 与 1.5 是同一个 float，str() 相同，去掉
+      ["raw", [raw("1.5"), raw("1e400"), raw("NaN"), raw("-0.0"), raw("123456789012345678901234567890"), raw("1.50")],
+        ["1.5", "inf", "nan", "123456789012345678901234567890"]],
+    ];
+    const requests = streams.map(([name, lines]) => summarizeRequest(`levels-${name}`, work, Buffer.from(lines.join(LF) + LF, "utf8"), Buffer.alloc(0)));
+    const python = agree(requests);
+    expect(python.every((result) => result.ok)).toBe(true);
+    const levels = (result: ProbeResult): unknown[] => ((field(result, "assistant_thinking_levels")?.["v"] ?? []) as Tag[]).map((tag) => tag["v"]);
+    streams.forEach(([name, , expected], index) => expect(levels(python[index] as ProbeResult), name).toEqual(expected));
+    const provider = ((field(python[0] as ProbeResult, "provider_thinking_levels")?.["v"] ?? []) as Tag[]).map((tag) => tag["v"]);
+    expect(provider, "提供方回报的照旧排序另记").toEqual(["low", "max"]);
+  });
+
   it("主仓库里真实 attempt 的事件流（只读）", () => {
     const runs = mainRuns();
     if (!runs.length) return;

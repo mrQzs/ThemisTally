@@ -422,6 +422,9 @@ export function summarizeEvents(eventsPath: string, workDir: string, executor: P
     uniqueSorted(assistant.filter((message) => pyTruthy(get(message, key))).map((message) => pyStrValue(get(message, key))));
   const responseModels = reported("responseModel");
   const providerLevels = reported("providerThinkingLevel");
+  // 第 224 轮：assistant 消息的 thinkingLevel 是 pi 给这条消息实际用的档位（没有映射的档位会静默降档，桌面端 D11 的生效档位）；
+  // providerThinkingLevel 是提供方回报的，照旧另记。按首次出现的次序去重（Python 的 dict.fromkeys，Set 同样保留先后）
+  const thinkingLevels = [...new Set(assistant.filter((message) => pyTruthy(get(message, "thinkingLevel"))).map((message) => pyStrValue(get(message, "thinkingLevel"))))];
   const modelMatch = assistant.length > 0 && actual.every(([provider, model]) => provider === requested[0] && model === requested[1]);
   let stderrFlags: string[] = [];
   if (options.stderrPath != null && pyExists(options.stderrPath)) {
@@ -479,6 +482,7 @@ export function summarizeEvents(eventsPath: string, workDir: string, executor: P
     ["actual_models", actual.map(([provider, model]) => record([["provider", provider], ["model", model]]))],
     ["response_models", responseModels],
     ["provider_thinking_levels", providerLevels],
+    ["assistant_thinking_levels", thinkingLevels],
     [
       "thinking_evidence",
       providerLevels.length

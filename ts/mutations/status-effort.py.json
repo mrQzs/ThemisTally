@@ -1,0 +1,102 @@
+{
+ "command": [
+  "python",
+  "-m",
+  "pytest",
+  "tests/test_desktop_cli.py",
+  "-q",
+  "-x",
+  "-p",
+  "no:cacheprovider",
+  "-k",
+  "assistant_thinking_levels or no_levels or effort_requested or text_output"
+ ],
+ "cwd": ".",
+ "timeout_seconds": 300,
+ "mutations": [
+  {
+   "name": "P01 要求档位漏看摘要（a）",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    level = _effort_level(requested.get(\"thinking\") if isinstance(requested, dict) else None)",
+   "new": "    level = None"
+  },
+  {
+   "name": "P02 按角色写的合同漏看版本记录副本（b）",
+   "file": "scripts/pi_dispatch.py",
+   "old": "        return _effort_level(binding.get(\"thinking\") if isinstance(binding, dict) else None)",
+   "new": "        return None"
+  },
+  {
+   "name": "P03 写死与旧式合同漏看合同写明的 thinking（b）",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    return _effort_level(executor.get(\"thinking\") if isinstance(executor, dict) else None)",
+   "new": "    return None"
+  },
+  {
+   "name": "P04 生效档位不去重",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    thinking_levels = list(dict.fromkeys(str(m[\"thinkingLevel\"]) for m in assistant if m.get(\"thinkingLevel\")))",
+   "new": "    thinking_levels = [str(m[\"thinkingLevel\"]) for m in assistant if m.get(\"thinkingLevel\")]"
+  },
+  {
+   "name": "P05 去重但按字母排（打乱首次出现的次序）",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    thinking_levels = list(dict.fromkeys(str(m[\"thinkingLevel\"]) for m in assistant if m.get(\"thinkingLevel\")))",
+   "new": "    thinking_levels = sorted(set(str(m[\"thinkingLevel\"]) for m in assistant if m.get(\"thinkingLevel\")))"
+  },
+  {
+   "name": "P06 没有 thinkingLevel 时拿 providerThinkingLevel 顶替",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    thinking_levels = list(dict.fromkeys(str(m[\"thinkingLevel\"]) for m in assistant if m.get(\"thinkingLevel\")))",
+   "new": "    thinking_levels = list(dict.fromkeys(str(m.get(\"thinkingLevel\") or m.get(\"providerThinkingLevel\")) for m in assistant if m.get(\"thinkingLevel\") or m.get(\"providerThinkingLevel\")))"
+  },
+  {
+   "name": "P07 运行中也读生效档位",
+   "file": "scripts/pi_dispatch.py",
+   "old": "        \"effort_effective\": None if state == \"RUNNING\" else _effective_effort(events),",
+   "new": "        \"effort_effective\": _effective_effort(events),"
+  },
+  {
+   "name": "P08 只在有值时才加键",
+   "file": "scripts/pi_dispatch.py",
+   "old": "        \"effort_requested\": _requested_effort(run_dir, meta, events),\n        \"effort_effective\": None if state == \"RUNNING\" else _effective_effort(events),",
+   "new": "        **{key: value for key, value in ((\"effort_requested\", _requested_effort(run_dir, meta, events)), (\"effort_effective\", None if state == \"RUNNING\" else _effective_effort(events))) if value is not None},"
+  },
+  {
+   "name": "P09 Quizs 拿提供方回报的 effective 顶替 mapped",
+   "file": "scripts/pi_dispatch.py",
+   "old": "        return _effort_level(thinking.get(\"mapped\") if isinstance(thinking, dict) else None)",
+   "new": "        return _effort_level(thinking.get(\"effective\") if isinstance(thinking, dict) else None)"
+  },
+  {
+   "name": "P10 Quizs 的摘要也按 pi 读",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    if events.get(\"carrier\") == \"quizs\":",
+   "new": "    if events.get(\"carrier\") == \"Quizs\":"
+  },
+  {
+   "name": "P11 多个生效档位不用逗号连",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    return \",\".join(shown) or None",
+   "new": "    return \"、\".join(shown) or None"
+  },
+  {
+   "name": "P12 Quizs 的摘要漏了 assistant_thinking_levels",
+   "file": "scripts/pi_dispatch.py",
+   "old": "        \"assistant_thinking_levels\": [],\n",
+   "new": ""
+  },
+  {
+   "name": "P13 档位不核类型（不是字符串的真值也照给）",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    return value if isinstance(value, str) and value else None",
+   "new": "    return value if value else None"
+  },
+  {
+   "name": "P14 空串也算档位（挡住了下一处来源）",
+   "file": "scripts/pi_dispatch.py",
+   "old": "    return value if isinstance(value, str) and value else None",
+   "new": "    return value if isinstance(value, str) else None"
+  }
+ ]
+}

@@ -234,6 +234,8 @@ export function summarizeQuizsEvents(eventsPath: string, executor: PyDict, planT
     ["actual_models", actual.map(([name, model]) => record([["provider", name], ["model", model]]))],
     ["response_models", responseModels],
     ["provider_thinking_levels", levels],
+    // 第 224 轮：键序同 pi 的摘要。Quizs 的事件不按消息记档位：实际发出的档位是 quizs.thinking.mapped，status 读它
+    ["assistant_thinking_levels", []],
     ["thinking_evidence", levels.length ? "provider_reported" : QUIZS_THINKING_UNREPORTED],
     ["model_match", modelMatch],
     ["assistant_messages", BigInt(assistant)],

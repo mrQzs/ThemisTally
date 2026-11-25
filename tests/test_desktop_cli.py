@@ -5,6 +5,7 @@
 - 证据的安全读取与 `logs cat`（r2-B1、r3-B1、r3-S3、r3-S4、r4-S1；U14、U14b、U14d）；
 - `logs search` 只在脱敏之后的文本里搜，并有 `--json`（r3-B1；U14c）；
 - `status --json` 给运行中的 attempt 补 `live`，不改 `events_ok`（D7；U9 的命令行一半）；
+- `status --json` 每行的 `effort_requested` 与 `effort_effective`，以及 collect 记下的 `assistant_thinking_levels`（D11，第 224 轮）；
 - `config validate --json`。
 
 夹具都在 pytest 的 tmp_path 里现场生成；凭据一律是虚构的测试值。命令在进程内调用；只有测耗时的那一条在子进程里跑，
@@ -476,6 +477,142 @@ def test_status_json_adds_live_for_running_attempts_only(tmp_path):
     assert (live["tool_calls"], live["deltas_since_last_tool"], live["long_idle"]) == (3, 1, False)
     assert rows["task-a"]["events_ok"] == "live:3t"  # 现有字段不变
     assert "live" not in rows["task-b"]
+
+
+# ---------------------------------------------------------------------------
+# status --json 的思考档位（D11，第 224 轮）
+# ---------------------------------------------------------------------------
+
+def write_json(directory, name, data):
+    (directory / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def status_out(repo, *extra):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = pd.main(["--repo", str(repo), "status", *extra])
+    assert code == 0
+    return out.getvalue()
+
+
+def assistant_end(**fields):
+    message = {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "provider": "step", "model": "m",
+               "stopReason": "stop"}
+    message.update(fields)
+    return {"type": "message_end", "message": message}
+
+
+def effort_attempts(repo):
+    """status 的思考档位用的 attempt，任务名就是情形：a 取摘要、b 取 prepare 的记录、c 都没有、d 类型不对、e 运行中、f Quizs、
+    g 第 224 轮之前收集的 pi 摘要（只有提供方回报的档位）。r224_old_sample.py 用同一份夹具在改动之前的内核上取文字输出的旧样例。"""
+    role = {"role": "execution", "tools": ["read"]}
+    written = {"provider": "step", "model": "m"}
+
+    def attempt(task, state="NEEDS_REVIEW", meta=None, contract=None, summary=None):
+        directory = attempt_dir(repo, task, 1, state=state)
+        write_json(directory, "meta.json", dict({"task_id": task, "plan_version": 1, "attempt_no": 1}, **(meta or {})))
+        if contract is not None:
+            write_json(directory, "contract.json", {"executor": contract})
+        if summary is not None:
+            write_json(directory, "events-summary.json", summary)
+        return directory
+
+    full = attempt("a-summary", contract=dict(written, thinking="high"),
+                   summary={"ok": True, "requested_model": {"thinking": "max"}, "assistant_thinking_levels": ["xhigh", "high"],
+                            "usage": {"totalTokens": 100}, "cost": {"total": 0.5, "status": "estimated"}})
+    (full / "claim").mkdir()  # 文字输出的每一列都有值：退出码、违规数、检查、结论、用时、费用
+    (full / "checks" / "01").mkdir(parents=True)
+    (full / "verdicts").mkdir()
+    write_json(full, "run.json", {"exit_code": 0, "wall_seconds": 12.5})
+    write_json(full, "scope.json", {"violations": ["x"]})
+    write_json(full, "checks/01/checks.json", {"mode": "fresh", "results": [{"passed": True}, {"passed": False}]})
+    write_json(full, "verdicts/1.json", {"verdict": "PASS"})
+    attempt("b-role", "PREPARED", meta={"executor_binding": {"adapter": "pi", "thinking": "xhigh"}}, contract=role)
+    attempt("b-written", "PREPARED", meta={"executor_binding": {"thinking": "max"}}, contract=dict(written, thinking="medium"))
+    attempt("c-none", "PREPARED")
+    attempt("d-empty", contract=dict(written, thinking="low"),
+            summary={"requested_model": {"thinking": ""}, "assistant_thinking_levels": ["", 5, "high", None]})
+    attempt("d-types", meta={"executor_binding": {"thinking": ["x"]}}, contract=role,
+            summary={"requested_model": {"thinking": 3}, "assistant_thinking_levels": "high"})
+    attempt("e-running", "RUNNING", summary={"requested_model": {"thinking": "high"}, "assistant_thinking_levels": ["high"]})
+    attempt("f-quizs", meta={"executor_binding": {"adapter": "quizs", "thinking": "xhigh"}}, contract=role,
+            summary={"requested_model": {"thinking": "xhigh"}, "assistant_thinking_levels": [], "carrier": "quizs",
+                     "quizs": {"thinking": {"requested": "xhigh", "mapped": "high", "effective": None}}})
+    attempt("f-quizs-reported", meta={"executor_binding": {"adapter": "quizs", "thinking": "high"}}, contract=role,
+            summary={"requested_model": {"thinking": "high"}, "assistant_thinking_levels": ["high"], "carrier": "quizs",
+                     "quizs": {"thinking": {"mapped": None, "effective": "high"}}})
+    attempt("g-old-pi", summary={"ok": True, "requested_model": {"thinking": "high"}, "provider_thinking_levels": ["high"]})
+
+
+def test_summarize_events_keeps_assistant_thinking_levels_in_first_seen_order(tmp_path):
+    events = [assistant_end(thinkingLevel="xhigh", providerThinkingLevel="low"), assistant_end(thinkingLevel="high"),
+              assistant_end(thinkingLevel="xhigh"), assistant_end(thinkingLevel=""), assistant_end(),
+              assistant_end(providerThinkingLevel="max"), assistant_end(thinkingLevel=3),
+              {"type": "message_end", "message": {"role": "toolResult", "thinkingLevel": "minimal"}},
+              assistant_end(thinkingLevel="high")]
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(event) + chr(10) for event in events), encoding="utf-8")
+    summary, _text = pd.summarize_events(path, tmp_path, {"provider": "step", "model": "m", "thinking": "high"})
+    assert summary["assistant_thinking_levels"] == ["xhigh", "high", "3"]
+    assert summary["provider_thinking_levels"] == ["low", "max"]  # 提供方回报的照旧另记，不混进生效档位
+    keys = list(summary)
+    assert keys[keys.index("provider_thinking_levels") + 1] == "assistant_thinking_levels"
+
+
+def test_summarize_quizs_events_has_the_key_with_no_levels(tmp_path):
+    result = {"type": "result", "exit_code": 0, "final_text": "done", "actual_model": "m",
+              "thinking": {"requested": "xhigh", "mapped": "high", "effective": None}}
+    path = tmp_path / "events.jsonl"
+    path.write_text(json.dumps(result) + chr(10), encoding="utf-8")
+    summary, _text = pd.summarize_quizs_events(path, {"provider": "step", "model": "m", "thinking": "xhigh"})
+    assert summary["assistant_thinking_levels"] == []  # 键序同 pi；实际发出的档位在 quizs.thinking.mapped
+    assert summary["quizs"]["thinking"]["mapped"] == "high"
+    keys = list(summary)
+    assert keys[keys.index("provider_thinking_levels") + 1] == "assistant_thinking_levels"
+
+
+def test_status_json_effort_requested_and_effective(tmp_path):
+    repo = make_repo(tmp_path)
+    effort_attempts(repo)
+    rows = json.loads(status_out(repo, "--json"))
+    pairs = {row["task_id"]: (row["effort_requested"], row["effort_effective"]) for row in rows}
+    assert pairs == {
+        "a-summary": ("max", "xhigh,high"),  # 摘要的要求档位先于合同；生效档位按记下的次序用逗号连起来
+        "b-role": ("xhigh", None),  # 没有摘要：按角色写的合同取 meta 里版本记录副本的 thinking
+        "b-written": ("medium", None),  # 写死的合同取 contract.json 的 executor.thinking，不看 meta 里的副本
+        "c-none": (None, None),
+        "d-empty": ("low", "high"),  # 摘要里是空串就看合同；生效档位只留非空字符串
+        "d-types": (None, None),  # 不是字符串的、不是列表的都当没有
+        "e-running": ("high", None),  # 运行中的不读生效档位
+        "f-quizs": ("xhigh", "high"),  # Quizs 取 quizs.thinking.mapped
+        "f-quizs-reported": ("high", None),  # 不拿提供方回报的 effective 顶替，Quizs 也不读 assistant_thinking_levels
+        "g-old-pi": ("high", None),  # 旧摘要没有 assistant_thinking_levels：不拿 provider_thinking_levels 顶替
+    }
+    for row in rows:  # 两个键每行都有，紧跟在 cost_status 后面（live、carrier 照旧在最后）
+        keys = list(row)
+        assert keys[keys.index("cost_status") + 1:keys.index("cost_status") + 3] == ["effort_requested", "effort_effective"]
+
+
+#: 同一份夹具在第 224 轮之前的内核（themis-3.0 的 98aec63e）上的文字输出，逐行抄下（行尾的空格也是输出的一部分）
+STATUS_TEXT_SAMPLE = "".join(line + chr(10) for line in (
+    'ATTEMPT                       STATE         EXIT  EVENTS   VIOL  CHECKS  VERDICT  WALL(s)  COST          ',
+    'a-summary/attempt-001         NEEDS_REVIEW  0     True     1     1/2     PASS     12.5     0.5(estimated)',
+    'b-role/attempt-001            PREPARED      None  None     None  -       -        -        -             ',
+    'b-written/attempt-001         PREPARED      None  None     None  -       -        -        -             ',
+    'c-none/attempt-001            PREPARED      None  None     None  -       -        -        -             ',
+    'd-empty/attempt-001           NEEDS_REVIEW  None  None     None  -       -        -        -             ',
+    'd-types/attempt-001           NEEDS_REVIEW  None  None     None  -       -        -        -             ',
+    'e-running/attempt-001         RUNNING       None  live:0t  None  -       -        -        -             ',
+    'f-quizs/attempt-001           NEEDS_REVIEW  None  None     None  -       -        -        -             ',
+    'f-quizs-reported/attempt-001  NEEDS_REVIEW  None  None     None  -       -        -        -             ',
+    'g-old-pi/attempt-001          NEEDS_REVIEW  None  True     None  -       -        -        -             ',
+))
+
+
+def test_status_text_output_is_unchanged(tmp_path):
+    repo = make_repo(tmp_path)
+    effort_attempts(repo)
+    assert status_out(repo) == STATUS_TEXT_SAMPLE
 
 
 # ---------------------------------------------------------------------------

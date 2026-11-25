@@ -683,7 +683,7 @@ flowchart LR
 - 两者逐字相同才算一致；不同就标出来（例如要求 max、生效 high）。生效档位有多个时原样列出，任何一个与要求不同就算不一致。
 - 生效档位缺失（内核没有记、读不到）显示“未知”：不当作一致，也不拿要求的档位或提供商回报的档位顶替。
 - 没有要求档位的（交互式宿主、手工、关闭，以及 execution 没写绑定、由合同决定）显示“—”，不是“未知”。
-- 现状：hub 的回合已经记了两者（KH:828）；角色绑定只有要求的档位（`config role show --json` 的 `thinking`，KR:985–988）；调度器的 attempt 只在 `events-summary.json` 里有要求的档位（PD:3236），`status --json` 与 `logs show --json` 都还没带出档位（PD:7331–7353；KL:532–540）。内核补上之前（D13），没有的值一律显示“未知”。
+- 现状：hub 的回合已经记了两者（KH:828）；角色绑定只有要求的档位（`config role show --json` 的 `thinking`，KR:985–988）；调度器的 attempt 在 `events-summary.json` 里记要求的档位（PD:3236），第 224 轮起 collect 另记 pi 的 assistant 消息的 `thinkingLevel`（`assistant_thinking_levels`）；`status --json` 的每一行已带出 `effort_requested` 与 `effort_effective`（第 224 轮；生效档位 pi 取 `thinkingLevel`、Quizs 取 `quizs.thinking.mapped`，运行中的与第 224 轮之前收集的 pi attempt 是 null），`logs show --json` 仍没带出档位（KL:532–540）。内核补上之前（D13），没有的值一律显示“未知”。
 
 ### D12 代理与界面的边界
 

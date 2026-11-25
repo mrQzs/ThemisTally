@@ -25,15 +25,29 @@ describe("契约 Schema 在 strict 下能编译", () => {
     }
   });
 
+  // 第 224 轮起每行都有 effort_requested 与 effort_effective，行样例跟着带上
+  const statusRow = {
+    attempt: "t/attempt-001", task_id: "t", plan_version: 1, attempt_no: 1, state: "PREPARED", started: false, exit_code: null, wall_seconds: null,
+    events_ok: null, violations: null, checks: "-", check_mode: null, verdict: null, failure_class: null, human_minutes: null, tokens: null,
+    cost: null, cost_status: null, effort_requested: null, effort_effective: null,
+  };
+
   it("status-v1（第 215 轮）：carrier 可以不写、写了只认 quizs；别的键照旧不收", () => {
-    const row = {
-      attempt: "t/attempt-001", task_id: "t", plan_version: 1, attempt_no: 1, state: "PREPARED", started: false, exit_code: null, wall_seconds: null,
-      events_ok: null, violations: null, checks: "-", check_mode: null, verdict: null, failure_class: null, human_minutes: null, tokens: null,
-      cost: null, cost_status: null,
-    };
+    const row = statusRow;
     expect(schemaErrors("status-v1", [row, { ...row, carrier: "quizs" }])).toEqual([]);
     for (const carrier of ["pi", "Quizs", "", null, 1]) expect(schemaErrors("status-v1", [{ ...row, carrier }]), JSON.stringify(carrier)).not.toEqual([]);
     expect(schemaErrors("status-v1", [{ ...row, adapter: "quizs" }])).not.toEqual([]);
+  });
+
+  it("status-v1（第 224 轮）：effort_requested 与 effort_effective 每行都要有，取值是非空字符串或 null", () => {
+    expect(schemaErrors("status-v1", [statusRow, { ...statusRow, effort_requested: "max", effort_effective: "xhigh,high" }])).toEqual([]);
+    for (const key of ["effort_requested", "effort_effective"] as const) {
+      const { [key]: _dropped, ...without } = statusRow;
+      expect(schemaErrors("status-v1", [without]), `缺 ${key}`).not.toEqual([]);
+      for (const value of ["", 3, ["high"], { level: "high" }, true]) {
+        expect(schemaErrors("status-v1", [{ ...statusRow, [key]: value }]), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+      }
+    }
   });
 
   it("启动器参数：合法的过、多键少键与类型不对的不过", () => {

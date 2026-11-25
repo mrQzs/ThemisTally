@@ -1,0 +1,122 @@
+{
+ "command": [
+  "node",
+  "node_modules/vitest/vitest.mjs",
+  "run",
+  "packages/contracts/test/readonly.contract.test.ts",
+  "packages/contracts/test/events.contract.test.ts",
+  "packages/contracts/test/events-quizs.contract.test.ts",
+  "packages/contracts/test/schemas.test.ts",
+  "-t",
+  "第 224 轮|键与键序同 pi|status-v1",
+  "--no-file-parallelism",
+  "--bail",
+  "1"
+ ],
+ "cwd": "ts",
+ "timeout_seconds": 900,
+ "mutations": [
+  {
+   "name": "T01 要求档位漏看摘要（a）",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  const level = effortLevel(lookup(lookup(events, \"requested_model\"), \"thinking\"));",
+   "new": "  const level = effortLevel(null);"
+  },
+  {
+   "name": "T02 按角色写的合同漏看版本记录副本（b）",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  if (executorClass(executor) === \"role\") return effortLevel(lookup(lookup(meta, \"executor_binding\"), \"thinking\"));",
+   "new": "  if (executorClass(executor) === \"role\") return null;"
+  },
+  {
+   "name": "T03 写死与旧式合同漏看合同写明的 thinking（b）",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  return effortLevel(lookup(executor, \"thinking\"));",
+   "new": "  return null;"
+  },
+  {
+   "name": "T04 生效档位不去重",
+   "file": "ts/packages/dispatcher/src/events.ts",
+   "old": "  const thinkingLevels = [...new Set(assistant.filter((message) => pyTruthy(get(message, \"thinkingLevel\"))).map((message) => pyStrValue(get(message, \"thinkingLevel\"))))];",
+   "new": "  const thinkingLevels = assistant.filter((message) => pyTruthy(get(message, \"thinkingLevel\"))).map((message) => pyStrValue(get(message, \"thinkingLevel\")));"
+  },
+  {
+   "name": "T05 去重但按码点排（打乱首次出现的次序）",
+   "file": "ts/packages/dispatcher/src/events.ts",
+   "old": "  const thinkingLevels = [...new Set(assistant.filter((message) => pyTruthy(get(message, \"thinkingLevel\"))).map((message) => pyStrValue(get(message, \"thinkingLevel\"))))];",
+   "new": "  const thinkingLevels = [...new Set(assistant.filter((message) => pyTruthy(get(message, \"thinkingLevel\"))).map((message) => pyStrValue(get(message, \"thinkingLevel\"))))].sort(cmpCodePoints);"
+  },
+  {
+   "name": "T06 没有 thinkingLevel 时拿 providerThinkingLevel 顶替",
+   "file": "ts/packages/dispatcher/src/events.ts",
+   "old": "  const thinkingLevels = [...new Set(assistant.filter((message) => pyTruthy(get(message, \"thinkingLevel\"))).map((message) => pyStrValue(get(message, \"thinkingLevel\"))))];",
+   "new": "  const thinkingLevels = [...new Set(assistant.filter((message) => pyTruthy(get(message, \"thinkingLevel\")) || pyTruthy(get(message, \"providerThinkingLevel\"))).map((message) => pyStrValue(pyTruthy(get(message, \"thinkingLevel\")) ? get(message, \"thinkingLevel\") : get(message, \"providerThinkingLevel\"))))];"
+  },
+  {
+   "name": "T07 运行中也读生效档位",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "    [\"effort_effective\", state === \"RUNNING\" ? null : effectiveEffort(events)],",
+   "new": "    [\"effort_effective\", effectiveEffort(events)],"
+  },
+  {
+   "name": "T08 只在有值时才加键",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "    [\"effort_requested\", requestedEffort(runDir, meta, events)],\n    [\"effort_effective\", state === \"RUNNING\" ? null : effectiveEffort(events)],",
+   "new": "    ...([[\"effort_requested\", requestedEffort(runDir, meta, events)], [\"effort_effective\", state === \"RUNNING\" ? null : effectiveEffort(events)]] as [string, PyValue][]).filter(([, value]) => value !== null),"
+  },
+  {
+   "name": "T09 Quizs 拿提供方回报的 effective 顶替 mapped",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  if (lookup(events, \"carrier\") === \"quizs\") return effortLevel(lookup(lookup(lookup(events, \"quizs\"), \"thinking\"), \"mapped\"));",
+   "new": "  if (lookup(events, \"carrier\") === \"quizs\") return effortLevel(lookup(lookup(lookup(events, \"quizs\"), \"thinking\"), \"effective\"));"
+  },
+  {
+   "name": "T10 Quizs 的摘要也按 pi 读",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  if (lookup(events, \"carrier\") === \"quizs\") return effortLevel(lookup(lookup(lookup(events, \"quizs\"), \"thinking\"), \"mapped\"));",
+   "new": "  if (lookup(events, \"carrier\") === \"Quizs\") return effortLevel(lookup(lookup(lookup(events, \"quizs\"), \"thinking\"), \"mapped\"));"
+  },
+  {
+   "name": "T11 多个生效档位不用逗号连",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  return shown.length ? shown.join(\",\") : null;",
+   "new": "  return shown.length ? shown.join(\"、\") : null;"
+  },
+  {
+   "name": "T12 Quizs 的摘要漏了 assistant_thinking_levels",
+   "file": "ts/packages/dispatcher/src/events-quizs.ts",
+   "old": "    [\"assistant_thinking_levels\", []],\n",
+   "new": ""
+  },
+  {
+   "name": "T13 档位不核类型（不是字符串的真值也照给）",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  return typeof value === \"string\" && value !== \"\" ? value : null;",
+   "new": "  return pyTruthy(value) ? (value as string) : null;"
+  },
+  {
+   "name": "T14 空串也算档位（挡住了下一处来源）",
+   "file": "ts/packages/dispatcher/src/status.ts",
+   "old": "  return typeof value === \"string\" && value !== \"\" ? value : null;",
+   "new": "  return typeof value === \"string\" ? value : null;"
+  },
+  {
+   "name": "S01 schema 不要求两个键",
+   "file": "ts/packages/contracts/schemas/status-v1.schema.json",
+   "old": "      \"cost_status\",\n      \"effort_requested\",\n      \"effort_effective\"\n    ],",
+   "new": "      \"cost_status\"\n    ],"
+  },
+  {
+   "name": "S02 schema 的 effort_requested 不限类型",
+   "file": "ts/packages/contracts/schemas/status-v1.schema.json",
+   "old": "      \"effort_requested\": {\n        \"anyOf\": [\n          {\n            \"type\": \"string\",\n            \"minLength\": 1\n          },\n          {\n            \"type\": \"null\"\n          }\n        ]\n      },",
+   "new": "      \"effort_requested\": {},"
+  },
+  {
+   "name": "S03 schema 的 effort_effective 收空串",
+   "file": "ts/packages/contracts/schemas/status-v1.schema.json",
+   "old": "      \"effort_effective\": {\n        \"anyOf\": [\n          {\n            \"type\": \"string\",\n            \"minLength\": 1\n          },",
+   "new": "      \"effort_effective\": {\n        \"anyOf\": [\n          {\n            \"type\": \"string\"\n          },"
+  }
+ ]
+}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://themis-tally.invalid/schemas/status-v1.schema.json",
-  "title": "pi_dispatch status --json：attempt 行（RUNNING 的行另有 live；执行载体是 Quizs 的行末尾另有 carrier）",
+  "title": "pi_dispatch status --json：attempt 行（每行都有要求与生效的思考档位，第 224 轮；RUNNING 的行另有 live；执行载体是 Quizs 的行末尾另有 carrier）",
   "type": "array",
   "items": {
     "type": "object",
@@ -24,7 +24,9 @@
       "human_minutes",
       "tokens",
       "cost",
-      "cost_status"
+      "cost_status",
+      "effort_requested",
+      "effort_effective"
     ],
     "properties": {
       "attempt": {
@@ -64,6 +66,28 @@
       "tokens": {},
       "cost": {},
       "cost_status": {},
+      "effort_requested": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "effort_effective": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "live": {
         "type": "object",
         "additionalProperties": false,

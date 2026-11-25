@@ -256,6 +256,44 @@ function fullAttempt(repo: string, rel: string): void {
   put(base, `notes/${C(0xff5e)}.md`, "y");
 }
 
+/**
+ * 思考档位（第 224 轮）用的 attempt，任务名就是情形：a 取摘要的要求档位、b 取 prepare 的记录（按角色写的取 meta 里版本记录副本，写死与
+ * 旧式的取合同写明的）、c 都没有、d 类型不对、e 运行中与收集中、f Quizs、g 第 224 轮之前收集的 pi 摘要（只有提供方回报的档位）。
+ */
+function effortAttempts(repo: string): void {
+  const role = { role: "execution", tools: ["read"] };
+  const written = { provider: "step", model: "m" };
+  const attempt = (task: string, state: string, extra: { meta?: unknown; contract?: unknown; summary?: unknown }): void => {
+    const base = runs(repo, `${task}/attempt-001`);
+    put(base, "state.json", { state });
+    put(base, "meta.json", { task_id: task, ...(extra.meta as object | undefined) });
+    if (extra.contract !== undefined) put(base, "contract.json", { executor: extra.contract });
+    if (extra.summary !== undefined) put(base, "events-summary.json", extra.summary);
+  };
+  attempt("a-summary", "NEEDS_REVIEW", { contract: { ...written, thinking: "high" },
+    summary: { ok: true, requested_model: { thinking: "max" }, assistant_thinking_levels: ["xhigh", "high"] } });
+  attempt("b-role", "PREPARED", { meta: { executor_binding: { adapter: "pi", thinking: "xhigh" } }, contract: role });
+  attempt("b-written", "PREPARED", { meta: { executor_binding: { thinking: "max" } }, contract: { ...written, thinking: "medium" } });
+  attempt("b-legacy", "PREPARED", { contract: { thinking: "low", tools: ["read"] } }); // 旧式合同（没写 provider、model）照样取写明的 thinking
+  attempt("c-none", "PREPARED", {});
+  attempt("c-null-executor", "PREPARED", { contract: null });
+  attempt("d-empty", "NEEDS_REVIEW", { contract: { ...written, thinking: "low" },
+    summary: { requested_model: { thinking: "" }, assistant_thinking_levels: ["", 5, "high", null, ["x"], C(0x4e2d)] } });
+  attempt("d-types", "NEEDS_REVIEW", { meta: { executor_binding: { thinking: ["x"] } }, contract: role,
+    summary: { requested_model: { thinking: 3 }, assistant_thinking_levels: "high" } });
+  attempt("d-model-text", "NEEDS_REVIEW", { meta: { executor_binding: "high" }, contract: role, summary: { requested_model: "high", assistant_thinking_levels: {} } });
+  attempt("e-running", "RUNNING", { summary: { requested_model: { thinking: "high" }, assistant_thinking_levels: ["high"] } });
+  attempt("e-collecting", "COLLECTING", { summary: { requested_model: { thinking: "high" }, assistant_thinking_levels: ["high"] } });
+  attempt("f-quizs", "NEEDS_REVIEW", { meta: { executor_binding: { adapter: "quizs", thinking: "xhigh" } }, contract: role,
+    summary: { requested_model: { thinking: "xhigh" }, assistant_thinking_levels: [], carrier: "quizs",
+      quizs: { thinking: { requested: "xhigh", mapped: "high", effective: null } } } });
+  attempt("f-quizs-reported", "NEEDS_REVIEW", { meta: { executor_binding: { adapter: "quizs", thinking: "high" } }, contract: role,
+    summary: { requested_model: { thinking: "high" }, assistant_thinking_levels: ["high"], carrier: "quizs",
+      quizs: { thinking: { mapped: null, effective: "high" } } } });
+  attempt("f-quizs-odd", "NEEDS_REVIEW", { summary: { carrier: "quizs", quizs: "high", assistant_thinking_levels: ["low"] } });
+  attempt("g-old-pi", "NEEDS_REVIEW", { summary: { ok: true, requested_model: { thinking: "high" }, provider_thinking_levels: ["high"] } });
+}
+
 const CASES: Case[] = [
   {
     name: "S01 没有 runs 目录：文本与 JSON",
@@ -392,14 +430,55 @@ const CASES: Case[] = [
     ...status(null, true),
     check: (py) => {
       const rows = JSON.parse(text(py)) as Record<string, unknown>[];
+      // 第 224 轮起每行在 cost_status 之后都有 effort_requested、effort_effective，没有 carrier 的行最后一个键是 effort_effective
       expect(rows.map((row) => [row["attempt"], row["carrier"] ?? null, Object.keys(row).at(-1)])).toEqual([
-        ["old/attempt-001", null, "cost_status"],
+        ["old/attempt-001", null, "effort_effective"],
         ["qz/attempt-001", "quizs", "carrier"],
         ["qz/attempt-002", "quizs", "carrier"],
-        ["rp/attempt-001", null, "cost_status"],
-        ["wr/attempt-001", null, "cost_status"],
+        ["rp/attempt-001", null, "effort_effective"],
+        ["wr/attempt-001", null, "effort_effective"],
       ]);
       expect(Object.keys(rows[1] ?? {}).slice(-2), "运行中的行：carrier 在 live 之后").toEqual(["live", "carrier"]);
+    },
+  },
+  {
+    name: "S08d 思考档位（第 224 轮）：要求先看摘要、再看 prepare 的记录，生效只取内核记下的，运行中给 null，Quizs 取 mapped，每行都有两个键",
+    setup: effortAttempts,
+    ...status(null, true), // 运行中的那一行没有 run-started.json，live 的 elapsed_seconds 是 null：逐字节比
+    check: (py) => {
+      const rows = JSON.parse(text(py)) as Record<string, unknown>[];
+      expect(Object.fromEntries(rows.map((row) => [String(row["task_id"]), [row["effort_requested"], row["effort_effective"]]]))).toEqual({
+        "a-summary": ["max", "xhigh,high"],
+        "b-role": ["xhigh", null],
+        "b-written": ["medium", null],
+        "b-legacy": ["low", null],
+        "c-none": [null, null],
+        "c-null-executor": [null, null],
+        "d-empty": ["low", `high,${C(0x4e2d)}`],
+        "d-types": [null, null],
+        "d-model-text": [null, null],
+        "e-running": ["high", null],
+        "e-collecting": ["high", "high"],
+        "f-quizs": ["xhigh", "high"],
+        "f-quizs-reported": ["high", null],
+        "f-quizs-odd": [null, null],
+        "g-old-pi": ["high", null],
+      });
+      for (const row of rows) {
+        const keys = Object.keys(row);
+        const at = keys.indexOf("cost_status");
+        expect(keys.slice(at + 1, at + 3), String(row["task_id"])).toEqual(["effort_requested", "effort_effective"]);
+      }
+    },
+  },
+  {
+    name: "S08e 思考档位（第 224 轮）不进文字输出：同一批 attempt 的表格照旧",
+    setup: effortAttempts,
+    ...status(null, false),
+    check: (py) => {
+      expect(text(py)).toContain("a-summary/attempt-001");
+      expect(text(py)).toContain("live:0t");
+      expect(text(py)).not.toContain("xhigh");
     },
   },
   {
