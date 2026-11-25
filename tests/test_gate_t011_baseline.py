@@ -27,12 +27,12 @@ src/mock/tasks-*.ts。分组用 T009 的 attemptGroups.ts（ATTEMPT_GROUPS、gro
 
 DoD 对应：D01 逻辑与地址（logic 探针）、D02 数据层（data 探针，直接调合同写定的 readAttempt/readAttemptFile/loadAttemptDetail）、
 D03 列表视图（list 探针）、D04 任务页 App 级（app 探针，过渡）、D05/D06 详情页头与五态（detail 探针）、D07 页签与地址（tabs 探针）、
-D08–D11 六个页签（tabs 探针）、D12 不可信内容与写入口（app 探针）、D13 样式与源码规则（静态断言 + 构建产物里的样式表）、
+D08–D11 九个页签（tabs 探针）、D12 不可信内容与写入口（app 探针）、D13 样式与源码规则（静态断言 + 构建产物里的样式表）、
 D14 回归与范围（npm 四步、执行端测试在位、流水线不改工作区；V02、V03 由合同另证）。改动范围由调度器的范围门禁证明，这里不写相对基线的范围断言。
 
 过渡断言（``test_transitional_`` 开头，docstring 第一行写明哪项后续工作推翻它）：经 ``?mock=`` 渲染 App 两页的五态、由夹具得到的具体值
 （6 个任务、胶囊计数 1/2/1/1/1、logs-cat 两行、5 个禁用入口、T009 四个指标卡地址下的任务列表与计数）、tasks-data 取本片夹具的那几条、
-运行中 attempt 的跟随模拟。其余（分组与地址规则、列表与详情视图、页签同步、六个页签内容、不可信内容、写入口白名单、指标卡导航、
+运行中 attempt 的跟随模拟。其余（分组与地址规则、列表与详情视图、页签同步、九个页签内容、不可信内容、写入口白名单、指标卡导航、
 CSS 取值、源码扫描）是长期断言。
 
 合同没有写死、门禁端按最合理读法定下的地方（交付信“需协调人决定”里逐条列出，终审可改）：见 ``ASSUMPTIONS``。
@@ -78,7 +78,7 @@ ASSUMPTIONS = (
     "复制结果行合同没定挂在哪个元素下：探针只在页面文字里找「已复制」「复制失败」「这个环境没有剪贴板接口」",
 )
 
-# 合同 Scope 的新增源码（allowed_new_files 里的非测试文件）：src/pages/tasks/ 下 20 个，src/mock/ 下 3 个。
+# 合同 Scope 的新增源码（allowed_new_files 里的非测试文件）：src/pages/tasks/ 下 26 个，src/mock/ 下 3 个。
 # T014（收尾二）把 tasks-copy.ts、tasks-icons.tsx、common-CopyNote.tsx 并进 src/components 与 src/icons/index.tsx、删掉这三份
 # （站主按 T014 规划 Q1、Q3 选 A 退役）：下面的清单只列另外 17 个；这三份在 T014 合入之前还在，合入之后没有，两样都算对。
 TASKS_MERGED = ("tasks-copy.ts", "tasks-icons.tsx", "common-CopyNote.tsx")
@@ -87,6 +87,8 @@ TASKS_FILES = (
     "TaskListView.tsx", "tasks-list.css", "AttemptDetailView.tsx", "tasks-detail.css",
     "tab-Summary.tsx", "tab-Patch.tsx", "tab-Checks.tsx", "tab-Report.tsx", "tab-Events.tsx", "tab-Files.tsx",
     "tasks-tabs.css", "common-FileReader.tsx",
+    "tasks-evidence.ts", "common-EvidenceReader.tsx", "tab-Contract.tsx", "tab-Scope.tsx",
+    "tab-Verdict.tsx", "tasks-HeadCommits.tsx",
 )
 MOCK_FILES = ("tasks-files.ts", "tasks-attempts.ts", "tasks-live.ts")
 NEW_SOURCE_FILES = tuple(f"{TASKS_REL}/{n}" for n in TASKS_FILES) + tuple(f"{MOCK_REL}/{n}" for n in MOCK_FILES)
@@ -118,8 +120,8 @@ GROUPED_STATE_CODES = ("PREPARING", "RUNNING", "COLLECTING", "NEEDS_REVIEW", "TI
 ALL_STATE_CODES = GROUPED_STATE_CODES + ("PREPARED",)
 # 3.4 的分组中文名 → T009 的分组 ID（合同 §1 地址约定、§2 列表页）。
 GROUP_LABELS = (("running", "运行中"), ("review", "待验收"), ("decide", "要你决定"), ("integrate", "待集成"), ("ended", "已结束"))
-TAB_IDS = ("summary", "patch", "checks", "report", "events", "files")
-TAB_LABELS = ("摘要", "补丁", "检查", "执行报告", "事件", "全部文件")
+TAB_IDS = ("summary", "contract", "scope", "patch", "checks", "verdict", "report", "events", "files")
+TAB_LABELS = ("摘要", "合同", "范围", "补丁", "检查", "结论", "执行报告", "事件", "全部文件")
 
 # 合同检查项 V01 的 timeout 是 600s：夹具总预算压在 570s 以内，用完就停下并在断言里写明，不等调度器来杀。
 PIPELINE_BUDGET = 570
@@ -1287,10 +1289,10 @@ describe('D01 分组与地址', () => {
     expect(window.location.hash, '不改写地址').toBe('#/tasks/zzz-not-here?group=running&mock=data');
   });
 
-  it('tab 的解析：六个取值各自选中，缺省与认不出都是摘要', async () => {
+  it('tab 的解析：九个取值各自选中，缺省与认不出都是摘要', async () => {
     setDetail();
-    const want: Record<string, string> = { summary: '摘要', patch: '补丁', checks: '检查', report: '执行报告',
-      events: '事件', files: '全部文件' };
+    const want: Record<string, string> = { summary: '摘要', contract: '合同', scope: '范围', patch: '补丁',
+      checks: '检查', verdict: '结论', report: '执行报告', events: '事件', files: '全部文件' };
     for (const id of Object.keys(want)) {
       cleanup();
       await mountApp('#/tasks/logs-cat/attempt-002?tab=' + id);
@@ -1830,7 +1832,7 @@ describe('D06 详情五态', () => {
 });
 """
 
-# ---- tabs：D07 页签与地址、D08–D11 六个页签（长期） ----
+# ---- tabs：D07 页签与地址、D08–D11 九个页签（长期） ----
 PROBE_TABS = PRELUDE + API_MOCK + TASKS_DATA + r"""
 function openTab(label: string) {
   fireEvent.click(tabByLabel(label));
@@ -1838,14 +1840,14 @@ function openTab(label: string) {
 }
 
 describe('D07 页签与地址', () => {
-  it('六个页签依次是摘要、补丁、检查、执行报告、事件、全部文件；aria-label 是「证据」', async () => {
+  it('九个页签依次是摘要、合同、范围、补丁、检查、结论、执行报告、事件、全部文件；aria-label 是「证据」', async () => {
     set('getStatus', env([logsCatRow()], ['status']));
     set('getAttempt', attemptEnv());
     await mountApp('#/tasks/logs-cat/attempt-002');
     const list = qa(document, '[role="tablist"]');
     expect(list.length).toBe(1);
     expect(list[0].getAttribute('aria-label')).toBe('证据');
-    expect(tabs().map(textOf)).toEqual(['摘要', '补丁', '检查', '执行报告', '事件', '全部文件']);
+    expect(tabs().map(textOf)).toEqual(['摘要', '合同', '范围', '补丁', '检查', '结论', '执行报告', '事件', '全部文件']);
     expect(selectedTabLabel()).toBe('摘要');
   });
 
@@ -1874,9 +1876,9 @@ describe('D07 页签与地址', () => {
     first.focus();
     fireEvent.keyDown(first, { key: 'ArrowRight' });
     await settle();
-    expect(selectedTabLabel()).toBe('补丁');
-    expect(hashParts().params.tab).toBe('patch');
-    expect(document.activeElement, '焦点在页签上').toBe(tabByLabel('补丁'));
+    expect(selectedTabLabel()).toBe('合同');
+    expect(hashParts().params.tab).toBe('contract');
+    expect(document.activeElement, '焦点在页签上').toBe(tabByLabel('合同'));
     fireEvent.keyDown(document.activeElement as Element, { key: 'End' });
     await settle();
     expect(selectedTabLabel()).toBe('全部文件');
@@ -2015,13 +2017,13 @@ describe('D09 补丁与检查', () => {
     expect(textOf(qa(panel(), '.tt-diff')[0])).toContain('src/b.ts');
   });
 
-  it('检查：汇总行取自 status 行，日志表列 checks/NN/<ID>.log，点一行在表下打开；有说明行', async () => {
+  it('检查：汇总行取自 status 行，日志表列 checks/NN/<ID>.log，点一行在表下打开', async () => {
     set('getStatus', env([logsCatRow()], ['status']));
     set('getAttempt', attemptEnv());
     await mountApp('#/tasks/logs-cat/attempt-002?tab=checks&mock=data');
     const t = textOf(panel());
     expect(t).toContain('检查 8/8（fresh）');
-    expect(t).toContain('每条检查的结果要等 logs show 给出');
+    expect(t).not.toContain('每条检查的结果要等 logs show 给出');
     const table = qa(panel(), 'table[aria-label="检查日志"]');
     expect(table.length, '检查日志表').toBe(1);
     const rows = tableRows(table[0]);
@@ -2536,7 +2538,7 @@ describe('D12 写入口与白名单', () => {
       found.push(...problems(scope(), '列表 ' + mock));
       cleanup();
       await mountApp('#/tasks/logs-cat/attempt-002?mock=' + mock);
-      for (const label of ['摘要', '补丁', '检查', '执行报告', '事件', '全部文件']) {
+      for (const label of ['摘要', '合同', '范围', '补丁', '检查', '结论', '执行报告', '事件', '全部文件']) {
         fireEvent.click(tabByLabel(label));
         await settle();
         found.push(...problems(scope(), '详情 ' + mock + ' ' + label));
@@ -2651,7 +2653,7 @@ describe('P11 运行时不连服务', () => {
           fireEvent.click(tableRows(table)[0]);
           await settle();
           advance(1000);
-          for (const label of ['补丁', '检查', '执行报告', '事件', '全部文件', '摘要']) {
+          for (const label of ['补丁', '检查', '结论', '执行报告', '事件', '全部文件', '摘要']) {
             const t = tabByLabel(label);
             if (t) {
               fireEvent.click(t);
@@ -2950,13 +2952,13 @@ def assert_probe_group(pipe, key, group):
 # ---------------------------------------------------------------------------
 
 def test_s1_files_in_place():
-    """S1 / D14（合同 Scope、§1 文件边界）：tasks/ 下 20 个新文件与 src/mock 下 3 份夹具都在，tasks/ 下不多不少、不分子目录、
+    """S1 / D14（合同 Scope、§1 文件边界）：tasks/ 下 26 个新文件与 src/mock 下 3 份夹具都在，tasks/ 下不多不少、不分子目录、
     没有 *Page.tsx；TasksPage.tsx 用 PageFrame 并从 ./tasks/ 引入视图、不再有占位行；src/mock 仍恰 14 份 JSON、src/pages 顶层仍恰 10 个 *Page.tsx。"""
     need_new_sources()
     stray_dirs = [p.name for p in TASKS.iterdir() if p.is_dir()]
     assert not stray_dirs, f"src/pages/tasks/ 下不分子目录：{stray_dirs}"
     got = sorted(p.name for p in TASKS.iterdir() if p.is_file() and p.name not in TASKS_MERGED)  # T014 并走的三份在不在都行
-    assert got == sorted(TASKS_FILES), f"src/pages/tasks/ 应恰是合同清单里的 17 个文件（T014 并走的三份不算），多出 {sorted(set(got) - set(TASKS_FILES))}，缺少 {sorted(set(TASKS_FILES) - set(got))}"
+    assert got == sorted(TASKS_FILES), f"src/pages/tasks/ 应恰是合同清单里的 23 个文件（T014 并走的三份不算），多出 {sorted(set(got) - set(TASKS_FILES))}，缺少 {sorted(set(TASKS_FILES) - set(got))}"
     page_like = [n for n in got if n.endswith("Page.tsx")]
     assert not page_like, f"tasks/ 里的文件名不以 Page.tsx 结尾：{page_like}"
 
@@ -3129,7 +3131,7 @@ def test_d06_probe_detail_states(pipeline):
 
 
 def test_d07_probe_tabs_address(pipeline):
-    """D07（长期）：tabs 探针——六个页签与 aria-label；挂载读 ?tab=；点页签与方向键之后 tab 变了、mock 与其他参数不变、路径不变、节点不变（不重挂载）、
+    """D07（长期）：tabs 探针——九个页签与 aria-label；挂载读 ?tab=；点页签与方向键之后 tab 变了、mock 与其他参数不变、路径不变、节点不变（不重挂载）、
     焦点在页签上；手改地址并派发 hashchange 之后页签跟着变。"""
     assert_probe_group(pipeline, "tabs", "D07 页签与地址")
 
@@ -3141,7 +3143,7 @@ def test_d08_probe_summary_report(pipeline):
 
 
 def test_d09_probe_patch_checks(pipeline):
-    """D09（长期）：tabs 探针——补丁的 DiffView 与 title、ANSI 与标签只按文本、没读完时 [继续加载] 带游标；检查的汇总、日志表与整行打开、说明行、
+    """D09（长期）：tabs 探针——补丁的 DiffView 与 title、ANSI 与标签只按文本、没读完时 [继续加载] 带游标；检查的汇总、日志表与整行打开、
     checks 为「-」与没有检查日志两种文字。"""
     assert_probe_group(pipeline, "tabs", "D09 补丁与检查")
 
@@ -3466,14 +3468,14 @@ def test_gate_selfcheck_probe_templates(tmp_path):
 
 def test_gate_selfcheck_constants():
     """自检：常量与合同 Scope 对得上（文件数、CSS、执行端测试、预算）。"""
-    assert len(TASKS_FILES) == len(set(TASKS_FILES)) == 17  # T014 并走三份
+    assert len(TASKS_FILES) == len(set(TASKS_FILES)) == 23  # T014 并走三份
     assert len(TASKS_MERGED) == 3 and not set(TASKS_MERGED) & set(TASKS_FILES)
     assert len(MOCK_FILES) == 3
-    assert len(NEW_SOURCE_FILES) == 20
+    assert len(NEW_SOURCE_FILES) == 26
     assert set(CSS_FILES.values()) <= set(NEW_SOURCE_FILES)
     assert len(EXECUTOR_TESTS) == 8
     assert [g for g, _ in GROUP_LABELS] == ["running", "review", "decide", "integrate", "ended"]
-    assert set(TAB_IDS) == {"summary", "patch", "checks", "report", "events", "files"}
+    assert set(TAB_IDS) == {"summary", "contract", "scope", "patch", "checks", "verdict", "report", "events", "files"}
     assert len(ALL_STATE_CODES) == 17 and "PREPARED" in ALL_STATE_CODES
     assert PIPELINE_BUDGET < 600, "合同 V01 的超时是 600s，夹具预算要留余量给其余用例"
     assert max(STEP_CAPS.values()) <= PIPELINE_BUDGET

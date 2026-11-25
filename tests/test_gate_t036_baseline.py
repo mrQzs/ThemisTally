@@ -17,7 +17,7 @@
 - 静态断言（``test_s*``，不用流水线，全量 pytest 也跑）：新文件在位（D01）；connection.ts 三取值与
   重连次数导出（D07）；events.ts 对外接口与默认建流路径（D01–D06）；useLiveStatus 形状（D08）；
   两个页面的接线记号与 api 白名单（D09、D10）；禁词扫描（D12）；执行端测试的最小覆盖（D13）；
-  非目标静态项：tasks/ 仍 17 个文件、mock 仍 14 份 JSON、顶层仍 9 个 *Page.tsx、mode.ts 导出仍四个、
+  非目标静态项：tasks/ 仍 23 个文件、mock 仍 14 份 JSON、顶层仍 9 个 *Page.tsx、mode.ts 导出仍四个、
   重连次数不经 useShellConnection/App（D11 的静态面）。
 - 流水线断言（``test_p*``，``pipeline`` 会话级夹具）：npm ci（node_modules 已在时跳过重装；失败再试
   --offline）、npm test（全绿）、npm run build、npm run check:contract；再把探针逐份写成
@@ -360,13 +360,13 @@ def test_s08_executor_tests_coverage():
 
 
 def test_s09_non_goals_statics():
-    """S09 / D11、Non-goals：tasks/ 仍恰好 17 个文件；mock 仍恰 14 份 JSON；src/pages 顶层仍 9 个
+    """S09 / D11、Non-goals：tasks/ 仍恰好 23 个文件；mock 仍恰 14 份 JSON；src/pages 顶层仍 9 个
     *Page.tsx；mode.ts 导出集合仍四个；tasks-data.ts 与 mock/tasks-live.ts 不引 events.ts；
     重连次数不经 useShellConnection / App 往胶囊传。"""
     tasks_dir = SRC / "pages" / "tasks"
     need_file(f"{SRC_REL}/pages/tasks/tasks-data.ts")
     files = sorted(p.name for p in tasks_dir.iterdir() if p.is_file())
-    assert len(files) == 17, f"src/pages/tasks/ 应仍恰好 17 个文件（现 {len(files)}：{files}）"
+    assert len(files) == 23, f"src/pages/tasks/ 应仍恰好 23 个文件（现 {len(files)}：{files}）"
     jsons = sorted(p.name for p in (SRC / "mock").glob("*.json"))
     assert len(jsons) == 14, f"src/mock/ 应仍恰 14 份 JSON（现 {len(jsons)}）"
     pages = sorted(p.name for p in (SRC / "pages").glob("*Page.tsx"))

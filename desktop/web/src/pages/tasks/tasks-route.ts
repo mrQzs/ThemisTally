@@ -4,10 +4,12 @@
 import { parseHash } from '../../shell/router';
 import { ATTEMPT_GROUPS, type AttemptGroup } from '../../shell/attemptGroups';
 
-export type TaskTabId = 'summary' | 'patch' | 'checks' | 'report' | 'events' | 'files';
+export type TaskTabId = 'summary' | 'contract' | 'scope' | 'patch' | 'checks' | 'verdict' | 'report' | 'events' | 'files';
 
-/** 六个页签的取值与顺序（E4）。 */
-export const TASK_TABS: readonly TaskTabId[] = ['summary', 'patch', 'checks', 'report', 'events', 'files'];
+/** 九个页签的取值与顺序（E4）。 */
+export const TASK_TABS: readonly TaskTabId[] = [
+  'summary', 'contract', 'scope', 'patch', 'checks', 'verdict', 'report', 'events', 'files',
+];
 
 /** 页签的缺省值：缺省或认不出时是摘要。 */
 export const DEFAULT_TAB: TaskTabId = 'summary';
@@ -33,7 +35,7 @@ function queryOf(hash: string): string {
   return parseHash(hash).query;
 }
 
-/** tab 的解析：六个取值各自生效，缺省或认不出时是摘要。 */
+/** tab 的解析：九个取值各自生效，缺省或认不出时是摘要。 */
 export function tabOfQuery(query: string): TaskTabId {
   for (const part of query.split('&')) {
     const eq = part.indexOf('=');

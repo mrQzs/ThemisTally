@@ -1,12 +1,15 @@
-// attempt 详情视图（合同第 3、4 节）：面包屑、页头（状态标签、思考档位、元信息 dl）、下一步与六个页签。
+// attempt 详情视图（合同第 3、4 节）：面包屑、页头（状态标签、思考档位、元信息 dl）、下一步与九个页签。
 // 只收数据与回调，不调 api.ts；取数在 TasksPage 里经 loadAttemptDetail 并行完成。
 import { Breadcrumb, EffortPair, NextStep, StatusTag, Tabs, type TabItem } from '../../components';
 import type { AttemptData, Envelope, StatusRow } from '../../api';
 import { CopyNote } from '../../components/CopyNote';
 import type { ReadFailure } from './common-FileReader';
 import { TabSummary } from './tab-Summary';
+import { TabContract } from './tab-Contract';
+import { TabScope } from './tab-Scope';
 import { TabPatch } from './tab-Patch';
 import { TabChecks } from './tab-Checks';
+import { TabVerdict } from './tab-Verdict';
 import { TabReport } from './tab-Report';
 import { TabEvents } from './tab-Events';
 import { TabFiles } from './tab-Files';
@@ -15,12 +18,16 @@ import { formatDuration, formatLocalTime, formatThousands } from './tasks-format
 import { crumbHandler, hrefWithMock, TASK_TABS, type TaskTabId } from './tasks-route';
 import { copyText, type CopyResult } from '../../components';
 import { useState } from 'react';
+import { HeadCommits } from './tasks-HeadCommits';
 import './tasks-detail.css';
 
 const TAB_ITEMS: readonly TabItem[] = [
   { id: 'summary', label: '摘要' },
+  { id: 'contract', label: '合同' },
+  { id: 'scope', label: '范围' },
   { id: 'patch', label: '补丁' },
   { id: 'checks', label: '检查' },
+  { id: 'verdict', label: '结论' },
   { id: 'report', label: '执行报告' },
   { id: 'events', label: '事件' },
   { id: 'files', label: '全部文件' },
@@ -132,6 +139,7 @@ export function AttemptDetailView({
           <dt>越界</dt>
           <dd>{orDash(violations)}</dd>
         </div>
+        <HeadCommits task={task} attempt={attempt} evidence={evidence} />
       </dl>
       <div className="tasks-detail__next">
         {next != null &&
@@ -152,8 +160,11 @@ export function AttemptDetailView({
           aria-label="证据"
         >
           {tab === 'summary' && <TabSummary task={task} attempt={attempt} attemptEnv={attemptEnv} />}
+          {tab === 'contract' && <TabContract task={task} attempt={attempt} evidence={evidence} />}
+          {tab === 'scope' && <TabScope task={task} attempt={attempt} evidence={evidence} />}
           {tab === 'patch' && <TabPatch task={task} attempt={attempt} />}
           {tab === 'checks' && <TabChecks task={task} attempt={attempt} row={row} evidence={evidence} attemptFailure={attemptFailure} />}
+          {tab === 'verdict' && <TabVerdict task={task} attempt={attempt} evidence={evidence} />}
           {tab === 'report' && <TabReport task={task} attempt={attempt} />}
           {tab === 'events' && <TabEvents task={task} attempt={attempt} state={state} />}
           {tab === 'files' && <TabFiles task={task} attempt={attempt} evidence={evidence} skippedLinks={skippedLinks} attemptFailure={attemptFailure} />}

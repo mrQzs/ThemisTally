@@ -27,3 +27,6 @@
 
 /* 页签列表窄时可以横向滚动（合同 §8） */
 .tasks-detail__tabs .tt-tabs__list { overflow-x: auto; }
+
+/* 页签不折行（合同 §8）：九个页签的文字整块不换行，由 .tt-tabs__list 横向滚动 */
+.tasks-detail__tabs .tt-tabs__tab { flex: none; white-space: nowrap; }

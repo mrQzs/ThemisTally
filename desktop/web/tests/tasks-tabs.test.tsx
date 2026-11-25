@@ -1,4 +1,4 @@
-// 六个页签自测（合同 Steps 8–10、D08–D11）：摘要、补丁、检查、执行报告、事件、全部文件。
+// 九个页签自测（合同 Steps 8–10、D08–D11）：摘要、合同、范围、补丁、检查、结论、执行报告、事件、全部文件。
 import { cleanup, fireEvent, render, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AttemptData, Envelope, FileData, StatusData, StatusRow } from '../src/api';
@@ -206,7 +206,7 @@ describe('检查页签', () => {
     await settle();
     const t = text(panel());
     expect(t).toContain('检查 8/8（fresh）');
-    expect(t).toContain('每条检查的结果要等 logs show 给出');
+    expect(t).not.toContain('每条检查的结果要等 logs show 给出');
     const table = qa(panel(), 'table[aria-label="检查日志"]')[0];
     expect(table, '检查日志表').toBeTruthy();
     const rows = qa(table, 'tbody tr');

@@ -11,8 +11,10 @@ const TASKS = 'src/pages/tasks';
 const TASKS_FILES = [
   'tasks-groups.ts', 'tasks-format.ts', 'tasks-route.ts', 'tasks-model.ts', 'tasks-data.ts',
   'TaskListView.tsx', 'tasks-list.css', 'AttemptDetailView.tsx', 'tasks-detail.css',
-  'tab-Summary.tsx', 'tab-Patch.tsx', 'tab-Checks.tsx', 'tab-Report.tsx', 'tab-Events.tsx', 'tab-Files.tsx',
-  'tasks-tabs.css', 'common-FileReader.tsx',
+  'tab-Summary.tsx', 'tab-Contract.tsx', 'tab-Scope.tsx', 'tab-Patch.tsx', 'tab-Checks.tsx',
+  'tab-Verdict.tsx', 'tab-Report.tsx', 'tab-Events.tsx', 'tab-Files.tsx',
+  'tasks-tabs.css', 'common-FileReader.tsx', 'common-EvidenceReader.tsx', 'tasks-evidence.ts',
+  'tasks-HeadCommits.tsx',
 ];
 const MOCK_FILES = ['tasks-files.ts', 'tasks-attempts.ts', 'tasks-live.ts'];
 const CODE_FILES = [...TASKS_FILES.filter((n) => n.endsWith('.ts') || n.endsWith('.tsx')).map((n) => `${TASKS}/${n}`),
@@ -28,7 +30,7 @@ const wordHit = (text: string, word: string) =>
     : new RegExp(`(?<![A-Za-z0-9_])${word}(?![A-Za-z0-9_])`).test(text);
 
 describe('文件在位', () => {
-  it('tasks/ 下恰是 17 个文件、mock 下 3 份夹具、TasksPage 用 PageFrame', () => {
+  it('tasks/ 下恰是 23 个文件、mock 下 3 份夹具、TasksPage 用 PageFrame', () => {
     for (const name of TASKS_FILES) expect(readWeb(`${TASKS}/${name}`), name).toBeTruthy();
     for (const name of MOCK_FILES) expect(readWeb(`src/mock/${name}`), name).toBeTruthy();
     const page = readWeb('src/pages/TasksPage.tsx');

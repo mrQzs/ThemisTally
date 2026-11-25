@@ -95,8 +95,8 @@ describe('地址解析', () => {
     expect(view.task).toBe('can a');
   });
 
-  it('tab 的六个取值、缺省与认不出', () => {
-    expect(TASK_TABS).toEqual(['summary', 'patch', 'checks', 'report', 'events', 'files']);
+  it('tab 的九个取值、缺省与认不出', () => {
+    expect(TASK_TABS).toEqual(['summary', 'contract', 'scope', 'patch', 'checks', 'verdict', 'report', 'events', 'files']);
     expect(DEFAULT_TAB).toBe('summary');
     for (const id of TASK_TABS) expect(tabOfQuery(`mock=data&tab=${id}`)).toBe(id);
     expect(tabOfQuery('')).toBe('summary');

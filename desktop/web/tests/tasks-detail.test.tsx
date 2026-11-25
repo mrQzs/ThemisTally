@@ -189,11 +189,11 @@ describe('面包屑与页头', () => {
 });
 
 describe('页签', () => {
-  it('六个页签、aria-label 与 onChange', () => {
+  it('九个页签、aria-label 与 onChange', () => {
     const { onTabChange } = mount();
     const list = qa(document, '[role="tablist"]')[0];
     expect(list.getAttribute('aria-label')).toBe('证据');
-    expect(qa(document, '[role="tab"]').map(text)).toEqual(['摘要', '补丁', '检查', '执行报告', '事件', '全部文件']);
+    expect(qa(document, '[role="tab"]').map(text)).toEqual(['摘要', '合同', '范围', '补丁', '检查', '结论', '执行报告', '事件', '全部文件']);
     fireEvent.click(qa(document, '[role="tab"]').filter((t) => text(t) === '补丁')[0]);
     expect(onTabChange).toHaveBeenCalledWith('patch');
     expect(qa(document, '[role="tabpanel"]').length).toBe(1);

@@ -46,3 +46,33 @@
   max-width: 100%;
   overflow-x: auto;
 }
+
+/* 本片新增页签的取值（合同 §8）：范围的两节、结论页签的头部与门禁明细。 */
+
+.tasks-tab__notes { display: flex; flex-direction: column; gap: var(--tt-space-2); }
+
+.tasks-tab__notes-title { margin: 0; font: var(--tt-text-sm); color: var(--tt-text-2); }
+
+.tasks-tab__verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tt-space-2) var(--tt-space-3); }
+
+.tasks-tab__kv { display: flex; flex-wrap: wrap; gap: var(--tt-space-0_5) var(--tt-space-3); margin: 0; }
+
+.tasks-tab__kv-item { display: flex; align-items: baseline; gap: var(--tt-space-1); min-width: 0; }
+
+.tasks-tab__kv dt { font: var(--tt-text-caption); color: var(--tt-text-3); }
+
+.tasks-tab__kv dd { margin: 0; font: var(--tt-text-sm); color: var(--tt-text-1); }
+
+.tasks-tab__gates { display: flex; flex-direction: column; gap: var(--tt-space-2); }
+
+.tasks-tab__gate { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--tt-space-1) var(--tt-space-2); }
+
+.tasks-tab__gate-name { font: var(--tt-mono-sm); color: var(--tt-text-2); }
+
+.tasks-tab__gate-state { font: var(--tt-text-sm); color: var(--tt-text-1); }
+
+.tasks-tab__gate-waiver { font: var(--tt-text-caption); color: var(--tt-text-3); }
+
+.tasks-tab__gate-problems { margin: 0; padding-left: var(--tt-space-4); font: var(--tt-text-sm); color: var(--tt-text-2); }
+
+.tasks-tab__gate-notes { margin: 0; padding-left: var(--tt-space-4); font: var(--tt-text-caption); color: var(--tt-text-3); }
