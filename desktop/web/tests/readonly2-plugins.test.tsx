@@ -237,7 +237,7 @@ describe('插件页：抽屉', () => {
     expect(Array.from(d.querySelectorAll('.tt-num')).some((e) => text(e) === '7')).toBe(true);
     expect(Array.from(d.querySelectorAll('*')).some((e) => e.children.length === 0 && text(e) === HASH_LOCK)).toBe(true);
     const footer = buttonByText(d, '重新核对');
-    expect(footer.disabled).toBe(true);
+    expect(footer.disabled).toBe(false);
     expect(footer.getAttribute('data-variant')).toBe('secondary');
     // 复制三结果
     const copy = d.querySelector('button[aria-label="复制 lock_sha256"]') as HTMLButtonElement;
@@ -299,25 +299,19 @@ describe('插件页：抽屉', () => {
     };
     expect(text(dd('ID'))).toBe('beta');
   });
-  it('悬停 400ms 出现 role=tooltip，文字是「第二阶段接入」（抽屉里的 [重新核对]）', async () => {
+  it('抽屉底栏的 [重新核对] 是可点的 Button：不禁用、没有提示包裹、没有 400ms 提示', async () => {
     await mount();
     await openByEnter(rowOf('beta'));
     const again = buttonByText(dialog() as HTMLElement, '重新核对');
-    const wrap = again.closest('.tt-tooltip-wrap') as HTMLElement;
-    expect(wrap).not.toBeNull();
-    fireEvent.mouseEnter(wrap);
-    act(() => { vi.advanceTimersByTime(399); });
-    expect(again.getAttribute('aria-describedby'), '400ms 内不出现').toBeFalsy();
-    act(() => { vi.advanceTimersByTime(1); });
-    const tipId = again.getAttribute('aria-describedby') as string;
-    expect(tipId, '悬停 400ms 后触发元素应带 aria-describedby').toBeTruthy();
-    const tip = document.getElementById(tipId) as HTMLElement;
-    expect(tip).not.toBeNull();
-    expect(tip.getAttribute('role')).toBe('tooltip');
-    expect(text(tip)).toBe('第二阶段接入');
-    fireEvent.mouseLeave(wrap);
+    expect(again.disabled, '重新核对是可点的').toBe(false);
+    expect(again.getAttribute('data-variant')).toBe('secondary');
+    expect(again.getAttribute('data-size')).toBe('md');
+    expect(again.closest('.tt-tooltip-wrap'), '可点入口不带提示包裹').toBeNull();
+    fireEvent.mouseEnter(again);
     act(() => { vi.advanceTimersByTime(400); });
-    expect(document.getElementById(tipId)).toBeNull();
+    expect(again.getAttribute('aria-describedby'), '没有提示包裹就没有 tooltip').toBeFalsy();
+    expect(document.getElementById(again.getAttribute('aria-describedby') ?? ''), '按钮自己不带 tooltip').toBeNull();
+    fireEvent.mouseLeave(again);
   });
 
   it('关闭钮的提示出现后：第一次 Esc 只关提示，第二次才关抽屉', async () => {

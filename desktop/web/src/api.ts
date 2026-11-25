@@ -50,6 +50,7 @@ import { HUB_ROLES_POSTS } from './mock/hub-roles';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
 import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
+import { EMPTY_PLUGINS_VERIFY, PLUGINS_VERIFY_DATA } from './mock/plugins-verify';
 
 // 信封（UI 文档 8.9 :1093–1095）：ok、exit_code、data、output、messages、command、elapsed_ms。
 // exit_code 放宽成 number | null：超时（504）等信封的退出码是 null（照 ts/packages/ui 的 timeoutEnvelope）。
@@ -1114,4 +1115,37 @@ export function savePreset(
     );
   }
   return mockSavePreset(args, confirmation);
+}
+
+// 插件核对（T076）：plugins verify --json 的一行（id、锁、资源、问题）与整份结果。
+export interface PluginsVerifyRow {
+  id: string;
+  lock: string;
+  resource: string | null;
+  problems: string[];
+}
+
+export interface PluginsVerifyData {
+  ok: boolean;
+  plugins_root_link: boolean;
+  plugins: PluginsVerifyRow[];
+  not_installed: string[];
+  problems: string[];
+}
+
+// 插件核对：不带 id 核全部，带 id 只核那一项（查询参数 id，transport 跳过 undefined 的键）。
+export function verifyPlugins(id?: string): Promise<Envelope<PluginsVerifyData>> {
+  const client = liveClient();
+  if (client) {
+    return client.get<PluginsVerifyData>('/api/v1/plugins-verify', id === undefined ? undefined : { id }, 30);
+  }
+  const command = id === undefined ? ['plugins', 'verify', '--json'] : ['plugins', 'verify', id, '--json'];
+  // 桩按 id 过滤：id 在表里只给那一行，不在表里给报缺信封（照 getPlugin 的写法）；?mock=empty 给空样例。
+  return read(command, (mode) => {
+    const data = mode === 'empty' ? EMPTY_PLUGINS_VERIFY : PLUGINS_VERIFY_DATA;
+    if (id === undefined) return okEnvelope(command, clone(data));
+    const row = data.plugins.find((item) => item.id === id);
+    if (row === undefined) return missingEnvelope(command, id);
+    return okEnvelope(command, { ...clone(data), plugins: [clone(row)] });
+  });
 }

@@ -14,19 +14,19 @@ import './runtime-models.css';
 const REDACTED = '<redacted>';
 const REDACTED_TITLE = '疑似凭据，内核已脱敏';
 
-interface ModelsRow {
+export interface ModelsRow {
   provider: string;
   model: string;
   allowed: boolean | null;
 }
 
-interface ModelsData {
+export interface ModelsData {
   runtime: string;
   models: ModelsRow[];
 }
 
 // 「有 data」的判定：envelope.data 是对象、runtime 是字符串、models 是数组（内核报错时没有 data）。
-function modelsData(job: JobView | null): ModelsData | null {
+export function modelsData(job: JobView | null): ModelsData | null {
   const data = job?.envelope?.data;
   if (typeof data !== 'object' || data === null) return null;
   const row = data as Record<string, unknown>;

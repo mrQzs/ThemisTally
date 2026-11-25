@@ -1615,7 +1615,7 @@ describe('D01 凭据：表', () => {
     for (const r of rows) {
       const cell = cellsOf(r)[3];
       const btn = buttonByText(cell, '录入…');
-      expect(btn.disabled).toBe(true);
+      expect(btn.disabled).toBe(false);
       expect(btn.getAttribute('data-variant')).toBe('secondary');
       expect(btn.getAttribute('data-size')).toBe('sm');
       const svg = btn.querySelector('svg');
@@ -2025,7 +2025,7 @@ describe('D02 检索：读取中与过期回应', () => {
     await submit(f);
     const btn = submitBtn(f);
     expect(btn.getAttribute('aria-busy')).toBe('true');
-    expect(btn.disabled).toBe(true);
+    expect(btn.disabled).toBe(false);
     expect(textOf(btn)).toBe('正在检索…');
     expect(btn.querySelector('svg.tt-spin')).not.toBeNull();
     await act(async () => { d.resolve(ok(RESULT, SEARCH_CMD)); });
@@ -2269,7 +2269,7 @@ function sectionByTitle(root: ParentNode, title: string): HTMLElement {
   return hit as HTMLElement;
 }
 describe('D04 插件表', () => {
-  it('表 aria-label=插件、rowHeight 40、八列（ID 版本 启用 锁 资源 缺的权限 状态 操作）；视图根 data-page=plugins；说明原文；[核对全部] 禁用', async () => {
+  it('表 aria-label=插件、rowHeight 40、八列（ID 版本 启用 锁 资源 缺的权限 状态 操作）；视图根 data-page=plugins；说明原文；[核对全部] 可点', async () => {
     const table = await mountPluginsTable();
     const h = headersOf(table);
     expect(h.length).toBe(8);
@@ -2283,7 +2283,7 @@ describe('D04 插件表', () => {
     expect(root.querySelector('h1')).toBeNull();
     expect(textOf(document.body)).toContain('启停前先预览权限变化；锁与资源哈希由内核核对');
     const btn = buttonByText(document.body, '核对全部');
-    expect(btn.disabled).toBe(true);
+    expect(btn.disabled).toBe(false);
     expect(btn.getAttribute('data-variant')).toBe('secondary');
     expect(btn.getAttribute('data-size')).toBe('md');
     expect(hasIcon(btn, ListChecksIcon, 16)).toBe(true);
@@ -2519,11 +2519,11 @@ describe('D05 插件抽屉：内容与读取', () => {
     expect(viewRoot('plugins').querySelector('.tt-toast, [role="status"]')).toBeNull();
   });
 
-  it('footer：[重新核对] 禁用（secondary、md）', async () => {
+  it('footer：[重新核对] 可点（secondary、md）', async () => {
     const table = await mountPluginsTable();
     await openByEnter(rowOf(table, 'alpha'));
     const btn = buttonByText(dialog() as HTMLElement, '重新核对');
-    expect(btn.disabled).toBe(true);
+    expect(btn.disabled).toBe(false);
     expect(btn.getAttribute('data-variant')).toBe('secondary');
     expect(btn.getAttribute('data-size')).toBe('md');
   });
@@ -2944,7 +2944,7 @@ const PAGES = [
 ];
 // '启用…'、'停用…'、'回滚到这一条之后' 由 T022 接上；'取消' 只在写操作的确认框里出现（站主按 T022 规划报告 §10 R9 放行）
 const ALLOWED_BUTTONS = ['刷新', '重新检查', '重试', '检索', '关闭（Esc）', '复制 lock_sha256', '(tab)',
-  '启用…', '停用…', '回滚到这一条之后', '取消'];
+  '启用…', '停用…', '回滚到这一条之后', '取消', '核对全部', '重新核对'];
 
 function disabledWrites(): HTMLButtonElement[] {
   const all = Array.from(document.querySelectorAll('main button:disabled, [role="dialog"] button:disabled')) as HTMLButtonElement[];
@@ -3180,9 +3180,9 @@ describe('夹具下的具体值（过渡）', () => {
 });
 
 describe('D09 写入口', () => {
-  // 插件页 [启用…][停用…] 与历史抽屉的 [回滚到这一条之后] 由 T022 接上：插件页只核对 [核对全部]（抽屉开时加 [重新核对]）
-  // 仍禁用，历史抽屉不再核对个数；仍禁用的悬停都是「第二阶段接入」（站主按 T022 规划报告 §10 R8 退役）
-  it('夹具下（不含 offline 的重新连接）：凭据 2、日志 0；插件页 [核对全部]（抽屉开时加 [重新核对]）禁用；历史页 0；仍禁用的悬停 400ms 出现提示「第二阶段接入」', async () => {
+  // 插件页 [启用…][停用…] 与历史抽屉的 [回滚到这一条之后] 由 T022 接上；插件页的 [核对全部]（抽屉开时加 [重新核对]）
+  // 由 T076 接上内核的 plugins verify，不再是禁用的写入口；仍禁用的悬停都是「第二阶段接入」（站主按 T022 规划报告 §10 R8 退役）
+  it('夹具下（不含 offline 的重新连接）：凭据 2、日志 0；插件页 [核对全部]（抽屉开时加 [重新核对]）可用；历史页 0；仍禁用的悬停 400ms 出现提示「第二阶段接入」', async () => {
     for (const mock of ['data', 'offline']) {
       vi.useFakeTimers();
       await mountApp('#/secrets?mock=' + mock);
@@ -3195,14 +3195,11 @@ describe('D09 写入口', () => {
       cleanup();
       await mountApp('#/plugins?mock=' + mock);
       w = disabledWrites();
-      expect(w.map((b) => textOf(b))).toContain('核对全部');
-      for (const b of w) expect(tipOf(b)).toBe('第二阶段接入');
+      expect(w.map((b) => textOf(b))).toEqual([]);
       const rows = tbodyRows();
       await openByEnter(rows[2]);
       w = disabledWrites();
-      expect(w.map((b) => textOf(b))).toContain('核对全部');
-      expect(w.map((b) => textOf(b))).toContain('重新核对');
-      for (const b of w) expect(tipOf(b)).toBe('第二阶段接入');
+      expect(w.map((b) => textOf(b))).toEqual([]);
       cleanup();
       await mountApp('#/history?mock=' + mock);
       expect(disabledWrites().length).toBe(0);
@@ -3602,9 +3599,9 @@ def test_d02_d03_probe_logs(pipeline):
 
 def test_d04_d05_probe_plugins(pipeline):
     """plugins 探针 / D04、D05：表（八列、rowHeight 40、版本 tt-num、启用三种写法加未知、锁与资源四类取值与图标、title 为 reason、缺的权限、状态与 reason、
-    操作三种情形、「详情」格无可聚焦元素）；两个小节与「没有」；[核对全部] 禁用；isEmpty 规则；抽屉——点「详情」行开（启停按钮的禁用与“点禁用钮不开”
+    操作三种情形、「详情」格无可聚焦元素）；两个小节与「没有」；[核对全部] 可点；isEmpty 规则；抽屉——点「详情」行开（启停按钮的禁用与“点禁用钮不开”
     在 T022 退役，T022 规划报告 §16.3 R10、R11）；标题、warning 条、manifest 小节（dl 顺序、
-    权限（缺）、列表、checks 不显示）、资源哈希（前 12 位加…、title 全文）、锁（generation、全文、复制三结果、不弹轻提示）、[重新核对] 禁用；读取中、出错（pre 纯文本）、
+    权限（缺）、列表、checks 不显示）、资源哈希（前 12 位加…、title 全文）、锁（generation、全文、复制三结果、不弹轻提示）、[重新核对] 可点；读取中、出错（pre 纯文本）、
     过期回应丢弃；焦点与 Esc（Enter 与点击打开、aria-modal=false、无遮罩、焦点进关闭钮、400ms 内 Esc 回触发行、提示出现后两次 Esc、抽屉外 Esc 与点击不关、
     换行后焦点回后打开那行、关闭后选中行保留、切路由抽屉消失）。"""
     assert_probe_ok(pipeline, "plugins")

@@ -392,3 +392,31 @@ export const HUB_LETTERS_ALLOW: AllowList = [
   [["letters", "*", "unread"], allowEnum(true, false)],
   [["letters", "*", "body_truncated"], allowEnum(true, false)],
 ];
+
+/**
+ * 插件 id（内核 scripts/kit_plugins.py 的 _validate_id，形状与 readroutes.ts 的 PLUGIN_ID_RE 一致）：
+ * 小写字母开头，后接小写字母、数字与连字符，最长 64 个字符。
+ */
+const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{0,63}$/u;
+export function allowPluginId(value: PyValue): boolean {
+  if (typeof value !== "string") return false;
+  return PLUGIN_ID_RE.test(value) && !tokenShaped(value);
+}
+
+/**
+ * plugins verify --json 的白名单（scripts/kit_plugins.py 的 cmd_verify）：{"ok", "plugins_root_link", "plugins":
+ * [{"id", "lock", "resource", "problems"}], "not_installed", "problems"}。取值出处：lock 是 _check_plugin 的
+ * lock_status（_OK「一致」、_DRIFT「漂移」、_INVALID「无效」、_UNSUPPORTED「本轮不支持」）；resource 是同一处的
+ * resource_status（_OK「一致」、_MISMATCH「不一致」，链接类失败时是 None）；problems 与 not_installed 是自由文字
+ * 与插件 id 名单，照 allowPreviewText 过（本来不像凭据才放行）。
+ */
+export const PLUGINS_VERIFY_ALLOW: AllowList = [
+  [["ok"], allowEnum(true, false)],
+  [["plugins_root_link"], allowEnum(true, false)],
+  [["plugins", "*", "id"], allowPluginId],
+  [["plugins", "*", "lock"], allowEnum("一致", "漂移", "无效", "本轮不支持")],
+  [["plugins", "*", "resource"], allowEnum("一致", "不一致", null)],
+  [["plugins", "*", "problems", "*"], allowPreviewText],
+  [["not_installed", "*"], allowPreviewText],
+  [["problems", "*"], allowPreviewText],
+];

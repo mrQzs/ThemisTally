@@ -1,0 +1,20 @@
+/* profile 对话框「模型」字段（T076）：[列出模型] 入口、手填提示与列不出来的说明。
+   颜色、字体、圆角只用令牌。 */
+.pmf-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+}
+/* 选「手填…」时出现的手填提示（与 TextField 内置的 help 同一句）。 */
+.pmf-note {
+  margin: 0;
+  font: var(--tt-text-caption);
+  color: var(--tt-text-3);
+}
+/* 列不出来的说明（失败、超时、取消、建不了作业共用）。 */
+.pmf-fail {
+  margin: 0;
+  font: var(--tt-text-caption);
+  color: var(--tt-tone-danger-fg);
+}

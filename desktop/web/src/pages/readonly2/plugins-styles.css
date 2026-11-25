@@ -44,6 +44,33 @@
   font: var(--tt-text-caption);
   color: var(--tt-text-3);
 }
+/* 视图顶部的核对失败块（页面级）：命令与退出码一行、messages 在 pre 里、附 [重试]。 */
+.r2-plugins__verify {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+}
+.r2-plugins__verify-cmd {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+}
+.r2-plugins__verify-msg {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  background: var(--tt-surface-2);
+  border-radius: var(--tt-radius-md);
+  font: var(--tt-mono-sm);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/* 抽屉里的「核对结果」小节。 */
+.r2-drawer__verify > h3 {
+  margin: 0 0 var(--tt-space-1);
+  font: var(--tt-title-sm);
+  color: var(--tt-text-2);
+}
 
 /* 抽屉内容根。 */
 .r2-drawer {

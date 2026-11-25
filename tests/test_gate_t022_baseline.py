@@ -318,7 +318,7 @@ def test_s12_plugins_actioncell_wiring():
     need_new_sources()
     text = read_rel(PLUGINSVIEW_REL)
     assert "stopPropagation" in text, "ActionCell 应保留 span.r2-act 的 stopPropagation（点按钮不开抽屉）"
-    assert "DisabledAction" in text, "插件页仍有别的 DisabledAction（核对全部、重新核对）"
+    assert "DisabledAction" not in text, "插件页不再有 DisabledAction（核对全部、重新核对 已接上）"
     assert "Button" in text, "插件页的启停按钮应是可点的 Button"
     assert 'variant="ghost"' in text and 'size="sm"', "启停按钮应是 ghost、sm"
 
@@ -812,14 +812,13 @@ describe('T022 三个写入口', () => {
     w3bCheck('插件 [启用…] 打开的确认框');
   });
 
-  it('插件页 offline 下 [启用…]/[停用…] 也保持可点；「核对全部」照旧禁用带提示', async () => {
+  it('插件页 offline 下 [启用…]/[停用…] 也保持可点；「核对全部」也可点', async () => {
     vi.useFakeTimers();
     await mountApp('#/plugins?mock=offline&write=ok');
     expect(buttonByText(document.body, '启用…').disabled, '断线时也保持可点（D11）').toBe(false);
     expect(buttonByText(document.body, '停用…').disabled).toBe(false);
     const check = buttonByText(document.body, '核对全部');
-    expect(check.disabled).toBe(true);
-    expect(await tipOf(check)).toBe('第二阶段接入');
+    expect(check.disabled).toBe(false);
   });
 
   it('方案 [切换…] 走完 ok 流程：确认后关框、弹「已切换到方案 economy」轻提示', async () => {
@@ -1320,7 +1319,7 @@ def test_d08_probe_dialog(pipeline):
 def test_d06_d07_d09_d10_d11_probe_entries(pipeline):
     """entries 探针 / D06、D07、D09–D11：[切换…] 可点且 primary md、说明「已选 economy」；[使用] ghost sm、当前行
     「当前方案不能删」；插件 [启用…]/[停用…] 可点、不冒泡（抽屉不开、getPlugin 不被调用）；offline 下也保持可点；
-    [核对全部] 照旧禁用带提示；ok 流程关框弹「已切换到方案 economy」。"""
+    [核对全部] 可点；ok 流程关框弹「已切换到方案 economy」。"""
     assert_probe_ok(pipeline, "entries")
 
 

@@ -1,14 +1,29 @@
 // 插件抽屉（合同 D05）：manifest、资源哈希核对、锁三节；打开或换行时调读取函数，只认最后一次请求。
 import { useEffect, useState } from 'react';
-import { Banner, IconButton, Tag, type TagTone } from '../../components';
+import { Banner, Button, IconButton, Tag, type TagTone } from '../../components';
 import { CopyIcon } from '../../icons';
-import type { Envelope } from '../../api';
+import type { Envelope, PluginsVerifyRow } from '../../api';
 import type { PluginShowData } from '../../mock/readonly2-plugin-show';
 import { copyText, COPY_RESULT_TEXT, type CopyResult } from '../../components';
-import { drawerWarning, joinList, lockView, type PluginRow } from './plugins-logic';
+import {
+  drawerWarning,
+  joinList,
+  lockView,
+  verifyFailureText,
+  verifyNotPassedWords,
+  verifyPassed,
+  type PluginRow,
+} from './plugins-logic';
 import './plugins-styles.css';
 
 export type PluginReader = (id: string) => Promise<Envelope<PluginShowData>>;
+
+/** 抽屉里的核对失败（只由视图传进来；没有时不显示）。 */
+export interface PluginDrawerVerifyFailure {
+  command: readonly string[];
+  exit_code: number | null;
+  messages: readonly string[];
+}
 
 type State =
   | { kind: 'loading' }
@@ -22,11 +37,28 @@ const RESULT_TONE: Record<string, TagTone> = {
   neutral: 'neutral',
 };
 
-export function PluginDrawer({ row, load }: { row: PluginRow; load: PluginReader }) {
+export function PluginDrawer({
+  row,
+  load,
+  verifyResult,
+  verifyFailure,
+  onReverify,
+  reverifying,
+}: {
+  row: PluginRow;
+  load: PluginReader;
+  /** 本行的核对结果（没有核对过、或与列表行对不上时缺省）。 */
+  verifyResult?: PluginsVerifyRow | null;
+  /** 本行的核对失败（没有失败时缺省）。 */
+  verifyFailure?: PluginDrawerVerifyFailure;
+  /** 抽屉底栏的 [重新核对]（缺省时不发起请求）。 */
+  onReverify?: () => void;
+  reverifying?: boolean;
+}) {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [copy, setCopy] = useState<CopyResult | null>(null);
 
-  // 打开或换行时重新读取；只认最后一次请求，卸载后不写状态。
+  // 打开、换行或核对成功时重新读取；只认最后一次请求，卸载后不写状态。
   useEffect(() => {
     let alive = true;
     setState({ kind: 'loading' });
@@ -43,7 +75,7 @@ export function PluginDrawer({ row, load }: { row: PluginRow; load: PluginReader
     return () => {
       alive = false;
     };
-  }, [row.id, load]);
+  }, [row.id, load, verifyResult]);
 
   const missing = state.kind === 'ok'
     && Array.isArray(state.data.config?.missing_permissions)
@@ -59,6 +91,35 @@ export function PluginDrawer({ row, load }: { row: PluginRow; load: PluginReader
   return (
     <div className="r2-drawer" data-drawer="plugin">
       {row.status !== 'READY' && <Banner tone="warning">{drawerWarning(row.status, row.reason, missing)}</Banner>}
+      {verifyResult != null && (
+        <section className="r2-drawer__section r2-drawer__verify">
+          <h3>核对结果</h3>
+          {verifyPassed(verifyResult) ? (
+            <Tag tone="success">核对通过</Tag>
+          ) : (
+            <>
+              <Tag tone="danger">核对未过</Tag>
+              <span className="r2-plugins__reason">
+                {verifyNotPassedWords(verifyResult)}
+                {verifyResult.problems.length > 0 ? `：${verifyResult.problems.join('；')}` : ''}
+              </span>
+            </>
+          )}
+        </section>
+      )}
+      {verifyFailure !== undefined && (
+        <div className="r2-drawer__error">
+          <p className="r2-drawer__error-cmd">{verifyFailureText(verifyFailure)}</p>
+          {verifyFailure.messages.length > 0 && (
+            <pre className="r2-drawer__error-msg">{verifyFailure.messages.join('\n')}</pre>
+          )}
+          {onReverify !== undefined && (
+            <Button variant="secondary" size="sm" loading={reverifying ?? false} loadingText="重试中…" onClick={onReverify}>
+              重试
+            </Button>
+          )}
+        </div>
+      )}
       {state.kind === 'loading' && <p className="r2-dim">正在读取…</p>}
       {state.kind === 'error' && (
         <div className="r2-drawer__error">

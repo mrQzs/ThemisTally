@@ -1,14 +1,26 @@
 // 插件页视图（合同 D04、D05）：宽表加两个小节；点行或 Enter 打开非模态抽屉，只换内容不关抽屉。
+// 核对入口两个：页首的 [核对全部] 由页面传进来的 verifyState 跑全部，抽屉底栏的 [重新核对] 只跑当前这一项；
+// 没有 verifyState（直接被渲染）时按钮仍可点，但不发起请求、不报错。
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CheckIcon, CircleXIcon, TriangleAlertIcon } from '../../icons';
 import { PluginsIcon } from '../../icons/frame';
-import { DisabledAction } from '../../shell/DisabledAction';
 import { Button, Drawer, Tag, Table, type TableColumn } from '../../components';
-import type { PluginsData } from '../../api';
-import { enabledView, lockView, pluginAction, statusTone, type PluginRow } from './plugins-logic';
-import { PluginDrawer, type PluginReader } from './plugins-PluginDrawer';
+import type { PluginsData, PluginsVerifyRow } from '../../api';
+import {
+  enabledView,
+  lockView,
+  pluginAction,
+  statusTone,
+  verifyFailureText,
+  verifyNotPassedWords,
+  verifyPassed,
+  verifyRowMatches,
+  type PluginRow,
+} from './plugins-logic';
+import { PluginDrawer, type PluginDrawerVerifyFailure, type PluginReader } from './plugins-PluginDrawer';
 import { useWriteFlow, type WriteSpec } from '../../writes/useWriteFlow';
 import { WriteFlow } from '../../writes/WriteConfirmDialog';
+import type { PluginVerifyState } from './plugins-verify';
 import './plugins-styles.css';
 
 interface PluginRowView {
@@ -39,6 +51,8 @@ const LOCK_ICONS = {
   warn: <TriangleAlertIcon width={12} height={12} />,
   bad: <CircleXIcon width={12} height={12} />,
 };
+
+const noReload = (): Promise<void> => Promise.resolve();
 
 function LockCell({ value, reason }: { value: string; reason: string }) {
   const view = lockView(value, reason);
@@ -95,6 +109,21 @@ function ActionCell({ enabled, id, start }: { enabled: string; id: string; start
   );
 }
 
+// 核对结论的一段文字：通过写「核对通过」，不过写「核对未过」加不过的项，有 problems 再接「：<问题用；连接>」。
+function VerifyCell({ result }: { result: PluginsVerifyRow }) {
+  if (verifyPassed(result)) return <Tag tone="success">核对通过</Tag>;
+  const problems = result.problems.length > 0 ? `：${result.problems.join('；')}` : '';
+  return (
+    <>
+      <Tag tone="danger">核对未过</Tag>
+      <span className="r2-plugins__reason">
+        {verifyNotPassedWords(result)}
+        {problems}
+      </span>
+    </>
+  );
+}
+
 function drawerTitle(row: PluginRow): ReactNode {
   return (
     <>
@@ -107,7 +136,17 @@ function drawerTitle(row: PluginRow): ReactNode {
   );
 }
 
-export function PluginsView({ data, getPlugin, reload }: { data: PluginsData; getPlugin: PluginReader; reload?: () => Promise<void> }) {
+export function PluginsView({
+  data,
+  getPlugin,
+  reload,
+  verifyState,
+}: {
+  data: PluginsData;
+  getPlugin: PluginReader;
+  reload?: () => Promise<void>;
+  verifyState?: PluginVerifyState;
+}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const notInstalledId = useId();
   const problemsId = useId();
@@ -116,6 +155,12 @@ export function PluginsView({ data, getPlugin, reload }: { data: PluginsData; ge
   const [openId, setOpenId] = useState<string | null>(null);
   const rows: PluginRow[] = data.plugins ?? [];
   const openRow = rows.find((r) => r.id === openId) ?? null;
+  // 核对结果只在锁与资源仍等于列表行时显示：对不上就当没有旧结果。
+  const verifyOf = (row: PluginRow): PluginsVerifyRow | null => {
+    const found = verifyState?.results.get(row.id);
+    if (found === undefined || !verifyRowMatches(row, found)) return null;
+    return found;
+  };
 
   const onRowOpen = (key: string) => {
     setSelectedKey(key);
@@ -132,27 +177,64 @@ export function PluginsView({ data, getPlugin, reload }: { data: PluginsData; ge
     row?.focus();
   }, [openId, selectedKey]);
 
-  const views: PluginRowView[] = rows.map((r) => ({
-    key: r.id,
-    id: <span className="r2-mono">{r.id}</span>,
-    version: <span className="r2-mono tt-num">{r.version}</span>,
-    enabled: <EnabledCell value={r.enabled} />,
-    lock: <LockCell value={r.lock} reason={r.reason} />,
-    resource: <LockCell value={r.resource} reason={r.reason} />,
-    missing: <MissingCell missing={r.missing ?? []} />,
-    status: (
-      <>
-        <Tag tone={statusTone(r.status)} mono>
-          {r.status}
-        </Tag>
-        {r.reason ? <span className="r2-plugins__reason">{r.reason}</span> : null}
-      </>
-    ),
-    action: <ActionCell enabled={r.enabled} id={r.id} start={start} />,
-  }));
+  const views: PluginRowView[] = rows.map((r) => {
+    const verify = verifyOf(r);
+    return {
+      key: r.id,
+      id: <span className="r2-mono">{r.id}</span>,
+      version: <span className="r2-mono tt-num">{r.version}</span>,
+      enabled: <EnabledCell value={r.enabled} />,
+      lock: <LockCell value={r.lock} reason={r.reason} />,
+      resource: <LockCell value={r.resource} reason={r.reason} />,
+      missing: <MissingCell missing={r.missing ?? []} />,
+      status: (
+        <>
+          <Tag tone={statusTone(r.status)} mono>
+            {r.status}
+          </Tag>
+          {r.reason ? <span className="r2-plugins__reason">{r.reason}</span> : null}
+          {verify === null ? null : <VerifyCell result={verify} />}
+        </>
+      ),
+      action: <ActionCell enabled={r.enabled} id={r.id} start={start} />,
+    };
+  });
+
+  // 页面级的核对失败（[核对全部]）：写在视图顶部，附 [重试]；抽屉级（failedId 非空）写在抽屉里。
+  const pageFailure = verifyState !== undefined && verifyState.failure !== null && verifyState.failedId === null
+    ? verifyState.failure
+    : null;
+  const drawerFailure =
+    openRow !== null && verifyState?.failedId === openRow.id && verifyState.failure !== null
+      ? (verifyState.failure as PluginDrawerVerifyFailure)
+      : undefined;
+  const reverify = () => {
+    if (verifyState === undefined || openRow === null) return;
+    void verifyState.run(openRow.id, reload ?? noReload);
+  };
 
   return (
     <div className="r2-stack r2-plugins" data-page="plugins" ref={rootRef}>
+      {pageFailure === null ? null : (
+        <div className="r2-plugins__verify" data-tone="danger">
+          <p className="r2-plugins__verify-cmd">{verifyFailureText(pageFailure)}</p>
+          {pageFailure.messages.length > 0 ? (
+            <pre className="r2-plugins__verify-msg">{pageFailure.messages.join('\n')}</pre>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={verifyState?.running ?? false}
+            loadingText="重试中…"
+            onClick={() => {
+              if (verifyState === undefined) return;
+              void verifyState.run(null, reload ?? noReload);
+            }}
+          >
+            重试
+          </Button>
+        </div>
+      )}
       <Table
         className="r2-plugins__table"
         columns={COLUMNS}
@@ -197,9 +279,28 @@ export function PluginsView({ data, getPlugin, reload }: { data: PluginsData; ge
         open={openRow !== null}
         onClose={() => setOpenId(null)}
         title={openRow ? drawerTitle(openRow) : ''}
-        footer={<DisabledAction label="重新核对" variant="secondary" size="md" />}
+        footer={
+          <Button
+            variant="secondary"
+            size="md"
+            loading={verifyState?.running ?? false}
+            loadingText="正在核对…"
+            onClick={reverify}
+          >
+            重新核对
+          </Button>
+        }
       >
-        {openRow ? <PluginDrawer row={openRow} load={getPlugin} /> : null}
+        {openRow ? (
+          <PluginDrawer
+            row={openRow}
+            load={getPlugin}
+            verifyResult={verifyOf(openRow)}
+            verifyFailure={drawerFailure}
+            onReverify={reverify}
+            reverifying={verifyState?.running ?? false}
+          />
+        ) : null}
       </Drawer>
       <WriteFlow flow={flow} />
     </div>

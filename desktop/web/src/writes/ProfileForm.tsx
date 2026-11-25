@@ -7,6 +7,7 @@ import { getQuizsProviders, getRuntimes, type WriteAction, type WriteArgs } from
 import { useWriteFlow, type WriteSpec } from './useWriteFlow';
 import { WriteFlow } from './WriteConfirmDialog';
 import { useLivePreview } from './useLivePreview';
+import { ProfileModelField } from './ProfileModelField';
 import { sameStringArray, validEnvName, validId, validModel } from './profileRules';
 import {
   QUIZS_LEVELS,
@@ -346,13 +347,14 @@ function ProfileFormDialog({
             />
           ) : (
             <>
-              <TextField
-                label="模型"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                mono
+              <ProfileModelField
+                runtime={runtime}
+                adapter={runtimes.find((r) => r.id === runtime)?.adapter ?? ''}
+                model={model}
+                onChange={setModel}
                 help={MODEL_HELP}
-                error={model !== '' && !modelValid ? MODEL_ERROR : undefined}
+                error={MODEL_ERROR}
+                validModel={modelValid}
               />
               {quizsNote !== null && <p className="pf-note">{quizsNote}</p>}
             </>

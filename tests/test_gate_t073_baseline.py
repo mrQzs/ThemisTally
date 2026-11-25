@@ -628,23 +628,24 @@ def test_s10_docs():
 
 
 def test_s11_old_assertions_rewritten():
-    """S11 / D09（合同「兼容性」一节）：点名的旧断言按写死的改法改过——t042 的条数正则改 24、时限数组由末三位改成末四位
-    （下限「不应少于 23」与「末尾补 60、150、30」不动）；t072 的「24 条」、t042 计数、toBe / toHaveLength 与时限数组末尾
+    """S11 / D09（合同「兼容性」一节）：点名的旧断言按写死的改法改过——t042 的条数正则改 25、时限数组由末四位改成末五位
+    （下限「不应少于 23」与「末尾补 60、150、30」不动）；t072 的「25 条」、t042 计数、toBe / toHaveLength 与时限数组末尾
     的 30；三份包内用例加 api.hub.letters.get 一行。只核对这些记号，不逐字钉整行。"""
     problems = []
     t042 = read_rel(T042_REL)
-    for piece in ('r"24\\s*条"', "len(values) >= 4:", "values[-4]", "values[-3]", "values[-2]", "values[-1]"):
+    for piece in ('r"25\\s*条"', "len(values) >= 5:", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
+                  "values[-1]"):
         if piece not in t042:
             problems.append(f"t042 应含「{piece}」")
-    for old in ('r"23\\s*条"', "len(values) >= 3:", "三处 23 条", "三处改成 23 条"):
+    for old in ('r"24\\s*条"', "len(values) >= 4:", "三处 24 条", "三处改成 24 条"):
         if old in t042:
             problems.append(f"t042 的「{old}」应按兼容性一节改掉")
     if t042.count("不应少于 23") < 2 or "60、150、30" not in t042:
         problems.append("t042 的下限「不应少于 23」与消息「末尾补 60、150、30」不应改动")
     t072 = read_rel(T072_REL)
-    for piece in ('text.count("24 条") < 3', 't042.count("24 条") < 2', '"toBe(24)" not in routes_auth',
-                  '"toBe(23)" in routes_auth', '"60, 150, 30, 30]" not in runner', '"toHaveLength(24)" not in argv',
-                  '"toHaveLength(23)" in argv'):
+    for piece in ('text.count("25 条") < 3', 't042.count("25 条") < 2', '"toBe(25)" not in routes_auth',
+                  '"toBe(24)" in routes_auth', '"60, 150, 30, 30, 30]" not in runner', '"toHaveLength(25)" not in argv',
+                  '"toHaveLength(24)" in argv'):
         if piece not in t072:
             problems.append(f"t072 应含「{piece}」")
     for old in ('text.count("23 条") < 3', 't042.count("23 条") < 3', '"toBe(23)" not in routes_auth',
@@ -655,10 +656,10 @@ def test_s11_old_assertions_rewritten():
     routes_auth = read_rel(ROUTES_TEST_REL)
     runner = read_rel(RUNNER_TEST_REL)
     argv = read_rel(ARGV_TEST_REL)
-    if '"api.hub.letters.get": "/api/v1/hub/letters/T072"' not in routes_auth or "toBe(23)" in routes_auth:
-        problems.append("routes-auth.test.ts 的示例表应加一行 api.hub.letters.get，条数 23 应改 24")
-    if 'name: "api.hub.letters.get"' not in runner or "60, 150, 30]" in runner:
+    if '"api.hub.letters.get": "/api/v1/hub/letters/T072"' not in routes_auth or "toBe(24)" in routes_auth:
+        problems.append("routes-auth.test.ts 的示例表应加一行 api.hub.letters.get，条数 24 应改 25")
+    if 'name: "api.hub.letters.get"' not in runner or "60, 150, 30, 30]" in runner:
         problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
-    if "toHaveLength(23)" in argv:
-        problems.append("argv-templates.test.ts 的 toHaveLength 应改 24")
+    if "toHaveLength(24)" in argv:
+        problems.append("argv-templates.test.ts 的 toHaveLength 应改 25")
     fail_if(problems, "旧断言（S11）")

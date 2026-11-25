@@ -1,4 +1,4 @@
-// 24 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
+// 25 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
 // 会话（T17），查询参数与路径参数在起子进程之前校验，不合格回 400。命令行是 [python, kernel, "--repo", repo, ...argv]
 // （组装在 kernel.ts），argv 是列表、不经 shell；选项的值一律写成 --opt=值；所有位置参数都由正则保证不以 - 开头。
 // 响应先过 redactJson，再按路由登记的白名单做约束校验（redaction.ts）；file 路由给界面的是随机不透明句柄，内核
@@ -24,6 +24,7 @@ import {
   EVIDENCE_ALLOW,
   HUB_LETTERS_ALLOW,
   HUB_ROLES_ALLOW,
+  PLUGINS_VERIFY_ALLOW,
   HUB_STATUS_ALLOW,
   PROFILES_ALLOW,
   QUIZS_LIVE_ALLOW,
@@ -120,6 +121,8 @@ export const READ_ROUTE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.quizs.live.get": ["config", "quizs", "live", "--json"],
   "api.hub.status.get": ["config", "hub", "status", "--json"],
   "api.hub.letters.get": ["config", "hub", "letters", "--task=T072", "--json"],
+  "api.plugins.verify": ["plugins", "verify", "--json"],
+  "api.plugins.verify.id": ["plugins", "verify", "example-plugin", "--json"],
 };
 
 /**
@@ -450,7 +453,7 @@ function withHandle(state: ReadRoutesState, task: string, attempt: string, path:
 }
 
 /**
- * 建 24 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
+ * 建 25 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
  * （路由名 → 秒），CLI 与环境变量碰不到。
  */
 export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
@@ -660,14 +663,26 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         return jsonRoute(state, ["config", "hub", "letters", `--task=${task}`, "--json"], at("api.hub.letters.get", DEFAULT_TIMEOUT), input, HUB_LETTERS_ALLOW);
       },
     },
+    {
+      // 路径不与 /api/v1/plugins/<id> 合流：合过去 verify 会被当成插件 id 抢走，这里用连字符路径。
+      name: "api.plugins.verify",
+      method: "GET",
+      pattern: exact("/api/v1/plugins-verify"),
+      handle: async (_state, _params, input) => {
+        const id = new URL(input.request.url).searchParams.get("id");
+        if (id !== null && !PLUGIN_ID_RE.test(id)) return badParam("插件 ID 不合法");
+        const argv = id === null ? ["plugins", "verify", "--json"] : ["plugins", "verify", id, "--json"];
+        return jsonRoute(state, argv, at("api.plugins.verify", DEFAULT_TIMEOUT), input, PLUGINS_VERIFY_ALLOW);
+      },
+    },
   ];
 }
 
 /**
- * 24 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
+ * 25 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
  * （追加在表末）：GET /api/v1/hub/roles → config hub show --json，时限 30 秒（DEFAULT_TIMEOUT）。后面两条是本片加的
  * Quizs 读路由（第 21、22 两条）：GET /api/v1/quizs/providers → config quizs providers --json（60 秒）与
- * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。
+ * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。
  */
 export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.meta.get", path: "/api/v1/meta", timeoutSeconds: META_TIMEOUT },
@@ -694,4 +709,5 @@ export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.quizs.live.get", path: "/api/v1/quizs/live", timeoutSeconds: QUIZS_LIVE_TIMEOUT },
   { name: "api.hub.status.get", path: "/api/v1/hub/status", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.hub.letters.get", path: "/api/v1/hub/letters/T072", timeoutSeconds: DEFAULT_TIMEOUT },
+  { name: "api.plugins.verify", path: "/api/v1/plugins-verify", timeoutSeconds: DEFAULT_TIMEOUT },
 ];
