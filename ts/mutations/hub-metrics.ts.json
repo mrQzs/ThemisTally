@@ -1,0 +1,227 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 228 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "W01 TS schema_version 写错",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "export const HUB_METRICS_SCHEMA = \"hub-metrics.v1\";",
+      "new": "export const HUB_METRICS_SCHEMA = \"hub-metrics.v0\";"
+    },
+    {
+      "name": "W02 TS 工人不照名册、全按名字排",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ".sort((a, b) => rank(a) - rank(b) || cmpCodePoints(pyStrValue(a), pyStrValue(b)))",
+      "new": ".sort((a, b) => cmpCodePoints(pyStrValue(a), pyStrValue(b)))"
+    },
+    {
+      "name": "W03 TS 名册外的不按名字排",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ".sort((a, b) => rank(a) - rank(b) || cmpCodePoints(pyStrValue(a), pyStrValue(b)))",
+      "new": ".sort((a, b) => rank(a) - rank(b))"
+    },
+    {
+      "name": "W04 TS 名册外的排在名册前面",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "return at < 0 ? order.length : at;",
+      "new": "return at < 0 ? -1 : at;"
+    },
+    {
+      "name": "W05 TS 重复的值不去掉",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "for (const value of values) if (!found.some((item) => pyEq(item, value))) found.push(value);",
+      "new": "for (const value of values) found.push(value);"
+    },
+    {
+      "name": "W06 TS 主任务照文字排",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ".sort(compareMetricsTasks)",
+      "new": ".sort((a, b) => cmpCodePoints(pyStrValue(a), pyStrValue(b)))"
+    },
+    {
+      "name": "W07 TS 主任务不看任务号",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[0, Number(task.slice(1)), task]",
+      "new": "[0, 0, task]"
+    },
+    {
+      "name": "W08 TS ? 排在最前",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ": [1, 0, pyStrValue(task)]",
+      "new": ": [-1, 0, pyStrValue(task)]"
+    },
+    {
+      "name": "W09 TS 任务号一样大时不按名字",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "return groupA - groupB || numberA - numberB || cmpCodePoints(nameA, nameB);",
+      "new": "return groupA - groupB || numberA - numberB;"
+    },
+    {
+      "name": "W10 TS 三位数的任务号不算任务号",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const HUB_METRICS_TASK_RE = /^T[0-9]{3,6}$/u;",
+      "new": "const HUB_METRICS_TASK_RE = /^T[0-9]{4,6}$/u;"
+    },
+    {
+      "name": "W11 TS 回合数只数回报了花费的",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"turns\", BigInt(rows.length)]",
+      "new": "[\"turns\", BigInt(rows.filter((row) => pyItem(row, \"cost_usd\") !== null).length)]"
+    },
+    {
+      "name": "W12 TS 用时取整",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"seconds\", pySum(rows.map((row) => pyItem(row, \"seconds\")), 0.0)]",
+      "new": "[\"seconds\", Math.round(Number(pySum(rows.map((row) => pyItem(row, \"seconds\")), 0.0)))]"
+    },
+    {
+      "name": "W13 TS 用时从整数 0 加起",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"seconds\", pySum(rows.map((row) => pyItem(row, \"seconds\")), 0.0)]",
+      "new": "[\"seconds\", pySum(rows.map((row) => pyItem(row, \"seconds\")))]"
+    },
+    {
+      "name": "W14 TS 用时逐个相加（不照 Python 3.12 的 sum 补偿）",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"seconds\", pySum(rows.map((row) => pyItem(row, \"seconds\")), 0.0)]",
+      "new": "[\"seconds\", rows.reduce((total, row) => total + (pyItem(row, \"seconds\") as number), 0.0)]"
+    },
+    {
+      "name": "W15 TS 花费把没回报的当 0",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"cost_usd\", reportedTotal(rows, \"cost_usd\")]",
+      "new": "[\"cost_usd\", pySum(rows.map((row) => pyItem(row, \"cost_usd\") ?? 0n))]"
+    },
+    {
+      "name": "W16 TS 回报了花费的回合数数的是全部回合",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"cost_turns\", BigInt(rows.filter((row) => pyItem(row, \"cost_usd\") !== null).length)]",
+      "new": "[\"cost_turns\", BigInt(rows.length)]"
+    },
+    {
+      "name": "W17 TS 回报为 0 的当成没回报",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const reported = rows.filter((row) => pyGet(row, key) !== null).map((row) => pyItem(row, key));",
+      "new": "const reported = rows.filter((row) => pyTruthy(pyGet(row, key))).map((row) => pyItem(row, key));"
+    },
+    {
+      "name": "W18 TS 一个都没回报时给 0",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "return reported.length > 0 ? pySum(reported) : null;",
+      "new": "return pySum(reported);"
+    },
+    {
+      "name": "W19 TS 工人那一行的 token 键序换了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const HUB_METRICS_AGENT_SUMS = [\"deliver_refusals\", \"prompt_tokens\", \"cache_read_tokens\", \"output_tokens\"];",
+      "new": "const HUB_METRICS_AGENT_SUMS = [\"deliver_refusals\", \"prompt_tokens\", \"output_tokens\", \"cache_read_tokens\"];"
+    },
+    {
+      "name": "W20 TS 只在账本里的主任务没有一行",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "firstSeen([...rows.map((row) => pyItem(row, \"task\")), ...executions.keys()])",
+      "new": "firstSeen([...rows.map((row) => pyItem(row, \"task\"))])"
+    },
+    {
+      "name": "W21 TS 没有执行端记录的秒数写成整数 0",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"exec_seconds\", entry === null ? 0.0 : pyItem(entry, \"seconds\")]",
+      "new": "[\"exec_seconds\", entry === null ? 0n : pyItem(entry, \"seconds\")]"
+    },
+    {
+      "name": "W22 TS 没有执行端记录的 attempt 数写成 1",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"exec_attempts\", entry === null ? 0n : pyItem(entry, \"attempts\")]",
+      "new": "[\"exec_attempts\", entry === null ? 1n : pyItem(entry, \"attempts\")]"
+    },
+    {
+      "name": "W23 TS 合计的 attempt 数数的是主任务",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"exec_attempts\", pySum(entries.map((entry) => pyItem(entry, \"attempts\")))]",
+      "new": "[\"exec_attempts\", BigInt(entries.length)]"
+    },
+    {
+      "name": "W24 TS 合计的执行端秒数从整数 0 加起",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"exec_seconds\", pySum(entries.map((entry) => pyItem(entry, \"seconds\")), 0.0)]",
+      "new": "[\"exec_seconds\", pySum(entries.map((entry) => pyItem(entry, \"seconds\")))]"
+    },
+    {
+      "name": "W25 TS 合计的 token 键序换了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"prompt_tokens\", reportedTotal(rows, \"prompt_tokens\")], [\"output_tokens\", reportedTotal(rows, \"output_tokens\")],",
+      "new": "[\"output_tokens\", reportedTotal(rows, \"output_tokens\")], [\"prompt_tokens\", reportedTotal(rows, \"prompt_tokens\")],"
+    },
+    {
+      "name": "W26 TS 合计的读上下文 token 取了缓存读",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"prompt_tokens\", reportedTotal(rows, \"prompt_tokens\")]",
+      "new": "[\"prompt_tokens\", reportedTotal(rows, \"cache_read_tokens\")]"
+    },
+    {
+      "name": "W27 TS 顶层的键序换了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[[\"schema_version\", HUB_METRICS_SCHEMA], [\"agents\", agentRows], [\"tasks\", taskRows], [\"totals\", totals]]",
+      "new": "[[\"schema_version\", HUB_METRICS_SCHEMA], [\"tasks\", taskRows], [\"agents\", agentRows], [\"totals\", totals]]"
+    },
+    {
+      "name": "W28 TS 工人那一行数的是别人的回合",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const mine = rows.filter((row) => pyEq(pyItem(row, \"agent\"), agent));",
+      "new": "const mine = rows.filter((row) => !pyEq(pyItem(row, \"agent\"), agent));"
+    },
+    {
+      "name": "W29 TS 主任务那一行数的是别的主任务的回合",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "...turnUsage(rows.filter((row) => pyEq(pyItem(row, \"task\"), task))),",
+      "new": "...turnUsage(rows.filter((row) => !pyEq(pyItem(row, \"task\"), task))),"
+    },
+    {
+      "name": "W30 TS 不带 --json 也打 JSON",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  env.hubMetrics.table(root, env.out);",
+      "new": "  printJson(env.out, env.hubMetrics.summary(root));"
+    },
+    {
+      "name": "W31 TS 读了配置（配置无效就报错）",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  const root = env.open().repo.root;",
+      "new": "  const root = openChecked(env).ctx.repo.root;"
+    },
+    {
+      "name": "W32 TS 启动器没把 hub 的统计交给 config",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "args.command.join(\" \") === \"config hub metrics\" ?",
+      "new": "args.command.join(\" \") === \"config hub metric\" ?"
+    },
+    {
+      "name": "W33 TS hub metrics 接到了 hub status 上",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "\"hub metrics\": hubMetrics,",
+      "new": "\"hub metrics\": hubStatus,"
+    },
+    {
+      "name": "S01 pyargs-v1 的 hub metrics 里 json 收字符串",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"hub\",\n            \"metrics\"\n          ]\n        },\n        \"repo\": {\n          \"anyOf\": [\n            {\n              \"type\": \"string\"\n            },\n            {\n              \"type\": \"null\"\n            }\n          ]\n        },\n        \"json\": {\n          \"type\": \"boolean\"",
+      "new": "\"hub\",\n            \"metrics\"\n          ]\n        },\n        \"repo\": {\n          \"anyOf\": [\n            {\n              \"type\": \"string\"\n            },\n            {\n              \"type\": \"null\"\n            }\n          ]\n        },\n        \"json\": {\n          \"type\": \"string\""
+    },
+    {
+      "name": "S02 pyargs-v1 的 hub metrics 收多余的键",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"additionalProperties\": false,\n      \"required\": [\n        \"command\",\n        \"repo\",\n        \"json\",\n        \"context\"\n      ],\n      \"properties\": {\n        \"command\": {\n          \"const\": [\n            \"config\",\n            \"hub\",\n            \"metrics\"",
+      "new": "\"additionalProperties\": true,\n      \"required\": [\n        \"command\",\n        \"repo\",\n        \"json\",\n        \"context\"\n      ],\n      \"properties\": {\n        \"command\": {\n          \"const\": [\n            \"config\",\n            \"hub\",\n            \"metrics\""
+    }
+  ]
+}

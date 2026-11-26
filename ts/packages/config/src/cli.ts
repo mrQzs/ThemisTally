@@ -7,7 +7,7 @@ import { redactTokens } from "@themis/base/secrets";
 import { type ConfigArgs, cmdHistory, cmdSecret, cmdShow, cmdValidate } from "./commands.ts";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { PLUGINS_ACTIONS, type PluginsArgs, runPluginsCommand } from "./plugins-commands.ts";
-import { ROLES_COMMANDS, type RolesArgs, type RolesEnv, runRolesCommand } from "./roles-commands.ts";
+import { type HubMetricsSource, ROLES_COMMANDS, type RolesArgs, type RolesEnv, runRolesCommand } from "./roles-commands.ts";
 import { PROBE_COMMANDS, runProbeCommand } from "./roles-probe.ts";
 import { WriteMode, previewPayload, setWriteMode } from "./transaction.ts";
 import { type WriteArgs, cmdDecisions, cmdInit, cmdRollback, cmdSet, cmdUnset, writeContext } from "./write-commands.ts";
@@ -95,7 +95,12 @@ function runPlugins(args: PluginsArgs & WriteModeArgs, kit: Kit, lockWait: numbe
   }
 }
 
-export async function runConfig(args: ConfigArgs & WriteArgs & WriteModeArgs & { readonly context?: ConfigContext }, out: PyOut): Promise<number> {
+/** hubMetrics：config hub metrics 要的 hub 统计（r3 第 228 轮），启动器只在这条命令上交来（hub 包依赖 config，这里引不到它）。 */
+export async function runConfig(
+  args: ConfigArgs & WriteArgs & WriteModeArgs & { readonly context?: ConfigContext },
+  out: PyOut,
+  hubMetrics: HubMetricsSource | null = null,
+): Promise<number> {
   const kitRoot = args.context?.kit_root;
   const rawWait = args.context?.lock_wait_seconds;
   // 启动器交的是 Python 的 float（30.0），JSON 里写成整数时 pyjson 读成 bigint：两种都收
@@ -131,7 +136,7 @@ export async function runConfig(args: ConfigArgs & WriteArgs & WriteModeArgs & {
       }
       default: {
         const path = args.command.slice(1).join(" ");
-        const rolesEnv = (o: PyOut): RolesEnv => ({ args: args as unknown as RolesArgs, out: o, open: () => writeContext(args, kit, lockWait, o) });
+        const rolesEnv = (o: PyOut): RolesEnv => ({ args: args as unknown as RolesArgs, out: o, open: () => writeContext(args, kit, lockWait, o), hubMetrics });
         // 会运行本机 CLI 的命令没有预览选项，不进写模式
         if (PROBE_COMMANDS.includes(path)) return await runProbeCommand(path, rolesEnv(out));
         if (!ROLES_COMMANDS.includes(path)) {

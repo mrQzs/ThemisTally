@@ -323,6 +323,13 @@ class InstructionForms(unittest.TestCase):
         block = json.loads(report.split("```json")[1].split("```")[0])
         self.assertEqual(block["interpretations"], [])
 
+    def test_the_rules_ask_for_stable_hook_dependencies(self):
+        # r3 第 228 轮（候选 #101①）：T074 a001 挪代码时丢了 useCallback，effect 一跑就清空重读、无限循环；pi 与 Quizs 两版都有这一条
+        for text in (pd.render_instruction(META, _contract(), EXECUTOR, 600), pd.QUIZS_INSTRUCTION_TEMPLATE):
+            rules = text.split("## 必须遵守")[1].split("## 机器合同摘要")[0]
+            self.assertIn("10. 传给带依赖数组的 hook（useEffect、useCallback、自写的 useXxx(fn)）的函数与对象要引用稳定", rules)
+            self.assertIn("先查依赖数组里有没有每次渲染新建的值（T074 的 attempt-001", rules)
+
 
 def _report_text(report):
     return "## 执行报告" + NL + "```json" + NL + json.dumps(report, ensure_ascii=False) + NL + "```" + NL

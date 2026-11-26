@@ -4442,6 +4442,24 @@ GATE_PITFALLS = (
     "合法的 import 路径、类型名、注释都可能含这个词。交付前拿基线上的被扫文件试一遍这条断言：基线上的文件已经含这个词时，"
     "裸子串在基线上就红，红的却不是“本片还没做”，任何正确的实现也过不了（T066 的 S01 把 hostSettings.ts 里 import type "
     "{ ShellAppearance } from '../shellpages/themisShell' 判成违规，执行端举证合同矛盾，多走一轮门禁热修补）。",
+    # 第 228 轮：T078 一审的 B2、B3、B5、B7 与 attempt-001 的 G01，T075 的 D06 第三条（候选 #95①）：任何实现都过不了的八处写法
+    "先剥掉注释再查的静态检查，不要去找只在注释里出现的词：剥掉之后那个词就不在了，任何实现都红（T078 一审的 B2：剥掉注释后查"
+    "「10 个 Tab」「Ctrl+1…9」，这两个词只在头注释里）。要钉注释里的说法，就单独读注释来查。",
+    "合同里的「…」（U+2026）是省略占位，不是字面量：照合同拿记号去查时，把「…」那一段换成通配，或只查它前后的部分（T078 的 B3 "
+    "把 `<KeyValueList items={…} />` 逐字当记号查，真代码只能写成 `items={items}`，永远对不上）。",
+    "查 JS/TS 源码里的记号时，引号照合同“写法钉死”的那一行原样写；合同没有钉死引号的，单引号、双引号两种都认（T078 的 B5 "
+    "只认双引号，合同写的是单引号）。",
+    "应用级探针派发事件（键盘、点击）之后，先等一拍重渲染再断言 DOM，照同一份门禁里键盘探针的 `await settle()` 写（T078 的 B7）。",
+    "同一条用例里挂载两次时，按调用次数断言要在第二次挂载之前 mockClear，或者只数第二次挂载之后的增量：beforeEach 里的清零管不到"
+    "用例中间（T075 的 D06 第三条，候选 #95①）。",
+    "用例自己先 preventDefault 了（例如在 window 上挂了 capture 监听器），就不能再用 `!e.defaultPrevented` 断言“处理函数没拦”："
+    "事件已经被用例拦掉，这个值恒为 false。要断言“没有动作”：回调没调、计数没变、焦点没动（T078 attempt-001 的 G01，探针"
+    "「四个键共同的拦截条件」）。",
+    "用例里手工加进 document 的夹具（appendChild 的假模态框之类）放进 try/finally 移除，或在 afterEach 里统一清掉：testing-library "
+    "的 cleanup 只卸载 render 出来的树，中途一条断言抛出就会留下夹具，把后面的用例带红（同一个 T078 探针：残留的空 [role=dialog] "
+    "让说明框的两条用例也红了）。",
+    "门禁里要和探针打印的条数相等的常量，从探针本身推出来（数它调了几次），不要手数（T078 的 NODE_CHECKS 写 34，探针实际 eq 了 35 "
+    "次，任何实现都红）。",
 )
 
 
@@ -7838,6 +7856,13 @@ def cmd_metrics(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps({"turns": rows, "exec": executions}, ensure_ascii=False, indent=2))
         return EXIT_OK
+    print_metrics(rows, executions)
+    return EXIT_OK
+
+
+def print_metrics(rows: List[Dict[str, Any]], executions: Dict[str, Dict[str, float]]) -> None:
+    """metrics 的文字表：每个主任务一张（工人按名字排，有执行端记录的再加一行），最后一行是工人回合的合计。config hub metrics
+    不带 --json 时打的也是这一份（r3 第 228 轮）。"""
     tasks = sorted({row["task"] for row in rows} | set(executions))
     for task in tasks:
         print("## %s" % task)
@@ -7861,7 +7886,66 @@ def cmd_metrics(args: argparse.Namespace) -> int:
     print("工人回合合计：%d 个，%.1f 分钟，%.2f 美元（回报了花费的部分），token：读上下文 %s、输出 %s（回报了用量的部分）" % (
         len(rows), sum(row["seconds"] for row in rows) / 60, sum(known), token_sum(rows, "prompt_tokens"),
         token_sum(rows, "output_tokens")))
-    return EXIT_OK
+
+
+#: config hub metrics --json 的输出（r3 第 228 轮，界面的“用量按工人”）：按工人、按主任务与全部的汇总，不交逐回合的行
+HUB_METRICS_SCHEMA = "hub-metrics.v1"
+#: 各工人那一行在花费之后加的几项：照文字表的 recorded_sum、token_sum 加总，没回报的回合不计入
+HUB_METRICS_AGENT_SUMS = ("deliver_refusals", "prompt_tokens", "cache_read_tokens", "output_tokens")
+#: 按任务号排的主任务（同 config hub status 挑主任务的键：T 加 3 到 6 位 ASCII 数字）
+HUB_METRICS_TASK_RE = re.compile("T[0-9]{3,6}")
+
+
+def hub_metrics(rows: List[Dict[str, Any]], executions: Dict[str, Dict[str, float]]) -> Dict[str, Any]:
+    """hub-metrics.v1（r3 第 228 轮）：turn_metrics 的回合与 exec_metrics 的 attempt 按工人、按主任务与全部加总，口径同
+    print_metrics 的表。工人照名册的次序（ROSTER 再加站主，同 kit_roles.HUB_RECIPIENTS），名册外的按名字排在后面；主任务按
+    任务号排（不是 T 加数字的排在最后）；没有执行端记录的主任务两项都是 0。"""
+    order = list(ROSTER) + [OWNER]
+    agents = sorted(first_seen([row["agent"] for row in rows]),
+                    key=lambda name: (order.index(name) if name in order else len(order), str(name)))
+    by_agent = [(agent, [row for row in rows if row["agent"] == agent]) for agent in agents]
+    tasks = sorted(first_seen([row["task"] for row in rows] + list(executions)), key=metrics_task_key)
+    return {
+        "schema_version": HUB_METRICS_SCHEMA,
+        "agents": [dict(agent=agent, **turn_usage(mine), **{key: reported_total(mine, key) for key in HUB_METRICS_AGENT_SUMS})
+                   for agent, mine in by_agent],
+        "tasks": [dict(task=task, **turn_usage([row for row in rows if row["task"] == task]),
+                       exec_attempts=executions[task]["attempts"] if task in executions else 0,
+                       exec_seconds=executions[task]["seconds"] if task in executions else 0.0) for task in tasks],
+        "totals": dict(turn_usage(rows), prompt_tokens=reported_total(rows, "prompt_tokens"),
+                       output_tokens=reported_total(rows, "output_tokens"),
+                       exec_attempts=sum(entry["attempts"] for entry in executions.values()),
+                       exec_seconds=sum((entry["seconds"] for entry in executions.values()), 0.0)),
+    }
+
+
+def turn_usage(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """一组回合的回合数、用时（turn_metrics 的原值依次相加，浮点）、回报了的花费之和（都没回报时 None）与回报了花费的回合数。"""
+    return {"turns": len(rows), "seconds": sum((row["seconds"] for row in rows), 0.0),
+            "cost_usd": reported_total(rows, "cost_usd"), "cost_turns": sum(1 for row in rows if row["cost_usd"] is not None)}
+
+
+def reported_total(rows: List[Dict[str, Any]], key: str) -> Any:
+    """回报了这一项的回合之和，没回报（None）的回合不计入、回报 0 的照算；一个都没回报时 None。同 recorded_sum、token_sum 的口径，
+    只是交原值，不写成文字。"""
+    reported = [row[key] for row in rows if row.get(key) is not None]
+    return sum(reported) if reported else None
+
+
+def first_seen(values: Sequence[Any]) -> List[Any]:
+    """去掉重复的值、保留第一次出现的次序（相等按 ==，不要求能哈希）。"""
+    found: List[Any] = []
+    for value in values:
+        if value not in found:
+            found.append(value)
+    return found
+
+
+def metrics_task_key(task: Any) -> Tuple[int, int, str]:
+    """主任务按任务号排：T 后面的数，一样大时按名字（T0999 在 T999 前）；turn_metrics 记成 ? 的与别的写法排在最后、按名字。"""
+    if isinstance(task, str) and HUB_METRICS_TASK_RE.fullmatch(task):
+        return 0, int(task[1:]), task
+    return 1, 0, str(task)
 
 
 #: 主任务 runner 因内核代码变了而退出：由 supervisor 用新代码再起（第 20 轮）

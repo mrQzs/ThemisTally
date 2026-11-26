@@ -3921,6 +3921,60 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **检查**（round227/checks.txt，树是 themis-3.0 的 c7a56168 之上加本轮；整份在一个车道时段里跑完，07:29Z 排进队、跟在 T077 的基线检查后面，07:46Z 到 08:33Z）：锚点 291 份规格、失效 0；检查脚本 lint 通过；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）18 条（原有 17 加 schemas.test 第 227 轮一条）；内核测试 kit_roles 137 过（原有 127 加 HubInbox 10 条，子测试 155）、kit_config 57 过、内核实现 188 过（hub letters 的样例换了，条数不变）、hub 460 过；契约（Python、Node、Bun 与启动器）roles-commands 26 过（原有 21 加第 227 轮 5 个场景）；ui 包里读 hub letters 与用 kit_config 解析器的 4 个文件（hub-letters-routes、hub-letters-real、argv-templates、write-argv）31 条过；新旧对比与变异如上。
 - **没做**：本机服务的读路由与“站主收件箱”页（另开 hub 任务）；README 的命令一览、桌面端文档没改；AGENTS.md“Codex 的沙箱”一节的只读命令里本来就列着 hub letters，没动。
 
+### 第 228 轮：config hub metrics：各工人、各主任务的回合用量（给界面“用量按工人”用）；门禁端撞过的坑加八条；执行说明加第 10 条（hook 的依赖要引用稳定）
+
+- **起因**：
+  - 界面要做“用量按工人”（路线图 C3）：七端各工人的回合数、用时、花费与 token，各主任务的回合与执行端的 attempt。`kit_hub.py metrics --json` 交的是逐回合的行（主仓库 11-26 10:41Z 冻结时有 1663 行，界面只要汇总），pi_dispatch 的 config 也不转交它；本机服务的读路由只起 `pi_dispatch.py … --json` 子进程。照第 218、222、227 轮的路数先由内核给一条只读命令，服务的路由与页面另开 hub 任务。
+  - 门禁端撞过的坑：T078 一审的 B2、B3、B5、B7，T078 attempt-001 的 G01（同一个探针里两处），T075 的 D06 第三条（候选 #95①），八处都是任何实现都过不了的门禁写法。
+  - 执行说明：候选 #101①。T074 attempt-001 把 TabEvents 里 `useCallback(read, [task, attempt])` 挪进 PagedEvents，写成每次渲染都新建的箭头函数；useFilePages 的 effect 依赖它，一跑就清空重读，无限循环。a003 为此耗掉 90 分钟，当天 4 次内存告急都由它引起。
+- **改法**（Python 与 TS 两份，Python、Node、Bun 与启动器逐字相同）：
+  - 命令：`config hub metrics [--json]`。只读回合记录（mailbox/turns/*/*/result.json）与账本，不读配置、不拿锁、不建信箱（同 hub status、letters）。
+  - 统计不另写一份：用 kit_hub 的 turn_metrics、exec_metrics（TS 的 turnMetrics、execMetrics）。
+    - Python：kit_roles._hub_metrics 惰性导入 kit_hub（_kit_hub）。kit 装进别的仓库时不带 kit_hub.py（kit_install 发放的文件里没有），这时报一行“config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有”，退出 1。
+    - TS：hub 包依赖 config，config 不能反过来引它。启动器（@themis/cli 的 main.ts）只在这条命令上动态导入 @themis/hub/commands，把 HUB_METRICS_SOURCE（summary 与 table 两样）经 runConfig 的第三个参数交进 RolesEnv.hubMetrics；别的 config 命令照旧不加载 hub 的模块，没交来时报内部错误。
+  - --json 是 hub-metrics.v1，由 kit_hub.hub_metrics（TS 的 hubMetrics，在 cmd_metrics 旁边）算，键序 schema_version、agents、tasks、totals：
+    - agents：每个有回合的工人一行（没回合的岗位不补），次序照名册（ROSTER 再加站主，同 kit_roles.HUB_RECIPIENTS），名册外的按名字（码点）排在后面。字段依次是 agent、turns、seconds、cost_usd、cost_turns、deliver_refusals、prompt_tokens、cache_read_tokens、output_tokens。
+    - tasks：回合与执行端记录里出现的每个主任务一行（同文字表的那一组），按任务号排：T 加 3 到 6 位 ASCII 数字的按 T 后面的数（同 config hub status），一样大时按名字（T0999 在 T999 前）；turn_metrics 记成 ? 的与别的写法排在最后、按名字。字段依次是 task、turns、seconds、cost_usd、cost_turns、exec_attempts、exec_seconds，没有执行端记录的是 0 与 0.0。
+    - totals：turns、seconds、cost_usd、cost_turns、prompt_tokens、output_tokens、exec_attempts、exec_seconds。
+    - 口径：seconds 是 turn_metrics 的原值依次相加（Python 的 sum 从 0.0 加起，一个回合都没有时也是 0.0；3.12 起 sum 对浮点带补偿，TS 照 pySum 加，0.1、0.2、0.3 两边都是 0.6）。cost_usd、deliver_refusals 与三项 token 只加回报了的回合（None 不计、0 照算），一个都没回报时是 null，同文字表的 recorded_sum、token_sum（新函数 reported_total，只交原值）。cost_turns 是回报了花费的回合数。exec_seconds 是 exec_metrics 的原值。
+    - 去重用 first_seen（相等按 ==，保留第一次出现的次序），再按上面的键稳定排序；键总能比较，None 与文字混在一起也不抛 TypeError。
+  - 文字：照 `kit_hub.py metrics` 的表。cmd_metrics 打表的那一段原样抽成 print_metrics（TS 的 printMetrics），两条命令都调它，kit_hub.py metrics 的 JSON 与文字一字不变。
+  - argparse（kit_config 的 hub 下加 metrics，只有 --json）、转交名单（pi_dispatch.TS_CONFIG_COMMANDS 与 TS 的 kernel-impl.ts 加 `("config", "hub", "metrics"): ("repo", "json")`）、pyargs-v1 加这一支。
+  - GATE_PITFALLS（kit_hub.py 与 hub/src/constants.ts，门禁端开工时的自查清单）加八条，原有 20 条，现在 28 条：
+    1. 先剥掉注释再查的静态检查，不去找只在注释里出现的词；要钉注释里的说法就单独读注释（T078 一审 B2：剥掉注释后查「10 个 Tab」「Ctrl+1…9」）。
+    2. 合同里的「…」（U+2026）是省略占位，不是字面量（T078 B3：`<KeyValueList items={…} />` 逐字当记号查，真代码只能写 `items={items}`）。
+    3. 查 JS/TS 源码记号时，引号照合同“写法钉死”的那一行；没钉死就两种引号都认（T078 B5）。
+    4. 应用级探针派发键盘、点击之后，照同一门禁里键盘探针的 `await settle()` 先等一拍重渲染再断言 DOM（T078 B7）。
+    5. 同一条用例挂载两次时，按调用次数的断言在第二次挂载前 mockClear，或只数增量（T075 D06 第三条，候选 #95①）。
+    6. 用例自己先 preventDefault 了，就不能再用 `!e.defaultPrevented` 断言“处理函数没拦”，要断言“没有动作”（T078 attempt-001 的 G01）。
+    7. 手工加进 document 的夹具放进 try/finally 移除或在 afterEach 统一清：cleanup 只卸载 render 出来的树（同一个探针：残留的空 [role=dialog] 带红了说明框两条用例）。
+    8. 要和探针打印的条数相等的常量，从探针本身推出来，不手数（T078 的 NODE_CHECKS 写 34，探针实际 eq 35 次）。
+  - 执行说明（pi_dispatch.INSTRUCTION_TEMPLATE 与 dispatcher/src/instruction.ts 的 TEMPLATE）“必须遵守”加第 10 条：传给带依赖数组的 hook（useEffect、useCallback、自写的 useXxx(fn)）的函数与对象要引用稳定，重构挪位置时保住原来的 useCallback/useMemo；出现“act 里卡住、单文件超时、工作进程内存一路涨”时，先查依赖数组里有没有每次渲染新建的值（附 T074 attempt-001 的来历）。
+    - 执行说明里本来没有“撞过的坑”一类的清单：pi_dispatch 的执行说明只有“必须遵守”第 1 到 9 条（第 9 条也是写测试的经验），hub 给执行端的只有重派时追加进合同的 Retry 一节。所以放在第 9 条之后。
+    - Quizs 版执行说明沿用这一行（不在 QUIZS_INSTRUCTION_EDITS 里），pi 与 Quizs 两版都有。
+- **测试**：
+  - test_kit_roles 新加 HubMetrics 7 条。夹具 build_metrics：九个回合（womovie-c8 四个，其中两个是按会话累计、要换算的旧记录；名册外的 zeta-old、alpha-old；session_key 空的记成 ?；T999 先于 T0999 出现），账本里 T072 两个 attempt、只在账本里的 T078 一个、没结束的一个；用时与花费都选二进制下精确的值，期望逐项写死。各条：空 hub（配置无效、配置锁被占着照答，不建信箱，文字与 kit_hub.py metrics 都只有合计一行）；只有回合没有执行端；有执行端；花费部分回报与全不回报、token 部分回报（交差退回 0 次照算 0，usage 里不是整数的值记 0、不是 null）；文字与同进程跑的 kit_hub.py metrics 逐字相同；跑完信箱逐字节不变；不在 Git 仓库里、kit 里没有 kit_hub.py（sys.modules 里放 None）。每份 JSON 都核顶层与各行的键序，seconds、exec_seconds 都是浮点。
+  - test_kit_hub：门禁热修补回合的提示用例加八句断言（每条新坑的关键句与出处），只加断言、不加调用。
+  - test_kit_v2100：执行说明“必须遵守”一节有第 10 条，pi 版与 Quizs 版各查一遍。
+  - test_kernel_impl 与 schemas.test 的转交样例（两份相同）加 `config hub metrics --json`；schemas.test 另加第 228 轮一条（只交 repo 与 json，json 是布尔，多一个键、缺 json 都不过）。
+  - roles-commands 契约（Python、Node、Bun 与启动器逐字比，跑完信箱不变）加第 228 轮 5 条：空 hub 且配置无效；只有回合没有执行端（工人照名册、名册外的 Beta-old、alpha-old、zeta-old 按码点排；主任务按任务号、? 最后）；有执行端（只在账本里的主任务、没结束的与读不出的不算）；花费与 token 部分回报；文字与 Python 的 cmd_metrics 同进程跑出的表逐字相同。夹具比 Python 那份多三个回合（gate-sonnet 的用时 0.1、0.2、0.3，逐个相加是 0.6000000000000001、Python 3.12 的 sum 是 0.6）、一份读不出的 result.json 与账本里一行读不出的。读命令那条加 hub metrics 的两种输出，不在 Git 仓库里加一条。
+  - 新旧对比：ui/r228_metrics_compare.py 把主仓库 hub 的回合记录与账本冻结一份（只读复制 1663 份 result.json 与 events.jsonl），旧内核（f8d4ec07）的 `kit_hub.py metrics --json` 交的 1663 行按工人、按主任务求和，与本轮 `config hub metrics --json` 的 5 个工人、79 个主任务逐项相等（值与类型都比，含 76 个主任务的执行端记录与合计：1663 个回合、157 个 attempt），差异 0；文字 57077 字节，与旧内核的 kit_hub.py metrics 逐字节相同；经真启动器（config 选 ts，TS 答）的 JSON（17076 字节）与文字都与 Python 逐字节相同。只出计数与摘要，不打印记录内容。
+- **钉住面**（改之前搜过 tests、契约、ui 测试、门禁与采样）：
+  - GATE_PITFALLS 的条数：没有断言条数的。test_kit_hub 的热修补用例按关键句查；hub-prompt 契约采这条用例、三边重放（hub-engine、hub-step 契约也采它，只加了断言、没加调用，采样不变）。
+  - 执行说明全文：没有钉全文、行数或条数的。test_dispatch（临时文件例外的几句、规则里有 pipefail 与 interpretations）、test_kit_v2100（规则里的几句）按片段查；instruction-quizs 契约逐行比 Quizs 与 pi 两版（换掉 9 行、加上 20 行、多 12 行），第 10 条两版都有，这几个数不变；run-pre 与 instruction-quizs 契约三边比整份执行说明。
+  - metrics 的输出形状：kit_hub.py metrics 的 JSON 与文字一字不变；test_kit_hub 的 metrics 用例与 hub-commands 契约的 cmd_metrics、recorded_sum 重放照旧。
+  - 改了的旧断言：只有转交样例（test_kernel_impl 的 CONFIG_SAMPLES、schemas.test 的 SAMPLES 各加一条）与 roles-commands 契约“读命令”那条的命令单子（加 hub metrics），没有一条旧断言改了期望值。
+  - 变异锚点：起初把 recorded_sum、token_sum（两份）改成经 reported_total 算，锚点检查报 hub-j1.ts.json 的 J82（锚在 recordedSum 的“未记”那一行）失效；改回原样，两份都一字不动，reported_total 只给 hub_metrics 用。
+- **变异**：新写 hub-metrics.py.json（Python 34 条：pytest 跑 test_kit_roles 的 HubMetrics、test_kit_hub 的 metrics 用例与 test_kernel_impl 的转交用例）与 hub-metrics.ts.json（TS 35 条：契约的第 228 轮场景与 schemas.test 的第 228 轮那条，--bail 1），每条聚合规则至少一条：
+  - 两份都有：工人次序（不照名册、名册外不按名字、名册外排在名册前）；主任务次序（照文字排、不看任务号、? 排在最前、任务号一样大时不按名字、三位数不算任务号）；不去重；回合数只数回报了花费的；用时取整、从整数 0 加起；花费把没回报的当 0；回报了花费的回合数数全部；回报 0 的当没回报；都没回报给 0；工人那一行的 token 键序；只在账本里的主任务没有一行；没有执行端记录的 attempt 写成 1、秒数写成整数 0；合计的 attempt 数数主任务、执行端秒数从整数 0 加起、读上下文取了缓存读、token 键序；顶层键序；按工人、按主任务分组取错回合；不带 --json 也打 JSON；读了配置。
+  - py 另有：kit 里没有 kit_hub.py 时退出 2；hub metrics 不认 --json；转交名单漏了 json；kit_hub.py metrics 不再打表（print_metrics 没接上）。
+  - ts 另有：用时逐个相加（不照 Python 3.12 的 sum 补偿）；启动器没把 hub 的统计交给 config；处理表把 hub metrics 接到 hub status 上；pyargs-v1 这一支的 json 收字符串、收多余的键。
+  - py 34/34、ts 35/35 全部抓住，都是退出码 1，mutate 没留下改过的文件。
+  - py 各条挂在哪：次序、分组、键序与取值各条挂在 HubMetrics 的“只有回合”“有执行端”两条上（键序的另挂空 hub 与花费那两条）；用时、执行端秒数从整数 0 加起挂在 metrics() 的浮点核对上（空 hub、只在账本里的 T078）；不带 --json 也打 JSON 挂在文字那条与空 hub 那条；读了配置挂在空 hub 那条（配置无效）；退出 2 挂在“kit 里没有 kit_hub.py”那条；不认 --json 挂在全部带 --json 的用例上；转交名单挂在 test_kernel_impl 里 config hub metrics 那一个参数化用例上；不再打表挂在文字那条、空 hub 那条与 test_kit_hub 的 metrics 用例上。
+  - ts 各条挂在哪：契约第 228 轮的空 hub 场景（schema_version、0 与 0.0、null、键序、不带 --json 也打 JSON、读了配置、启动器没交、处理表接错）、“只有回合没有执行端”场景（次序、取值、分组，逐个相加时 Node 交 0.6000000000000001）与“有执行端”场景（只在账本里的主任务、合计的 attempt 数）上，都是 Node 先与 Python 不同（启动器没交时 Node 报“内部错误：启动器没有交来 hub 的回合统计”）；pyargs-v1 两条挂在 schemas.test 的第 228 轮那条上。
+- **检查**（round228/checks.txt，树是 themis-3.0 的 f8d4ec07 之上加本轮；整份在一个车道时段里跑完，09:46Z 排进队、跟在 T078 与 T077 的基线检查后面，10:17Z 到 10:50Z；之前 10:16Z 先经车道跑过一次类型检查预检，0 错）：锚点 293 份规格、失效 0；检查脚本 lint 通过；文字对照（ui/r228_twins.py：GATE_PITFALLS 两份各 28 条，执行说明第 10 条在 Python、TS 与 Quizs 版三处）一致；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）19 条（原有 18 加 schemas.test 第 228 轮一条）；内核测试 kit_roles 144 过（原有 137 加 HubMetrics 7 条）、kit_config 57、内核实现 189（转交样例多一条）、kit_v2100 44、hub 460、调度器 54；契约 roles-commands 31（原有 26 加第 228 轮 5 条，Python、Node、Bun 与启动器）、hub-prompt 21（三边）、run-pre 与 instruction-quizs 21（三边）、hub-commands、hub-commands-scenes 与 hub-contract-repo 41；ui 包里用 kit_config 解析器的 2 个文件（argv-templates、write-argv）23 条；新旧对比与变异如上。
+- **没做**：本机服务的读路由与“用量按工人”页（另开 hub 任务）；AGENTS.md“Codex 的沙箱”一节的只读命令列表没加 hub metrics、README 的命令一览也没改（这一轮的任务书写明不改这两份）；候选 #101① 原文写的是 GATE_PITFALLS 与执行说明都加，这一轮照任务书只加进执行说明（这一条讲的是实现，门禁端写探针用不上）；#101② 的读次数护栏没做。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

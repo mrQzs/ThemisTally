@@ -1278,7 +1278,7 @@ def _role_set(args: Any) -> int:
 
 def cmd_hub(args: Any) -> int:
     return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset, "status": _hub_status,
-                 "letters": _hub_letter_list}[args.hub_action], args)
+                 "letters": _hub_letter_list, "metrics": _hub_metrics}[args.hub_action], args)
 
 
 def _hub_rows(config: Dict[str, Any], agent_dir: Path) -> List[Dict[str, Any]]:
@@ -1678,6 +1678,32 @@ def _hub_letter_line(letter: Dict[str, Any]) -> str:
     line = "%s %s → %s %s %s" % (letter["at"] or letter["msg_id"], shown(letter["from"]), shown(letter["to"]), shown(letter["type"]),
                                  shown(letter["task_id"]))
     return line + ("（未读）" if letter["unread"] else "")
+
+
+# --- hub metrics（各工人、各主任务的回合用量，r3 第 228 轮）-------------------------
+
+def _hub_metrics(args: Any) -> int:
+    """hub 各工人、各主任务的回合数、用时、花费与 token，以及执行端的 attempt（界面的“用量按工人”）。统计用 kit_hub 的
+    turn_metrics、exec_metrics，--json 交 kit_hub.hub_metrics 的汇总，文字照 kit_hub.print_metrics 的表（与 kit_hub.py metrics
+    逐字相同），不另写一份。只读回合记录与账本，不读配置、不拿锁。"""
+    repo = _kc()._repo(args.repo)
+    kh = _kit_hub()
+    hub = kh.Hub(repo.root)
+    rows, executions = kh.turn_metrics(hub), kh.exec_metrics(hub)
+    if args.json:
+        _print_json(kh.hub_metrics(rows, executions))
+    else:
+        kh.print_metrics(rows, executions)
+    return EXIT_OK
+
+
+def _kit_hub() -> Any:
+    """scripts/kit_hub.py（惰性导入：别的 config 命令不加载它）。kit 装进别的仓库时不带它（kit_install 发放的文件里没有）。"""
+    try:
+        import kit_hub  # noqa: PLC0415
+    except ModuleNotFoundError:
+        raise _error("config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有")
+    return kit_hub
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------

@@ -8945,6 +8945,15 @@ def test_the_gate_hotfix_turn_carries_the_executors_words(engine_env):
     assert "按 process.cwd() 拼路径" in prompt and "T063 的 probe:units" in prompt
     # 第 203 轮：T066 门禁 S01 用裸子串 themisShell，误伤 hostSettings.ts 里合法的 import 路径（候选 #85）
     assert "不要用裸子串" in prompt and "T066 的 S01" in prompt
+    # 第 228 轮：T078 一审的 B2、B3、B5、B7 与 attempt-001 的 G01，T075 的 D06 第三条（候选 #95①）
+    assert "不要去找只在注释里出现的词" in prompt and "T078 一审的 B2" in prompt
+    assert "是省略占位，不是字面量" in prompt and "T078 的 B3" in prompt
+    assert "单引号、双引号两种都认" in prompt and "T078 的 B5" in prompt
+    assert "先等一拍重渲染再断言 DOM" in prompt and "T078 的 B7" in prompt
+    assert "第二次挂载之前 mockClear" in prompt and "T075 的 D06 第三条" in prompt
+    assert "就不能再用 `!e.defaultPrevented` 断言" in prompt and "T078 attempt-001 的 G01" in prompt
+    assert "放进 try/finally 移除" in prompt and "残留的空 [role=dialog]" in prompt
+    assert "从探针本身推出来" in prompt and "T078 的 NODE_CHECKS 写 34" in prompt
     post = kh.turn_prompt(hub, ts, "gate-sonnet", "T001-6-gate-post", [], hub.repo)
     assert "## 门禁测试撞过的坑" in post and "热修补：执行端说" not in post
     del ts["hotfix"]

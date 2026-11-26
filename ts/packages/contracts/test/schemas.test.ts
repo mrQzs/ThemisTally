@@ -80,7 +80,7 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     ["config", "role", "set", "scheduler_agent", "p", "--cadence-seconds", "60"], ["config", "preset", "list"], ["config", "preset", "show", "day"],
     ["config", "hub", "show", "--json"], ["config", "hub", "set", "contract", "p", "--fallback", "q", "--yes"],
     ["config", "hub", "unset", "audit", "--dry-run", "--json"], ["config", "hub", "status", "--json"],
-    ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"],
+    ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"], ["config", "hub", "metrics", "--json"],
     ["config", "quizs", "providers", "--json"], ["config", "quizs", "live"],
     ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"], ["config", "preset", "use", "day", "--expect-state=v1;config=x"],
     ["config", "preset", "diff", "a", "b"], ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],
@@ -125,6 +125,17 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
       const { [key]: _dropped, ...without } = base;
       expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
     }
+  });
+
+  it("config hub metrics（第 228 轮）：只交 repo 与 json，json 是布尔；多一个键、缺 json 都不过", () => {
+    const base = { command: ["config", "hub", "metrics"], repo: null, json: true, context: { kit_root: "C:/k", lock_wait_seconds: 5 } };
+    expect(schemaErrors("pyargs-v1", base)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...base, repo: "C:/r", json: false })).toEqual([]);
+    for (const [key, value] of [["json", "true"], ["json", null], ["repo", 1], ["task", "T072"]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...base, [key]: value }), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    const { json: _json, ...without } = base;
+    expect(schemaErrors("pyargs-v1", without), "缺 json").not.toEqual([]);
   });
 });
 

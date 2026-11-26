@@ -237,6 +237,15 @@ export const GATE_PITFALLS: readonly string[] = [
   "探针读仓库里的文件时按 process.cwd() 拼路径（探针在 desktop/web 下跑，例如 path.resolve(process.cwd(), 'src/components/Table.css')），不要用 new URL('…', import.meta.url)：这套 Windows + vitest 下 import.meta.url 不是 file: 地址，readFileSync 读之前就抛 TypeError（The URL must be of scheme file）。这一步在基线上常常跑不到，交付前照上面“放一份最小的桩文件让夹具完整走一遍”那条把探针跑一遍（T063 的 probe:units 就红在这里，执行端 1800 秒用满、白扣一次 attempt）。",
   // 第 203 轮：T066 门禁 S01 用裸子串 "themisShell" not in text，hostSettings.ts 里 T063 留下的合法 import 路径也含这个词（候选 #85）
   "否定断言（不许读 window.X、不许调某个接口）照既有门禁的正则写，例如 window\\s*\\.\\s*themisShell，不要用裸子串：被扫的文件里合法的 import 路径、类型名、注释都可能含这个词。交付前拿基线上的被扫文件试一遍这条断言：基线上的文件已经含这个词时，裸子串在基线上就红，红的却不是“本片还没做”，任何正确的实现也过不了（T066 的 S01 把 hostSettings.ts 里 import type { ShellAppearance } from '../shellpages/themisShell' 判成违规，执行端举证合同矛盾，多走一轮门禁热修补）。",
+  // 第 228 轮：T078 一审的 B2、B3、B5、B7 与 attempt-001 的 G01，T075 的 D06 第三条（候选 #95①）：任何实现都过不了的八处写法
+  "先剥掉注释再查的静态检查，不要去找只在注释里出现的词：剥掉之后那个词就不在了，任何实现都红（T078 一审的 B2：剥掉注释后查「10 个 Tab」「Ctrl+1…9」，这两个词只在头注释里）。要钉注释里的说法，就单独读注释来查。",
+  "合同里的「…」（U+2026）是省略占位，不是字面量：照合同拿记号去查时，把「…」那一段换成通配，或只查它前后的部分（T078 的 B3 把 `<KeyValueList items={…} />` 逐字当记号查，真代码只能写成 `items={items}`，永远对不上）。",
+  "查 JS/TS 源码里的记号时，引号照合同“写法钉死”的那一行原样写；合同没有钉死引号的，单引号、双引号两种都认（T078 的 B5 只认双引号，合同写的是单引号）。",
+  "应用级探针派发事件（键盘、点击）之后，先等一拍重渲染再断言 DOM，照同一份门禁里键盘探针的 `await settle()` 写（T078 的 B7）。",
+  "同一条用例里挂载两次时，按调用次数断言要在第二次挂载之前 mockClear，或者只数第二次挂载之后的增量：beforeEach 里的清零管不到用例中间（T075 的 D06 第三条，候选 #95①）。",
+  "用例自己先 preventDefault 了（例如在 window 上挂了 capture 监听器），就不能再用 `!e.defaultPrevented` 断言“处理函数没拦”：事件已经被用例拦掉，这个值恒为 false。要断言“没有动作”：回调没调、计数没变、焦点没动（T078 attempt-001 的 G01，探针「四个键共同的拦截条件」）。",
+  "用例里手工加进 document 的夹具（appendChild 的假模态框之类）放进 try/finally 移除，或在 afterEach 里统一清掉：testing-library 的 cleanup 只卸载 render 出来的树，中途一条断言抛出就会留下夹具，把后面的用例带红（同一个 T078 探针：残留的空 [role=dialog] 让说明框的两条用例也红了）。",
+  "门禁里要和探针打印的条数相等的常量，从探针本身推出来（数它调了几次），不要手数（T078 的 NODE_CHECKS 写 34，探针实际 eq 了 35 次，任何实现都红）。",
 ];
 /** 第 38 轮：pi 的模型接口限流时扣信退避（秒），连着限流太多次就照旧按接口报错交给站主。 */
 export const THROTTLE_BACKOFF_SECONDS = 300;

@@ -1669,7 +1669,8 @@ def build_parser() -> argparse.ArgumentParser:
     _preview_options(q)
     p.set_defaults(func=_roles_command("cmd_role"))
 
-    p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信")
+    p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信，"
+                                   "metrics 读各工人、各主任务的回合用量")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
     q.add_argument("--json", action="store_true")
@@ -1682,6 +1683,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--to", metavar="NAME", help="收件人：hub 名册里的一个或站主（同 hub status 列未读的名单），只读它自己的 new/ 与 cur/")
     q.add_argument("--unread", action="store_true", help="只要未读的（new/ 里的）；要和 --to 一起用")
     q.add_argument("--last", metavar="N", help="只要最后 N 封（1 到 1000，最新的 N 封，仍按时间先后）；要和 --to 一起用")
+    q.add_argument("--json", action="store_true")
+    q = actions.add_parser("metrics", help="各工人、各主任务的回合数、用时、花费与 token，执行端的 attempt（r3 第 228 轮）：--json 只交"
+                                           "汇总（hub-metrics.v1），文字同 kit_hub.py metrics 的表；只读回合记录与账本，不读配置")
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("set", help="<岗位> <profile>；适配器要在这个岗位允许的范围里")
     q.add_argument("post")

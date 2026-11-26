@@ -133,6 +133,8 @@ const lettersCommand = (options: LetterOptions): Command => {
   return roles(["hub", "letters"], argv, { task: options.task ?? null, to: options.to ?? null, unread: Boolean(options.unread), last: options.last ?? null, json: Boolean(options.json) });
 };
 const hubLetters = (task: string, json = false): Command => lettersCommand({ task, json });
+/** hub metrics（r3 第 228 轮）：只有 --json 一个选项。 */
+const hubMetrics = (json = false): Command => roles(["hub", "metrics"], json ? ["--json"] : [], { json });
 const hubSet = (post: string, profile: string, extra: { fallback?: string } & WriteOptions = {}): Command => {
   const { argv, fields } = flags(extra);
   return roles(["hub", "set"], [post, profile, ...(extra.fallback !== undefined ? ["--fallback", extra.fallback] : []), ...argv], {
@@ -455,14 +457,16 @@ describe("读命令", () => {
     // r3 第 218 轮：hub status 不读配置，配置无效也照答；不在 Git 仓库里照样先报找不到仓库
     // r3 第 222 轮：hub letters 同 hub status；不在 Git 仓库里而任务号不合规时，先报任务号
     // r3 第 227 轮：--to 也不读配置；不在 Git 仓库里时，用法错误（都不给、收件人不对）先报
+    // r3 第 228 轮：hub metrics 也不读配置；没有信箱时是空的汇总
     const reads = [runtimeList(), runtimeList(true), profileShow(), profileShow(null, true), roleShow(), roleShow(true), presetList(), presetList(true),
-      hubStatus(), hubStatus(true), hubLetters("T072"), hubLetters("T072", true), lettersCommand({ to: "站主" }), lettersCommand({ to: "站主", json: true })];
+      hubStatus(), hubStatus(true), hubLetters("T072"), hubLetters("T072", true), lettersCommand({ to: "站主" }), lettersCommand({ to: "站主", json: true }),
+      hubMetrics(), hubMetrics(true)];
     const problems: unknown[] = [];
     for (const [repo, commands] of [
       [empty, reads],
       [invalid, reads],
       [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true), hubLetters("T072", true), hubLetters("T07", true),
-        lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "nobody" }), lettersCommand({ json: true })]],
+        lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "nobody" }), lettersCommand({ json: true }), hubMetrics(true)]],
     ] as const) {
       for (const command of commands) {
         const python = shown(run("python", repo, command), repo);
@@ -1042,4 +1046,174 @@ describe("hub letters --to（r3 第 227 轮，站主收件箱）", () => {
       expect(mailboxSnapshot(repo), "四种实现跑完，信箱原样不动").toEqual(before);
     });
   }
+});
+
+// --- hub metrics（r3 第 228 轮，界面的“用量按工人”）：照 kit_hub 的 turn_metrics、exec_metrics 按工人、按主任务与全部加总 -------------------
+
+const METRICS_KEYS = ["schema_version", "agents", "tasks", "totals"];
+const METRICS_AGENT_KEYS = ["agent", "turns", "seconds", "cost_usd", "cost_turns", "deliver_refusals", "prompt_tokens", "cache_read_tokens", "output_tokens"];
+const METRICS_TASK_KEYS = ["task", "turns", "seconds", "cost_usd", "cost_turns", "exec_attempts", "exec_seconds"];
+const METRICS_TOTAL_KEYS = ["turns", "seconds", "cost_usd", "cost_turns", "prompt_tokens", "output_tokens", "exec_attempts", "exec_seconds"];
+const EMPTY_TABLE = "工人回合合计：0 个，0.0 分钟，0.00 美元（回报了花费的部分），token：读上下文 未记、输出 未记（回报了用量的部分）";
+
+/** 一个回合的 result.json（turns/<工人>/<回合>/）：带花费的另记 session_cost_usd（这一回合的花费）；legacy 的不记，花费是会话累计值。 */
+function turnRecord(repo: string, agent: string, turnId: string, fields: Record<string, unknown>, legacy = false): void {
+  const record: Record<string, unknown> = { turn_id: turnId, agent, session_id: `s-${agent}`, ...fields };
+  if (record["cost_usd"] !== undefined && record["cost_usd"] !== null && !legacy) record["session_cost_usd"] = record["cost_usd"];
+  put(join(mailboxOf(repo), "turns", agent, turnId, "result.json"), JSON.stringify(record));
+}
+
+/**
+ * 回合与执行端的夹具（同 test_kit_roles 的 build_metrics，再加几样；e 的 T999 先于 d 的 T0999 出现，任务号一样大时按名字排，不按出现的先后）：
+ * gate-sonnet 三个回合的用时是 0.1、0.2、0.3（浮点相加要三边一样，逐个相加是 0.6000000000000001，Python 3.12 的 sum 是 0.6），
+ * 只有一个有完整的 usage、一个只有 input；名册外的 Beta-old、alpha-old、zeta-old（按码点排，大写在前）；alpha-old 的记录没有 session_key
+ * （主任务记成 ?）；audit-sonnet 下一份读不出的 result.json 跳过。ledger 为真时账本里有 T072 的两个 attempt、只在账本里的 T078 一个、T1000 一个
+ * 没结束的与一行读不出的。
+ */
+function metricsMailbox(repo: string, ledger = true): void {
+  turnRecord(repo, "womovie-c8", "20261125T010000Z-a", { session_key: "T072", wall_seconds: 60.5, cost_usd: 0.25, deliver_refusals: 1,
+    usage: { input: 1000, cacheRead: 500, cacheWrite: 100, output: 200 } });
+  turnRecord(repo, "gate-sonnet", "20261125T010100Z-b", { session_key: "T072-3-gate-pre", wall_seconds: 0.1, deliver_refusals: 0,
+    usage: { input: 4000, cacheRead: 6000, output: 900 } });
+  turnRecord(repo, "gate-sonnet", "20261125T010110Z-b2", { session_key: "T1000-6-gate-post", wall_seconds: 0.2, usage: { input: 7 } });
+  turnRecord(repo, "gate-sonnet", "20261125T010120Z-b3", { session_key: "T1000", wall_seconds: 0.3 });
+  turnRecord(repo, "womovie-c8", "20261125T010200Z-c", { session_key: "T1000", wall_seconds: 30.125, cost_usd: 0.5 });
+  turnRecord(repo, "contract-glm", "20261125T010450Z-d", { session_key: "T0999-2-contract", wall_seconds: 10, usage: { input: 5000, cacheRead: true, output: 1.5 } });
+  turnRecord(repo, "zeta-old", "20261125T010400Z-e", { session_key: "T999-1-plan", wall_seconds: 1 });
+  turnRecord(repo, "alpha-old", "20261125T010500Z-f", { wall_seconds: 2 });
+  turnRecord(repo, "Beta-old", "20261125T010510Z-f2", { session_key: "T999", wall_seconds: 3, cost_usd: 0.1 });
+  turnRecord(repo, "planner-opus", "20261125T010600Z-g", { session_key: "T072-1-plan", wall_seconds: 15, cost_usd: 1.0 });
+  turnRecord(repo, "womovie-c8", "20261125T010700Z-h", { session_key: "T999", wall_seconds: 4, cost_usd: 0.125 }, true);
+  turnRecord(repo, "womovie-c8", "20261125T010800Z-i", { session_key: "T999", wall_seconds: 8, cost_usd: 0.375 }, true);
+  put(join(mailboxOf(repo), "turns", "audit-sonnet", "20261125T010900Z-bad", "result.json"), "不是 JSON");
+  if (!ledger) return;
+  const events = [["exec.started", "T072", "r1", "2026-11-25T02:00:00Z"], ["exec.finished", "T072", "r1", "2026-11-25T02:30:00Z"],
+    ["exec.started", "T078", "r3", "2026-11-25T04:00:00Z"], ["exec.started", "T072", "r2", "2026-11-25T03:00:00Z"],
+    ["exec.finished", "T072", "r2", "2026-11-25T03:10:00Z"], ["exec.finished", "T078", "r3", "2026-11-25T04:05:30Z"],
+    ["exec.started", "T1000", "r4", "2026-11-25T05:00:00Z"]];
+  const lines = events.map(([event, task, runDir, at]) => JSON.stringify({ event, task, run_dir: runDir, at }));
+  put(join(mailboxOf(repo), "ledger", "events.jsonl"), [...lines.slice(0, 2), "读不出的一行", ...lines.slice(2), ""].join(LF));
+}
+
+interface MetricsPayload {
+  readonly agents: Record<string, unknown>[];
+  readonly tasks: Record<string, unknown>[];
+  readonly totals: Record<string, unknown>;
+}
+const metricsOf = (stdout: string | undefined): MetricsPayload => JSON.parse(stdout ?? "{}") as MetricsPayload;
+/** 一行里这几个键的值。 */
+const pick = (row: Record<string, unknown> | undefined, keys: readonly string[]): unknown[] => keys.map((key) => row?.[key]);
+const rowOf = (rows: readonly Record<string, unknown>[], key: string, name: string): Record<string, unknown> | undefined => rows.find((row) => row[key] === name);
+
+/** 顶层与各行的键都照次序。 */
+function metricsShape(stdout: string | undefined): void {
+  const payload = JSON.parse(stdout ?? "{}") as Record<string, unknown>;
+  expect(Object.keys(payload), "顶层的键与次序").toEqual(METRICS_KEYS);
+  const { agents, tasks, totals } = metricsOf(stdout);
+  expect(agents.map((row) => Object.keys(row)), "agents 每行的键").toEqual(agents.map(() => METRICS_AGENT_KEYS));
+  expect(tasks.map((row) => Object.keys(row)), "tasks 每行的键").toEqual(tasks.map(() => METRICS_TASK_KEYS));
+  expect(Object.keys(totals), "totals 的键").toEqual(METRICS_TOTAL_KEYS);
+}
+
+const METRICS_SCENES: readonly LetterScene[] = [
+  {
+    name: "空 hub：没有信箱也照答，各项是 0 或 null，文字只有合计一行；配置无效也照答（不读配置）",
+    setup: (repo) => writeFileSync(join(repo, ".agent", "dispatch.config.json"), JSON.stringify({ runtimes: { pi: { adapter: "nope" } } })),
+    commands: [hubMetrics(true), hubMetrics()],
+    expect: ['"schema_version": "hub-metrics.v1"', '"agents": []', '"tasks": []', '"seconds": 0.0', '"cost_usd": null', '"exec_seconds": 0.0', `${EMPTY_TABLE}${LF}`],
+    absent: ["配置无效", "ERROR", "## "],
+    check: ([json, text]) => {
+      metricsShape(json);
+      expect(metricsOf(json).totals).toEqual({ turns: 0, seconds: 0, cost_usd: null, cost_turns: 0, prompt_tokens: null, output_tokens: null, exec_attempts: 0, exec_seconds: 0 });
+      expect(lfText(text)).toBe(`${EMPTY_TABLE}${LF}`);
+    },
+  },
+  {
+    name: "只有回合没有执行端：工人照名册、名册外的按码点排在后面；主任务按任务号排、? 排在最后；执行端两项是 0",
+    setup: (repo) => metricsMailbox(repo, false),
+    commands: [hubMetrics(true), hubMetrics()],
+    expect: ['"agent": "Beta-old"', '"task": "?"', '"exec_attempts": 0', '"exec_seconds": 0.0', "## T0999", "| gate-sonnet | 2 | 0.0 | 未回报 | 未记 |"],
+    absent: ["执行端（调度器 run）", '"task": "T078"', "audit-sonnet"],
+    check: ([json]) => {
+      metricsShape(json);
+      const { agents, tasks, totals } = metricsOf(json);
+      expect(agents.map((row) => row["agent"])).toEqual(["womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "Beta-old", "alpha-old", "zeta-old"]);
+      expect(tasks.map((row) => row["task"])).toEqual(["T072", "T0999", "T999", "T1000", "?"]);
+      expect(tasks.map((row) => pick(row, ["exec_attempts", "exec_seconds"]))).toEqual(tasks.map(() => [0, 0]));
+      expect(pick(rowOf(agents, "agent", "womovie-c8"), ["turns", "seconds"])).toEqual([4, 102.625]);
+      expect(pick(rowOf(tasks, "task", "T999"), ["turns", "seconds", "cost_usd", "cost_turns"])).toEqual([4, 16, 0.475, 3]);
+      expect(pick(totals, ["turns", "exec_attempts", "exec_seconds"])).toEqual([12, 0, 0]);
+    },
+  },
+  {
+    name: "有执行端：attempt 数与秒数进对应主任务与合计，只在账本里的主任务也有一行（回合数 0），没结束的、读不出的不算",
+    setup: (repo) => metricsMailbox(repo),
+    commands: [hubMetrics(true), hubMetrics()],
+    expect: ['"task": "T078"', '"exec_attempts": 2', '"exec_seconds": 2400.0', '"exec_attempts": 3', '"exec_seconds": 2730.0',
+      "| 执行端（调度器 run） | 2 个 attempt | 40.0 | 见 pi_dispatch metrics |", "| 执行端（调度器 run） | 1 个 attempt | 5.5 | 见 pi_dispatch metrics |"],
+    check: ([json]) => {
+      metricsShape(json);
+      const { tasks, totals } = metricsOf(json);
+      expect(tasks.map((row) => row["task"])).toEqual(["T072", "T078", "T0999", "T999", "T1000", "?"]);
+      expect(tasks.map((row) => pick(row, ["task", "turns", "exec_attempts", "exec_seconds"]))).toEqual([
+        ["T072", 3, 2, 2400], ["T078", 0, 1, 330], ["T0999", 1, 0, 0], ["T999", 4, 0, 0], ["T1000", 3, 0, 0], ["?", 1, 0, 0]]);
+      expect(pick(rowOf(tasks, "task", "T078"), ["seconds", "cost_usd", "cost_turns"])).toEqual([0, null, 0]);
+      expect(pick(totals, ["turns", "cost_turns", "exec_attempts", "exec_seconds"])).toEqual([12, 6, 3, 2730]);
+    },
+  },
+  {
+    name: "花费部分回报与全不回报、token 部分回报：只加回报了的回合，一个都没回报的是 null，交差退回 0 次照算 0",
+    setup: (repo) => metricsMailbox(repo),
+    commands: [hubMetrics(true)],
+    expect: ['"cost_usd": 1.125', '"cost_usd": null', '"deliver_refusals": 0', '"prompt_tokens": 10007'],
+    check: ([json]) => {
+      const { agents, totals } = metricsOf(json);
+      const sums = ["cost_usd", "cost_turns", "deliver_refusals", "prompt_tokens", "cache_read_tokens", "output_tokens"];
+      expect(pick(rowOf(agents, "agent", "womovie-c8"), sums)).toEqual([1.125, 4, 1, 1600, 500, 200]);
+      expect(pick(rowOf(agents, "agent", "gate-sonnet"), sums)).toEqual([null, 0, 0, 10007, 6000, 900]);
+      expect(pick(rowOf(agents, "agent", "planner-opus"), sums)).toEqual([1, 1, null, null, null, null]);
+      expect(pick(rowOf(agents, "agent", "contract-glm"), sums)).toEqual([null, 0, null, 5000, 0, 0]);
+      expect(pick(totals, ["cost_usd", "cost_turns", "prompt_tokens", "output_tokens"])).toEqual([2.225, 6, 16607, 1100]);
+    },
+  },
+];
+
+describe("hub metrics（r3 第 228 轮，界面的“用量按工人”）", () => {
+  for (const [index, scene] of METRICS_SCENES.entries()) {
+    it(scene.name, () => {
+      const repo = gitRepo(join(ROOT, `hub-metrics-${index}`));
+      scene.setup(repo);
+      const before = mailboxSnapshot(repo);
+      const [python, ...others] = RUNNERS.map((runner) => scene.commands.map((command) => ({ command: command.label, ...shown(run(runner, repo, command), repo) })));
+      const steps = python as Record<string, unknown>[];
+      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.commands.map(() => scene.exit ?? 0));
+      const text = steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF).split(CR + LF).join(LF);
+      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+      scene.check?.(steps.map((step) => String(step["stdout"])));
+      for (const [at, other] of others.entries()) {
+        const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
+      }
+      expect(mailboxSnapshot(repo), "四种实现跑完，信箱原样不动").toEqual(before);
+    });
+  }
+
+  it("文字与 kit_hub.py metrics 的表逐字相同（Python 的 cmd_metrics 在同一个进程里跑）", () => {
+    const repo = gitRepo(join(ROOT, "hub-metrics-table"));
+    metricsMailbox(repo);
+    const program = [
+      "import sys",
+      `sys.path.insert(0, ${JSON.stringify(join(REPO, "scripts"))})`,
+      "import kit_hub",
+      "args = kit_hub.build_parser().parse_args(['--repo', sys.argv[1], 'metrics'])",
+      "sys.exit(args.func(args))",
+    ];
+    const done = spawnSync(process.env["THEMIS_PYTHON"] ?? "python", ["-X", "utf8", "-c", program.join(LF), repo], { encoding: "utf8" });
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stdout, "kit_hub 的表有执行端那一行").toContain("| 执行端（调度器 run） | 2 个 attempt | 40.0 |");
+    const config = shown(run("python", repo, hubMetrics()), repo);
+    expect(config["status"]).toBe(0);
+    expect(lfText(String(config["stdout"]))).toBe(lfText(done.stdout));
+  });
 });

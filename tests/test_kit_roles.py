@@ -2964,5 +2964,186 @@ class HubInbox(RolesRepo):
             self.assertEqual((code, err, len(data), hashlib.sha256(data).hexdigest()), (0, "", size, digest), argv)
 
 
+#: config hub metrics（r3 第 228 轮，界面的“用量按工人”）：--json 的顶层键与各行的键依次是这几个
+METRICS_KEYS = ["schema_version", "agents", "tasks", "totals"]
+METRICS_AGENT_KEYS = ["agent", "turns", "seconds", "cost_usd", "cost_turns", "deliver_refusals", "prompt_tokens", "cache_read_tokens",
+                      "output_tokens"]
+METRICS_TASK_KEYS = ["task", "turns", "seconds", "cost_usd", "cost_turns", "exec_attempts", "exec_seconds"]
+METRICS_TOTAL_KEYS = ["turns", "seconds", "cost_usd", "cost_turns", "prompt_tokens", "output_tokens", "exec_attempts", "exec_seconds"]
+#: 空 hub 的汇总：一个回合、一个 attempt 都没有
+EMPTY_TOTALS = {"turns": 0, "seconds": 0.0, "cost_usd": None, "cost_turns": 0, "prompt_tokens": None, "output_tokens": None,
+                "exec_attempts": 0, "exec_seconds": 0.0}
+EMPTY_TABLE = "工人回合合计：0 个，0.0 分钟，0.00 美元（回报了花费的部分），token：读上下文 未记、输出 未记（回报了用量的部分）" + LF
+
+
+def put_turn(mailbox, agent, turn_id, session_key, seconds, cost=None, legacy=False, **extra):
+    """一个回合的 result.json（turns/<工人>/<回合>/result.json，kit_hub 的 TurnRunner 写的那份里 turn_metrics 读的几个键）。带花费的
+    缺省另记 session_cost_usd（第 16 轮之后的记录，花费就是这一回合的）；legacy 的不记，花费是会话累计值，turn_metrics 按会话相减。"""
+    record = dict({"turn_id": turn_id, "agent": agent, "session_key": session_key, "session_id": "s-" + agent,
+                   "wall_seconds": seconds, "cost_usd": cost}, **extra)
+    if cost is not None and not legacy:
+        record["session_cost_usd"] = cost
+    path = mailbox / "turns" / agent / turn_id / "result.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+
+def build_metrics(mailbox, ledger=True):
+    """回合与执行端的夹具：九个回合，按 turn_id 排是 a、b、c、e、d、f、g、h、i（e 的 T999 先于 d 的 T0999 出现：任务号一样大时按名字排，
+    不按出现的先后）。womovie-c8 四个（带花费的两个、按会话累计的两个：0.125 与
+    0.375，换算成 0.125 与 0.25；只有 a 有 usage 与交差退回），planner-opus 一个只有花费，contract-glm 一个 usage 里有不是整数的值，
+    gate-sonnet 一个交差退回 0 次、没有花费，名册外的 zeta-old、alpha-old 各一个（alpha-old 的 session_key 是空的，主任务记成 ?）。
+    ledger 为真时账本里有 T072 的两个 attempt（1800 与 600 秒）、只在账本里的 T078 一个（330 秒）与 T1000 一个没结束的。"""
+    put_turn(mailbox, "womovie-c8", "20261125T010000Z-a", "T072", 60.5, 0.25, deliver_refusals=1,
+             usage={"input": 1000, "cacheRead": 500, "cacheWrite": 100, "output": 200})
+    put_turn(mailbox, "gate-sonnet", "20261125T010100Z-b", "T072-3-gate-pre", 120.25, deliver_refusals=0,
+             usage={"input": 4000, "cacheRead": 6000, "output": 900})
+    put_turn(mailbox, "womovie-c8", "20261125T010200Z-c", "T1000", 30.125, 0.5)
+    put_turn(mailbox, "contract-glm", "20261125T010450Z-d", "T0999-2-contract", 10, usage={"input": 5000, "cacheRead": True, "output": 1.5})
+    put_turn(mailbox, "zeta-old", "20261125T010400Z-e", "T999-1-plan", 1)
+    put_turn(mailbox, "alpha-old", "20261125T010500Z-f", "", 2)
+    put_turn(mailbox, "planner-opus", "20261125T010600Z-g", "T072-1-plan", 15, 1.0)
+    put_turn(mailbox, "womovie-c8", "20261125T010700Z-h", "T999", 4, 0.125, legacy=True)
+    put_turn(mailbox, "womovie-c8", "20261125T010800Z-i", "T999", 8, 0.375, legacy=True)
+    if not ledger:
+        return
+    events = [("exec.started", "T072", "r1", "2026-11-25T02:00:00Z"), ("exec.finished", "T072", "r1", "2026-11-25T02:30:00Z"),
+              ("exec.started", "T078", "r3", "2026-11-25T04:00:00Z"), ("exec.started", "T072", "r2", "2026-11-25T03:00:00Z"),
+              ("exec.finished", "T072", "r2", "2026-11-25T03:10:00Z"), ("exec.finished", "T078", "r3", "2026-11-25T04:05:30Z"),
+              ("exec.started", "T1000", "r4", "2026-11-25T05:00:00Z")]
+    path = mailbox / "ledger" / "events.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"event": event, "task": task, "run_dir": run_dir, "at": at}) + LF
+                            for event, task, run_dir, at in events), encoding="utf-8")
+
+
+def agent_row(agent, turns, seconds, cost, cost_turns, refusals, prompt, cache_read, output):
+    return dict(zip(METRICS_AGENT_KEYS, (agent, turns, seconds, cost, cost_turns, refusals, prompt, cache_read, output)))
+
+
+def task_row(task, turns, seconds, cost, cost_turns, attempts, exec_seconds):
+    return dict(zip(METRICS_TASK_KEYS, (task, turns, seconds, cost, cost_turns, attempts, exec_seconds)))
+
+
+#: build_metrics 的夹具上的汇总（按上面的说明逐项算：用时、花费都选了二进制下精确的值）
+METRICS_AGENTS = [agent_row("womovie-c8", 4, 102.625, 1.125, 4, 1, 1600, 500, 200),
+                  agent_row("planner-opus", 1, 15.0, 1.0, 1, None, None, None, None),
+                  agent_row("contract-glm", 1, 10.0, None, 0, None, 5000, 0, 0),
+                  agent_row("gate-sonnet", 1, 120.25, None, 0, 0, 10000, 6000, 900),
+                  agent_row("alpha-old", 1, 2.0, None, 0, None, None, None, None),
+                  agent_row("zeta-old", 1, 1.0, None, 0, None, None, None, None)]
+METRICS_TASKS = [task_row("T072", 3, 195.75, 1.25, 2, 2, 2400.0), task_row("T078", 0, 0.0, None, 0, 1, 330.0),
+                 task_row("T0999", 1, 10.0, None, 0, 0, 0.0), task_row("T999", 3, 13.0, 0.375, 2, 0, 0.0),
+                 task_row("T1000", 1, 30.125, 0.5, 1, 0, 0.0), task_row("?", 1, 2.0, None, 0, 0, 0.0)]
+METRICS_TOTALS = {"turns": 9, "seconds": 250.875, "cost_usd": 2.125, "cost_turns": 5, "prompt_tokens": 16600, "output_tokens": 1100,
+                  "exec_attempts": 3, "exec_seconds": 2730.0}
+
+
+class HubMetrics(RolesRepo):
+    """r3 第 228 轮：config hub metrics 照 kit_hub 的 turn_metrics、exec_metrics 按工人、按主任务与全部加总（hub-metrics.v1），文字照
+    kit_hub.py metrics 的表；只读回合记录与账本，不读配置、不拿锁。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+
+    def metrics(self):
+        """--json 的整份输出：顶层键与各行的键都照次序。"""
+        code, out, err = run_config(["hub", "metrics", "--json"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        payload = json.loads(out)
+        self.assertEqual(list(payload), METRICS_KEYS)
+        self.assertEqual(payload["schema_version"], "hub-metrics.v1")
+        self.assertEqual([list(row) for row in payload["agents"]], [METRICS_AGENT_KEYS] * len(payload["agents"]))
+        self.assertEqual([list(row) for row in payload["tasks"]], [METRICS_TASK_KEYS] * len(payload["tasks"]))
+        self.assertEqual(list(payload["totals"]), METRICS_TOTAL_KEYS)
+        # 用时照原值加总，交的是浮点：一个回合、一个 attempt 都没有时也写 0.0（json.loads 读成 float，写成 0 就是 int）
+        for row in payload["agents"] + payload["tasks"] + [payload["totals"]]:
+            self.assertIsInstance(row["seconds"], float, row)
+        for row in payload["tasks"] + [payload["totals"]]:
+            self.assertIsInstance(row["exec_seconds"], float, row)
+        return payload
+
+    def hub_table(self):
+        """kit_hub.py metrics（不带 --json）的文字表：在同一个进程里照 kit_hub 的命令行跑 cmd_metrics。"""
+        import kit_hub  # noqa: PLC0415
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            args = kit_hub.build_parser().parse_args(["--repo", str(self.repo), "metrics"])
+            self.assertEqual(args.func(args), 0)
+        return out.getvalue()
+
+    def test_an_empty_hub_answers_zeros_and_nulls_without_reading_the_config(self):
+        self.write({"runtimes": {"pi": {"adapter": "nope"}}})  # 配置无效也照答：不读配置
+        with kit_config.ConfigLock(pd.Repo.discover(str(self.repo))):  # 不拿配置锁：锁被占着也不等
+            self.assertEqual(self.metrics(), {"schema_version": "hub-metrics.v1", "agents": [], "tasks": [], "totals": EMPTY_TOTALS})
+            self.assertEqual(run_config(["hub", "metrics"], self.repo), (0, EMPTY_TABLE, ""))
+        self.assertFalse(self.mailbox.exists())  # 没有信箱时不建
+        self.assertEqual(self.hub_table(), EMPTY_TABLE)
+
+    def test_turns_without_exec_records_follow_the_roster_then_names_and_task_numbers(self):
+        build_metrics(self.mailbox, ledger=False)
+        payload = self.metrics()
+        # 工人照名册（womovie-c8、planner-opus、contract-glm、gate-sonnet……），名册外的 alpha-old、zeta-old 按名字排在后面
+        self.assertEqual(payload["agents"], METRICS_AGENTS)
+        # 主任务按任务号排（T0999 与 T999 一样大时按名字），? 排在最后；没有执行端记录时两项是 0
+        self.assertEqual([row["task"] for row in payload["tasks"]], ["T072", "T0999", "T999", "T1000", "?"])
+        self.assertEqual(payload["tasks"], [dict(row, exec_attempts=0, exec_seconds=0.0) for row in METRICS_TASKS if row["task"] != "T078"])
+        self.assertEqual(payload["totals"], dict(METRICS_TOTALS, exec_attempts=0, exec_seconds=0.0))
+
+    def test_exec_records_add_attempts_and_seconds_and_a_row_for_a_task_with_only_exec(self):
+        build_metrics(self.mailbox)
+        payload = self.metrics()
+        self.assertEqual(payload["tasks"], METRICS_TASKS)
+        self.assertEqual(payload["totals"], METRICS_TOTALS)
+        self.assertEqual(payload["agents"], METRICS_AGENTS)  # 执行端不在回合记录里，各工人照旧
+
+    def test_costs_and_tokens_count_only_the_turns_that_reported_them(self):
+        build_metrics(self.mailbox)
+        agents = {row["agent"]: row for row in self.metrics()["agents"]}
+        # 部分回报：womovie-c8 四个回合都有花费（两个按会话累计的换算成这一回合的），只有一个有 usage 与交差退回
+        self.assertEqual([agents["womovie-c8"][key] for key in ("cost_usd", "cost_turns", "deliver_refusals", "prompt_tokens")],
+                         [1.125, 4, 1, 1600])
+        # 全不回报：花费是 null、回合数是 0；交差退回 0 次照算 0，不当成没回报
+        self.assertEqual([agents["gate-sonnet"][key] for key in ("cost_usd", "cost_turns", "deliver_refusals")], [None, 0, 0])
+        self.assertEqual([agents["planner-opus"][key] for key in METRICS_AGENT_KEYS[5:]], [None, None, None, None])
+        # usage 里不是整数的值（True、1.5）照 turn_metrics 记 0：有 usage 就不是 null
+        self.assertEqual([agents["contract-glm"][key] for key in METRICS_AGENT_KEYS[6:]], [5000, 0, 0])
+
+    def test_the_text_is_the_kit_hub_metrics_table(self):
+        build_metrics(self.mailbox)
+        code, out, err = run_config(["hub", "metrics"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, self.hub_table())
+        self.assertIn("| womovie-c8 | 2 | 0.2 | 0.38 | 未记 | 未记 | 未记 | 未记 | 未记 | 未记 |" + LF, out)  # T999 的两个回合
+        self.assertIn("| 执行端（调度器 run） | 2 个 attempt | 40.0 | 见 pi_dispatch metrics |" + LF, out)
+        self.assertTrue(out.startswith("## ?" + LF), out[:40])  # 表照 kit_hub 按文字排，? 在最前
+        self.assertTrue(out.endswith("工人回合合计：9 个，4.2 分钟，2.12 美元（回报了花费的部分），token：读上下文 1.7 万、输出 0.1 万（回报了用量的部分）" + LF))
+
+    def test_nothing_in_the_mailbox_is_written(self):
+        build_metrics(self.mailbox)
+
+        def snapshot():
+            return sorted((str(path.relative_to(self.mailbox)), path.read_bytes() if path.is_file() else None)
+                          for path in self.mailbox.rglob("*"))
+
+        before = snapshot()
+        self.assertEqual(len([name for name, data in before if data is not None]), 10)  # 九个 result.json 与账本
+        for argv in (["hub", "metrics"], ["hub", "metrics", "--json"]):
+            self.assertEqual(run_config(argv, self.repo)[0], 0, argv)
+        self.assertEqual(snapshot(), before)
+
+    def test_outside_a_repository_and_without_kit_hub(self):
+        plain = self.work / "plain"
+        plain.mkdir()
+        code, out, err = run_config(["hub", "metrics", "--json"], plain)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("ERROR: 不在 Git 仓库里", err)
+        # kit 装进别的仓库时不带 kit_hub.py：报一行错，不冒堆栈
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(run_config(["hub", "metrics", "--json"], self.repo),
+                             (1, "", "ERROR: config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+
+
 if __name__ == "__main__":
     unittest.main()

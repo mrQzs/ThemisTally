@@ -16,6 +16,7 @@ import { purePathRelativePosix, purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints, codePoints, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { compilePy } from "@themis/base/pyregex";
 import { pyEq } from "@themis/base/pyvalue";
+import type { HubMetricsSource } from "@themis/config/roles-commands";
 import { getState } from "@themis/dispatcher/status";
 import { Repo } from "@themis/dispatcher/repo";
 import { bumpContractVersion } from "./accept.ts";
@@ -773,6 +774,12 @@ export function cmdMetrics(args: CommandArgs, out: CommandOut = new PyOut()): nu
     out.print(dumps(new Map<string, PyValue>([["turns", rows], ["exec", executions]]), { ensureAscii: false, indent: 2 }));
     return EXIT_OK;
   }
+  printMetrics(rows, executions, out);
+  return EXIT_OK;
+}
+
+/** print_metrics：metrics 的文字表，每个主任务一张（工人按名字排，有执行端记录的再加一行），最后一行是工人回合的合计；config hub metrics 不带 --json 时打的也是这一份（r3 第 228 轮）。 */
+export function printMetrics(rows: readonly PyDict[], executions: PyDict, out: CommandOut): void {
   const tasks = sortedValues([...rows.map((row) => pyItem(row, "task")), ...executions.keys()]);
   for (const task of tasks) {
     out.print(`## ${pyStrValue(task)}`);
@@ -798,8 +805,90 @@ export function cmdMetrics(args: CommandArgs, out: CommandOut = new PyOut()): nu
   const minutes = pyFloatOf(pySum(rows.map((row) => pyItem(row, "seconds")))) / 60;
   out.print(`工人回合合计：${rows.length} 个，${pyFixed(minutes, 1)} 分钟，${pyFixed(pySum(known), 2)} 美元（回报了花费的部分），`
     + `token：读上下文 ${tokenSum(rows, "prompt_tokens")}、输出 ${tokenSum(rows, "output_tokens")}（回报了用量的部分）`);
-  return EXIT_OK;
 }
+
+/** config hub metrics --json 的输出（r3 第 228 轮，界面的“用量按工人”）：按工人、按主任务与全部的汇总，不交逐回合的行。 */
+export const HUB_METRICS_SCHEMA = "hub-metrics.v1";
+/** 各工人那一行在花费之后加的几项：照文字表的 recordedSum、tokenSum 加总，没回报的回合不计入。 */
+const HUB_METRICS_AGENT_SUMS = ["deliver_refusals", "prompt_tokens", "cache_read_tokens", "output_tokens"];
+/** 按任务号排的主任务（同 config hub status 挑主任务的键：T 加 3 到 6 位 ASCII 数字，整串匹配）。 */
+const HUB_METRICS_TASK_RE = /^T[0-9]{3,6}$/u;
+
+/**
+ * hub_metrics（r3 第 228 轮）：turnMetrics 的回合与 execMetrics 的 attempt 按工人、按主任务与全部加总，口径同 printMetrics 的表。工人照名册的
+ * 次序（ROSTER 再加站主），名册外的按名字排在后面；主任务按任务号排（不是 T 加数字的排在最后）；没有执行端记录的主任务两项都是 0。
+ */
+export function hubMetrics(rows: readonly PyDict[], executions: PyDict): PyDict {
+  const order: PyValue[] = [...Object.keys(ROSTER), OWNER];
+  const rank = (name: PyValue): number => {
+    const at = order.findIndex((item) => pyEq(item, name));
+    return at < 0 ? order.length : at;
+  };
+  const agents = firstSeen(rows.map((row) => pyItem(row, "agent"))).sort((a, b) => rank(a) - rank(b) || cmpCodePoints(pyStrValue(a), pyStrValue(b)));
+  const tasks = firstSeen([...rows.map((row) => pyItem(row, "task")), ...executions.keys()]).sort(compareMetricsTasks);
+  const agentRows = agents.map((agent) => {
+    const mine = rows.filter((row) => pyEq(pyItem(row, "agent"), agent));
+    return new Map<string, PyValue>([["agent", agent], ...turnUsage(mine), ...HUB_METRICS_AGENT_SUMS.map((key): [string, PyValue] => [key, reportedTotal(mine, key)])]);
+  });
+  const taskRows = tasks.map((task) => {
+    const found = [...executions.keys()].find((item) => pyEq(item, task));
+    const entry = found === undefined ? null : (executions.get(found) as PyDict);
+    return new Map<string, PyValue>([
+      ["task", task], ...turnUsage(rows.filter((row) => pyEq(pyItem(row, "task"), task))),
+      ["exec_attempts", entry === null ? 0n : pyItem(entry, "attempts")], ["exec_seconds", entry === null ? 0.0 : pyItem(entry, "seconds")],
+    ]);
+  });
+  const entries = [...executions.values()] as PyDict[];
+  const totals = new Map<string, PyValue>([
+    ...turnUsage(rows), ["prompt_tokens", reportedTotal(rows, "prompt_tokens")], ["output_tokens", reportedTotal(rows, "output_tokens")],
+    ["exec_attempts", pySum(entries.map((entry) => pyItem(entry, "attempts")))], ["exec_seconds", pySum(entries.map((entry) => pyItem(entry, "seconds")), 0.0)],
+  ]);
+  return new Map<string, PyValue>([["schema_version", HUB_METRICS_SCHEMA], ["agents", agentRows], ["tasks", taskRows], ["totals", totals]]);
+}
+
+/** turn_usage：一组回合的回合数、用时（turnMetrics 的原值依次相加，浮点）、回报了的花费之和（都没回报时 null）与回报了花费的回合数。 */
+function turnUsage(rows: readonly PyDict[]): [string, PyValue][] {
+  return [
+    ["turns", BigInt(rows.length)], ["seconds", pySum(rows.map((row) => pyItem(row, "seconds")), 0.0)],
+    ["cost_usd", reportedTotal(rows, "cost_usd")], ["cost_turns", BigInt(rows.filter((row) => pyItem(row, "cost_usd") !== null).length)],
+  ];
+}
+
+/** reported_total：回报了这一项的回合之和，没回报（null）的回合不计入、回报 0 的照算；一个都没回报时 null。同 recordedSum、tokenSum 的口径，只是交原值。 */
+function reportedTotal(rows: readonly PyDict[], key: string): bigint | number | null {
+  const reported = rows.filter((row) => pyGet(row, key) !== null).map((row) => pyItem(row, key));
+  return reported.length > 0 ? pySum(reported) : null;
+}
+
+/** first_seen：去掉重复的值、保留第一次出现的次序（相等照 Python 的 ==）。 */
+function firstSeen(values: readonly PyValue[]): PyValue[] {
+  const found: PyValue[] = [];
+  for (const value of values) if (!found.some((item) => pyEq(item, value))) found.push(value);
+  return found;
+}
+
+/** metrics_task_key：T 后面的数，一样大时按名字（T0999 在 T999 前）；turnMetrics 记成 ? 的与别的写法排在最后、按名字。 */
+function metricsTaskKey(task: PyValue): [number, number, string] {
+  return typeof task === "string" && HUB_METRICS_TASK_RE.test(task) ? [0, Number(task.slice(1)), task] : [1, 0, pyStrValue(task)];
+}
+
+function compareMetricsTasks(a: PyValue, b: PyValue): number {
+  const [groupA, numberA, nameA] = metricsTaskKey(a);
+  const [groupB, numberB, nameB] = metricsTaskKey(b);
+  return groupA - groupB || numberA - numberB || cmpCodePoints(nameA, nameB);
+}
+
+/** config hub metrics（r3 第 228 轮）用的两样：hub 包依赖 config，config 引不到这里，由启动器（@themis/cli）交过去。 */
+export const HUB_METRICS_SOURCE: HubMetricsSource = {
+  summary: (repoRoot) => {
+    const hub = new Hub(repoRoot);
+    return hubMetrics(turnMetrics(hub), execMetrics(hub));
+  },
+  table: (repoRoot, out) => {
+    const hub = new Hub(repoRoot);
+    printMetrics(turnMetrics(hub), execMetrics(hub), out);
+  },
+};
 
 /**
  * sorted(set(values))：去重后照 Python 的 < 排；None 与文字混在一起时照 Python 抛 TypeError。全是同一种非文字的值时不排（Python 会照数值排）：

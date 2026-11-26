@@ -62,11 +62,24 @@ export interface RolesArgs {
   readonly record?: string | null;
 }
 
+/**
+ * config hub metrics（r3 第 228 轮）要的 hub 统计：hub 包依赖 config，config 不能反过来引它，由启动器（@themis/cli）交来 @themis/hub 的
+ * HUB_METRICS_SOURCE。repoRoot 是找到的仓库根。
+ */
+export interface HubMetricsSource {
+  /** kit_hub.hub_metrics：hub-metrics.v1 的汇总 */
+  readonly summary: (repoRoot: string) => PyDict;
+  /** kit_hub.print_metrics：kit_hub.py metrics 的文字表 */
+  readonly table: (repoRoot: string, out: PyOut) => void;
+}
+
 export interface RolesEnv {
   readonly args: RolesArgs;
   readonly out: PyOut;
   /** kit_config._repo 加上 kit 与等锁的秒数。 */
   readonly open: () => WriteContext;
+  /** 只有 config hub metrics 用到；启动器只在这条命令上交来，别的时候是 null */
+  readonly hubMetrics: HubMetricsSource | null;
 }
 
 const MODE_WORDS = ["manual", "disabled", "interactive_host"];
@@ -629,6 +642,18 @@ function hubInbox(env: RolesEnv, agentDir: string, to: string, task: string | nu
   return EXIT_OK;
 }
 
+/**
+ * kit_roles._hub_metrics（r3 第 228 轮，界面的“用量按工人”）：hub 各工人、各主任务的回合用量与执行端的 attempt。统计用 hub 包的 turnMetrics、
+ * execMetrics，--json 交 hubMetrics 的汇总，文字照 printMetrics 的表，不另写一份；只读回合记录与账本，不读配置、不拿锁。
+ */
+function hubMetrics(env: RolesEnv): number {
+  const root = env.open().repo.root;
+  if (env.hubMetrics === null) throw new ConfigError("内部错误：启动器没有交来 hub 的回合统计（config hub metrics）");
+  if (env.args.json) return printJson(env.out, env.hubMetrics.summary(root));
+  env.hubMetrics.table(root, env.out);
+  return EXIT_OK;
+}
+
 /** kit_roles._hub_letters_args：先核组合（--task、--to 至少给一个；--unread、--last 要和 --to 一起用），再依次核任务号、收件人、封数，都在找仓库之前。 */
 function hubLettersArgs(args: RolesArgs): { task: string | null; to: string | null; last: bigint | null } {
   const task = args.task ?? null;
@@ -925,6 +950,7 @@ const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "hub show": hubShow,
   "hub status": hubStatus,
   "hub letters": hubLetterList,
+  "hub metrics": hubMetrics,
   "hub set": hubSet,
   "hub unset": hubUnset,
   "preset list": presetList,
