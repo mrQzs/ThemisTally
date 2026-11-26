@@ -1,0 +1,203 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-prompt.contract.test.ts",
+    "packages/contracts/test/hub-turn.contract.test.ts",
+    "packages/contracts/test/hub-engine-scenes.contract.test.ts",
+    "-t",
+    "第 229 轮"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "T01 TS 时限一类不认",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "if ((apiError !== QUIZS_CANCELLED && apiError !== QUIZS_OUTPUT_STOP) || wall === null) return null;",
+      "new": "if ((apiError !== QUIZS_OUTPUT_STOP) || wall === null) return null;"
+    },
+    {
+      "name": "T02 TS 命令输出一类不认",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "if ((apiError !== QUIZS_CANCELLED && apiError !== QUIZS_OUTPUT_STOP) || wall === null) return null;",
+      "new": "if ((apiError !== QUIZS_CANCELLED) || wall === null) return null;"
+    },
+    {
+      "name": "T03 TS 跑满九成就算",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "if (wall * 20000 < limit * 19) return null;",
+      "new": "if (wall * 20000 < limit * 18) return null;"
+    },
+    {
+      "name": "T04 TS 跑满才算",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "if (wall * 20000 < limit * 19) return null;",
+      "new": "if (wall * 20000 < limit * 20) return null;"
+    },
+    {
+      "name": "T05 TS 上限取较大者",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "const limit = Math.min(Number(given), timeout * 1000);",
+      "new": "const limit = Math.max(Number(given), timeout * 1000);"
+    },
+    {
+      "name": "T06 TS plan 的值是 0 也算",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "if (!isInt(given) || given <= 0n) return null;",
+      "new": "if (!isInt(given) || given < 0n) return null;"
+    },
+    {
+      "name": "T07 TS 整数的用时不认",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "typeof wallSeconds === \"bigint\" ? Number(wallSeconds) : null;",
+      "new": "null;"
+    },
+    {
+      "name": "T08 TS 命令输出的上限是 0 也算",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "if (!isInt(raw) || raw <= 0n) return null;",
+      "new": "if (!isInt(raw) || raw < 0n) return null;"
+    },
+    {
+      "name": "T09 TS reason 不带模型输出的 token 数",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "结束了回合${isInt(output) ? `（本回合模型输出 ${output} token）` : \"\"}`",
+      "new": "结束了回合`"
+    },
+    {
+      "name": "T10 TS 用量的工具调用数成了工具种数",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "${counts.reduce((sum, [, n]) => sum + n, 0n)}",
+      "new": "${counts.length}"
+    },
+    {
+      "name": "T11 TS output_error 照旧写模型接口报错",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "if (stop !== null) outputError = `${pyStrValue(pyItem(stop, \"reason\"))}（这一回合的预算，不是模型接口报错）；",
+      "new": "if (stop !== null) outputError = `模型接口报错（环境问题，不是工人的输出问题）："
+    },
+    {
+      "name": "T12 TS 回合不交回 budget_stop",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "if (stop !== null) summary.set(\"budget_stop\", stop);",
+      "new": "if (stop !== null) summary.set(\"budget_stops\", stop);"
+    },
+    {
+      "name": "T13 TS 阶段不记 budget_stop",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "if (pyTruthy(stop)) failed.set(\"budget_stop\", ",
+      "new": "if (pyTruthy(stop)) failed.set(\"budget_stops\", "
+    },
+    {
+      "name": "T14 TS 阶段记的 budget_stop 不带回合号",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "[\"turn\", pyItem(turn, \"turn_id\")]]));",
+      "new": "]));"
+    },
+    {
+      "name": "T15 TS 别的报错不清掉上一回合的 budget_stop",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    else failed.delete(\"budget_stop\");",
+      "new": "    else failed.get(\"budget_stop\");"
+    },
+    {
+      "name": "T16 TS 交出信不清掉 budget_stop",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    stage.delete(\"budget_stop\");",
+      "new": "    stage.get(\"budget_stop\");"
+    },
+    {
+      "name": "T17 TS 阻塞信照旧写模型接口报错",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "await this.escalate(ts, pyTruthy(stop) ? budgetStopLetter(agent, stop, turn)",
+      "new": "await this.escalate(ts, false ? budgetStopLetter(agent, stop, turn)"
+    },
+    {
+      "name": "T18 TS 阻塞信括号里的报错换成了回合号",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "阶段已标为 failed（${pyStrValue(pyItem(turn, \"api_error\"))}，回合",
+      "new": "阶段已标为 failed（${pyStrValue(pyItem(turn, \"turn_id\"))}，回合"
+    },
+    {
+      "name": "T19 TS 重做的输入里不加这一节",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "if (pyTruthy(stop)) parts.push(...budgetStopLines(",
+      "new": "if (false) parts.push(...budgetStopLines("
+    },
+    {
+      "name": "T20 TS 只读的岗位也列工作区的改动",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "  if ((spec.tools ?? []).every((tool) => READ_TOOLS.includes(tool))) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T21 TS 战后门禁不扣候选补丁带来的文件",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "skip = new Set(pyIter(or(pyGet(record, \"baseline_status\"), [])).map((item) => pyStrValue((item as PyValue[])[1] ?? null)));",
+      "new": "skip = new Set<string>();"
+    },
+    {
+      "name": "T22 TS 做法不按停下的那一项",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "pyGet(stop, \"kind\") === \"output\" ? BUDGET_STOP_ADVICE.output : BUDGET_STOP_ADVICE.timeout",
+      "new": "BUDGET_STOP_ADVICE.timeout"
+    },
+    {
+      "name": "T23 TS 没跟踪的新文件不算",
+      "file": "ts/packages/hub/src/kernel.ts",
+      "old": "items.push(...untracked.split(NUL).filter((path) => path && !skip.has(path)).map((path) => `${path}（新文件）`));",
+      "new": "items.push(...([] as string[]));"
+    },
+    {
+      "name": "T24 TS 二进制不认",
+      "file": "ts/packages/hub/src/kernel.ts",
+      "old": "items.push(added === \"-\" ? `${path}（二进制）` : `${path}（+${added} -${deleted}）`);",
+      "new": "items.push(`${path}（+${added} -${deleted}）`);"
+    },
+    {
+      "name": "T25 TS 多于 20 个也全列",
+      "file": "ts/packages/hub/src/kernel.ts",
+      "old": "export const WORKSPACE_CHANGES_SHOWN = 20;",
+      "new": "export const WORKSPACE_CHANGES_SHOWN = 30;"
+    },
+    {
+      "name": "T26 TS git 报错冒出去",
+      "file": "ts/packages/hub/src/kernel.ts",
+      "old": "if (error instanceof HubError) return \"读不出（git 报错）\";",
+      "new": "if (error instanceof TypeError) return \"读不出（git 报错）\";"
+    },
+    {
+      "name": "T27 TS 改动的路径不扣 skip",
+      "file": "ts/packages/hub/src/kernel.ts",
+      "old": "if (path && !skip.has(path)) items.push(",
+      "new": "if (path) items.push("
+    },
+    {
+      "name": "T28 TS claude 回合照旧原样记 usage",
+      "file": "ts/packages/hub/src/audit.ts",
+      "old": "[\"usage\", claudeUsage(result)]",
+      "new": "[\"usage\", or(pyGet(result, \"usage\"), new Map())]"
+    },
+    {
+      "name": "T29 TS claude 没回报 input_tokens 也记",
+      "file": "ts/packages/hub/src/audit.ts",
+      "old": "if (!isInt(counts[0]?.[1] ?? null) || !isInt(counts[3]?.[1] ?? null)) return null;",
+      "new": "if (!isInt(counts[3]?.[1] ?? null)) return null;"
+    },
+    {
+      "name": "T30 TS claude 的缓存读取了缓存写的键",
+      "file": "ts/packages/hub/src/audit.ts",
+      "old": "[\"cacheRead\", \"cache_read_input_tokens\"]",
+      "new": "[\"cacheRead\", \"cache_creation_input_tokens\"]"
+    },
+    {
+      "name": "T31 TS claude 没回报的缓存记 null",
+      "file": "ts/packages/hub/src/audit.ts",
+      "old": "isInt(value) ? value : 0n",
+      "new": "isInt(value) ? value : null"
+    }
+  ]
+}

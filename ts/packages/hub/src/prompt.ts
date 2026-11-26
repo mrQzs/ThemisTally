@@ -16,12 +16,12 @@ import { Repo } from "@themis/dispatcher/repo";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths, stripChars } from "./audit.ts";
 import {
-  CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_PITFALLS, HANDOFF_FIELD,
-  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_REPO_VIEW_ROLES, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT, TEMPLATE_READ_TRIES, VERDICT_FIELDS,
-  QUIZS_WORKTREE_NOTE, QUIZS_WORKTREE_ROLES,
+  BUDGET_STOP_ADVICE, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_PITFALLS, HANDOFF_FIELD,
+  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_REPO_VIEW_ROLES, READ_TOOLS, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT, TEMPLATE_READ_TRIES,
+  VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, QUIZS_WORKTREE_ROLES,
 } from "./constants.ts";
 import { HubError } from "./errors.ts";
-import { KERNEL_ROOT, TEMPLATE_DIR, git } from "./kernel.ts";
+import { KERNEL_ROOT, TEMPLATE_DIR, git, workspaceChanges } from "./kernel.ts";
 import { stageOf } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
@@ -271,6 +271,28 @@ export function budgetUsage(hub: Hub, ts: PyDict): { attempts_started: number; w
 
 // --- 本回合输入 ------------------------------------------------------------------------------------------------
 
+/**
+ * 第 229 轮：kit_hub 的 budget_stop_lines。上一回合撞上这一回合的预算（时限、命令输出）中断，阶段重做时附在输入里：停在哪里、用了多少；会改文件的
+ * 岗位另附工作区里已有的改动（战后门禁不算 applyCandidate 记下的 baseline_status 里本来就有的文件），叫它接着做。
+ */
+function budgetStopLines(ts: PyDict, suffix: string, spec: RosterSpec, workspace: string, stop: PyValue): string[] {
+  const lines = ["", "## 上一回合撞上预算中断（内核）", "",
+    `- 上一回合（${pyStrValue(pyGet(stop, "turn"))}）${pyStrValue(pyGet(stop, "reason"))}，什么也没交出。`, `- 用量：${pyStrValue(pyGet(stop, "usage"))}。`];
+  if ((spec.tools ?? []).every((tool) => READ_TOOLS.includes(tool))) {
+    lines.push("- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（先 grep 定位、再按段读），读够了就交差。");
+  } else {
+    let skip = new Set<string>();
+    if (suffix === "6-gate-post") { // 候选补丁带来的改动在 applyCandidate 记下的 baseline_status 里（取记录的写法同 whitebox_seeded）
+      const runDir = pyStrValue(or(pyGet(pyItem(ts, "exec"), "run_dir"), "."));
+      const record = or(pyGet(pyItem(ts, "workspaces"), `post-${purePathName(runDir)}`), new Map());
+      skip = new Set(pyIter(or(pyGet(record, "baseline_status"), [])).map((item) => pyStrValue((item as PyValue[])[1] ?? null)));
+    }
+    lines.push(`- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）：${workspaceChanges(workspace, skip)}。`,
+      "- 先看工作区，已改好的不要重做；不要重读整份大文件（先 grep 定位、再按段读），也不要整份重写文件（用 edit 只改要改的几处）。");
+  }
+  return [...lines, pyGet(stop, "kind") === "output" ? BUDGET_STOP_ADVICE.output : BUDGET_STOP_ADVICE.timeout];
+}
+
 export function turnPrompt(
   hub: Hub, ts: PyDict, agent: string, taskId: string, letters: readonly PyValue[], workspace: string,
   error: PyValue = null, inputs: string | null = null, resume: PyValue = null, routingNote: PyValue = null,
@@ -320,6 +342,8 @@ export function turnPrompt(
       ? "工作目录里它留下的改动还在：先 " + BT + "git status" + BT + "、" + BT + "git diff" + BT + " 看清楚，在上面接着做，不要从头调查。"
       : "这一回合先把确定的部分交出来，不要从头调查。"));
   }
+  const stop = hasStage ? pyGet(stage(), "budget_stop") : null;
+  if (pyTruthy(stop)) parts.push(...budgetStopLines(ts, suffix as string, spec, workspace, stop)); // 第 229 轮：上一回合撞上这一回合的预算中断
   const owner = hasStage ? pyGet(stage(), "owner_text") : null;
   if (pyTruthy(owner)) {
     // 第 54 轮：站主指定的返工，门禁端要看到站主的原话

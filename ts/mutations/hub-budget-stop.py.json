@@ -1,0 +1,217 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "cut_off_at_its_time_limit or stopped_by_a_commands_output or budget_stopped_turn_tells or redo_prompt_after_a_budget_stop or claude_turns_record_their_tokens"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "P01 时限一类不认：CANCELLED 照旧写模型接口报错",
+      "file": "scripts/kit_hub.py",
+      "old": "if api_error not in (QUIZS_CANCELLED, QUIZS_OUTPUT_STOP) or not _is_count(wall_seconds, float):",
+      "new": "if api_error not in (QUIZS_OUTPUT_STOP,) or not _is_count(wall_seconds, float):"
+    },
+    {
+      "name": "P02 命令输出一类不认",
+      "file": "scripts/kit_hub.py",
+      "old": "if api_error not in (QUIZS_CANCELLED, QUIZS_OUTPUT_STOP) or not _is_count(wall_seconds, float):",
+      "new": "if api_error not in (QUIZS_CANCELLED,) or not _is_count(wall_seconds, float):"
+    },
+    {
+      "name": "P03 用时不核是不是数",
+      "file": "scripts/kit_hub.py",
+      "old": "if api_error not in (QUIZS_CANCELLED, QUIZS_OUTPUT_STOP) or not _is_count(wall_seconds, float):",
+      "new": "if api_error not in (QUIZS_CANCELLED, QUIZS_OUTPUT_STOP):"
+    },
+    {
+      "name": "P04 跑满九成就算",
+      "file": "scripts/kit_hub.py",
+      "old": "if wall_seconds * 20000 < limit * 19:",
+      "new": "if wall_seconds * 20000 < limit * 18:"
+    },
+    {
+      "name": "P05 跑满才算",
+      "file": "scripts/kit_hub.py",
+      "old": "if wall_seconds * 20000 < limit * 19:",
+      "new": "if wall_seconds * 20000 < limit * 20:"
+    },
+    {
+      "name": "P06 上限取 plan 与名册时限的较大者",
+      "file": "scripts/kit_hub.py",
+      "old": "limit = min(limit, timeout * 1000)",
+      "new": "limit = max(limit, timeout * 1000)"
+    },
+    {
+      "name": "P07 plan 的值是 true 也算",
+      "file": "scripts/kit_hub.py",
+      "old": "if not _is_count(limit) or limit <= 0:",
+      "new": "if not isinstance(limit, int) or limit <= 0:"
+    },
+    {
+      "name": "P08 plan 的值是 0 也算",
+      "file": "scripts/kit_hub.py",
+      "old": "if not _is_count(limit) or limit <= 0:",
+      "new": "if not _is_count(limit) or limit < 0:"
+    },
+    {
+      "name": "P09 命令输出的上限是 0 也算",
+      "file": "scripts/kit_hub.py",
+      "old": "if not _is_count(raw) or raw <= 0:",
+      "new": "if not _is_count(raw) or raw < 0:"
+    },
+    {
+      "name": "P10 reason 不带模型输出的 token 数",
+      "file": "scripts/kit_hub.py",
+      "old": "raw, \"（本回合模型输出 %d token）\" % output if _is_count(output) else \"\"),",
+      "new": "raw, \"\"),"
+    },
+    {
+      "name": "P11 output 是 true 也当 token 数",
+      "file": "scripts/kit_hub.py",
+      "old": "\"（本回合模型输出 %d token）\" % output if _is_count(output) else \"\"",
+      "new": "\"（本回合模型输出 %d token）\" % output if output is not None else \"\""
+    },
+    {
+      "name": "P12 用量的工具调用数成了工具种数",
+      "file": "scripts/kit_hub.py",
+      "old": "int(wall_seconds), sum(count for _name, count in counts),",
+      "new": "int(wall_seconds), len(counts),"
+    },
+    {
+      "name": "P13 output_error 照旧写模型接口报错",
+      "file": "scripts/kit_hub.py",
+      "old": "output_error = \"%s（这一回合的预算，不是模型接口报错）；%s\" % (stop[\"reason\"], audit[\"api_error\"])",
+      "new": "output_error = \"模型接口报错（环境问题，不是工人的输出问题）：%s\" % audit[\"api_error\"]"
+    },
+    {
+      "name": "P14 回合不交回 budget_stop",
+      "file": "scripts/kit_hub.py",
+      "old": "summary[\"budget_stop\"] = stop",
+      "new": "summary[\"budget_stops\"] = stop"
+    },
+    {
+      "name": "P15 阶段不记 budget_stop",
+      "file": "scripts/kit_hub.py",
+      "old": "ts[\"stages\"][suffix][\"budget_stop\"] = dict(stop, turn=turn[\"turn_id\"])",
+      "new": "ts[\"stages\"][suffix][\"budget_stops\"] = dict(stop, turn=turn[\"turn_id\"])"
+    },
+    {
+      "name": "P16 阶段记的 budget_stop 不带回合号",
+      "file": "scripts/kit_hub.py",
+      "old": "ts[\"stages\"][suffix][\"budget_stop\"] = dict(stop, turn=turn[\"turn_id\"])",
+      "new": "ts[\"stages\"][suffix][\"budget_stop\"] = dict(stop)"
+    },
+    {
+      "name": "P17 别的报错不清掉上一回合的 budget_stop",
+      "file": "scripts/kit_hub.py",
+      "old": "ts[\"stages\"][suffix].pop(\"budget_stop\", None)",
+      "new": "ts[\"stages\"][suffix].get(\"budget_stop\", None)"
+    },
+    {
+      "name": "P18 交出信不清掉 budget_stop",
+      "file": "scripts/kit_hub.py",
+      "old": "stage.pop(\"budget_stop\", None)",
+      "new": "stage.get(\"budget_stop\", None)"
+    },
+    {
+      "name": "P19 阻塞信照旧写模型接口报错",
+      "file": "scripts/kit_hub.py",
+      "old": "if stop else \"%s 的回合遇到模型接口报错",
+      "new": "if False else \"%s 的回合遇到模型接口报错"
+    },
+    {
+      "name": "P20 重做的输入里不加这一节",
+      "file": "scripts/kit_hub.py",
+      "old": "    if stop:  # 第 229 轮：上一回合撞上这一回合的预算中断",
+      "new": "    if False:  # 第 229 轮：上一回合撞上这一回合的预算中断"
+    },
+    {
+      "name": "P21 只读的岗位也列工作区的改动",
+      "file": "scripts/kit_hub.py",
+      "old": "    if set(spec.get(\"tools\") or ()) <= set(READ_TOOLS):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P22 战后门禁不扣候选补丁带来的文件",
+      "file": "scripts/kit_hub.py",
+      "old": "            skip = {item[1] for item in record.get(\"baseline_status\") or []}",
+      "new": "            skip = set()"
+    },
+    {
+      "name": "P23 做法不按停下的那一项",
+      "file": "scripts/kit_hub.py",
+      "old": "BUDGET_STOP_ADVICE[\"output\" if stop.get(\"kind\") == \"output\" else \"timeout\"]",
+      "new": "BUDGET_STOP_ADVICE[\"timeout\"]"
+    },
+    {
+      "name": "P24 没跟踪的新文件不算",
+      "file": "scripts/kit_hub.py",
+      "old": "    items += [\"%s（新文件）\" % path for path in untracked.split(nul) if path and path not in skip]",
+      "new": "    items += []"
+    },
+    {
+      "name": "P25 二进制不认",
+      "file": "scripts/kit_hub.py",
+      "old": "\"%s（二进制）\" % path if added == \"-\" else \"%s（+%s -%s）\" % (path, added, deleted)",
+      "new": "\"%s（+%s -%s）\" % (path, added, deleted)"
+    },
+    {
+      "name": "P26 多于 20 个也全列",
+      "file": "scripts/kit_hub.py",
+      "old": "WORKSPACE_CHANGES_SHOWN = 20",
+      "new": "WORKSPACE_CHANGES_SHOWN = 30"
+    },
+    {
+      "name": "P27 git 报错冒出去",
+      "file": "scripts/kit_hub.py",
+      "old": "    except HubError:\n        return \"读不出（git 报错）\"",
+      "new": "    except OSError:\n        return \"读不出（git 报错）\""
+    },
+    {
+      "name": "P28 改动的路径不扣 skip",
+      "file": "scripts/kit_hub.py",
+      "old": "        if path and path not in skip:",
+      "new": "        if path:"
+    },
+    {
+      "name": "P29 claude 回合照旧原样记 usage",
+      "file": "scripts/kit_hub.py",
+      "old": "\"usage\": claude_usage(result),",
+      "new": "\"usage\": result.get(\"usage\") or {},"
+    },
+    {
+      "name": "P30 claude 没回报 input_tokens 也记",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not (_is_count(counts[\"input\"]) and _is_count(counts[\"output\"])):",
+      "new": "    if not _is_count(counts[\"output\"]):"
+    },
+    {
+      "name": "P31 claude 的缓存读取了缓存写的键",
+      "file": "scripts/kit_hub.py",
+      "old": "(\"cacheRead\", \"cache_read_input_tokens\")",
+      "new": "(\"cacheRead\", \"cache_creation_input_tokens\")"
+    },
+    {
+      "name": "P32 claude 没回报的缓存记 null",
+      "file": "scripts/kit_hub.py",
+      "old": "    return {key: value if _is_count(value) else 0 for key, value in counts.items()}",
+      "new": "    return {key: value if _is_count(value) else None for key, value in counts.items()}"
+    },
+    {
+      "name": "P33 bool 也算整数",
+      "file": "scripts/kit_hub.py",
+      "old": "    return isinstance(value, (int,) + also) and not isinstance(value, bool)",
+      "new": "    return isinstance(value, (int,) + also)"
+    }
+  ]
+}

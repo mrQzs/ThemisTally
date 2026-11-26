@@ -7820,6 +7820,270 @@ def test_a_contract_turn_ending_in_a_plain_quizs_upstream_error_holds_its_letter
     assert [(event["agent"], event["reason"]) for event in held] == [("contract-glm", kh.TRANSIENT_HOLD_REASON)] * 3
 
 
+def test_a_quizs_turn_cut_off_at_its_time_limit_says_so_instead_of_an_interface_error(tmp_path, monkeypatch):
+    # 第 229 轮：11-26 T077 的合同端（MiniMax-M3.1-Flash 走 Quizs）跑到 2393 秒被截在截止时刻（退出码 5、CANCELLED、cancel_source deadline），
+    # 阻塞信写成“遇到模型接口报错”。跑满上限的 95% 就写“回合时限用尽：跑了…秒，上限…秒”：上限取回合目录里 live-plan.json 的
+    # turn_timeout_ms 与名册时限的较小者。没跑满、plan 读不出或值不是正整数、带具体原因的取消、别的报错、pi 上同样字样的照旧
+    import subprocess
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], adapter="quizs", provider="minimax"))
+    newline = chr(10)
+    workspace = tmp_path / "ws"
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)  # 合同端在 quizs 上读工作目录冻成的整棵树（第 156 轮）
+    inputs = tmp_path / "inputs"
+    (inputs / ".agent").mkdir(parents=True)
+    (inputs / ".agent" / "letter.md").write_text("开工", encoding="utf-8")
+    live = hub.root / kh.QUIZS_LIVE_ROOT / "minimax"
+    live.mkdir(parents=True)
+
+    def plan(**extra):
+        (live / "plan.json").write_text(json.dumps(dict({"plan_id": "tt-minimax-1", "final_response_policy": "fenced_json_final_once_v1"},
+                                                        **extra)), encoding="utf-8")
+
+    plan(turn_timeout_ms=2400000)
+    (live / "profile.json").write_text(json.dumps({"id": "minimax-m-plan"}), encoding="utf-8")
+    (live / "qualification.json").write_text(json.dumps({"expires_at_ms": (int(time.time()) + 86400) * 1000}), encoding="utf-8")
+    fake = tmp_path / "fake_quizs.py"
+    fake.write_text(newline.join([
+        "import json",
+        "print(json.dumps({'manifest_ref': 'a' * 64, 'files': 1, 'bytes': 6, 'skipped': []}))",
+        ""]), encoding="utf-8")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(fake)]))
+    for name in ("QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION"):
+        monkeypatch.delenv(name, raising=False)
+    init = {"type": "init", "tools": [{"name": name} for name in ("find", "grep", "ls", "read")]}
+    reads = [{"type": "tool_call", "name": "read"}, {"type": "tool_call", "name": "read"}, {"type": "tool_call", "name": "grep"}]
+
+    def result(error_class="CANCELLED", **extra):
+        return dict({"type": "result", "exit_code": 5, "error_class": error_class, "actual_model": "MiniMax-M3.1-Flash", "usage": None,
+                     "thinking": {"requested": "high", "mapped": "high", "effective": None}, "final_text": "",
+                     "error_details": {"cancel_source": "deadline"}}, **extra)
+
+    outputs = []
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        events, wall = outputs.pop(0)
+        out.write((newline.join(json.dumps(event, ensure_ascii=False) for event in events) + newline).encode("utf-8"))
+        return {"exit_code": 5, "timed_out": False, "wall_seconds": wall}
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+
+    def run(events, wall):
+        outputs.append((events, wall))
+        return runner.run("contract-glm", "T001-2-contract", workspace, "角色", "输入", inputs=inputs)
+
+    turn = run([init] + reads + [result()], 2393.251)
+    reason = "回合时限用尽：跑了 2393 秒，上限 2400 秒"
+    assert turn["api_error"] == kh.QUIZS_CANCELLED and turn["output"] is None
+    assert turn["output_error"] == reason + "（这一回合的预算，不是模型接口报错）；" + kh.QUIZS_CANCELLED
+    assert turn["budget_stop"] == {"kind": "timeout", "reason": reason, "source": "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者",
+                                   "usage": "跑了 2393 秒，工具调用 3 次（read 2、grep 1），模型输出没有回报"}
+    record = json.loads((Path(turn["turn_dir"]) / "result.json").read_text(encoding="utf-8"))
+    assert record["output_error"] == turn["output_error"] and "budget_stop" not in record  # 回合记录只换了说法，没有新字段
+    assert json.loads((Path(turn["turn_dir"]) / kh.QUIZS_TURN_PLAN).read_text(encoding="utf-8"))["turn_timeout_ms"] == 2400000
+    # 正好 95% 算，差一点不算
+    assert run([init, result()], 2280.0)["budget_stop"]["reason"] == "回合时限用尽：跑了 2280 秒，上限 2400 秒"
+    old = "模型接口报错（环境问题，不是工人的输出问题）：" + kh.QUIZS_CANCELLED
+    short = run([init, result()], 2279.9)
+    assert short["output_error"] == old and "budget_stop" not in short
+    # 名册时限比 plan 短：上限取名册的（内核给 Quizs 的 --deadline 先到）
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], timeout=1200))
+    assert run([init, result()], 1150.0)["budget_stop"]["reason"] == "回合时限用尽：跑了 1150 秒，上限 1200 秒"
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], timeout=2400))
+    # 读不出数的照旧：plan 里的值是文字、是 true、是 0，plan 不在（信箱的 live 文件不全就不给 plan）
+    for value in ("2400000", True, 0):
+        plan(turn_timeout_ms=value)
+        assert run([init, result()], 2393.251)["output_error"] == old
+    (live / "plan.json").unlink()
+    gone = run([init, result()], 2393.251)
+    assert gone["output_error"] == old and not (Path(gone["turn_dir"]) / kh.QUIZS_TURN_PLAN).exists()
+    plan(turn_timeout_ms=2400000)
+    # 带具体原因的取消、别的报错照旧；命令输出超限只认工作区模式的门禁（合同端的回合目录里没有 output-limits.json）
+    reasoned = run([init, result(error_details={"decoder_reason": "STREAM_ERROR"})], 2393.251)
+    assert reasoned["api_error"] == "quizs 退出码 5（CANCELLED，STREAM_ERROR）" and "budget_stop" not in reasoned
+    output = run([init, result("OUTPUT_BUDGET_EXCEEDED", error_details={"cancel_source": "budget_controller"})], 2393.251)
+    assert output["output_error"] == "模型接口报错（环境问题，不是工人的输出问题）：" + kh.QUIZS_OUTPUT_STOP and "budget_stop" not in output
+    tls = run([init, result("UPSTREAM_TLS", exit_code=4)], 2393.251)
+    assert tls["output_error"] == "模型接口报错（环境问题，不是工人的输出问题）：quizs 退出码 4（UPSTREAM_TLS）" and "budget_stop" not in tls
+    # pi 上的合同端：报错原文碰巧是同样字样也照旧（只认 quizs 的回合）
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], adapter="pi"))
+    spec = kh.ROSTER["contract-glm"]
+    outputs.append(([{"type": "message_end", "message": {"role": "assistant", "provider": spec["provider"], "model": spec["model"], "content": [],
+                                                         "stopReason": "error", "errorMessage": kh.QUIZS_CANCELLED}}], 2393.251))
+    other = runner.run("contract-glm", "T001-2-contract", workspace, "角色", "输入")
+    assert other["api_error"] == kh.QUIZS_CANCELLED and other["output_error"] == old and "budget_stop" not in other
+    # 用时不是数：不算（第一回合的目录里 plan 还在）
+    for wall in (None, "2393"):
+        assert kh.quizs_budget_stop(Path(turn["turn_dir"]), kh.QUIZS_CANCELLED, wall, None, {}, 2400) is None
+
+
+def test_a_gate_turn_on_quizs_stopped_by_a_commands_output_says_so(tmp_path, monkeypatch):
+    # 第 229 轮：11-26 T077 的门禁热修补回合（glm-5.4 走 Quizs 的工作区模式）一条 bash 命令的原始输出超过 output-limits.json 的 raw_bytes，
+    # Quizs 以退出码 5、OUTPUT_BUDGET_EXCEEDED 结束（cancel_source budget_controller，带 call_id 与 output_ref），阻塞信写成“遇到模型接口报错”。
+    # 照内核写进回合目录的 output-limits.json 写“命令输出超过上限：一条命令的原始输出超过…字节”，回报了模型输出就带上 token 数
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    monkeypatch.setitem(kh.ROSTER, "gate-sonnet", dict(kh.ROSTER["gate-sonnet"], adapter="quizs", provider="glm"))
+    newline = chr(10)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    __import__("subprocess").run([shutil.which("git"), "init", "-q", str(workspace)], check=True)
+    inputs = tmp_path / "inputs"
+    (inputs / ".agent").mkdir(parents=True)
+    (inputs / ".agent" / "brief.md").write_text("门禁任务书", encoding="utf-8")
+    live = hub.root / kh.QUIZS_LIVE_ROOT / "glm"
+    live.mkdir(parents=True)
+    (live / "plan.json").write_text(json.dumps({"plan_id": "tt-glm-1", "final_response_policy": "fenced_json_final_once_v1",
+                                                "turn_timeout_ms": 2400000}), encoding="utf-8")
+    (live / "profile.json").write_text(json.dumps({"id": "glm-coding-plan"}), encoding="utf-8")
+    (live / "qualification.json").write_text(json.dumps({"expires_at_ms": (int(time.time()) + 86400) * 1000}), encoding="utf-8")
+    # 假的 Quizs 源码树：QUIZS_CMD 指向它的源码入口，原生组件从那里推出（同第 198 轮那一条）
+    main = tmp_path / "quizs" / "ts" / "packages" / "quizs" / "cli" / "src" / "main.ts"
+    main.parent.mkdir(parents=True)
+    main.write_text("// fake", encoding="utf-8")
+    native = tmp_path / "quizs" / "dist" / "native"
+    native.mkdir(parents=True)
+    for name in kh.QUIZS_NATIVE_FILES:
+        (native / name).write_bytes(b"")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(main)]))
+    monkeypatch.delenv(kh.QUIZS_NATIVE_ENV, raising=False)
+    for name in ("QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION"):
+        monkeypatch.delenv(name, raising=False)
+    calls = [{"type": "tool_call", "name": name} for name in ("read", "bash", "edit", "bash")]
+    usage = {"total_input": 687131, "cache_read": 585216, "cache_write": None, "output": 32073, "reasoning": 28895}
+    outputs = []
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        out.write((newline.join(json.dumps(event, ensure_ascii=False) for event in outputs.pop(0)) + newline).encode("utf-8"))
+        return {"exit_code": 5, "timed_out": False, "wall_seconds": 512.024}
+
+    def result(**extra):
+        return dict({"type": "result", "exit_code": 5, "error_class": "OUTPUT_BUDGET_EXCEEDED", "actual_model": "glm-5.4", "usage": usage,
+                     "error_details": {"cancel_source": "budget_controller", "cancel_reason": "OUTPUT_BUDGET_EXCEEDED", "call_id": "call_1",
+                                       "output_ref": "f" * 64, "isolation_state": "restored"}, "final_text": ""}, **extra)
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+
+    def run(events):
+        outputs.append(events)
+        return runner.run("gate-sonnet", "T001-3-gate-pre", workspace, "角色", "输入", inputs=inputs)
+
+    turn = run(calls + [result()])
+    reason = "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token）"
+    assert json.loads((Path(turn["turn_dir"]) / kh.QUIZS_OUTPUT_FILE).read_text(encoding="utf-8"))["raw_bytes"] == 262144
+    assert turn["api_error"] == kh.QUIZS_OUTPUT_STOP and turn["usage"] == {"input": 101915, "cacheRead": 585216, "cacheWrite": 0, "output": 32073}
+    assert turn["output_error"] == reason + "（这一回合的预算，不是模型接口报错）；" + kh.QUIZS_OUTPUT_STOP
+    assert turn["budget_stop"] == {"kind": "output", "reason": reason,
+                                   "source": "上限是这一回合 output-limits.json 的 raw_bytes（内核给门禁回合定的命令输出上限）",
+                                   "usage": "跑了 512 秒，工具调用 4 次（read 1、bash 2、edit 1），模型输出 32073 token"}
+    # 没回报用量：不写 token 数
+    bare = run([result(usage=None)])
+    assert bare["budget_stop"]["reason"] == "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合"
+    assert bare["budget_stop"]["usage"] == "跑了 512 秒，工具调用 0 次，模型输出没有回报"
+    # 门禁回合的取消照时限那一条判：用时没到 plan 上限的 95%，照旧是接口报错
+    cancelled = run([result(error_class="CANCELLED", error_details={"cancel_source": "signal"})])
+    assert cancelled["output_error"] == "模型接口报错（环境问题，不是工人的输出问题）：" + kh.QUIZS_CANCELLED and "budget_stop" not in cancelled
+    # 用量里的 output 是 true 不当 token 数；上限读出来是 0 不算（直接问，回合都跑完之后才改这一回合目录里的文件）
+    turn_dir = Path(turn["turn_dir"])
+    plain = "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合"
+    assert kh.quizs_budget_stop(turn_dir, kh.QUIZS_OUTPUT_STOP, 512.0, {"output": True}, {}, 2400)["reason"] == plain
+    (turn_dir / kh.QUIZS_OUTPUT_FILE).write_text(json.dumps({"raw_bytes": 0}), encoding="utf-8")
+    assert kh.quizs_budget_stop(turn_dir, kh.QUIZS_OUTPUT_STOP, 512.0, None, {}, 2400) is None
+
+
+def test_a_budget_stopped_turn_tells_the_owner_which_budget_and_the_redo_picks_up_from_it(engine_env, monkeypatch):
+    # 第 229 轮：照 T077 的合同端走调度循环（真的 TurnRunner、假的 Quizs）：回合被截在时限上，阶段标 failed、主任务 blocked，阻塞信写
+    # “回合时限用尽：跑了 2393 秒，上限 2400 秒”，不再写“遇到模型接口报错”；阶段记下 budget_stop。站主回复之后重做，输入里多一节
+    # “上一回合撞上预算中断”（只读的岗位写不改文件），交出信之后去掉。之后一次真正的接口报错照旧写“模型接口报错”，重做的输入里没有这一节
+    import subprocess
+    hub = engine_env
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], adapter="quizs", provider="minimax"))
+    subprocess.run(["git", "init", "-q", str(hub.repo / "ws")], check=True)  # 合同端在 quizs 上读工作目录冻成的整棵树（第 156 轮）
+    newline = chr(10)
+    live = hub.root / kh.QUIZS_LIVE_ROOT / "minimax"
+    live.mkdir(parents=True)
+    (live / "plan.json").write_text(json.dumps({"plan_id": "tt-minimax-1", "turn_timeout_ms": 2400000}), encoding="utf-8")
+    (live / "profile.json").write_text(json.dumps({"id": "minimax-m-plan"}), encoding="utf-8")
+    (live / "qualification.json").write_text(json.dumps({"expires_at_ms": (int(time.time()) + 86400) * 1000}), encoding="utf-8")
+    fake = hub.repo / "fake_quizs.py"
+    fake.write_text(newline.join([
+        "import json",
+        "print(json.dumps({'manifest_ref': 'a' * 64, 'files': 1, 'bytes': 6, 'skipped': []}))",
+        ""]), encoding="utf-8")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(fake)]))
+    for name in ("QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION"):
+        monkeypatch.delenv(name, raising=False)
+    asked = {"letter": {"type": "提问", "in_reply_to": "m", "摘要": "D3 的空列表算不算", "提交": "无", "验证": "读了合同", "偏离": "无",
+                        "需协调人决定": "D3", "下游须知": "无", "证据": "plan.md:40"}, "report": "# 提问", "state": "s", "contract_md": "无"}
+    block = newline.join(["```json", json.dumps(asked, ensure_ascii=False), "```", ""])
+    base = {"type": "result", "actual_model": "MiniMax-M3.1-Flash", "usage": None, "thinking": {"requested": "high", "mapped": "high", "effective": None}}
+    cancelled = (dict(base, exit_code=5, error_class="CANCELLED", final_text="", error_details={"cancel_source": "deadline"}), 2393.251)
+    asking = (dict(base, exit_code=0, error_class=None, final_text=block), 30.0)
+    outputs = [cancelled, (dict(base, exit_code=4, error_class="UPSTREAM_TLS", final_text=""), 3.0), asking, cancelled, asking]
+    prompts = []
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        prompts.append(Path(cmd[cmd.index("--prompt") + 1][1:]).read_text(encoding="utf-8"))
+        event, wall = outputs.pop(0)
+        out.write((json.dumps(event, ensure_ascii=False) + newline).encode("utf-8"))
+        return {"exit_code": event["exit_code"], "timed_out": False, "wall_seconds": wall}
+
+    state = hub.load_state()
+    ts = state["tasks"]["T001"]
+    ts["stages"]["1-plan"]["status"] = "delivered"
+    ts["stages"]["2-contract"]["status"] = "assigned"
+    hub.save_state(state)
+    hub.deliver({"from": kh.COORDINATOR, "to": "contract-glm", "task-id": "T001-2-contract", "in-reply-to": "none",
+                 "type": "开工"}, fields())
+    engine = kh.Engine(hub, kh.TurnRunner(hub, launcher=launcher))
+    engine.step()
+    ts = hub.load_state()["tasks"]["T001"]
+    stage = ts["stages"]["2-contract"]
+    first = stage["budget_stop"]["turn"]
+    reason = "回合时限用尽：跑了 2393 秒，上限 2400 秒"
+    source = "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者"
+    assert stage["status"] == "failed" and ts["status"] == "blocked"
+    assert stage["budget_stop"] == {"kind": "timeout", "reason": reason, "source": source,
+                                    "usage": "跑了 2393 秒，工具调用 0 次，模型输出没有回报", "turn": first}
+    letters = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert len(letters) == 1 and "type: 阻塞" in letters[0] and "遇到模型接口报错" not in letters[0]
+    assert "contract-glm 的%s，阶段已标为 failed（%s，回合 %s）。这不是模型接口报错：%s。" % (reason, kh.QUIZS_CANCELLED, first, source) in letters[0]
+
+    def rework():
+        for path in hub.unread(kh.COORDINATOR):
+            hub.take(path)  # 协调人那边的信不在这条用例里办
+        state = hub.load_state()
+        state["tasks"]["T001"]["status"] = "active"  # 站主回复恢复（kit_hub.py send … --type 回复）之后
+        hub.save_state(state)
+        hub.deliver({"from": kh.COORDINATOR, "to": "contract-glm", "task-id": "T001-2-contract", "in-reply-to": "none",
+                     "type": "返工"}, fields(摘要="接着写合同"))
+        engine.step()
+        return hub.load_state()["tasks"]["T001"]["stages"]["2-contract"]
+
+    def section(turn_id):
+        return newline.join(["## 上一回合撞上预算中断（内核）", "", "- 上一回合（%s）%s，什么也没交出。" % (turn_id, reason),
+                             "- 用量：跑了 2393 秒，工具调用 0 次，模型输出没有回报。",
+                             "- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（先 grep 定位、再按段读），读够了就交差。",
+                             "- 这一回合的时限没有变：先把确定的部分做完并交出来，没做完的写进交付信。"])
+
+    # 重做撞上真正的接口报错：输入里有这一节；照旧写“模型接口报错”，上一回合的 budget_stop 去掉
+    stage = rework()
+    assert section(first) in prompts[1] and "工作区里已有的改动" not in prompts[1] and "上一回合撞上预算中断" not in prompts[0]
+    letters = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert stage["status"] == "failed" and "budget_stop" not in stage
+    assert "contract-glm 的回合遇到模型接口报错，阶段已标为 failed：quizs 退出码 4（UPSTREAM_TLS）" in letters[-1]
+    # 再重做：上一回合不是撞上预算，输入里没有这一节
+    stage = rework()
+    assert "上一回合撞上预算中断" not in prompts[2] and stage["status"] == "paused"
+    # 又一次撞上预算，重做时交出了信：输入里有这一节（新的回合号），交出之后 budget_stop 去掉
+    stage = rework()
+    second = stage["budget_stop"]["turn"]
+    assert stage["status"] == "failed" and second != first
+    stage = rework()
+    assert section(second) in prompts[4] and stage["status"] == "paused" and "budget_stop" not in stage and len(prompts) == 5
+
+
 def test_a_queue_timeout_held_by_gone_workers_falls_back_for_an_hour(tmp_path, monkeypatch):
     # 第 204 轮（候选 #86）：quizs 排队超时（退出码 5、QUEUE_TIMEOUT）原来一律报“名额被占着”、阶段 failed、交给站主。11-20 MiniMax
     # 那一档 4 个名额全被已退出进程留下的 unknown_remote 占满，之后每个回合排队 180 秒后失败，要站主核实释放才通。现在排队超时又有
@@ -8176,6 +8440,84 @@ def test_the_gate_prompt_on_quizs_lists_the_inputs_by_root_and_explains_the_tool
     monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, dict(coordinator, adapter="quizs", provider="deepseek"))
     other = kh.turn_prompt(hub, ts, kh.COORDINATOR, "T001", [], tmp_path, inputs=inputs)
     assert "## 快照里的文件（内核）" in other and "## 这一回合的工具（Quizs 的工作区模式）" not in other
+
+
+def test_the_redo_prompt_after_a_budget_stop_says_what_is_already_in_the_workspace(tmp_path):
+    # 第 229 轮：阶段记着 budget_stop 时，turn_prompt 加一节“上一回合撞上预算中断”：停在哪里、用了多少；会改文件的岗位另附工作目录相对 HEAD
+    # 的改动与没跟踪的新文件（git diff --numstat，二进制照实写），战后门禁不算候选补丁本来就有的文件，多于 20 个只列前 20 个，git 读不出写
+    # “读不出”；只读的岗位写不改文件；做法按停下的那一项写；阶段没记就没有这一节。工作目录先都备好再调（契约在用例跑完之后重放这些调用）
+    import subprocess
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    newline = chr(10)
+
+    def workspace(name, files, changes=None, commit=True):
+        path = tmp_path / name
+        path.mkdir()
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        for args in (["user.email", "t@example.invalid"], ["user.name", "T"], ["core.autocrlf", "false"]):
+            subprocess.run(["git", "-C", str(path), "config"] + args, check=True)
+        for rel, data in files.items():
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (path / rel).write_bytes(data)
+        if commit:
+            subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "base"], check=True)
+        for rel, data in (changes or {}).items():
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            if data is None:
+                (path / rel).unlink()
+            else:
+                (path / rel).write_bytes(data)
+        return path
+
+    base = {"a.py": b"x" + newline.encode() + b"y" + newline.encode(), "b.bin": bytes([0, 1, 2]), "keep.py": b"k" + newline.encode()}
+    pre = workspace("pre", base, {"a.py": b"x" + newline.encode() + b"z" + newline.encode(), "b.bin": bytes([0, 1, 3]), "keep.py": None,
+                                  "tests/new_test.py": b"t" + newline.encode()})
+    post = workspace("post", base, {"a.py": b"candidate" + newline.encode(), "cand.py": b"c" + newline.encode(),
+                                    "tests/test_gate_t001_whitebox.py": b"w" + newline.encode()})
+    clean = workspace("clean", base)
+    unborn = workspace("unborn", base, commit=False)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    many = workspace("many", base, {"f%02d.txt" % n: b"n" for n in range(22)})
+    out_stop = {"kind": "output", "reason": "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token）",
+                "source": "上限是这一回合 output-limits.json 的 raw_bytes（内核给门禁回合定的命令输出上限）",
+                "usage": "跑了 512 秒，工具调用 27 次（read 7、grep 6、bash 9、ls 2、edit 3），模型输出 32073 token",
+                "turn": "20261126T113705008915Z-edcd"}
+    time_stop = {"kind": "timeout", "reason": "回合时限用尽：跑了 2393 秒，上限 2400 秒",
+                 "source": "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者",
+                 "usage": "跑了 2393 秒，工具调用 30 次（read 13、grep 14、find 2、ls 1），模型输出没有回报", "turn": "20261126T075632417921Z-a06d"}
+    ts = kh.new_task_state("T001", "doc", "门禁", "abc", True)
+    ts["stages"]["3-gate-pre"]["budget_stop"] = out_stop
+    ts["stages"]["4-audit-pre"]["budget_stop"] = time_stop
+    ts["stages"]["6-gate-post"]["budget_stop"] = time_stop
+    ts["exec"]["run_dir"] = str(tmp_path / "runs" / "t001-doc" / "attempt-001")
+    ts["workspaces"]["post-attempt-001"] = {"baseline_status": [[" M", "a.py"], ["??", "cand.py"]]}
+    head = ["## 上一回合撞上预算中断（内核）", ""]
+    gate = kh.turn_prompt(hub, ts, "gate-sonnet", "T001-3-gate-pre", [], pre)
+    assert newline.join(head + [
+        "- 上一回合（20261126T113705008915Z-edcd）命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token），什么也没交出。",
+        "- 用量：跑了 512 秒，工具调用 27 次（read 7、grep 6、bash 9、ls 2、edit 3），模型输出 32073 token。",
+        "- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）：共 4 个文件：a.py（+1 -1）、b.bin（二进制）、keep.py（+0 -1）、tests/new_test.py（新文件）。",
+        "- 先看工作区，已改好的不要重做；不要重读整份大文件（先 grep 定位、再按段读），也不要整份重写文件（用 edit 只改要改的几处）。",
+        kh.BUDGET_STOP_ADVICE["output"]]) in gate
+    changes = "- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）："
+    post_prompt = kh.turn_prompt(hub, ts, "gate-sonnet", "T001-6-gate-post", [], post)
+    assert changes + "共 1 个文件：tests/test_gate_t001_whitebox.py（新文件）。" in post_prompt  # 候选补丁带来的 a.py、cand.py 不算
+    assert kh.BUDGET_STOP_ADVICE["timeout"] in post_prompt and kh.BUDGET_STOP_ADVICE["output"] not in post_prompt
+    audit = kh.turn_prompt(hub, ts, "audit-sonnet", "T001-4-audit-pre", [], pre)
+    assert newline.join(head + ["- 上一回合（20261126T075632417921Z-a06d）回合时限用尽：跑了 2393 秒，上限 2400 秒，什么也没交出。",
+                                "- 用量：跑了 2393 秒，工具调用 30 次（read 13、grep 14、find 2、ls 1），模型输出没有回报。",
+                                "- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（先 grep 定位、再按段读），读够了就交差。",
+                                kh.BUDGET_STOP_ADVICE["timeout"]]) in audit
+    assert changes not in audit
+    for path, shown in ((clean, "没有"), (unborn, "读不出（git 报错）"), (plain, "读不出（git 报错）")):
+        assert changes + shown + "。" in kh.turn_prompt(hub, ts, "gate-sonnet", "T001-3-gate-pre", [], path)
+    listed = kh.turn_prompt(hub, ts, "gate-sonnet", "T001-3-gate-pre", [], many)
+    assert changes + "共 22 个文件：" + "、".join("f%02d.txt（新文件）" % n for n in range(20)) + "，另有 2 个没列出。" in listed
+    # 阶段没记 budget_stop：没有这一节
+    assert "上一回合撞上预算中断" not in kh.turn_prompt(hub, ts, "contract-glm", "T001-2-contract", [], pre)
 
 
 def test_a_quizs_turn_without_the_fenced_plan_gets_no_final_schema_and_notes_its_stream(tmp_path, monkeypatch):
@@ -9942,6 +10284,48 @@ def test_the_planner_hands_in_through_claude_json_schema(tmp_path):
     assert (record["thinking_chars"], record["thinking_tokens"]) == (None, 28501)
     turn = runner.run("planner-opus", "T001-1-plan", tmp_path / "ws", "角色", "输入")  # 交不成：structured_output 为 null
     assert turn["output"] is None and turn["output_error"] == "这一回合交差被退回 1 次，没有交上；最后一次退回的原因：缺 letter"
+
+
+def test_claude_turns_record_their_tokens_under_the_pi_keys(tmp_path):
+    # 第 229 轮（候选 #106）：claude 回合原来把 result 帧的 usage 原样记下，turn_metrics 按 pi 的键名一个都取不到，规划端 99 个回合的 token
+    # 都加成 0（花费却回报了）。照 pi、quizs 的键名记 input_tokens、cache_read_input_tokens、cache_creation_input_tokens、output_tokens；modelUsage
+    # 是整个会话的累计（续接的回合里是前几回合之和），不用。input_tokens 或 output_tokens 不是整数时记 null（合计写“未记”），缓存两项没回报记 0
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    spec = kh.ROSTER["planner-opus"]
+    letter = {"type": "交付", "in_reply_to": "m1", "摘要": "规划", "提交": "无", "验证": "无", "偏离": "无",
+              "需协调人决定": "无", "下游须知": "无", "证据": "无"}
+    good = {"letter": letter, "report": "规划", "state": "", "external_facts": []}
+    real = {"input_tokens": 46, "cache_creation_input_tokens": 111693, "cache_read_input_tokens": 1642911, "output_tokens": 34428,
+            "output_tokens_details": {"thinking_tokens": 20024}, "cache_creation": {"ephemeral_1h_input_tokens": 111693, "ephemeral_5m_input_tokens": 0},
+            "iterations": [{"input_tokens": 2, "output_tokens": 6723}]}
+    usages = [real, None, {"output_tokens": 5}, {"input_tokens": 3, "output_tokens": 4}, {"input_tokens": True, "output_tokens": 4}, {}]
+    newline = chr(10)
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        init = dict(INIT, tools=spec["tools"] + ["StructuredOutput"], model=spec["model"])
+        use = {"type": "assistant", "message": {"model": spec["model"], "content": [
+            {"type": "tool_use", "id": "u1", "name": "StructuredOutput", "input": good}]}}
+        result = {"type": "result", "result": "", "structured_output": good, "total_cost_usd": 3.25,
+                  "modelUsage": {spec["model"]: {"inputTokens": 999, "outputTokens": 99999, "cacheReadInputTokens": 9}}}
+        usage = usages.pop(0)
+        if usage is not None:
+            result["usage"] = usage
+        out.write((newline.join(stream(init, use, result)) + newline).encode("utf-8"))
+        return {"exit_code": 0, "timed_out": False, "wall_seconds": 1.0}
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+    records = []
+    for _ in range(len(usages)):
+        turn = runner.run("planner-opus", "T001-1-plan", tmp_path / "ws", "角色", "输入", fresh=True)
+        records.append(json.loads((Path(turn["turn_dir"]) / "result.json").read_text(encoding="utf-8")))
+    assert records[0]["usage"] == {"input": 46, "cacheRead": 1642911, "cacheWrite": 111693, "output": 34428}
+    assert records[0]["thinking_tokens"] == 20024  # 思考 token 照旧从原样的 usage 里取
+    assert [record["usage"] for record in records[1:]] == [None, None, {"input": 3, "cacheRead": 0, "cacheWrite": 0, "output": 4}, None, None]
+    rows = kh.turn_metrics(hub)
+    assert [(row["prompt_tokens"], row["cache_read_tokens"], row["output_tokens"]) for row in rows] == [
+        (46 + 1642911 + 111693, 1642911, 34428), (None, None, None), (None, None, None), (3, 0, 4), (None, None, None), (None, None, None)]
+    assert kh.token_sum(rows[1:3], "output_tokens") == "未记" and kh.token_sum(rows[:1], "prompt_tokens") == "175.5 万"
 
 
 def test_no_deliver_or_a_bad_one_is_an_invalid_output(tmp_path):

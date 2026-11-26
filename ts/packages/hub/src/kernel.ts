@@ -13,6 +13,9 @@ import { pyStrip } from "@themis/base/pyre";
 import { pyWinErrorMessage } from "@themis/base/supervise";
 import { HubError } from "./errors.ts";
 
+const TAB = String.fromCharCode(9);
+const NUL = String.fromCharCode(0);
+
 /** kit_hub 的 HERE（scripts 目录）。这份源码在 ts/packages/hub/src 下，往上四层是仓库根。 */
 export const SCRIPTS_DIR = pyResolve(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "scripts"));
 /** HERE.parent：内核自己的仓库（engineering_rules 在这里读已提交的 AGENTS.md），不一定是 hub 管的仓库。 */
@@ -87,4 +90,37 @@ export function workspaceStatus(path: string): [string, string][] {
     if (points.length > 3) entries.push([points.slice(0, 2).join(""), points.slice(3).join("")]);
   }
   return entries;
+}
+
+/** 第 229 轮：workspaceChanges 最多列出这么多个文件。 */
+export const WORKSPACE_CHANGES_SHOWN = 20;
+
+/**
+ * 第 229 轮：kit_hub 的 workspace_changes。工作目录相对 HEAD 的改动（git diff --numstat，不认改名）与没跟踪的新文件，写成一句（重做撞上预算的
+ * 回合时告诉工人）；skip 里的路径不算，git 报错（HubError：不是仓库、还没有提交）写“读不出”，别的照样抛出。按第一个制表符切同 str.partition。
+ */
+export function workspaceChanges(workspace: string, skip: ReadonlySet<string> = new Set()): string {
+  let tracked: string;
+  let untracked: string;
+  try {
+    tracked = git(["diff", "--numstat", "--no-renames", "-z", "HEAD"], workspace);
+    untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], workspace);
+  } catch (error) {
+    if (error instanceof HubError) return "读不出（git 报错）";
+    throw error;
+  }
+  const partition = (text: string): [string, string] => {
+    const at = text.indexOf(TAB);
+    return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at + 1)];
+  };
+  const items: string[] = [];
+  for (const entry of tracked.split(NUL)) {
+    const [added, rest] = partition(entry);
+    const [deleted, path] = partition(rest);
+    if (path && !skip.has(path)) items.push(added === "-" ? `${path}（二进制）` : `${path}（+${added} -${deleted}）`);
+  }
+  items.push(...untracked.split(NUL).filter((path) => path && !skip.has(path)).map((path) => `${path}（新文件）`));
+  if (items.length === 0) return "没有";
+  const more = items.length - WORKSPACE_CHANGES_SHOWN;
+  return `共 ${items.length} 个文件：${items.slice(0, WORKSPACE_CHANGES_SHOWN).join("、")}${more > 0 ? `，另有 ${more} 个没列出` : ""}`;
 }

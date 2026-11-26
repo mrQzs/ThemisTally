@@ -65,6 +65,7 @@ const TESTS = [
   "test_a_gate_delivery_skips_the_baseline_while_the_owner_wants_the_contract_redone", // 第 164 轮
   "test_a_timed_out_read_only_turn_is_redone_in_a_new_session", // 第 180 轮
   "test_exec_delivery_warns_the_owner_about_dirty_landing_files", // 第 221 轮
+  "test_a_budget_stopped_turn_tells_the_owner_which_budget_and_the_redo_picks_up_from_it", // 第 229 轮
 ];
 const FLOW = [
   "Engine.escalate", "Engine.worker_job", "Engine.auto_jev", "Engine.stage_workspace", "Engine.verify_delivery", "Engine.after_delivery", "Engine.finish_kernel_stage",

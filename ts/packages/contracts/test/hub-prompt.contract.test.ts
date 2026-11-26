@@ -10,7 +10,7 @@
 //     有任务书、state.md、runs 证据、提交过的门禁基准（含 Unicode 数字的文件名：ls-tree 照 Git 缺省给它加引号，不算回归测试）；
 //   - transitional_section：生成的门禁测试与前端测试（三种引号、链式调用、多行参数、说明行的前缀，标题与空白里带 U+FEFF、
 //     0x1c–0x1f、0x85、U+2028、U+2029 与非 ASCII 字母）。
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
@@ -100,6 +100,7 @@ const TESTS = [
   "test_a_voided_turn_that_did_not_time_out_gets_no_resume_hint", "test_the_owners_rework_words_reach_the_reworked_stage_verbatim",
   "test_an_audit_turn_hands_in_through_deliver", "test_downstream_notes_ride_along_to_every_later_turn",
   "test_the_prompt_says_how_to_hand_in", "test_unreadable_lines_are_not_counted_as_unreadable_deliveries",
+  "test_the_redo_prompt_after_a_budget_stop_says_what_is_already_in_the_workspace", // 第 229 轮
 ];
 /** 当时的结果与 Python 重放对不上的用例（第一次跑出来的清单，覆盖审计里记 PARTIAL）；多了少了都要看过再改。 */
 // 改过 HERE、换过 read_text 的两条另有手写的对照；经 Engine 的三条多回合之后文件已变，记 PARTIAL
@@ -695,6 +696,159 @@ describe("第 ⑤d1 片：交差核对与写给协调人的信", () => {
     }
     requests.push(call("letter_from_output", ["planner-opus", "T001", ["不是字典"]]));
     agree(requests, 0.8);
+  });
+});
+
+// --- 六、第 229 轮：撞上预算的回合 ----------------------------------------------------------------------------------
+
+describe("第 229 轮：撞上预算的回合（时限、门禁的命令输出）与 claude 回合的 token", () => {
+  const CANCELLED = "quizs 退出码 5（CANCELLED）";
+  const OUTPUT = "quizs 退出码 5（OUTPUT_BUDGET_EXCEEDED）";
+  const TIME_SOURCE = "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者";
+  const OUTPUT_SOURCE = "上限是这一回合 output-limits.json 的 raw_bytes（内核给门禁回合定的命令输出上限）";
+  /** 一个回合目录：给了的文件照原样写。 */
+  const turnDir = (name: string, files: Record<string, string> = {}): string => {
+    const dir = join(ROOT, "budget229", "turns", name);
+    mkdirSync(dir, { recursive: true });
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+    return dir;
+  };
+  /** 一个工作目录：files 提交成 HEAD（commit 为假时不提交），changes 再改到工作目录里（null 是删掉）。 */
+  const workspace = (name: string, files: Record<string, string | Buffer>, changes: Record<string, string | Buffer | null> = {}, commit = true): string => {
+    const repo = join(ROOT, "budget229", "ws", name);
+    mkdirSync(repo, { recursive: true });
+    const git = (...args: string[]): void => {
+      const done = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd: repo, windowsHide: true });
+      expect(done.status, `git ${args.join(" ")}：${String(done.stderr)}`).toBe(0);
+    };
+    git("init", "-q");
+    git("config", "core.autocrlf", "false");
+    const write = (entries: Record<string, string | Buffer | null>): void => {
+      for (const [rel, data] of Object.entries(entries)) {
+        if (data === null) {
+          rmSync(join(repo, rel));
+        } else {
+          mkdirSync(join(repo, rel, ".."), { recursive: true });
+          writeFileSync(join(repo, rel), data);
+        }
+      }
+    };
+    write(files);
+    if (commit) {
+      git("add", "-A");
+      git("commit", "-q", "-m", "base");
+    }
+    write(changes);
+    return repo;
+  };
+
+  it("quizs_budget_stop：时限跑满 95% 才算、上限取 plan 与名册时限的较小者；命令输出带不带 token 数；数读不出、别的报错是 null", () => {
+    const plan = turnDir("plan", { "live-plan.json": JSON.stringify({ plan_id: "p.t", turn_timeout_ms: 2400000 }) });
+    const limits = turnDir("limits", { "output-limits.json": JSON.stringify({ raw_bytes: 262144, summary_bytes: 4096, envelope_bytes: 8192 }) });
+    const plans = [JSON.stringify({ turn_timeout_ms: "2400000" }), JSON.stringify({ turn_timeout_ms: true }), JSON.stringify({ turn_timeout_ms: 0 }),
+      JSON.stringify({ turn_timeout_ms: -5 }), JSON.stringify({ turn_timeout_ms: 2400000.5 }), JSON.stringify({ plan_id: "p" }), "不是 JSON", C(0xfeff) + JSON.stringify({ turn_timeout_ms: 2400000 }),
+      JSON.stringify([2400000])].map((text, at) => turnDir(`plan-bad-${at}`, { "live-plan.json": text }));
+    const outs = [JSON.stringify({ raw_bytes: "262144" }), JSON.stringify({ raw_bytes: 0 }), JSON.stringify({ raw_bytes: true }), JSON.stringify({})]
+      .map((text, at) => turnDir(`limits-bad-${at}`, { "output-limits.json": text }));
+    const tools = dict(["read", 2n], ["grep", 1n]);
+    const usage = dict(["input", 101915n], ["cacheRead", 585216n], ["cacheWrite", 0n], ["output", 32073n]);
+    const cases: unknown[][] = [
+      [plan, CANCELLED, F(2393.251), null, tools, 2400], [plan, CANCELLED, F(2280), null, dict(), 2400], [plan, CANCELLED, F(2279.9), null, tools, 2400],
+      [plan, CANCELLED, F(1150), null, tools, 1200], [plan, CANCELLED, 2393, null, tools, 2400], [plan, CANCELLED, null, null, tools, 2400],
+      [plan, CANCELLED, true, null, tools, 2400],
+      [limits, OUTPUT, F(512.024), usage, dict(["bash", 9n], ["edit", 3n]), 2400], [limits, OUTPUT, F(512.024), null, tools, 2400],
+      [limits, OUTPUT, F(512.024), dict(["output", true]), tools, 2400], [limits, OUTPUT, F(512.024), dict(["output", 0n]), tools, 2400],
+      [limits, CANCELLED, F(2393.251), null, tools, 2400], [plan, OUTPUT, F(512.024), null, tools, 2400],
+      [plan, "quizs 退出码 5（CANCELLED，STREAM_ERROR）", F(2393.251), null, tools, 2400], [plan, "quizs 退出码 4（UPSTREAM）", F(2393.251), null, tools, 2400],
+      [plan, CANCELLED, F(2393.251), null, dict(["read", 2n], ["x", "3"], ["y", true], ["z", 1.5]), 2400],
+      ...plans.map((dir) => [dir, CANCELLED, F(2393.251), null, tools, 2400]), [turnDir("empty"), CANCELLED, F(2393.251), null, tools, 2400],
+      ...outs.map((dir) => [dir, OUTPUT, F(512.024), usage, tools, 2400]), [turnDir("empty"), OUTPUT, F(512.024), usage, tools, 2400],
+    ];
+    const results = agree(cases.map((args) => call("quizs_budget_stop", args)), 1).map((result) => valueOf(result));
+    const stop = (kind: string, reason: string, source: string, used: string): PyDict => dict(["kind", kind], ["reason", reason], ["source", source], ["usage", used]);
+    expect(results[0]).toEqual(stop("timeout", "回合时限用尽：跑了 2393 秒，上限 2400 秒", TIME_SOURCE, "跑了 2393 秒，工具调用 3 次（read 2、grep 1），模型输出没有回报"));
+    expect(results[1]).toEqual(stop("timeout", "回合时限用尽：跑了 2280 秒，上限 2400 秒", TIME_SOURCE, "跑了 2280 秒，工具调用 0 次，模型输出没有回报"));
+    expect(results[2]).toBeNull();
+    expect((results[3] as PyDict).get("reason")).toBe("回合时限用尽：跑了 1150 秒，上限 1200 秒");
+    expect((results[4] as PyDict).get("reason")).toBe("回合时限用尽：跑了 2393 秒，上限 2400 秒");
+    expect(results.slice(5, 7)).toEqual([null, null]);
+    const cut = "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合";
+    expect(results[7]).toEqual(stop("output", `${cut}（本回合模型输出 32073 token）`, OUTPUT_SOURCE, "跑了 512 秒，工具调用 12 次（bash 9、edit 3），模型输出 32073 token"));
+    expect(results[8]).toEqual(stop("output", cut, OUTPUT_SOURCE, "跑了 512 秒，工具调用 3 次（read 2、grep 1），模型输出没有回报"));
+    expect((results[9] as PyDict).get("reason")).toBe(cut);
+    expect((results[10] as PyDict).get("reason")).toBe(`${cut}（本回合模型输出 0 token）`);
+    expect(results.slice(11, 15)).toEqual([null, null, null, null]);
+    expect((results[15] as PyDict).get("usage")).toBe("跑了 2393 秒，工具调用 2 次（read 2），模型输出没有回报");
+    expect(results.slice(16)).toEqual(Array.from({ length: plans.length + outs.length + 2 }, () => null));
+  });
+
+  it("claude_usage：照 pi 的键名取 result 帧的 usage（不看 modelUsage）；input_tokens 或 output_tokens 不是整数时 null，缓存两项没回报记 0", () => {
+    const real = dict(["input_tokens", 46n], ["cache_creation_input_tokens", 111693n], ["cache_read_input_tokens", 1642911n], ["output_tokens", 34428n],
+      ["output_tokens_details", dict(["thinking_tokens", 20024n])]);
+    const results = agree([
+      dict(["usage", real], ["modelUsage", dict(["claude-opus-5-5", dict(["inputTokens", 999n], ["outputTokens", 99999n])])]), dict(), dict(["usage", ["列表"]]),
+      dict(["usage", null]), dict(["usage", dict(["output_tokens", 5n])]), dict(["usage", dict(["input_tokens", 3n], ["output_tokens", 4n])]),
+      dict(["usage", dict(["input_tokens", true], ["output_tokens", 4n])]), dict(["usage", dict(["input_tokens", 1.5], ["output_tokens", 4n])]),
+      dict(["usage", dict(["input_tokens", 3n], ["output_tokens", 4n], ["cache_read_input_tokens", "x"], ["cache_creation_input_tokens", -2n])]),
+    ].map((result) => call("claude_usage", [result])), 1).map((result) => valueOf(result));
+    expect(results[0]).toEqual(dict(["input", 46n], ["cacheRead", 1642911n], ["cacheWrite", 111693n], ["output", 34428n]));
+    expect(results.slice(1, 5)).toEqual([null, null, null, null]);
+    expect(results[5]).toEqual(dict(["input", 3n], ["cacheRead", 0n], ["cacheWrite", 0n], ["output", 4n]));
+    expect(results.slice(6, 8)).toEqual([null, null]);
+    expect(results[8]).toEqual(dict(["input", 3n], ["cacheRead", 0n], ["cacheWrite", -2n], ["output", 4n]));
+  });
+
+  it("重做的输入里那一节：会改文件的岗位列出工作目录的改动（二进制、删除、新文件、多于 20 个、战后门禁不算候选的文件），读不出写读不出；只读岗位写不改文件", () => {
+    const base = { "a.py": `x${LF}y${LF}`, "b.bin": Buffer.from([0, 1, 2]), "keep.py": `k${LF}` };
+    const pre = workspace("pre", base, { "a.py": `x${LF}z${LF}`, "b.bin": Buffer.from([0, 1, 3]), "keep.py": null, "tests/new_test.py": `t${LF}` });
+    const post = workspace("post", base, { "a.py": `candidate${LF}`, "cand.py": `c${LF}`, "tests/test_gate_t001_whitebox.py": `w${LF}` });
+    const clean = workspace("clean", base);
+    const unborn = workspace("unborn", base, {}, false);
+    const plain = join(ROOT, "budget229", "ws", "plain");
+    mkdirSync(plain, { recursive: true });
+    const many = workspace("many", base, Object.fromEntries(Array.from({ length: 22 }, (_, n) => [`f${String(n).padStart(2, "0")}.txt`, "n"])));
+    const direct = agree([call("workspace_changes", [pre, []]), call("workspace_changes", [pre, ["a.py", "tests/new_test.py"]]), call("workspace_changes", [clean, []]),
+      call("workspace_changes", [unborn, []]), call("workspace_changes", [plain, []])], 1).map((result) => valueOf(result));
+    expect(direct).toEqual(["共 4 个文件：a.py（+1 -1）、b.bin（二进制）、keep.py（+0 -1）、tests/new_test.py（新文件）", "共 2 个文件：b.bin（二进制）、keep.py（+0 -1）",
+      "没有", "读不出（git 报错）", "读不出（git 报错）"]);
+    const where = promptRepo();
+    const ts = promptKit(229, where).state();
+    const task = String(ts.get("task"));
+    const stages = ts.get("stages") as PyDict;
+    const outStop = dict(["kind", "output"], ["reason", "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token）"],
+      ["source", OUTPUT_SOURCE], ["usage", "跑了 512 秒，工具调用 27 次（read 7、grep 6、bash 9、ls 2、edit 3），模型输出 32073 token"], ["turn", "20261126T113705008915Z-edcd"]);
+    const timeStop = dict(["kind", "timeout"], ["reason", "回合时限用尽：跑了 2393 秒，上限 2400 秒"], ["source", TIME_SOURCE],
+      ["usage", "跑了 2393 秒，工具调用 30 次（read 13、grep 14、find 2、ls 1），模型输出没有回报"], ["turn", "20261126T075632417921Z-a06d"]);
+    (stages.get("3-gate-pre") as PyDict).set("budget_stop", outStop);
+    (stages.get("4-audit-pre") as PyDict).set("budget_stop", timeStop);
+    (stages.get("6-gate-post") as PyDict).set("budget_stop", timeStop);
+    (stages.get("2-contract") as PyDict).delete("budget_stop");
+    (ts.get("exec") as PyDict).set("run_dir", join(where.repo, ".agent", "runs", "t001-desktop-ui", "attempt-001"));
+    (ts.get("workspaces") as PyDict).set("post-attempt-001", dict(["baseline_status", [[" M", "a.py"], ["??", "cand.py"]]]));
+    const prompt = (agent: string, suffix: string, path: string): ProbeRequest => call("turn_prompt", [where.repo, ts, agent, `${task}-${suffix}`, [], path, null, null, null, null]);
+    const prompts = agree([prompt("gate-sonnet", "3-gate-pre", pre), prompt("gate-sonnet", "6-gate-post", post), prompt("audit-sonnet", "4-audit-pre", pre),
+      prompt("gate-sonnet", "3-gate-pre", clean), prompt("gate-sonnet", "3-gate-pre", unborn), prompt("gate-sonnet", "3-gate-pre", plain),
+      prompt("gate-sonnet", "3-gate-pre", many), prompt("contract-glm", "2-contract", pre)], 1).map((result) => String(valueOf(result)));
+    const changes = "- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）：";
+    expect(prompts[0]).toContain([
+      "## 上一回合撞上预算中断（内核）", "",
+      "- 上一回合（20261126T113705008915Z-edcd）命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token），什么也没交出。",
+      "- 用量：跑了 512 秒，工具调用 27 次（read 7、grep 6、bash 9、ls 2、edit 3），模型输出 32073 token。",
+      `${changes}共 4 个文件：a.py（+1 -1）、b.bin（二进制）、keep.py（+0 -1）、tests/new_test.py（新文件）。`,
+      "- 先看工作区，已改好的不要重做；不要重读整份大文件（先 grep 定位、再按段读），也不要整份重写文件（用 edit 只改要改的几处）。",
+      "- 一条命令的原始输出超过上限，整个回合就结束：跑测试加 -q、只跑相关的用例，看 diff 与日志只取要的几行（git diff --stat、grep），不整份打印。",
+    ].join(LF));
+    expect(prompts[1]).toContain(`${changes}共 1 个文件：tests/test_gate_t001_whitebox.py（新文件）。`);
+    expect(prompts[1]).toContain("- 这一回合的时限没有变：先把确定的部分做完并交出来，没做完的写进交付信。");
+    expect(prompts[2]).toContain(["- 用量：跑了 2393 秒，工具调用 30 次（read 13、grep 14、find 2、ls 1），模型输出没有回报。",
+      "- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（先 grep 定位、再按段读），读够了就交差。",
+      "- 这一回合的时限没有变：先把确定的部分做完并交出来，没做完的写进交付信。"].join(LF));
+    expect(prompts[2]).not.toContain(changes);
+    expect(prompts[3]).toContain(`${changes}没有。`);
+    expect(prompts[4]).toContain(`${changes}读不出（git 报错）。`);
+    expect(prompts[5]).toContain(`${changes}读不出（git 报错）。`);
+    expect(prompts[6]).toContain(`${changes}共 22 个文件：${Array.from({ length: 20 }, (_, n) => `f${String(n).padStart(2, "0")}.txt（新文件）`).join("、")}，另有 2 个没列出。`);
+    expect(prompts[7]).not.toContain("上一回合撞上预算中断");
   });
 });
 

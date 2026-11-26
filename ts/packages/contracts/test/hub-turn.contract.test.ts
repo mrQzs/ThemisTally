@@ -2,6 +2,7 @@
 // Python、Node、Bun，逐字比（崩溃比类型，HubError 比文字与退出码）。TurnRunner 配回放的 launcher（把给定的字节原样写进标准输出与
 // 标准错误，交回给定的退出码、是否超时与用时），不确定的几样两边注入同一组值；只有“到秒、带 Z”的 ISO 时间换成占位（设计稿 8.5）。
 // 两边先后在同一个目录里重放：每一边之前照场景重新搭一遍，路径不用占位，产物整份逐字节比。环境只比名字，内核自己定下的几个比值。
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
@@ -78,6 +79,8 @@ interface Setup {
   readonly shas?: Record<string, string>;
   /** 在信箱里先放好的东西（会话记录、会话文件、claude 的会话文件……）：(hub 仓库, 工作目录, 临时 home)。 */
   readonly prepare?: (repo: string, workspace: string, home: string) => void;
+  /** 第 229 轮：调用期间另设的环境变量（quizs 回合的 QUIZS_CMD），叠在假 pi 的那一个上。 */
+  readonly env?: Record<string, string>;
 }
 
 /** 回放脚本照 Python 的值：退出码是 int，用时是 float。 */
@@ -103,7 +106,7 @@ function build(name: string, setup: Setup): ProbeRequest {
   }
   setup.prepare?.(repo, workspace, home);
   const args: PyValue[] = [setup.agent, setup.key ?? "T001", workspace, "角色", setup.prompt ?? "输入", null, setup.fresh ?? false, inputs, setup.sessionId ?? null];
-  return { op: "hub.turn", repo, args: args.map((arg) => toTagged(arg)), script: toTagged(pyScript(setup.script ?? {})), sources: SOURCES, home, env: piCmd(setup.mode ?? "ok"),
+  return { op: "hub.turn", repo, args: args.map((arg) => toTagged(arg)), script: toTagged(pyScript(setup.script ?? {})), sources: SOURCES, home, env: { ...piCmd(setup.mode ?? "ok"), ...setup.env },
     roster: setup.roster ?? { [COORDINATOR]: PI_COORDINATOR }, delivery_sha256: setup.shas ?? {} };
 }
 
@@ -455,6 +458,9 @@ const TURN_TESTS = [
   "test_a_quizs_overload_is_held_as_an_overload_not_a_rate_limit", // 第 181 轮：Quizs 回报的 overloaded_error 归过载一类，不按限流扣
   "test_a_quizs_upstream_connection_error_is_held_as_a_transient", // 第 202 轮：Quizs 回报的 UPSTREAM_CONNECTION 归临时报错一类，扣 3 次再交站主
   "test_a_plain_quizs_upstream_error_is_held_as_a_transient", // 第 225 轮：单纯的 UPSTREAM 也归这一类，扣 3 次再交站主；带原因的、排队超时、给了解除时刻的、pi 上同样字样的照旧
+  "test_a_quizs_turn_cut_off_at_its_time_limit_says_so_instead_of_an_interface_error", // 第 229 轮：跑满时限的取消写“回合时限用尽”，读不出数照旧
+  "test_a_gate_turn_on_quizs_stopped_by_a_commands_output_says_so", // 第 229 轮：门禁的命令输出超限写“命令输出超过上限”
+  "test_claude_turns_record_their_tokens_under_the_pi_keys", // 第 229 轮（候选 #106）：claude 回合的 usage 照 pi 的键名记
   "test_a_queue_timeout_held_by_gone_workers_falls_back_for_an_hour", // 第 204 轮：排队超时问 Quizs 名额被谁占着，被已退出的堵住就歇一小时、走替补
   "test_a_quizs_role_falls_back_to_pi_when_its_certificate_runs_out",
   "test_quizs_repository_view_for_reading_posts", // 第 156 轮：合同端在 quizs 上读工作目录冻成的整棵树（三边算出的树要一样）
@@ -601,5 +607,63 @@ describe("第 154 轮：回合按配置中心里的岗位绑定起", () => {
     expect(of("bound-refused-config").calls).toContain(`"--model","${ROSTER["contract-glm"]?.model}"`);
     expect(of("bound-notjson-config").summary).toContain('["binding_profile",null]');
     expect(of("bound-notjson-config").calls).toContain(`"--model","${ROSTER["contract-glm"]?.model}"`);
+  }, 300_000);
+});
+
+describe("第 229 轮：quizs 回合撞上这一回合的预算（手写）", () => {
+  it("合同端在 quizs 上跑满时限被取消：output_error 写“回合时限用尽”、交回 budget_stop；没跑满、plan 的值读不出、命令输出超限却没有 output-limits.json 的照旧", () => {
+    const fake = join(LONG, "fake_quizs_229.py");
+    writeFileSync(fake, ["import json", "print(json.dumps({'manifest_ref': 'a' * 64, 'files': 1, 'bytes': 6, 'skipped': []}))", ""].join(LF));
+    // 信箱里 minimax 的三份 live 文件（plan 的 turn_timeout_ms 照给的写）；合同端在 quizs 上读工作目录冻成的整棵树，工作目录要是 git 仓库
+    const live = (timeout: unknown) => (repo: string, workspace: string): void => {
+      const dir = join(repo, ".agent", "mailbox", "quizs-live", "minimax");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "plan.json"), JSON.stringify({ plan_id: "tt-minimax-1", turn_timeout_ms: timeout }));
+      writeFileSync(join(dir, "profile.json"), JSON.stringify({ id: "minimax-m-plan" }));
+      writeFileSync(join(dir, "qualification.json"), JSON.stringify({ expires_at_ms: 9_000_000_000_000 }));
+      expect(spawnSync("git", ["init", "-q", workspace], { windowsHide: true }).status).toBe(0);
+    };
+    const events = (errorClass: string): string => b64(stream({ type: "init", tools: ["find", "grep", "ls", "read"].map((name) => ({ name })) },
+      { type: "tool_call", name: "read" }, { type: "tool_call", name: "grep" },
+      { type: "result", exit_code: 5, error_class: errorClass, actual_model: "MiniMax-M3.1-Flash", usage: null,
+        thinking: { requested: "high", mapped: "high", effective: null }, final_text: "", error_details: { cancel_source: "deadline" } }));
+    const roster = { "contract-glm": { ...(ROSTER["contract-glm"] as object), adapter: "quizs", provider: "minimax" } };
+    const setup = (errorClass: string, wall: number, timeout: unknown): Setup => ({
+      agent: "contract-glm", key: "T001-2-contract", inputs: true, roster, env: { QUIZS_CMD: JSON.stringify([PYTHON, fake]) },
+      script: { stdout: events(errorClass), exit_code: 5, wall_seconds: wall }, prepare: live(timeout),
+    });
+    const cases = replay({
+      "budget-time": setup("CANCELLED", 2393.251, 2400000),
+      "budget-short": setup("CANCELLED", 2279.9, 2400000),
+      "budget-text-plan": setup("CANCELLED", 2393.251, "2400000"),
+      "budget-output-no-limits": setup("OUTPUT_BUDGET_EXCEEDED", 2393.251, 2400000),
+    });
+    const summary = (name: string): string => (cases[name] as { summary: string }).summary;
+    expect(summary("budget-time")).toContain('["output_error","回合时限用尽：跑了 2393 秒，上限 2400 秒（这一回合的预算，不是模型接口报错）；quizs 退出码 5（CANCELLED）"]');
+    expect(summary("budget-time")).toContain('["budget_stop",["<dict>",["kind","timeout"],["reason","回合时限用尽：跑了 2393 秒，上限 2400 秒"]');
+    expect(summary("budget-time")).toContain('"跑了 2393 秒，工具调用 2 次（read 1、grep 1），模型输出没有回报"');
+    for (const name of ["budget-short", "budget-text-plan", "budget-output-no-limits"]) {
+      expect(summary(name), name).toContain('["output_error","模型接口报错（环境问题，不是工人的输出问题）：quizs 退出码 5（');
+      expect(summary(name), name).not.toContain("budget_stop");
+    }
+  }, 300_000);
+
+  it("候选 #106：claude 回合的 usage 照 pi 的键名记（取 result 帧的 usage，不看整个会话累计的 modelUsage）；没回报 input_tokens 时记 null", () => {
+    const spec = ROSTER["planner-opus"];
+    const init = { type: "system", subtype: "init", tools: [...(spec?.tools ?? []), "StructuredOutput"], mcp_servers: [], model: spec?.model, session_id: "s1" };
+    const good = { letter: LETTER, report: "出处", state: "", external_facts: [] };
+    const use = { type: "assistant", message: { model: spec?.model, content: [{ type: "tool_use", id: "u1", name: "StructuredOutput", input: good }] } };
+    const result = (usage: unknown): unknown => ({ type: "result", result: "", structured_output: good, total_cost_usd: 2.5, usage,
+      modelUsage: { [String(spec?.model)]: { inputTokens: 999, outputTokens: 99999 } } });
+    const real = { input_tokens: 46, cache_creation_input_tokens: 111693, cache_read_input_tokens: 1642911, output_tokens: 34428,
+      output_tokens_details: { thinking_tokens: 20024 } };
+    const cases = replay({
+      "claude-usage": { agent: "planner-opus", key: "T001-1-plan", script: { stdout: b64(stream(init, use, result(real))) } },
+      "claude-usage-partial": { agent: "planner-opus", key: "T001-1-plan", script: { stdout: b64(stream(init, use, result({ output_tokens: 5 }))) } },
+    });
+    const summary = (name: string): string => (cases[name] as { summary: string }).summary;
+    expect(summary("claude-usage")).toContain('["usage",["<dict>",["input","46n"],["cacheRead","1642911n"],["cacheWrite","111693n"],["output","34428n"]]]');
+    expect(summary("claude-usage")).toContain('["thinking_tokens","20024n"]');
+    expect(summary("claude-usage-partial")).toContain('["usage",null]');
   }, 300_000);
 });

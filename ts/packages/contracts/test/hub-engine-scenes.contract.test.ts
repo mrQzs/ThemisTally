@@ -26,7 +26,7 @@ import { Hub, canonicalState } from "@themis/hub/mailbox";
 import { newTaskState } from "@themis/hub/taskstate";
 import { afterAll, describe, expect, it } from "vitest";
 import { type Tagged, fromTagged } from "../src/tagged.ts";
-import { REPO } from "./harness.ts";
+import { type ProbeRequest, REPO } from "./harness.ts";
 import { AT, LF, type Scene, agreeFlow, flow, kernelPython, py, returned, scene, text, tsAfter, written } from "./flow-fixtures.ts";
 import { put, removeCreated, tempDir } from "./repo-fixtures.ts";
 import {
@@ -452,5 +452,58 @@ describe("第 ⑤i1 片：themistally-04 抽查之后补的场景（手写）", 
     const [state] = agreeFlow([flow("Engine.verify_delivery", sc, [null, taskState(sc.head, "1-plan"), "planner-opus", "1-plan", { report: "  " }, {}])]);
     const problems = returned(state) as string[];
     expect([problems.length, problems[0], problems[1]?.startsWith("输出里没有 external_facts")]).toEqual([2, "规划端的 report 为空", true]);
+  }, 600_000);
+});
+
+describe("第 229 轮：撞上预算的回合（手写）", () => {
+  const TIME = { kind: "timeout", reason: "回合时限用尽：跑了 2393 秒，上限 2400 秒", source: "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者",
+    usage: "跑了 2393 秒，工具调用 30 次（read 13、grep 14、find 2、ls 1），模型输出没有回报" };
+  const OUT = { kind: "output", reason: "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token）",
+    source: "上限是这一回合 output-limits.json 的 raw_bytes（内核给门禁回合定的命令输出上限）",
+    usage: "跑了 512 秒，工具调用 27 次（read 7、grep 6、bash 9、ls 2、edit 3），模型输出 32073 token" };
+  const asked = { letter: { type: "提问", in_reply_to: "m", 摘要: "D3 的空列表算不算", 提交: "无", 验证: "读了合同", 偏离: "无", 需协调人决定: "D3", 证据: "plan.md:40" },
+    report: "# 提问", state: "s" };
+  /** 一次 worker_job：阶段停在 assigned，preset 不是 null 时阶段先记着上一回合的 budget_stop；剧本给回合，more 在提交之后改 worktree。 */
+  const job = (agent: string, suffix: string, preset: unknown, runner: unknown[], more: (repo: string, wt: string) => void = () => undefined): ProbeRequest => {
+    const box = lettersScene(agent, `T001-${suffix}`, ["开工"], (head) => {
+      const ts = taskState(head, suffix);
+      if (preset !== null) stageOf(ts, suffix).set("budget_stop", py(preset));
+      return ts;
+    }, more);
+    return { ...flow("Engine.worker_job", box.sc, [null, box.state, agent, box.paths]),
+      scripted: { runner, ensure_worktree: [value(box.sc.wt)], worktree_root: [value(tempDir("engine-inputs"))] } };
+  };
+
+  it("撞上预算：阶段 failed、记下 budget_stop（带回合号），阻塞信写哪一项、数是多少；重做的输入里有“上一回合撞上预算中断”，交出信或别的报错之后去掉", () => {
+    const states = agreeFlow([
+      job("contract-glm", "2-contract", null, [turn("t1", null, { api_error: "quizs 退出码 5（CANCELLED）", budget_stop: TIME,
+        output_error: "回合时限用尽：跑了 2393 秒，上限 2400 秒（这一回合的预算，不是模型接口报错）；quizs 退出码 5（CANCELLED）" })]),
+      job("contract-glm", "2-contract", { ...TIME, turn: "t0" }, [turn("t2", asked)]),
+      job("contract-glm", "2-contract", { ...TIME, turn: "t0" }, [turn("t3", null, { api_error: "quizs 退出码 4（UPSTREAM_TLS）" })]),
+      job("gate-sonnet", "3-gate-pre", { ...OUT, turn: "t0" }, [turn("t4", asked)], (_repo, wt) => {
+        writeFileSync(join(wt, "src", "doc.py"), lines("def title():", "    return 'new'"));
+        put(wt, "tests/new_probe.py", lines("x = 1"));
+      }),
+    ]);
+    const stage = (at: number, suffix: string): Record<string, unknown> => stagesAfter(states[at])[suffix] ?? {};
+    expect([stage(0, "2-contract")["status"], stage(0, "2-contract")["budget_stop"], stateAfter(states[0])["T001"]?.["status"]])
+      .toEqual(["failed", { ...TIME, turn: "t1" }, "blocked"]);
+    expect(lettersTo(states[0], OWNER).join(LF)).toContain("contract-glm 的回合时限用尽：跑了 2393 秒，上限 2400 秒，阶段已标为 failed（quizs 退出码 5（CANCELLED），回合 t1）。"
+      + "这不是模型接口报错：上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者。站主回复恢复后，重做这一阶段时内核会把上一回合停在哪里、用了多少告诉工人，让它接着做。");
+    expect(lettersTo(states[0], OWNER).join(LF)).not.toContain("遇到模型接口报错");
+    // 只读的岗位重做：输入里有这一节、写不改文件；交出了信，阶段的 budget_stop 去掉
+    expect(String(runnerCalls(states[1])[0]?.["prompt"])).toContain(lines("## 上一回合撞上预算中断（内核）", "",
+      "- 上一回合（t0）回合时限用尽：跑了 2393 秒，上限 2400 秒，什么也没交出。", "- 用量：跑了 2393 秒，工具调用 30 次（read 13、grep 14、find 2、ls 1），模型输出没有回报。",
+      "- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（先 grep 定位、再按段读），读够了就交差。",
+      "- 这一回合的时限没有变：先把确定的部分做完并交出来，没做完的写进交付信。"));
+    expect([stage(1, "2-contract")["status"], "budget_stop" in stage(1, "2-contract")]).toEqual(["paused", false]);
+    // 别的接口报错：照旧写“模型接口报错”，上一回合的 budget_stop 去掉
+    expect([stage(2, "2-contract")["status"], "budget_stop" in stage(2, "2-contract")]).toEqual(["failed", false]);
+    expect(lettersTo(states[2], OWNER).join(LF)).toContain("contract-glm 的回合遇到模型接口报错，阶段已标为 failed：quizs 退出码 4（UPSTREAM_TLS）（回合 t3）");
+    // 门禁重做：列出工作目录相对 HEAD 的改动与新文件，做法按命令输出写
+    const gate = String(runnerCalls(states[3])[0]?.["prompt"]);
+    expect(gate).toContain("- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）：共 2 个文件：src/doc.py（+1 -1）、tests/new_probe.py（新文件）。");
+    expect(gate).toContain("- 一条命令的原始输出超过上限，整个回合就结束：跑测试加 -q、只跑相关的用例，看 diff 与日志只取要的几行（git diff --stat、grep），不整份打印。");
+    expect([stage(3, "3-gate-pre")["status"], "budget_stop" in stage(3, "3-gate-pre")]).toEqual(["paused", false]);
   }, 600_000);
 });

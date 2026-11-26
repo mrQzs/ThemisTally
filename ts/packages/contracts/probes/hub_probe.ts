@@ -53,11 +53,11 @@ import { ENDPOINT_PATH, httpTransport } from "@themis/config/decisions-client";
 import { normcase } from "@themis/base/pypath";
 import type { SuperviseOptions } from "@themis/base/supervise";
 import {
-  auditClaudeStream, auditPiStream, claudePathRule, claudeSessionEffort, guardConfig, pathForms, piFlagsProblem, piReachProblem, refusalReason, sessionCutShort,
+  auditClaudeStream, auditPiStream, claudePathRule, claudeSessionEffort, claudeUsage, guardConfig, pathForms, piFlagsProblem, piReachProblem, refusalReason, sessionCutShort,
   streamEvents, turnCostUsd,
 } from "@themis/hub/audit";
 import { boundSpec, executorLine, hubBindings } from "@themis/hub/bindings";
-import { quizsLiveFiles, quizsUnready } from "@themis/hub/quizs";
+import { quizsBudgetStop, quizsLiveFiles, quizsUnready } from "@themis/hub/quizs";
 import * as constants from "@themis/hub/constants";
 import {
   answersQuestion, budgetProblems, contractDigest, contractPaths, contractRequirements, decisionsSection, dodCoverageProblems, externalFactProblems,
@@ -75,7 +75,7 @@ import { removeInputs, stageInputs } from "@themis/hub/inputs";
 import { INPUTS_INDEX } from "@themis/hub/constants";
 import { type Launcher, REAL_SOURCES, TurnRunner, type TurnSources } from "@themis/hub/turn";
 import { globPaths } from "@themis/dispatcher/instruction";
-import { KERNEL_ROOT, SCRIPTS_DIR, TEMPLATE_DIR, workspaceStatus } from "@themis/hub/kernel";
+import { KERNEL_ROOT, SCRIPTS_DIR, TEMPLATE_DIR, workspaceChanges, workspaceStatus } from "@themis/hub/kernel";
 import { kernelEnv, kernelPytest, kernelPytestEnv, kernelPython, runPd, setKernelPython } from "@themis/hub/runpd";
 import { DirLock, Hub, HubState, holdLetters, keepPrevious, ledgerEvents, letterMain, releaseHeld } from "@themis/hub/mailbox";
 import { letterErrors, parseLetter, renderLetter, stageOf } from "@themis/hub/letters";
@@ -478,6 +478,15 @@ export function hubPrompt(request: Record<string, unknown>, fromTagged: (tagged:
       }
       case "turn_prompt":
         value = turnPrompt(new Hub(textOf(a)), dictOf(b), textOf(c), textOf(d), e as PyValue[], textOf(f), g as PyValue, optionalText(h), i as PyValue, j as PyValue);
+        break;
+      case "quizs_budget_stop": // 第 229 轮：回合目录、api_error、用时、用量、工具调用、名册时限
+        value = quizsBudgetStop(textOf(a), textOf(b), c as PyValue, d as PyValue, dictOf(e), Number(f));
+        break;
+      case "workspace_changes": // 第 229 轮：第二个参数是不算的路径（列表）
+        value = workspaceChanges(textOf(a), new Set((b as PyValue[]).map((item) => textOf(item))));
+        break;
+      case "claude_usage": // 第 229 轮
+        value = claudeUsage(dictOf(a));
         break;
       case "regression_gates":
         value = regressionGates(new Hub(textOf(a)), dictOf(b));

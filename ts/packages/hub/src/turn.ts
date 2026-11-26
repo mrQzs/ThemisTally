@@ -35,7 +35,9 @@ import { DELIVERY_SHA256, deliveredOutput, deliveryProblem, interfaceProblem, to
 import { HubError } from "./errors.ts";
 import { DELIVER_EXTENSION, GUARD_EXTENSION, HUB_SHA256, hubImpl } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
-import { auditQuizsStream, effectiveSpec, quizsLiveFiles, quizsLivePlan, quizsOrphanBlock, quizsSnapshot, quizsWorktreeArgs, resolveQuizsCommand } from "./quizs.ts";
+import {
+  auditQuizsStream, effectiveSpec, quizsBudgetStop, quizsLiveFiles, quizsLivePlan, quizsOrphanBlock, quizsSnapshot, quizsWorktreeArgs, resolveQuizsCommand,
+} from "./quizs.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -303,7 +305,13 @@ export class TurnRunner {
     const seconds = (): number => this.sources.seconds();
     holdInterfaceError(current, audit, "overloads", overloaded, OVERLOAD_MAX_HOLDS, OVERLOAD_HOLD_REASON, "过载", seconds);
     holdInterfaceError(current, audit, "transients", quizsTransient || (loose && !overloaded && TRANSIENT.search(error) !== null), TRANSIENT_MAX_HOLDS, TRANSIENT_HOLD_REASON, "临时报错", seconds);
-    if (pyTruthy(pyGet(audit, "api_error"))) outputError = `模型接口报错（环境问题，不是工人的输出问题）：${pyStrValue(pyItem(audit, "api_error"))}`;
+    // 第 229 轮：撞上这一回合自己的预算（时限、门禁的命令输出）结束的，output_error 与阻塞信写明是哪一项、数是多少，不写“模型接口报错”
+    const stop = quizs && pyTruthy(pyGet(audit, "api_error")) && pyGet(audit, "rate_limited_until") === null
+      ? quizsBudgetStop(turnDir, pyStrValue(pyItem(audit, "api_error")), pyGet(result, "wall_seconds"), pyGet(audit, "usage"), pyItem(audit, "tool_calls") as PyDict,
+        spec.timeout ?? 1800)
+      : null;
+    if (stop !== null) outputError = `${pyStrValue(pyItem(stop, "reason"))}（这一回合的预算，不是模型接口报错）；${pyStrValue(pyItem(audit, "api_error"))}`;
+    else if (pyTruthy(pyGet(audit, "api_error"))) outputError = `模型接口报错（环境问题，不是工人的输出问题）：${pyStrValue(pyItem(audit, "api_error"))}`;
     else if (!pyTruthy(pyItem(audit, "violations"))) {
       [output, outputError] = pyTruthy(pyGet(audit, "delivery_error")) ? [null, pyStrValue(pyGet(audit, "delivery_error"))]
         : deliveredOutput(spec.role, pyGet(audit, "delivered"), spec.adapter, audit);
@@ -355,6 +363,7 @@ export class TurnRunner {
     summary.set("rate_limited_until", pyGet(audit, "rate_limited_until"));
     if (pyTruthy(pyGet(audit, "hold_reason"))) summary.set("hold_reason", pyItem(audit, "hold_reason"));
     if (down) summary.set("quizs_down", true);
+    if (stop !== null) summary.set("budget_stop", stop); // 第 229 轮：阶段标 failed 时记下（Engine.workerJob），重做的输入照它写
     return summary;
   }
 

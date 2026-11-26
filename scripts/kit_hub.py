@@ -663,6 +663,15 @@ QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION"
 #: 记号是 api_error（“quizs 退出码 4（UPSTREAM）”）里带全角括号的整段：光写 UPSTREAM 还会命中 UPSTREAM_CONNECTION（上一条已认）、
 #: UPSTREAM_TLS（证书或主机名校验失败，不是临时的）与带具体原因的（“UPSTREAM，STREAM_ERROR”这类，这一轮不动）
 QUIZS_UPSTREAM = "（UPSTREAM）"
+#: 第 229 轮：Quizs 因这一回合自己的预算结束回合（退出码 5、error_class 后面没有具体原因）的两种 api_error。11-26 T077 的合同端跑到
+#: 截止时刻被取消（CANCELLED，cancel_source deadline：最后一个请求开始时还剩 794 秒、多于收工具的 600 秒，回应流了 13 分钟还没完），
+#: 门禁端一条 bash 命令的原始输出超过 output-limits.json 的 raw_bytes（OUTPUT_BUDGET_EXCEEDED，cancel_source budget_controller；
+#: Quizs 只在工作区模式的命令输出超限时报它，模型的单次输出撞上 max_output_tokens 报的是 UPSTREAM 加 OUTPUT_TOKEN_LIMIT）。
+#: 两次的阻塞信都写成“模型接口报错”，站主要自己去翻回合记录。见 quizs_budget_stop
+QUIZS_CANCELLED, QUIZS_OUTPUT_STOP = "quizs 退出码 5（CANCELLED）", "quizs 退出码 5（OUTPUT_BUDGET_EXCEEDED）"
+#: 第 229 轮：撞上预算的回合写给站主的阻塞信（工人、quizs_budget_stop 的 reason、api_error、回合号、上限从哪来）
+BUDGET_STOP_LETTER = ("%s 的%s，阶段已标为 failed（%s，回合 %s）。这不是模型接口报错：%s。站主回复恢复后，重做这一阶段时内核会把"
+                      "上一回合停在哪里、用了多少告诉工人，让它接着做。")
 #: 第 142 轮：quizs 排队超时＝提供方的并发名额被占（Quizs 对一个提供方账户只开 1 个名额；结果不明的请求一直占着，要站主核实后释放）
 QUIZS_PERMIT_HELD = (
     "quizs 退出码 5（QUEUE_TIMEOUT）：提供方的并发名额被占着。要么另一个 quizs 回合正在用（等它结束即可）；"
@@ -1829,6 +1838,31 @@ def workspace_status(path: Path) -> List[Tuple[str, str]]:
     return entries
 
 
+#: 第 229 轮：workspace_changes 最多列出这么多个文件
+WORKSPACE_CHANGES_SHOWN = 20
+
+
+def workspace_changes(workspace: Path, skip: Collection[str] = ()) -> str:
+    """第 229 轮：工作目录相对 HEAD 的改动（git diff --numstat，不认改名）与没跟踪的新文件，写成一句（重做撞上预算的回合时告诉工人）。
+    skip 里的路径不算（战后门禁的工作目录里本来就有候选补丁）；git 报错（不是仓库、还没有提交）写“读不出”。"""
+    try:
+        tracked = git(["diff", "--numstat", "--no-renames", "-z", "HEAD"], workspace)
+        untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], workspace)
+    except HubError:
+        return "读不出（git 报错）"
+    items, nul, tab = [], chr(0), chr(9)
+    for entry in tracked.split(nul):
+        added, _tab, rest = entry.partition(tab)
+        deleted, _tab, path = rest.partition(tab)
+        if path and path not in skip:
+            items.append("%s（二进制）" % path if added == "-" else "%s（+%s -%s）" % (path, added, deleted))
+    items += ["%s（新文件）" % path for path in untracked.split(nul) if path and path not in skip]
+    if not items:
+        return "没有"
+    more = len(items) - WORKSPACE_CHANGES_SHOWN
+    return "共 %d 个文件：%s%s" % (len(items), "、".join(items[:WORKSPACE_CHANGES_SHOWN]), "，另有 %d 个没列出" % more if more > 0 else "")
+
+
 # ---------------------------------------------------------------------------
 # 回合：启动、审计、解析
 # ---------------------------------------------------------------------------
@@ -1956,6 +1990,25 @@ CLAUDE_REACH_NAMES = {"Read": "read", "Grep": "grep", "Glob": "find", "LS": "ls"
                       "MultiEdit": "edit", "NotebookEdit": "edit", "Bash": "bash"}
 
 
+#: 第 229 轮（候选 #106）：claude 回合的 token 用量照 pi、quizs 的键名记（键名，claude 在 result 帧 usage 里的名字）
+CLAUDE_USAGE_KEYS = (("input", "input_tokens"), ("cacheRead", "cache_read_input_tokens"), ("cacheWrite", "cache_creation_input_tokens"),
+                     ("output", "output_tokens"))
+
+
+def claude_usage(result: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """第 229 轮（候选 #106）：claude 回合的 token 用量，键名照 CLAUDE_USAGE_KEYS 换成 pi 的。原来整份 usage 原样记，turn_metrics 按 pi
+    的键名一个都取不到，规划端 99 个回合的 token 都加成 0。取 result 帧的 usage：实测它是这一次调用（这一回合）的用量，modelUsage 与
+    total_cost_usd 一样是整个会话的累计（续接的回合里是前几回合之和），不用。input_tokens 或 output_tokens 不是整数（没回报）时 None，
+    token_sum 当“未记”，不再按 0 加；缓存的两项没回报记 0。"""
+    usage = result.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    counts = {key: usage.get(name) for key, name in CLAUDE_USAGE_KEYS}
+    if not (_is_count(counts["input"]) and _is_count(counts["output"])):
+        return None
+    return {key: value if _is_count(value) else 0 for key, value in counts.items()}
+
+
 def audit_claude_stream(lines: Sequence[str], spec: Dict[str, Any], workspace: Optional[Path] = None,
                         repo: Optional[Path] = None) -> Dict[str, Any]:
     """读内核自己截下的事件流：白名单之外的 tool_use / server_tool_use、init 的工具与 MCP、模型；
@@ -2063,7 +2116,7 @@ def audit_claude_stream(lines: Sequence[str], spec: Dict[str, Any], workspace: O
             "thinking_tokens": thinking,
             "init_session": init.get("session_id"),
             "final_text": str(result.get("result") or ""), "is_error": bool(result.get("is_error")),
-            "cost_usd": result.get("total_cost_usd"), "usage": result.get("usage") or {},
+            "cost_usd": result.get("total_cost_usd"), "usage": claude_usage(result),
             "models": sorted(models), "terminal": bool(result), "api_error": api_error,
             "rate_limited_until": rejected_until if api_error and isinstance(rejected_until, int) else None}
 
@@ -2460,6 +2513,48 @@ def audit_quizs_stream(lines: Sequence[str], spec: Dict[str, Any]) -> Dict[str, 
     return audit
 
 
+def quizs_budget_stop(turn_dir: Path, api_error: str, wall_seconds: Any, usage: Any, tool_calls: Dict[str, Any],
+                      timeout: int) -> Optional[Dict[str, str]]:
+    """第 229 轮：quizs 回合是不是撞上这一回合自己的预算结束的（QUIZS_CANCELLED、QUIZS_OUTPUT_STOP）。是就交回 kind（timeout 或
+    output）、reason（停在哪一项、数是多少）、source（上限从哪来）与 usage（这一回合的用量）；别的报错、数读不出来（回合目录里没有
+    live-plan.json 或 output-limits.json、值不是正整数、用时不是数）时 None，照旧按模型接口报错写。
+    - 时限：CANCELLED 而且跑满上限的 95%。Quizs 的截止时刻取 --deadline（内核起回合前算的当下加名册时限）、起跑加 live plan 的
+      turn_timeout_ms 与 plan 到期三者最早的（Quizs 的 core/turn.ts），所以上限取前两者的较小者；用时从起进程算，冻快照的几秒不在里面。
+    - 命令输出：上限是内核写进回合目录的 output-limits.json 的 raw_bytes（只有工作区模式的门禁回合有）。"""
+    if api_error not in (QUIZS_CANCELLED, QUIZS_OUTPUT_STOP) or not _is_count(wall_seconds, float):
+        return None
+    output = usage.get("output") if isinstance(usage, dict) else None
+    if api_error == QUIZS_CANCELLED:
+        plan = pd.read_json_or(turn_dir / QUIZS_TURN_PLAN, None)
+        limit = plan.get("turn_timeout_ms") if isinstance(plan, dict) else None
+        if not _is_count(limit) or limit <= 0:
+            return None
+        limit = min(limit, timeout * 1000)
+        if wall_seconds * 20000 < limit * 19:
+            return None
+        stop = {"kind": "timeout", "reason": "回合时限用尽：跑了 %d 秒，上限 %d 秒" % (int(wall_seconds), limit // 1000),
+                "source": "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者"}
+    else:
+        limits = pd.read_json_or(turn_dir / QUIZS_OUTPUT_FILE, None)
+        raw = limits.get("raw_bytes") if isinstance(limits, dict) else None
+        if not _is_count(raw) or raw <= 0:
+            return None
+        stop = {"kind": "output", "reason": "命令输出超过上限：一条命令的原始输出超过 %d 字节，Quizs 结束了回合%s" % (
+            raw, "（本回合模型输出 %d token）" % output if _is_count(output) else ""),
+                "source": "上限是这一回合 output-limits.json 的 raw_bytes（内核给门禁回合定的命令输出上限）"}
+    counts = [(name, count) for name, count in tool_calls.items() if _is_count(count)]
+    stop["usage"] = "跑了 %d 秒，工具调用 %d 次%s，模型输出%s" % (
+        int(wall_seconds), sum(count for _name, count in counts),
+        "（%s）" % "、".join("%s %d" % item for item in counts) if counts else "",
+        " %d token" % output if _is_count(output) else "没有回报")
+    return stop
+
+
+def _is_count(value: Any, *also: type) -> bool:
+    """是整数（不算 bool）；also 给了 float 时浮点也算。"""
+    return isinstance(value, (int,) + also) and not isinstance(value, bool)
+
+
 def audit_pi_stream(lines: Sequence[str], spec: Dict[str, Any], workspace: Optional[Path] = None,
                     repo: Optional[Path] = None) -> Dict[str, Any]:
     allowed = set(spec["tools"])
@@ -2817,7 +2912,13 @@ class TurnRunner:
         hold_interface_error(session, audit, "transients",
                              quizs_transient or loose and not overloaded and bool(TRANSIENT_RE.search(error)),
                              TRANSIENT_MAX_HOLDS, TRANSIENT_HOLD_REASON, "临时报错")
-        if audit.get("api_error"):
+        # 第 229 轮：撞上这一回合自己的预算（时限、门禁的命令输出）结束的，output_error 与阻塞信写明是哪一项、数是多少，不写“模型接口报错”
+        stop = (quizs_budget_stop(turn_dir, str(audit["api_error"]), result.get("wall_seconds"), audit.get("usage"),
+                                  audit["tool_calls"], int(spec.get("timeout", 1800)))
+                if quizs and audit.get("api_error") and audit.get("rate_limited_until") is None else None)
+        if stop:
+            output_error = "%s（这一回合的预算，不是模型接口报错）；%s" % (stop["reason"], audit["api_error"])
+        elif audit.get("api_error"):
             output_error = "模型接口报错（环境问题，不是工人的输出问题）：%s" % audit["api_error"]
         elif not audit["violations"]:
             output, output_error = ((None, audit["delivery_error"]) if audit.get("delivery_error")
@@ -2875,6 +2976,8 @@ class TurnRunner:
             summary["hold_reason"] = audit["hold_reason"]
         if down:
             summary["quizs_down"] = True
+        if stop:
+            summary["budget_stop"] = stop  # 第 229 轮：阶段标 failed 时记下（Engine.worker_job），重做的输入照它写
         return summary
 
 
@@ -6015,6 +6118,30 @@ def live_manifest(listing: Dict[str, Any]) -> List[str]:
     return lines + list(QUIZS_WORKTREE_NOTE)
 
 
+#: 第 229 轮：撞上预算之后重做时，按停下的那一项给的做法
+BUDGET_STOP_ADVICE = {
+    "timeout": "- 这一回合的时限没有变：先把确定的部分做完并交出来，没做完的写进交付信。",
+    "output": "- 一条命令的原始输出超过上限，整个回合就结束：跑测试加 -q、只跑相关的用例，看 diff 与日志只取要的几行（git diff --stat、grep），不整份打印。",
+}
+
+
+def budget_stop_lines(ts: Dict[str, Any], suffix: str, spec: Dict[str, Any], workspace: Path, stop: Dict[str, Any]) -> List[str]:
+    """第 229 轮：上一回合撞上这一回合的预算（时限、命令输出）中断，阶段重做时附在输入里：停在哪里、用了多少；会改文件的岗位另附工作区里
+    已有的改动（战后门禁不算候选补丁本来就有的文件），叫它接着做，不重读整份大文件、不整份重写。"""
+    lines = ["", "## 上一回合撞上预算中断（内核）", "",
+             "- 上一回合（%s）%s，什么也没交出。" % (stop.get("turn"), stop.get("reason")), "- 用量：%s。" % stop.get("usage")]
+    if set(spec.get("tools") or ()) <= set(READ_TOOLS):
+        lines.append("- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（先 grep 定位、再按段读），读够了就交差。")
+    else:
+        skip: Set[str] = set()
+        if suffix == "6-gate-post":  # 候选补丁带来的改动在 apply_candidate 记下的 baseline_status 里（取记录的写法同下面的 whitebox_seeded）
+            record = ts["workspaces"].get("post-%s" % Path(ts["exec"].get("run_dir") or ".").name) or {}
+            skip = {item[1] for item in record.get("baseline_status") or []}
+        lines += ["- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）：%s。" % workspace_changes(workspace, skip),
+                  "- 先看工作区，已改好的不要重做；不要重读整份大文件（先 grep 定位、再按段读），也不要整份重写文件（用 edit 只改要改的几处）。"]
+    return lines + [BUDGET_STOP_ADVICE["output" if stop.get("kind") == "output" else "timeout"]]
+
+
 def turn_prompt(hub: Hub, ts: Dict[str, Any], agent: str, task_id: str, letters: List[str],
                 workspace: Path, error: Optional[str] = None, inputs: Optional[Path] = None,
                 resume: Optional[Dict[str, Any]] = None, routing_note: Optional[str] = None) -> str:
@@ -6055,6 +6182,9 @@ def turn_prompt(hub: Hub, ts: Dict[str, Any], agent: str, task_id: str, letters:
                   "- 上一回合跑满时限，什么也没交出。" + (
                       "工作目录里它留下的改动还在：先 `git status`、`git diff` 看清楚，在上面接着做，不要从头调查。"
                       if spec.get("workspace") == "stage" else "这一回合先把确定的部分交出来，不要从头调查。")]
+    stop = ts["stages"][suffix].get("budget_stop") if suffix in ts.get("stages", {}) else None
+    if stop:  # 第 229 轮：上一回合撞上这一回合的预算中断（Engine.worker_job 记下的）
+        parts += budget_stop_lines(ts, suffix, spec, workspace, stop)
     owner = ts["stages"][suffix].get("owner_text") if suffix in ts.get("stages", {}) else None
     if owner:
         # 第 54 轮：T011 站主第二封信把门禁热修补收窄到 6 处、不复核、不读 events.jsonl，协调人的任务书照旧写
@@ -6928,11 +7058,18 @@ class Engine:
             # timed_out：下一回合的输入提醒它工作目录里的改动还在，接着做（第 53 轮）
             ts["stages"][suffix].update(status="failed", note="回合作废：%s" % reason,
                                         timed_out=bool(turn.get("timed_out")))
+            # 第 229 轮：撞上这一回合预算的，记下停在哪里、用了多少：重做时 turn_prompt 照它告诉工人接着做，交出信时去掉
+            stop = turn.get("budget_stop")
+            if stop:
+                ts["stages"][suffix]["budget_stop"] = dict(stop, turn=turn["turn_id"])
+            else:
+                ts["stages"][suffix].pop("budget_stop", None)
             if turn.get("api_error") and not turn["violations"] and not turn.get("rate_limited_until"):
                 # 环境问题（例如 2026-10-19 旧机器上的 403）：协调人也会遇到同样的错，直接交给站主。带着
                 # rate_limited_until 走到这里的只有当场重交的回合（第 108 轮）：限流过后协调人照常能返工，交给它
-                self.escalate(ts, "%s 的回合遇到模型接口报错，阶段已标为 failed：%s（回合 %s）" % (
-                    agent, turn["api_error"], turn["turn_id"]))
+                self.escalate(ts, BUDGET_STOP_LETTER % (agent, stop["reason"], turn["api_error"], turn["turn_id"], stop["source"])
+                              if stop else "%s 的回合遇到模型接口报错，阶段已标为 failed：%s（回合 %s）" % (
+                                  agent, turn["api_error"], turn["turn_id"]))
                 self.hub.save_state(state)
                 return
             self.hub.save_state(state)
@@ -6956,6 +7093,7 @@ class Engine:
         stage = ts["stages"][suffix]
         stage["fields"] = fields
         stage.pop("timed_out", None)  # 这一回合交出了信：上一回合超时的提醒用过了
+        stage.pop("budget_stop", None)  # 第 229 轮：撞上预算的提醒也用过了
         stage["last_letter"] = meta["type"]  # 合同端发“阻塞”指出规划有缺陷时，协调人能退回规划端（第 15 轮）
         if meta["type"] in ("交付", "返工完成"):
             if problems:
@@ -7739,7 +7877,7 @@ def running_hub(runner: Path) -> str:
 
 
 #: 回合读进去的上下文：每次模型调用的新输入、缓存读、缓存写之和（pi 的 usage 键名）。pi 岗位不回报花费，
-#: 配额花在哪只看得到这几项；claude 回合的记录里没有 usage，记为没有
+#: 配额花在哪只看得到这几项。claude 回合第 229 轮起也照这几个键名记（claude_usage）；之前的记录是 claude 的原样，键名对不上，加成 0
 USAGE_PROMPT_KEYS = ("input", "cacheRead", "cacheWrite", "cacheWrite1h")
 
 
@@ -7788,7 +7926,7 @@ def recorded_sum(rows: List[Dict[str, Any]], key: str) -> str:
 
 def spend_cap_problem(hub: Hub, ts: Dict[str, Any], agent: str) -> Optional[str]:
     """任务的花费上限（第 136 轮）：已知花费加上这一回合的预占（同一工人在这个主任务里花得最多的一回合）超过上限时
-    交回说明，否则 None。美元只有 claude 回合回报，token 只有 pi 回合回报；执行端（调度器 run）的花费不在回合记录里。
+    交回说明，否则 None。美元只有 claude 回合回报，token 是 pi、quizs 回合与第 229 轮起的 claude 回合回报；执行端（调度器 run）的花费不在回合记录里。
     没设上限的主任务不读回合记录。"""
     cap = ts.get("spend_cap")
     if not isinstance(cap, dict):

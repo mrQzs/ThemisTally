@@ -22,6 +22,24 @@ const SEP = WIN ? BS : "/";
 /** json.loads 抛的这几种，stream_events 当成读不出来的行；别的照样抛出。 */
 const UNREADABLE_KINDS = new Set(["ValueError", "JSONDecodeError", "RecursionError"]);
 
+/** 第 229 轮（候选 #106）：claude 回合的 token 用量照 pi、quizs 的键名记（键名，claude 在 result 帧 usage 里的名字）。 */
+export const CLAUDE_USAGE_KEYS: readonly (readonly [string, string])[] = [
+  ["input", "input_tokens"], ["cacheRead", "cache_read_input_tokens"], ["cacheWrite", "cache_creation_input_tokens"], ["output", "output_tokens"],
+];
+
+/**
+ * 第 229 轮（候选 #106）：kit_hub 的 claude_usage。取 result 帧的 usage（这一回合的用量；modelUsage 是整个会话的累计，不用），键名照 CLAUDE_USAGE_KEYS
+ * 换成 pi 的；input_tokens 或 output_tokens 不是整数（没回报）时 null，缓存的两项没回报记 0。
+ */
+export function claudeUsage(result: PyDict): PyDict | null {
+  const usage = pyGet(result, "usage");
+  if (!(usage instanceof Map)) return null;
+  const counts = CLAUDE_USAGE_KEYS.map(([key, name]): [string, PyValue] => [key, usage.get(name) ?? null]);
+  const isInt = (value: PyValue): value is bigint => typeof value === "bigint";
+  if (!isInt(counts[0]?.[1] ?? null) || !isInt(counts[3]?.[1] ?? null)) return null;
+  return new Map<PyKey, PyValue>(counts.map(([key, value]) => [key, isInt(value) ? value : 0n]));
+}
+
 /** （这一回合的花费，会话累计的花费）。claude 的 total_cost_usd 是会话累计值，减去上一回合记下的（第 16 轮）。 */
 export function turnCostUsd(adapter: string, session: PyValue, reported: PyValue): [number | null, number | null] {
   if (reported === null) return [null, null];
@@ -221,7 +239,7 @@ export function auditClaudeStream(lines: readonly string[], spec: PyValue, works
     ["delivered_unreadable", deliveredUnreadable], ["deliver_refusals", refusals], ["deliver_last_refusal", lastRefusal],
     ["thinking_chars", null], ["thinking_tokens", thinking],
     ["init_session", pyGet(init, "session_id")], ["final_text", pyStrValue(or(pyGet(result, "result"), ""))],
-    ["is_error", pyTruthy(pyGet(result, "is_error"))], ["cost_usd", pyGet(result, "total_cost_usd")], ["usage", or(pyGet(result, "usage"), new Map())],
+    ["is_error", pyTruthy(pyGet(result, "is_error"))], ["cost_usd", pyGet(result, "total_cost_usd")], ["usage", claudeUsage(result)],
     ["models", pySorted(models.values())], ["terminal", result.size > 0], ["api_error", apiError],
     ["rate_limited_until", apiError !== null && isPyInt(rejectedUntil) ? rejectedUntil : null],
   ]);

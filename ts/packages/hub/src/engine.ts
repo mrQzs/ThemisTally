@@ -560,6 +560,7 @@ export class Engine implements Landing {
     const stage = dict(pyItem(pyItem(ts, "stages"), suffix), "[]=");
     stage.set("fields", fields);
     stage.delete("timed_out"); // 这一回合交出了信：上一回合超时的提醒用过了
+    stage.delete("budget_stop"); // 第 229 轮：撞上预算的提醒也用过了
     stage.set("last_letter", pyItem(meta, "type")); // 合同端发“阻塞”指出规划有缺陷时，协调人能退回规划端（第 15 轮）
     if (isDelivery(meta.get("type"))) {
       if (problems.length > 0) {
@@ -594,10 +595,16 @@ export class Engine implements Landing {
     // timed_out：下一回合的输入提醒它工作目录里的改动还在，接着做（第 53 轮）
     dict(pyItem(pyItem(ts, "stages"), suffix), "update").set("status", "failed").set("note", `回合作废：${reason}`)
       .set("timed_out", pyTruthy(pyGet(turn, "timed_out")));
+    // 第 229 轮：撞上这一回合预算的，记下停在哪里、用了多少：重做时 turnPrompt 照它告诉工人接着做，交出信时去掉
+    const stop = pyGet(turn, "budget_stop");
+    const failed = dict(pyItem(pyItem(ts, "stages"), suffix), "[]=");
+    if (pyTruthy(stop)) failed.set("budget_stop", new Map([...dict(stop, "update"), ["turn", pyItem(turn, "turn_id")]]));
+    else failed.delete("budget_stop");
     if (pyTruthy(pyGet(turn, "api_error")) && !pyTruthy(pyItem(turn, "violations")) && !pyTruthy(pyGet(turn, "rate_limited_until"))) {
       // 环境问题（例如 2026-10-19 旧机器上的 403）：协调人也会遇到同样的错，直接交给站主。带着 rate_limited_until 走到这里的只有
       // 当场重交的回合（第 108 轮）：限流过后协调人照常能返工，交给它
-      await this.escalate(ts, `${agent} 的回合遇到模型接口报错，阶段已标为 failed：${pyStrValue(pyItem(turn, "api_error"))}（回合 ${pyStrValue(pyItem(turn, "turn_id"))}）`);
+      await this.escalate(ts, pyTruthy(stop) ? budgetStopLetter(agent, stop, turn)
+        : `${agent} 的回合遇到模型接口报错，阶段已标为 failed：${pyStrValue(pyItem(turn, "api_error"))}（回合 ${pyStrValue(pyItem(turn, "turn_id"))}）`);
       await this.hub.saveState(state);
       return;
     }
@@ -999,6 +1006,12 @@ const isDelivery = (kind: string | undefined): boolean => kind === "交付" || k
 
 /** output_problem 交回的：None、文字，或者回合记下的 output_error（任何值，照 Python 当真假用）。 */
 const problemText = (value: PyValue): string | null => (pyTruthy(value) ? pyStrValue(value) : null);
+
+/** 第 229 轮：撞上预算的回合写给站主的阻塞信（kit_hub 的 BUDGET_STOP_LETTER，取值的先后同那里的元组）。 */
+function budgetStopLetter(agent: string, stop: PyValue, turn: PyDict): string {
+  return `${agent} 的${pyStrValue(pyItem(stop, "reason"))}，阶段已标为 failed（${pyStrValue(pyItem(turn, "api_error"))}，回合 ${pyStrValue(pyItem(turn, "turn_id"))}）。`
+    + `这不是模型接口报错：${pyStrValue(pyItem(stop, "source"))}。站主回复恢复后，重做这一阶段时内核会把上一回合停在哪里、用了多少告诉工人，让它接着做。`;
+}
 
 /** state["tasks"]：不检查，交给后面的 pyGet、pyItem 照各自的操作报错。 */
 function tasksOf(state: StateLike): PyValue {

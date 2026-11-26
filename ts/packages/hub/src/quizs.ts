@@ -6,7 +6,7 @@
 // 也下沉过去，执行端的事件流摘要共用。
 import { findBunOnPath } from "@themis/base/native";
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
-import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
+import { PyJsonError, type PyDict, type PyKey, type PyValue, loads } from "@themis/base/pyjson";
 import { jsonlLines } from "@themis/base/jsonl";
 import { purePathStr } from "@themis/base/pypath";
 import { pyStrip } from "@themis/base/pyre";
@@ -14,15 +14,16 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { type SuperviseResult, runSupervised } from "@themis/base/supervise";
 import { runCapture } from "@themis/dispatcher/pi-cli";
 import {
+  QUIZS_OUTPUT_FILE, QUIZS_TURN_PLAN,
   fencedJson, quizsCacheRoot, quizsCommandProfile as commandProfile, quizsErrorReason, quizsLiveFiles, quizsLivePlan, quizsNativeDir,
   quizsWorktreeArgs as worktreeArgs, quizsWorktreeUnready, resolveQuizsCommand as quizsCommand,
 } from "@themis/dispatcher/quizs";
-import { DispatchError } from "@themis/dispatcher/repo";
+import { DispatchError, readJsonOr } from "@themis/dispatcher/repo";
 import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CERT_MARGIN, QUIZS_DOWN_FILE, QUIZS_OUTPUT_CUT, QUIZS_PERMIT_HELD,
+  EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CANCELLED, QUIZS_CERT_MARGIN, QUIZS_DOWN_FILE, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_STOP, QUIZS_PERMIT_HELD,
   QUIZS_FORMAT_NOTE, QUIZS_SCHEMA_NOTES, QUIZS_STATE_DIR, QUIZS_PREPARE_TIMEOUT, QUIZS_STATUS_TIMEOUT, QUIZS_WORKTREE_ROLES,
   ROSTER, THROTTLE_RESET_MARGIN,
   type RosterSpec,
@@ -322,4 +323,37 @@ export function auditQuizsStream(lines: readonly string[], spec: PyValue): PyDic
   audit.set("delivered", fencedJson(pyTruthy(text) ? pyStrValue(text) : ""));
   if (audit.get("delivered") === null) audit.set("delivery_error", "最后的回答里没有恰好一个能解析成 JSON 对象的 json 代码块（quizs 用代码块交差）");
   return audit;
+}
+
+/**
+ * 第 229 轮：kit_hub 的 quizs_budget_stop。quizs 回合是不是撞上这一回合自己的预算结束的（QUIZS_CANCELLED、QUIZS_OUTPUT_STOP）：是就交回 kind、
+ * reason、source 与 usage；别的报错、数读不出来（回合目录里没有 live-plan.json 或 output-limits.json、值不是正整数、用时不是数）时 null。
+ * 时限的上限取 live plan 的 turn_timeout_ms 与名册时限的较小者（Quizs 的截止时刻是 --deadline 与起跑加 turn_timeout_ms 里早的那个），跑满 95% 才算。
+ */
+export function quizsBudgetStop(turnDir: string, apiError: string, wallSeconds: PyValue, usage: PyValue, toolCalls: PyDict, timeout: number): PyDict | null {
+  const wall = typeof wallSeconds === "number" ? wallSeconds : typeof wallSeconds === "bigint" ? Number(wallSeconds) : null;
+  if ((apiError !== QUIZS_CANCELLED && apiError !== QUIZS_OUTPUT_STOP) || wall === null) return null;
+  const isInt = (value: PyValue): value is bigint => typeof value === "bigint";
+  const output = usage instanceof Map ? (usage.get("output") ?? null) : null;
+  let stop: PyDict;
+  if (apiError === QUIZS_CANCELLED) {
+    const plan = readJsonOr(join(turnDir, QUIZS_TURN_PLAN), null);
+    const given = plan instanceof Map ? (plan.get("turn_timeout_ms") ?? null) : null;
+    if (!isInt(given) || given <= 0n) return null;
+    const limit = Math.min(Number(given), timeout * 1000);
+    if (wall * 20000 < limit * 19) return null;
+    stop = new Map<string, PyValue>([["kind", "timeout"], ["reason", `回合时限用尽：跑了 ${Math.trunc(wall)} 秒，上限 ${Math.floor(limit / 1000)} 秒`],
+      ["source", "上限取这一回合 live plan 的 turn_timeout_ms 与名册时限的较小者"]]);
+  } else {
+    const limits = readJsonOr(join(turnDir, QUIZS_OUTPUT_FILE), null);
+    const raw = limits instanceof Map ? (limits.get("raw_bytes") ?? null) : null;
+    if (!isInt(raw) || raw <= 0n) return null;
+    stop = new Map<string, PyValue>([["kind", "output"],
+      ["reason", `命令输出超过上限：一条命令的原始输出超过 ${raw} 字节，Quizs 结束了回合${isInt(output) ? `（本回合模型输出 ${output} token）` : ""}`],
+      ["source", "上限是这一回合 output-limits.json 的 raw_bytes（内核给门禁回合定的命令输出上限）"]]);
+  }
+  const counts = [...toolCalls].filter((entry): entry is [PyKey, bigint] => isInt(entry[1]));
+  const listed = counts.length ? `（${counts.map(([name, n]) => `${pyStrValue(name)} ${n}`).join("、")}）` : "";
+  stop.set("usage", `跑了 ${Math.trunc(wall)} 秒，工具调用 ${counts.reduce((sum, [, n]) => sum + n, 0n)} 次${listed}，模型输出${isInt(output) ? ` ${output} token` : "没有回报"}`);
+  return stop;
 }

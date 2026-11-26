@@ -1451,6 +1451,12 @@ def op_hub_prompt(request):
         elif fn == "turn_prompt":
             repo, ts, agent, task_id, letters, workspace, error, inputs, resume, routing_note = args
             value = kit_hub.turn_prompt(hub(repo), ts, agent, task_id, letters, Path(workspace), error, path(inputs), resume, routing_note)
+        elif fn == "quizs_budget_stop":  # 第 229 轮：回合目录、api_error、用时、用量、工具调用、名册时限
+            value = kit_hub.quizs_budget_stop(Path(args[0]), *args[1:])
+        elif fn == "workspace_changes":  # 第 229 轮：第二个参数是不算的路径（列表）
+            value = kit_hub.workspace_changes(Path(args[0]), set(args[1]))
+        elif fn == "claude_usage":  # 第 229 轮
+            value = kit_hub.claude_usage(*args)
         elif fn in ("regression_gates", "budget_usage"):
             value = getattr(kit_hub, fn)(hub(args[0]), args[1])
         elif fn == "worker_env":

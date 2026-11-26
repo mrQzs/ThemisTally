@@ -73,6 +73,7 @@ const TESTS = [
   "test_worker_delivery_hands_over_to_the_kernel_jev_only_when_it_passes", "test_worker_delivery_is_verified_then_forwarded",
   "test_worker_retries_stop_when_the_output_stays_invalid", "test_worker_turn_with_violation_is_not_delivered",
   "test_a_timed_out_read_only_turn_is_redone_in_a_new_session", // 第 180 轮
+  "test_a_budget_stopped_turn_tells_the_owner_which_budget_and_the_redo_picks_up_from_it", // 第 229 轮
 ];
 const FLOW_I1 = [
   "Engine.escalate", "Engine.worker_job", "Engine.auto_jev", "Engine.stage_workspace", "Engine.verify_delivery", "Engine.after_delivery", "Engine.finish_kernel_stage",
