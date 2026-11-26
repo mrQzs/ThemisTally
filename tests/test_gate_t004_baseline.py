@@ -1017,12 +1017,12 @@ describe('对话框（W6）', () => {
     inMountLayer(dialog, container);
   });
 
-  it('打开时焦点进对话框，落在第一个可聚焦元素（头部的关闭钮，名称「关闭（Esc）」）', () => {
+  // 11-26 站主收窄（T082 之前）：只钉“焦点在框内”，落在哪一个由 T082 的门禁定（T082 起不落在页头关闭钮上）
+  it('打开时焦点进对话框（落在框内；框内第一个可聚焦元素是头部的关闭钮，名称「关闭（Esc）」）', () => {
     const { dialog } = openDialog();
     const list = focusables(dialog);
     expect(list.length).toBeGreaterThanOrEqual(4);
     expect(dialog.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).toBe(list[0]);
     expect(list[0].getAttribute('aria-label')).toBe('关闭（Esc）');
   });
 
@@ -1215,11 +1215,12 @@ describe('抽屉', () => {
     inMountLayer(drawer, container);
   });
 
-  it('打开时焦点进抽屉，落在第一个可聚焦元素', () => {
+  // 11-26 站主收窄（T082 之前）：只钉“焦点在抽屉内”，落在哪一个由 T082 的门禁定
+  it('打开时焦点进抽屉（落在抽屉内）', () => {
     const { drawer } = openDrawer();
     const list = focusables(drawer);
     expect(list.length).toBeGreaterThanOrEqual(4);
-    expect(document.activeElement).toBe(list[0]);
+    expect(drawer.contains(document.activeElement)).toBe(true);
   });
 
   it('不困焦点：末元素 Tab、首元素 Shift+Tab 都不被 preventDefault', () => {

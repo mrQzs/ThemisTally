@@ -1121,7 +1121,8 @@ async function openByEnter(row: HTMLElement) {
 
 function drawerBehaviour(label: string, hash: string, rowCount: number, setup: () => void) {
   describe(label + ' 抽屉的焦点与 Esc', () => {
-    it('Enter 与点击行都能打开；aria-modal=false、没有遮罩与模态；打开后焦点在头部「关闭（Esc）」钮', async () => {
+    // 11-26 站主收窄（T082 之前）：打开后只钉“焦点在抽屉内”，落在哪一个由 T082 的门禁定
+    it('Enter 与点击行都能打开；aria-modal=false、没有遮罩与模态；打开后焦点在抽屉内', async () => {
       setup();
       await mountApp(hash);
       const rs = tbodyRows();
@@ -1133,7 +1134,7 @@ function drawerBehaviour(label: string, hash: string, rowCount: number, setup: (
       expect(d.getAttribute('aria-modal')).toBe('false');
       expect(document.querySelectorAll('[aria-modal="true"]').length).toBe(0);
       expect((d.parentElement as HTMLElement).querySelector('[class*="scrim"], [class*="backdrop"]'), '抽屉所在挂载层里没有遮罩').toBeNull();
-      expect(document.activeElement).toBe(closeBtn());
+      expect(d.contains(document.activeElement), '打开后焦点在抽屉内').toBe(true);
       key('Escape');
       expect(dialog()).toBeNull();
       fireEvent.click(rs[1]);
@@ -1147,7 +1148,7 @@ function drawerBehaviour(label: string, hash: string, rowCount: number, setup: (
       await mountApp(hash);
       const rs = tbodyRows();
       await openByEnter(rs[0]);
-      expect(document.activeElement).toBe(closeBtn());
+      expect((dialog() as HTMLElement).contains(document.activeElement), '打开后焦点在抽屉内').toBe(true);
       key('Escape');
       expect(dialog()).toBeNull();
       expect(document.activeElement).toBe(rs[0]);
@@ -1161,6 +1162,8 @@ function drawerBehaviour(label: string, hash: string, rowCount: number, setup: (
       await mountApp(hash);
       const rs = tbodyRows();
       await openByEnter(rs[0]);
+      // 11-26 站主收窄（T082 之前）：提示靠关闭钮获得焦点才出现，这里显式把焦点放上去（打开时焦点已在它上面时这一步不发事件）
+      focusOn(closeBtn());
       advance(399);
       expect(document.querySelector('[role="tooltip"]')).toBeNull();
       advance(1);
@@ -3602,7 +3605,7 @@ def test_d04_d05_probe_plugins(pipeline):
     操作三种情形、「详情」格无可聚焦元素）；两个小节与「没有」；[核对全部] 可点；isEmpty 规则；抽屉——点「详情」行开（启停按钮的禁用与“点禁用钮不开”
     在 T022 退役，T022 规划报告 §16.3 R10、R11）；标题、warning 条、manifest 小节（dl 顺序、
     权限（缺）、列表、checks 不显示）、资源哈希（前 12 位加…、title 全文）、锁（generation、全文、复制三结果、不弹轻提示）、[重新核对] 可点；读取中、出错（pre 纯文本）、
-    过期回应丢弃；焦点与 Esc（Enter 与点击打开、aria-modal=false、无遮罩、焦点进关闭钮、400ms 内 Esc 回触发行、提示出现后两次 Esc、抽屉外 Esc 与点击不关、
+    过期回应丢弃；焦点与 Esc（Enter 与点击打开、aria-modal=false、无遮罩、焦点进抽屉、400ms 内 Esc 回触发行、提示出现后两次 Esc、抽屉外 Esc 与点击不关、
     换行后焦点回后打开那行、关闭后选中行保留、切路由抽屉消失）。"""
     assert_probe_ok(pipeline, "plugins")
 
