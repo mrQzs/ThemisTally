@@ -1,0 +1,359 @@
+{
+  "schema_version": 1,
+  "task_id": "t074-desktop-live-follow",
+  "plan_version": 2,
+  "title": "运行中的实时性：事件跟随、计数随推送更新、回到前台刷新",
+  "repository": "ThemisTally",
+  "base_sha": "688f763f306d44c63f2c3e6755c9047821b999fc",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/tasks/tab-Events.tsx",
+      "desktop/web/src/pages/tasks/common-FileReader.tsx",
+      "desktop/web/src/App.tsx",
+      "desktop/web/src/shell/PageFrame.tsx"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/live/fileFollow.ts",
+      "desktop/web/tests/live-file-follow.test.ts",
+      "desktop/web/tests/live-events-tab.test.tsx",
+      "desktop/web/tests/live-tab-counts.test.tsx",
+      "desktop/web/tests/live-focus-refresh.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t074_*.py",
+      "tests/test_gate_t0*.py",
+      "desktop/web/tests/live-api.test.ts",
+      "desktop/web/src/live/transport.ts",
+      "desktop/web/src/live/mode.ts",
+      "desktop/web/src/live/events.ts",
+      "desktop/web/src/live/useLiveStatus.ts",
+      "desktop/web/src/live/connection.ts",
+      "desktop/web/src/live/attemptNotices.ts",
+      "desktop/web/src/live/hostSettings.ts",
+      "desktop/web/src/components/**",
+      "desktop/web/src/shell/TabBar.tsx",
+      "desktop/web/src/shell/routes.ts",
+      "desktop/web/src/shellpages/**",
+      "desktop/web/src/pages/tasks/AttemptDetailView.tsx",
+      "desktop/web/src/pages/tasks/TaskListView.tsx",
+      "desktop/web/src/pages/tasks/tab-Checks.tsx",
+      "desktop/web/src/pages/tasks/tab-Files.tsx",
+      "desktop/web/src/pages/tasks/tab-Summary.tsx",
+      "desktop/web/src/pages/tasks/tab-Patch.tsx",
+      "desktop/web/src/pages/tasks/tab-Report.tsx",
+      "desktop/web/src/pages/tasks/tasks-data.ts",
+      "desktop/web/src/pages/tasks/tasks-model.ts",
+      "desktop/web/src/pages/tasks/tasks-groups.ts",
+      "desktop/web/src/pages/tasks/tasks-route.ts",
+      "desktop/web/src/pages/tasks/tasks-format.ts",
+      "desktop/web/src/pages/tasks/tasks-detail.css",
+      "desktop/web/src/pages/tasks/tasks-list.css",
+      "desktop/web/src/pages/tasks/tasks-tabs.css",
+      "desktop/web/src/mock/tasks-live.ts",
+      "desktop/web/src/mock/**",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/**",
+      "scripts/**",
+      "README.md",
+      "ts/packages/ui/README.md",
+      "desktop/web/README.md"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "check:contract"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "契约检查：通过"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t074_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4320,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "事件页签在真实模式下自己长——活动时挂载即读第一页（`follow=1`）、只追加写完整的行、`poll_after_ms` 决定下一次间隔（缺省 2000、夹到 [1000, 30000]）、串行轮询、只认最后一次请求；挂载时不在四态就只发一次不带 follow 的读、之后没有任何请求、跟随开关禁用且原因逐字「attempt 已结束，没有新事件」",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "运行中的 attempt 的事件不用手动刷新就能看到，已结束的 attempt 也能看到已有的那一屏（与桩模式一致）"
+    },
+    {
+      "id": "D02",
+      "text": "跟随链的失败语义写死——2/4/8/16/30 秒退避共 5 次、成功清零、409 从头最多 3 次、拿不到游标就停（不算失败）、离开运行中补读一次末尾、卸载即停且没有遗留计时器",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "失败不刷屏、不无限重试，也不丢末尾那一行"
+    },
+    {
+      "id": "D03",
+      "text": "`desktop/web/src/api.ts` 的跟随读函数形状写死——`GET /api/v1/attempts/<task>/<attempt>/file` 带 `path`／`follow:'1'`／可选 `cursor`、时限 60、409 认得出；返回类型逐字 `Promise<HttpReply<FileData>>`，`FileData` 一字不改，窄化只在 followFile 判信封与 fileFollow 读 `poll_after_ms` 两处；`readFile` 与既有导出、文件头一字不改；类型检查与打包通过",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "与服务的跟随契约逐字对齐，不动别的读函数，也不因类型对不上而 tsc 红"
+    },
+    {
+      "id": "D04",
+      "text": "失败块文案——`command` 为空或 `exit_code` 为 null 时只写「没能读到 <路径>」与 messages，正常信封文案一字不变",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "服务合成的失败信封不再显示「命令（）返回退出码 。」"
+    },
+    {
+      "id": "D05",
+      "text": "Tab 栏计数随推送更新——推来新状态时 `running`／`needJudge` 两个数跟着变，旧 `getStatus` 响应不覆盖新计数，相同计数不换引用，夹具模式不建流",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "不用切路由就知道有几个在跑、几个要你判断"
+    },
+    {
+      "id": "D06",
+      "text": "窗口回到前台时当前页重读一次——可见性变化或 focus 触发一次读、5 秒内第二次不读、在读时不读、模态框打开不读、隐藏不读、卸载后不读、失败保留旧数据与原 phase",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "切回窗口就能看到最新状态，不打断用户输入"
+    },
+    {
+      "id": "D07",
+      "text": "服务端与既有行为零改动——`ts/packages/ui/src/readroutes.ts`、`desktop/web/src/live/transport.ts`、`desktop/web/src/live/mode.ts`、`desktop/web/src/live/events.ts`、`desktop/web/src/live/useLiveStatus.ts`、`desktop/web/src/components/LogFollow.tsx`、`desktop/web/src/shell/TabBar.tsx`、`desktop/web/src/mock/tasks-live.ts`、`desktop/web/src/pages/tasks/AttemptDetailView.tsx`、`desktop/web/tests/live-api.test.ts` 与全部 `tests/test_gate_*.py` 一个字不改",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "本片只做前端实时性，不牵动服务与别人的断言"
+    },
+    {
+      "id": "D08",
+      "text": "新增四份测试在位且全绿（跟随逻辑、事件页签、计数、焦点刷新），桩模式与陈列页行为不变",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "新行为有独立证据，既有行为不回退"
+    },
+    {
+      "id": "D09",
+      "text": "所有修改都在允许集合内（scope 报告无越界），没有新增或升级依赖（`desktop/web/package.json` 与 `desktop/web/package-lock.json` 一字未改），没有在 `desktop/web/src/pages/tasks/` 下加文件，类型检查与打包通过",
+      "evidence": [
+        "scope",
+        "review",
+        "V02"
+      ]
+    },
+    {
+      "id": "D10",
+      "text": "没有删除、跳过或弱化既有测试",
+      "evidence": [
+        "R01",
+        "V01",
+        "review"
+      ]
+    },
+    {
+      "id": "D11",
+      "text": "执行报告逐项说明 D01–D10，列出自检命令与结果、遗留问题与阻塞原因",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 4,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 16200,
+    "cost_budget": null
+  }
+}
