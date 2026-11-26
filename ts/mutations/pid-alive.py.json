@@ -1,0 +1,81 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/test_pid_alive.py",
+    "-q",
+    "-p",
+    "no:cacheprovider"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "P01 拒绝访问当成不在：主人活着也被接管",
+      "file": "scripts/pi_dispatch.py",
+      "old": "{ERROR_INVALID_PARAMETER: False, ERROR_ACCESS_DENIED: True}",
+      "new": "{ERROR_INVALID_PARAMETER: False, ERROR_ACCESS_DENIED: False}"
+    },
+    {
+      "name": "P02 拒绝访问当成不知道",
+      "file": "scripts/pi_dispatch.py",
+      "old": "{ERROR_INVALID_PARAMETER: False, ERROR_ACCESS_DENIED: True}",
+      "new": "{ERROR_INVALID_PARAMETER: False, ERROR_ACCESS_DENIED: None}"
+    },
+    {
+      "name": "P03 没有这个进程当成不知道：主人死了也接手不了",
+      "file": "scripts/pi_dispatch.py",
+      "old": "{ERROR_INVALID_PARAMETER: False, ERROR_ACCESS_DENIED: True}",
+      "new": "{ERROR_ACCESS_DENIED: True}"
+    },
+    {
+      "name": "P04 开得出、退出码是 STILL_ACTIVE 也答不知道",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        return code.value == STILL_ACTIVE",
+      "new": "        return None if code.value == STILL_ACTIVE else False"
+    },
+    {
+      "name": "P05 已退出、句柄还被人拿着的也算在",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        return code.value == STILL_ACTIVE",
+      "new": "        return True"
+    },
+    {
+      "name": "P06 读不出退出码也当在",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if not api.GetExitCodeProcess(handle, ctypes.byref(code)):\n            return None",
+      "new": "        if not api.GetExitCodeProcess(handle, ctypes.byref(code)):\n            return True"
+    },
+    {
+      "name": "P07 不关句柄",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    finally:\n        api.CloseHandle(handle)",
+      "new": "    finally:\n        pass"
+    },
+    {
+      "name": "P08 要的权限多了（PROCESS_QUERY_INFORMATION）：已退出、只让问 QUERY_LIMITED 的被当成在",
+      "file": "scripts/pi_dispatch.py",
+      "old": "PROCESS_QUERY_LIMITED_INFORMATION = 0x1000",
+      "new": "PROCESS_QUERY_LIMITED_INFORMATION = 0x0400"
+    },
+    {
+      "name": "P09 去掉 32 位的范围：ctypes 截成 32 位，问到别的进程",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if not -0x80000000 <= pid <= 0x7FFFFFFF:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P10 不用 use_last_error：取到的错误码不是 OpenProcess 的",
+      "file": "scripts/pi_dispatch.py",
+      "old": "k32 = ctypes.WinDLL(\"kernel32\", use_last_error=True)\n        k32.OpenProcess.restype",
+      "new": "k32 = ctypes.WinDLL(\"kernel32\")\n        k32.OpenProcess.restype"
+    },
+    {
+      "name": "P11 又起 tasklist（subprocess 还为它开两个读线程）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        return _win_pid_alive(pid)",
+      "new": "        code, out, _ = run_capture([os.path.join(os.environ.get(\"SystemRoot\") or \"C:/Windows\", \"System32\", \"tasklist.exe\"),\n                                    \"/FI\", \"PID eq %d\" % pid, \"/NH\"], timeout=20)\n        if code != 0:\n            return None\n        return str(pid) in out.split()"
+    }
+  ]
+}

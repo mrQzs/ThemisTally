@@ -1,0 +1,36 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/base/test/process.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "W01 TS 拒绝访问（EPERM）当成不在",
+      "file": "ts/packages/base/src/process.ts",
+      "old": "code === \"EPERM\" ? true : null",
+      "new": "code === \"EPERM\" ? false : null"
+    },
+    {
+      "name": "W02 TS 没有这个进程（ESRCH）当成不知道",
+      "file": "ts/packages/base/src/process.ts",
+      "old": "return code === \"ESRCH\" ? false : code === \"EPERM\" ? true : null;",
+      "new": "return code === \"EPERM\" ? true : null;"
+    },
+    {
+      "name": "W03 TS Windows 上照 POSIX 的规矩：别的错误当成不在",
+      "file": "ts/packages/base/src/process.ts",
+      "old": "    if (process.platform === \"win32\") return code === \"ESRCH\" ? false : code === \"EPERM\" ? true : null;\n",
+      "new": ""
+    },
+    {
+      "name": "W04 TS 又起 tasklist",
+      "file": "ts/packages/base/src/process.ts",
+      "old": "export function pidAlive(pid: number | null | undefined): boolean | null {\n  if (!pid) return null;",
+      "new": "import { spawnSync } from \"node:child_process\";\nexport function pidAlive(pid: number | null | undefined): boolean | null {\n  if (process.platform === \"win32\" && pid) {\n    const done = spawnSync(\"C:/Windows/System32/tasklist.exe\", [\"/FI\", \"PID eq \" + String(pid), \"/NH\"], { encoding: \"utf8\", timeout: 20_000 });\n    if (done.error || done.status !== 0) return null;\n    return done.stdout.split(\" \").map((word) => word.trim()).includes(String(pid));\n  }\n  if (!pid) return null;"
+    }
+  ]
+}

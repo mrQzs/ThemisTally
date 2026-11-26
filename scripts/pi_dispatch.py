@@ -80,9 +80,9 @@ def harden_executable_search() -> None:
 
 
 harden_executable_search()
-#: System32 里的工具用绝对路径起（第 77 轮的第二道防线）。
+#: System32 里的工具用绝对路径起（第 77 轮的第二道防线）。第 226 轮起 pid_alive 不再起 tasklist，这里只剩 taskkill。
 SYSTEM_TOOL = {name: os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", name + ".exe")
-               for name in ("tasklist", "taskkill")}
+               for name in ("taskkill",)}
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_BLOCKED, EXIT_DRIFT = 0, 1, 2, 3, 4
 
@@ -1200,10 +1200,7 @@ def pid_alive(pid: Optional[int]) -> Optional[bool]:
     if not pid:
         return None
     if IS_WINDOWS:
-        code, out, _ = run_capture([SYSTEM_TOOL["tasklist"], "/FI", "PID eq %d" % pid, "/NH"], timeout=20)
-        if code != 0:
-            return None
-        return str(pid) in out.split()
+        return _win_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1211,6 +1208,58 @@ def pid_alive(pid: Optional[int]) -> Optional[bool]:
     except PermissionError:
         return True
     return True
+
+
+#: Windows 上问进程在不在（第 226 轮）：OpenProcess 要的权限、GetExitCodeProcess 的“还在运行”、OpenProcess 失败时的两个错误码
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE = 259
+ERROR_ACCESS_DENIED = 5
+ERROR_INVALID_PARAMETER = 87
+_process_query_api: Optional[Any] = None
+
+
+def _win_pid_alive(pid: int) -> Optional[bool]:
+    """不起子进程、不开线程，也不靠控制台（第 226 轮）。原来每问一次起一个 tasklist，subprocess 还为它开两个读线程：11-25
+    排在重活车道最前的进程控制台没了、tasklist 起不来，一直答 None，三个小时接手不了主人已死的车道锁；另一个等车道的进程
+    开到第 1414 个读线程时提交内存用光，新线程刚起就 MemoryError，Thread.start() 永远等不到它报到。
+    - 开得出句柄：退出码是 STILL_ACTIVE 为 True，别的为 False（进程已退出，只是还有人拿着它的句柄）；
+    - 开不出：ERROR_INVALID_PARAMETER 为 False（没有这个进程），ERROR_ACCESS_DENIED 为 True（进程在，只是不让问），别的为 None。
+    """
+    if not -0x80000000 <= pid <= 0x7FFFFFFF:
+        return None  # ctypes 会把它截成 32 位、问到别的进程；TS 的 process.kill 只收 32 位整数，也答 null
+    import ctypes
+    from ctypes import wintypes
+
+    api = _process_query()
+    handle = api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return {ERROR_INVALID_PARAMETER: False, ERROR_ACCESS_DENIED: True}.get(ctypes.get_last_error())
+    try:
+        code = wintypes.DWORD()
+        if not api.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return None
+        return code.value == STILL_ACTIVE
+    finally:
+        api.CloseHandle(handle)
+
+
+def _process_query() -> Any:
+    """kernel32 的 OpenProcess、GetExitCodeProcess、CloseHandle，进程里只绑一次。use_last_error：失败时的错误码在调用一返回
+    就存进 ctypes 自己的那一份，解释器之后做的事冲不掉它。"""
+    global _process_query_api
+    if _process_query_api is None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        _process_query_api = k32
+    return _process_query_api
 
 
 # ---------------------------------------------------------------------------

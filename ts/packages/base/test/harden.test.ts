@@ -55,7 +55,7 @@ describe.skipIf(!onWindows)("按名字起程序不查当前目录（第 77 轮�
     expect(result.alive).toBe(true);
   });
 
-  it("第二道防线：不导入 harden，pidAlive 也用 System32 里的 tasklist", () => {
+  it("不导入 harden，pidAlive 照样认得出自己：第 226 轮起它不起程序（原来这条钉的是 System32 里的 tasklist）", () => {
     const out = nodeIn(`import { pidAlive } from ${href("process.ts")}; process.stdout.write(String(pidAlive(process.pid)));`);
     expect(out).toBe("true");
   });

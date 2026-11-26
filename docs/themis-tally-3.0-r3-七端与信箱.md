@@ -3845,6 +3845,49 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - 带具体原因的上游错（UPSTREAM，STREAM_ERROR：流里报错；UPSTREAM，FINISH_INTERRUPTED：回应被打断）照旧交站主，这一轮只收单纯的。
   - 单纯的 UPSTREAM 里也有不是临时的（按 C:/Code/Quizs 当前源码；hub 用的 Quizs 是不是同一版未核实）：MiniMax 等提供方的 HTTP 400（参数被拒，Quizs 确认是拒绝，分类照样落到 UPSTREAM）、上下文窗口超限（provider_code CONTEXT_WINDOW_LIMIT，quizs_error_reason 不带出来），api_error 都只显示“quizs 退出码 4（UPSTREAM）”，这一轮起要扣 3 次（35 分钟）才交站主。要分开得让 api_error 带上 Quizs 回报的 provider_code 或 http_status。
 
+### 第 226 轮：Windows 上的 pid_alive 不再起 tasklist：Python 问 OpenProcess 加 GetExitCodeProcess，TS 用 process.kill(pid, 0)，不起子进程、不开线程
+
+- **起因**（内核候选 #99 的 ①）：
+  - 11-25 重活车道整条卡了 3 小时：车道锁 `.heavy` 的主人（15:29:52Z 进车道的 T074 执行检查，pid 18360）15:37Z 随 runner 崩溃没了；排在最前的号牌是站主的 in_lane 冒烟（pid 14340），它的上级 shell 同时被收掉。DirLock 只在 `pd.pid_alive(主人) is False` 时接管，Windows 上 pid_alive 每问一次起一个 tasklist；这个进程里 tasklist 起不来（推测控制台跟着上级 shell 没了），回回是 None，只能按 0.5 秒干等，后面三张号牌跟着等。18:45Z 站主结束 14340 的进程树，下一张号牌几秒内接手。
+  - 19:3xZ 又卡一次，同一个病根：重新排队的冒烟（pid 15044）每秒问一遍前面号牌的进程在不在，subprocess.run(capture_output) 每次为 tasklist 开两个读线程；19:02Z 开到第 1414 个线程时提交内存用光，新线程刚起就 MemoryError，CPython 的 Thread.start() 无时限地等它报到，主线程永远卡住。它排在最前却不来拿锁，19:34Z 站主结束它。
+- **改法**（Python 与 TS 两份；三值的约定与所有调用方一处不改，非 Windows 照旧）：
+  - Python：pid_alive 的 Windows 分支交给新函数 `_win_pid_alive`。ctypes 调 kernel32 的 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)，开得出就 GetExitCodeProcess，finally 里 CloseHandle：退出码是 STILL_ACTIVE（259）为 True，别的为 False（已退出、只是还有人拿着句柄；tasklist 原来也不列这种进程）；开不出时 ERROR_INVALID_PARAMETER 为 False，ERROR_ACCESS_DENIED 为 True，别的错误码（含取到 0）为 None。WinDLL 带 use_last_error，失败时的错误码在调用一返回就存进 ctypes 自己的那一份；三个函数进程里只绑一次（`_process_query`）。
+  - 只要 PROCESS_QUERY_LIMITED_INFORMATION：跨完整性级别、受保护的进程都开得出。要的权限再多一样（例如 PROCESS_QUERY_INFORMATION），已退出、只让查询的进程就会开不出、被当成“在”（变异 P08 钉住）。
+  - Python 另加一道：pid 超出 32 位有符号整数时答 None。ctypes 会把参数截成 32 位、问到别的进程（实测 2**32 加 4 问到的是 System，答 True）；TS 的 process.kill 对这种编号报 ERR_INVALID_ARG_TYPE，两边都答不知道。
+  - TS（ts/packages/base/src/process.ts）：Windows 上也用 process.kill(pid, 0)：ESRCH 为 false，EPERM 为 true，别的错误为 null（POSIX 照旧：EPERM 为 true，别的为 false）。Node 与 Bun 都经 libuv 的 uv_kill：OpenProcess(PROCESS_TERMINATE、PROCESS_QUERY_INFORMATION、SYNCHRONIZE)，开不出时 ERROR_INVALID_PARAMETER 报 ESRCH、别的照 libuv 的映射（拒绝访问是 EPERM）；开得出就看退出码是不是 STILL_ACTIVE，再等 0 毫秒看句柄有没有信号（libuv v1.x 的 src/win/process.c）。实测 Bun 1.4.2 与 Node 24.19.0 报的 errno 都是 libuv 的 -4040（ESRCH）、-4048（EPERM）。不用 bun:ffi：Node 下没有 FFI，测试与 ts-node 契约还得另走一条路；uv_kill 在 C 里一失败就取 GetLastError，碰不到经 FFI 取错误码不可靠的问题（第 130 轮）。
+  - pi_dispatch.SYSTEM_TOOL 去掉 tasklist（内核里没有别处再起它），只剩 taskkill；kit_hub 看号牌间隔那一行的注释跟着改。
+  - 参照：psutil 在 Windows 上判 pid 在不在，也是 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) 加 GetExitCodeProcess 看 STILL_ACTIVE；它开不出、或退出码不是 STILL_ACTIVE 时再查一遍进程列表。这里照候选 #99 的规则只看错误码与退出码，不另查列表。
+- **两边在同样的进程号上答得一样**（ui/r226_pid_probe.py 起各种进程，再把同一批编号交给 Bun 与 Node 跑 ui/r226_pid_probe.mts；本机实测，SeDebugPrivilege 开着、关着各跑一遍）：
+
+  | 进程 | Python | TS（Bun、Node） |
+  |---|---|---|
+  | 本进程 | True（开得出，259） | true |
+  | 999999991 | False（87） | false（ESRCH） |
+  | 已退出、句柄都关了 | False（87） | false（ESRCH） |
+  | 已退出、句柄还被拿着 | False（退出码 0） | false（ESRCH） |
+  | 关掉 SeDebugPrivilege、DACL 为空的活进程 | True（5） | true（EPERM） |
+  | 关掉 SeDebugPrivilege 扫全部 213 个进程，Python 被拒的 14 个（csrss、dwm、fontdrvhost、WUDFHost、WmiPrvSE） | True（5） | true（EPERM） |
+  | System（pid 4）、csrss，开着 SeDebugPrivilege | True（开得出，259） | true（EPERM：uv_kill 要的权限它不给） |
+  | 2**31、2**32 加 4 | None | null（ERR_INVALID_ARG_TYPE） |
+  | -8 | False（87） | false（ESRCH） |
+
+  - 开着 SeDebugPrivilege（Git Bash 起的进程树都开着）扫 193 个进程，Python 一个也没被拒。
+  - 只在造出来的两种进程上不同（关掉 SeDebugPrivilege 测）：以退出码 259 结束、句柄还被拿着的，Python 答 True（与 STILL_ACTIVE 分不出，照规则），TS 答 false（uv_kill 另看句柄的信号）；已退出、DACL 只让查询的，Python 答 False，TS 答 true（uv_kill 开不出，报 EPERM）。内核问的都是自己起的进程，退出码不用 259；同一用户的进程默认 DACL 全给，开着 SeDebugPrivilege 时也都开得出，两种情形都碰不到，所以没为它们在 TS 里另加 FFI。探针里 Bun 经 bun:ffi 直接调 OpenProcess 的那一列与 Python 逐项相同（取到的错误码 87、5 都对），以后要对齐这两种，可以照它走。
+  - OpenProcess 不看进程号的最低两位（实测本进程的编号加 1 问到的是本进程自己）：不是 4 的倍数的编号会落到相邻的真进程上，例如 7 问到 System；tasklist 原来按字面比，答不在。真进程号都是 4 的倍数，内核只记真进程号；TS 的 process.kill 也是 OpenProcess，两边一样，没加处理。
+- **测试**：
+  - 新文件 tests/test_pid_alive.py（6 条，只在 Windows）：活着的、已退出的（句柄还被拿着、都关了）、999999991；拒绝访问：子进程的 DACL 换成空的，进程内暂时关掉 SeDebugPrivilege（开着时 OpenProcess 不看 DACL，退出时照原样恢复），先确认 OpenProcess 真报 5 再断言 True；另一个已退出的子进程 DACL 只给 PROCESS_QUERY_LIMITED_INFORMATION，答 False；假 kernel32 造别的错误码（0、8、1450）与读不出退出码，答 None、句柄照样关上；超出 32 位的答 None、-8 答 False；Popen、_winapi.CreateProcess、Thread.start 都换成报错照样答；问 600 次句柄数涨不到 30。前提一律用用例自己的 OpenProcess 绑定与照抄的 Win32 值，不取 pd 的常量（pd 的值被改了，前提照样成立）。
+  - 新文件 ts/packages/base/test/process.test.ts（5 条）：活着的、已退出的、999999991；System（pid 4）先确认 process.kill 报 EPERM 再断言 true；2**31 先确认报 ERR_INVALID_ARG_TYPE 再断言 null，2**32 加本进程为 null、-8 为 false；node:child_process 换成关着闸的版本（谁起子进程就当场报错）照样答；0、null、undefined 为 null。
+  - locks 契约加 PA2（Python、Node、Bun 各一遍，只在 Windows）：已退出、句柄被一个 Python 进程拿着的为 false，System 为 true，2**31 为 null。
+  - 改动的现有用例：test_exe_search 的“pid_alive 跑真的 tasklist”与“没有那个变量照样用绝对路径的 tasklist”两条并成一条（植入冒牌 tasklist、导入之后删掉变量，照样认得出自己）；test_system_tools_are_called_by_absolute_path 去掉 tasklist 那一行；harden.test.ts 的“第二道防线：pidAlive 也用 System32 里的 tasklist”只改标题，断言没改。
+  - ui/pid_alive_probe.py（站主工具）自己拼 tasklist 的路径，不再取 pd.SYSTEM_TOOL。
+- **变异**：新写 pid-alive.py.json（Python 11 条，tests/test_pid_alive.py）与 pid-alive.ts.json（TS 4 条，process.test.ts），命令都不在第一条失败处停，日志列出每个变异弄红的全部用例：
+  - py：拒绝访问当成不在、当成不知道；没有这个进程当成不知道；STILL_ACTIVE 答不知道；已退出也算在；读不出退出码当在；不关句柄；要的权限多了（PROCESS_QUERY_INFORMATION）；去掉 32 位的范围；不用 use_last_error；又起 tasklist。
+  - ts：EPERM 当成不在；ESRCH 当成不知道；Windows 上照 POSIX 的规矩（别的错误当成不在）；又起 tasklist。
+  - 挨着改动的：locks.ts.json 的 P01（锚点是 process.ts 里原样保留的那一行）单跑。
+  - py 11/11、ts 4/4、locks.ts 的 P01 1/1，合计 16 条全部抓住，都是退出码 1，mutate 没留下改过的文件。py 各条挂在对应的断言上：拒绝访问的两条挂在空 DACL 那一步（答 False、None）与假 kernel32 的 5；没有这个进程当成不知道挂在已退出、句柄都关了的那一步与 -8；STILL_ACTIVE 答不知道挂在本进程；已退出也算在挂在句柄还被拿着的那一步；读不出退出码挂在假 kernel32；不关句柄挂在假 kernel32 的 closed 与句柄数（问 600 次涨了 600）；要的权限多了挂在只让查询的已退出进程（答 True）与假 kernel32 收到的 1024；去掉范围挂在 2**32 加本进程（答 True）；不用 use_last_error 挂在 -8 与 999999991（取到的是 ctypes 里存着的上一次的错误码，答 None）；又起 tasklist 挂在“pid_alive 起了子进程或线程”。ts：EPERM 当成不在挂在 System 那一步；ESRCH 当成不知道挂在已退出与 999999991；照 POSIX 挂在 2**31（答 false）；又起 tasklist 挂在“pidAlive 起了子进程（spawnSync）”。P01 挂在 PA1 的“0 为 null”（ts-node、ts-bun）。
+- **检查**（round226/checks.txt，树是 themis-3.0 的 7d022f93 之上加本轮；整份在一个车道时段里跑完，04:07Z 到 04:22Z）：锚点 289 份规格、失效 0；检查脚本 lint 通过；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）17 条；base 包 process 与 harden 10 条；内核测试：test_pid_alive 6、exe_search 8（原有 9 条并掉 1 条）、内核实现 188、run_supervised 17、kit_config 持锁那条 1、调度器被杀与卡住的两条 2、旧调度器的 RecoverTests 3、hub 460，全过；契约（Python、Node、Bun）：locks 61（原有 58 加 PA2 三边各一条）、hub-heavy-scenes 7、hub-land-scenes 21（landing_blockers 照真的 pid_alive 判断）、supervise 25，全过；ui 包里拿 pidAlive 等子进程结束的 4 个文件（jobs-service、kernel-runner、control-routes、kernel-real）41 条过；变异如上。
+- **没做**：候选 #99 的 ②（DirLock 接连几分钟问不清主人时记 lock.owner_unknown）、③（status 写明车道锁的主人已不在、排头多久没接手）、④（站主侧，错题本 R09 已记）。TS 没用 bun:ffi 去对齐上面那两种造出来的情形。迁移文档里写的 tasklist 是当时的做法，没改。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

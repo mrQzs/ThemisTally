@@ -4773,7 +4773,7 @@ LAND_TRY_SECONDS = 15.0
 #: 重活车道的号牌（第 160 轮）：排车道先在这里取号，排在最前的活着的号才去拿锁。原来谁先轮询到 mkdir 谁拿到：11-13 09:59Z 到
 #: 11-14 04:30Z，73 次排队里 49 次有后排上的先进了车道，最长一次等了 370 分钟、其间 23 个后来的先进去
 HEAVY_QUEUE = ".heavy-queue"
-#: 看号牌的间隔：每看一次要问一遍排在前面那张的进程还在不在（Windows 上起一次 tasklist）
+#: 看号牌的间隔：每看一次要问一遍排在前面那张的进程还在不在（第 226 轮起 Windows 上也不起子进程、不开线程，见 pd.pid_alive）
 HEAVY_TICKET_POLL_SECONDS = 1.0
 FAILED_TEST_RE = re.compile(r"^FAILED (\S+)", re.M)
 

@@ -3,7 +3,7 @@
 // 对照部分：两套实现抢同一把锁，必须互斥；同一把锁写出的 owner.json 格式相同。
 // 报错文字只比较类型（迁移计划 §3.4 的第二类）：三把锁等满之后的报错只进 stderr 与命令的退出信息，
 // 不进证据。Python 的 DirLock 写 owner 字典的 repr（单引号），TS 用 JSON，契约这里只比较“busy”。
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,32 @@ const EOL_CONFIG = process.platform === "win32" ? "\\r\\n" : "\\n";
 function deadPid(): number {
   const done = spawnSync(process.execPath, ["-e", ""]);
   return done.pid ?? 999_999;
+}
+
+/**
+ * 一个已经退出、句柄还被拿着的进程（第 226 轮）：Python 起一个子进程、等它退出，Popen 对象拿着它的句柄（这期间系统不会把
+ * 这个编号分给别的进程），直到 release 关掉标准输入。
+ */
+function holdExited(): { pid: Promise<number>; release: () => Promise<void> } {
+  const code = "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', '0']); p.wait(); print(p.pid, flush=True); sys.stdin.read()";
+  const holder = spawn(PYTHON.argv[0] ?? "python", ["-c", code], { stdio: ["pipe", "pipe", "inherit"] });
+  const exited = new Promise<void>((resolve) => holder.on("close", () => resolve()));
+  const pid = new Promise<number>((resolve, reject) => {
+    let text = "";
+    holder.stdout.on("data", (chunk: Buffer) => {
+      text += chunk.toString("utf8");
+      if (text.includes(String.fromCharCode(10))) resolve(Number(text.trim()));
+    });
+    holder.on("error", reject);
+    void exited.then(() => reject(new Error(`拿着句柄的 Python 提前退出：${text}`)));
+  });
+  return {
+    pid,
+    release: async () => {
+      holder.stdin.end();
+      await exited;
+    },
+  };
 }
 
 function owner(result: ProbeResult): string {
@@ -137,6 +163,23 @@ describe.each(IMPLS)("pid_alive 与文本读写契约 impl=$name", (impl) => {
     expect(runProbe(impl, { op: "pid_alive", pid: deadPid() })).toEqual({ ok: true, alive: false });
     expect(runProbe(impl, { op: "pid_alive", pid: 0 })).toEqual({ ok: true, alive: null });
   });
+
+  // 第 226 轮：Windows 上不再起 tasklist。Python 用 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) 加 GetExitCodeProcess，
+  // TS 用 process.kill(pid, 0)（libuv 要的权限多一些），三边在这几种进程号上答得一样
+  it.skipIf(process.platform !== "win32")(
+    "PA2 Windows：拒绝访问的（System，pid 4）为 true，已退出、句柄还被拿着的为 false，超出 32 位整数的为 null",
+    async () => {
+      const held = holdExited();
+      try {
+        const pid = await held.pid;
+        expect(runProbe(impl, { op: "pid_alive", pid })).toEqual({ ok: true, alive: false });
+        expect(runProbe(impl, { op: "pid_alive", pid: 4 })).toEqual({ ok: true, alive: true });
+        expect(runProbe(impl, { op: "pid_alive", pid: 2 ** 31 })).toEqual({ ok: true, alive: null });
+      } finally {
+        await held.release();
+      }
+    },
+  );
 
   it("FS1 read_text：\\r\\n 与单独的 \\r 换成 \\n，BOM 保留；不存在或是目录读成空串；不是 UTF-8 报 UnicodeDecodeError", () => {
     writeFileSync(join(dir, "a.txt"), Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a, 0x62, 0x0d, 0x63, 0xe4, 0xb8, 0xad]));

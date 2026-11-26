@@ -5,8 +5,8 @@ Windows 上 CreateProcess 与 libuv 按名字找程序时，调用方自己的�
 一直被 Claude Code 给 shell 设的这个变量碰巧护着；普通终端与桌面应用没有。
 
 做法：pi_dispatch 在导入时就设上这个变量（导入它的 kit_hub、kit_install 跟着受保护），child_env、handoff_env 显式
-带上；tasklist、taskkill 改用 System32 下的绝对路径。测试起子进程时显式去掉这个变量，否则在 Claude Code 或 hub
-的环境里会空过。
+带上；tasklist、taskkill 改用 System32 下的绝对路径（第 226 轮起 pid_alive 不再起 tasklist，只剩 taskkill）。测试起子
+进程时显式去掉这个变量，否则在 Claude Code 或 hub 的环境里会空过。
 """
 from __future__ import annotations
 
@@ -70,14 +70,9 @@ def test_importing_the_dispatcher_turns_the_guard_on(tmp_path):
     assert lines[1].startswith("git version"), out
 
 
-def test_pid_alive_runs_the_real_tasklist(tmp_path):
-    # 冒牌的 tasklist 只打印主机名：pid_alive 会把活着的进程判成死的
-    out = run_in(planted(tmp_path), "import os, pi_dispatch as pd; print(pd.pid_alive(os.getpid()))")
-    assert out.strip() == "True"
-
-
-def test_the_absolute_tasklist_path_holds_even_without_the_variable(tmp_path):
-    # 第二道防线：导入之后再把变量删掉，pid_alive 照样跑的是 System32 里的 tasklist
+def test_pid_alive_starts_no_program_so_a_planted_tasklist_cannot_fool_it(tmp_path):
+    # 第 226 轮起 pid_alive 不起 tasklist（OpenProcess 加 GetExitCodeProcess）：当前目录里有冒牌的 tasklist（只打印主机名）、
+    # 导入之后又把变量删掉，照样认得出自己。原来这里两条用例，各钉一道防线（System32 的绝对路径、这个变量）
     out = run_in(planted(tmp_path), "import os, pi_dispatch as pd\n"
                                     "del os.environ[%r]\n"
                                     "print(pd.pid_alive(os.getpid()))" % VAR)
@@ -120,7 +115,6 @@ def test_child_environments_carry_the_guard():
 
 
 def test_system_tools_are_called_by_absolute_path():
-    assert Path(pd.SYSTEM_TOOL["tasklist"]).is_file() and Path(pd.SYSTEM_TOOL["tasklist"]).is_absolute()
     assert Path(pd.SYSTEM_TOOL["taskkill"]).is_file() and Path(pd.SYSTEM_TOOL["taskkill"]).is_absolute()
     # 第 78 轮（themistally-15 复核第 77 轮）：管凭据文件权限的 icacls 同样用绝对路径
     from codekit import secrets
