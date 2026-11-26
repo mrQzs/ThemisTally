@@ -1,0 +1,373 @@
+{
+  "schema_version": 1,
+  "task_id": "t079-desktop-owner-inbox",
+  "plan_version": 1,
+  "title": "站主收件箱：七端与信箱页列出发给站主的信（跨主任务，只读）",
+  "repository": "ThemisTally",
+  "base_sha": "8387504769c15397fa39cb7db70a67b32a60c626",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/test/routes-auth.test.ts",
+      "ts/packages/ui/test/kernel-runner.test.ts",
+      "ts/packages/ui/test/argv-templates.test.ts",
+      "tests/test_gate_t042_baseline.py",
+      "tests/test_gate_t072_baseline.py",
+      "tests/test_gate_t073_baseline.py",
+      "tests/test_gate_t076_baseline.py",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/mock/hub-inbox.ts",
+      "desktop/web/src/pages/HubStatusPage.tsx",
+      "desktop/web/src/pages/readonly1/hub-logic.ts",
+      "desktop/web/src/pages/readonly1/hub-LettersDrawer.tsx",
+      "desktop/web/src/pages/readonly1/hub-StatusView.tsx",
+      "desktop/web/src/pages/readonly1/hub-styles.css",
+      "desktop/web/tests/hub-logic.test.ts",
+      "desktop/web/tests/page-hub-status.test.tsx"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/test/hub-inbox-routes.test.ts",
+      "ts/packages/ui/test/hub-inbox-real.test.ts",
+      "desktop/web/src/pages/readonly1/hub-InboxDrawer.tsx",
+      "desktop/web/tests/api-hub-inbox.test.ts",
+      "desktop/web/tests/hub-inbox-logic.test.ts",
+      "desktop/web/tests/hub-inbox-drawer.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t079_*.py",
+      "scripts/**",
+      "ts/packages/base/**",
+      "ts/packages/config/**",
+      "ts/packages/contracts/**",
+      "ts/packages/dispatcher/**",
+      "ts/packages/hub/**",
+      "ts/packages/ui/src/server.ts",
+      "ts/packages/ui/src/writeroutes.ts",
+      "desktop/web/src/components/**",
+      "desktop/web/src/shell/**",
+      "desktop/web/src/live/**",
+      "desktop/web/src/pages/tasks/**",
+      "docs/**",
+      "README.md",
+      "ts/packages/ui/README.md",
+      "desktop/web/README.md"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/hub-inbox-routes.test.ts",
+        "packages/ui/test/hub-inbox-real.test.ts",
+        "packages/ui/test/routes-auth.test.ts",
+        "packages/ui/test/kernel-runner.test.ts",
+        "packages/ui/test/argv-templates.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t079_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4560,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "服务新路由成立——`GET /api/v1/hub/inbox` 的 argv 逐项精确（无参与 `unread=1` 两种）、不带会话 401、五类坏参数各一例回 400 且内核调用记录为空、内核退出 1 时回 200 且 ok 为假",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "界面拿的是内核的只读事实，不是自己编的数"
+    },
+    {
+      "id": "D02",
+      "text": "白名单逐字段成立——16 条路径、次序逐字、`last` 用 `200n` 且合格的 200 原样到达、越界值变 `<redacted>`、未登记的键不丢（凭据形状的字符串被局部遮）、`HUB_LETTERS_ALLOW` 与两行变异锚点一字未动",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "不把凭据形状的文本漏到界面上，也不把合法字段挡掉"
+    },
+    {
+      "id": "D03",
+      "text": "真内核一致——路由 data 与 `config hub letters --to=站主 --last=200 [--unread] --json` 逐字段一致；别人的信不出现；`total`/`unread` 对得上；没有信箱时为空",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "白名单与参数写法都站得住"
+    },
+    {
+      "id": "D04",
+      "text": "前端数据层成立——`api.ts` 导出 `HubInboxData` 与 `getHubInbox(unreadOnly)`，live 分支打 `/api/v1/hub/inbox` 且未读时带 `unread=1`、桩分支给两份样例与空样例；既有导出与「14 个读函数」未改",
+      "evidence": [
+        "V02",
+        "V03"
+      ],
+      "intent": "页面拿得到真数据，夹具模式也能看到样子"
+    },
+    {
+      "id": "D05",
+      "text": "逻辑函数成立——概况行（含超过 200 时的后半句）、按钮无障碍名称（0 与非 0）、主任务号、两种空态文案都有用例",
+      "evidence": [
+        "V02"
+      ],
+      "intent": "显示对了，读屏也说得清"
+    },
+    {
+      "id": "D06",
+      "text": "抽屉成立——读取中、出错与重试、两种空态、列表四态都有用例；切换时以 unread 参数重读、只认最后一次请求；最新的在上；主任务号显示；正文里的尖括号与链接文字原样显示成文字",
+      "evidence": [
+        "V02"
+      ],
+      "intent": "站主点开就能看完发给自己的信"
+    },
+    {
+      "id": "D07",
+      "text": "接线成立——按钮是未读段的兄弟元素（既有的四段 textContent 断言仍成立）、按钮在 0 与非 0 时的文案与无障碍名称正确、打开抽屉、两个抽屉互斥、关抽屉后焦点回到按钮",
+      "evidence": [
+        "V02",
+        "V03"
+      ],
+      "intent": "键盘与读屏都能用"
+    },
+    {
+      "id": "D08",
+      "text": "T073 的既有行为与文案不变——`hub-LettersDrawer` 的 props 与四态文案不变、抽出的行组件渲染的 DOM 逐字相同、t073 S06/S09 的记号仍在 `hub-LettersDrawer.tsx` 里；若触发回退则按第二条路并在报告里写明",
+      "evidence": [
+        "V02",
+        "G01",
+        "R01"
+      ],
+      "intent": "不为了新功能拆掉旧抽屉"
+    },
+    {
+      "id": "D09",
+      "text": "旧断言按写死的改法改过——t042、t072、t073、t076 与三份包内用例逐处照「兼容性」一节改；四份门禁互钉的链条自洽（t076 S10 → t073 S11 → t042/t072）；其余旧门禁与既有包内测试一条不删、不跳过、不弱化",
+      "evidence": [
+        "G01",
+        "R01",
+        "V01"
+      ],
+      "intent": "门禁与新行为对齐，不削弱门禁"
+    },
+    {
+      "id": "D10",
+      "text": "所有修改都在允许集合内（scope 报告无越界），没有新增或升级依赖（package.json、package-lock.json、bun.lock 一字未改），README 与文档一份未改，`src/mock` 仍恰 14 份 JSON，没有新 `*Page.tsx`，测试里不出现像凭据的值",
+      "evidence": [
+        "scope",
+        "review"
+      ]
+    },
+    {
+      "id": "D11",
+      "text": "执行报告逐项说明 D01–D10，列出自检命令与结果、遗留问题与阻塞原因",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 5,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 16200,
+    "cost_budget": null
+  }
+}
