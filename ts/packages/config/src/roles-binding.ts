@@ -297,23 +297,24 @@ const CR = String.fromCharCode(13);
 const LF = String.fromCharCode(10);
 
 /**
- * kit_roles._hub_task_letters（config hub letters，r3 第 222 轮）：头部的 task-id 是这个主任务（T072）或以它加 - 开头（T072-5-exec）
- * 的信，次序照 letterFiles；T0721、T07 不算。
+ * kit_roles._hub_task_letters（config hub letters，r3 第 222、227 轮）：names 里各收件人解析得出的信，次序照 letterFiles。给了 task 时只留
+ * 头部的 task-id 是这个主任务（T072）或以它加 - 开头（T072-5-exec）的，T0721、T07 不算；task 是 null（只给了 --to）时不筛。
  */
-export function hubTaskLetters(agentDir: string, task: string): PyDict[] {
+export function hubTaskLetters(agentDir: string, names: readonly string[], task: string | null): PyDict[] {
   const found: PyDict[] = [];
-  for (const [path, name, unread] of letterFiles(join(agentDir, "mailbox"))) {
+  for (const [path, name, unread] of letterFiles(join(agentDir, "mailbox"), names)) {
     const letter = letterRow(path, name, unread);
-    const taskId = letter?.get("task_id");
-    if (letter !== null && typeof taskId === "string" && (taskId === task || taskId.startsWith(`${task}-`))) found.push(letter);
+    if (letter === null) continue;
+    const taskId = letter.get("task_id");
+    if (task === null || (typeof taskId === "string" && (taskId === task || taskId.startsWith(`${task}-`)))) found.push(letter);
   }
   return found;
 }
 
-/** kit_roles._hub_letter_files：（路径, 文件名, 未读），按（文件名，收件人在 HUB_RECIPIENTS 里的次序，new 在 cur 前）排。 */
-function letterFiles(mailbox: string): [string, string, boolean][] {
+/** kit_roles._hub_letter_files：names 里各收件人的（路径, 文件名, 未读），按（文件名，收件人在 names 里的次序，new 在 cur 前）排。 */
+function letterFiles(mailbox: string, names: readonly string[]): [string, string, boolean][] {
   const found: [string, number, number, string][] = [];
-  HUB_RECIPIENTS.forEach((name, rank) => {
+  names.forEach((name, rank) => {
     LETTER_BOXES.forEach((box, order) => {
       for (const entry of boxFiles(mailbox, name, box)) found.push([entry, rank, order, join(mailbox, "inbox", name, box, entry)]);
     });

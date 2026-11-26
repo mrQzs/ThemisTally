@@ -15,7 +15,7 @@ import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatche
 import { joinPath } from "./decisions.ts";
 import { HUB_TASK_RE, bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubTaskLetters, hubUnread } from "./roles-binding.ts";
 import {
-  ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
+  ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_RECIPIENTS, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
   adapterOf, entries, hubBinding, hubSide, idOk, shownValue,
 } from "./roles-check.ts";
@@ -44,8 +44,11 @@ export interface RolesArgs {
   readonly post?: string;
   readonly profile?: string;
   readonly fallback?: string | null;
-  /** hub letters 的 --task（主任务号） */
-  readonly task?: string;
+  /** hub letters 的 --task（主任务号）、--to（收件人）、--unread 与 --last（argparse 交来的原样字符串），r3 第 222、227 轮 */
+  readonly task?: string | null;
+  readonly to?: string | null;
+  readonly unread?: boolean;
+  readonly last?: string | null;
   readonly host?: string | null;
   readonly cadence_seconds?: bigint | number | null;
   readonly name?: string;
@@ -586,21 +589,78 @@ function hubTaskLine(task: PyDict): string {
 }
 
 const HUB_LETTERS_SCHEMA = "hub-letters.v1";
+/** kit_roles.HUB_INBOX_SCHEMA、HUB_LAST_MAX、HUB_LAST_RE（r3 第 227 轮）：给了 --to 时的输出；--last 的上限与写法（整串是 ASCII 十进制数字）。 */
+const HUB_INBOX_SCHEMA = "hub-inbox.v1";
+const HUB_LAST_MAX = 1000;
+const HUB_LAST_RE = /^[0-9]+$/u;
 
-/** kit_roles._hub_letter_list（r3 第 222 轮）：一个主任务的信件往来；只读各收件人的 new/ 与 cur/，不读配置、不拿锁。 */
+/**
+ * kit_roles._hub_letter_list（r3 第 222、227 轮）：--task 给一个主任务的信件往来，--to 给一个收件人的信，两个都给取交集；只读各收件人的
+ * new/ 与 cur/，不读配置、不拿锁、不移动信。
+ */
 function hubLetterList(env: RolesEnv): number {
-  const task = hubTaskArg(env.args.task ?? "");
-  const letters = hubTaskLetters(env.open().repo.agentDir, task);
+  const { task, to, last } = hubLettersArgs(env.args);
+  const agentDir = env.open().repo.agentDir;
+  if (to !== null) return hubInbox(env, agentDir, to, task, last);
+  const letters = hubTaskLetters(agentDir, HUB_RECIPIENTS, task);
   if (env.args.json) return printJson(env.out, new Map<string, PyValue>([["schema_version", HUB_LETTERS_SCHEMA], ["task", task], ["letters", letters]]));
   for (const letter of letters) env.out.print(hubLetterLine(letter));
   if (letters.length === 0) env.out.print(`没有 ${task} 的信`);
   return EXIT_OK;
 }
 
+/**
+ * kit_roles._hub_inbox（r3 第 227 轮，站主收件箱）：这个收件人 new/ 与 cur/ 里解析得出的信（给了 --task 再照同一条规则筛）是匹配的信，
+ * total 与 unread 数的是它们；--unread 再只留未读，--last 再只留最后 N 封（最新的 N 封，仍按时间先后交出）。个数是 Python 的 int（bigint）。
+ */
+function hubInbox(env: RolesEnv, agentDir: string, to: string, task: string | null, last: bigint | null): number {
+  const matched = hubTaskLetters(agentDir, [to], task);
+  const unread = matched.filter((letter) => letter.get("unread") === true).length;
+  let letters = matched.filter((letter) => letter.get("unread") === true || env.args.unread !== true);
+  if (last !== null) letters = letters.slice(-Number(last));
+  if (env.args.json) {
+    return printJson(env.out, new Map<string, PyValue>([
+      ["schema_version", HUB_INBOX_SCHEMA], ["to", to], ["task", task], ["unread_only", env.args.unread === true], ["last", last],
+      ["total", BigInt(matched.length)], ["unread", BigInt(unread)], ["letters", letters],
+    ]));
+  }
+  for (const letter of letters) env.out.print(hubLetterLine(letter));
+  env.out.print(`${to}：共 ${matched.length} 封，未读 ${unread} 封`);
+  return EXIT_OK;
+}
+
+/** kit_roles._hub_letters_args：先核组合（--task、--to 至少给一个；--unread、--last 要和 --to 一起用），再依次核任务号、收件人、封数，都在找仓库之前。 */
+function hubLettersArgs(args: RolesArgs): { task: string | null; to: string | null; last: bigint | null } {
+  const task = args.task ?? null;
+  const to = args.to ?? null;
+  const last = args.last ?? null;
+  if (task === null && to === null) throw new ConfigError("要给 --task 或 --to（两个都给就取交集）", EXIT_USAGE);
+  if (to === null && (args.unread === true || last !== null)) throw new ConfigError("--unread、--last 只能和 --to 一起用", EXIT_USAGE);
+  const checkedTask = task === null ? null : hubTaskArg(task);
+  const checkedTo = to === null ? null : hubToArg(to);
+  return { task: checkedTask, to: checkedTo, last: last === null ? null : hubLastArg(last) };
+}
+
 /** kit_roles._hub_task_arg：--task 照 hub status 挑主任务的键（T 加 3 到 6 位 ASCII 数字、整串匹配）。 */
 function hubTaskArg(value: string): string {
   if (!HUB_TASK_RE.test(value)) throw new ConfigError(`任务号要是 T 加 3 到 6 位数字：${value}`, EXIT_USAGE);
   return value;
+}
+
+/** kit_roles._hub_to_arg：--to 逐字是 HUB_RECIPIENTS 里的一个（hub status 数未读用的同一份名单）。 */
+function hubToArg(value: string): string {
+  if (!HUB_RECIPIENTS.includes(value)) throw new ConfigError(`收件人只能是 ${HUB_RECIPIENTS.join("、")} 之一：${value}`, EXIT_USAGE);
+  return value;
+}
+
+/**
+ * kit_roles._hub_last_arg：--last 整串是 ASCII 十进制数字（前导 0 照算），值在 1 到 HUB_LAST_MAX 之间。Number 认得任意长的数字串（太大的成
+ * Infinity），不用像 Python 那样先比位数。
+ */
+function hubLastArg(value: string): bigint {
+  const count = HUB_LAST_RE.test(value) ? Number(value) : 0;
+  if (!(count >= 1 && count <= HUB_LAST_MAX)) throw new ConfigError(`--last 要是 1 到 ${HUB_LAST_MAX} 的整数（只写 ASCII 数字）：${value}`, EXIT_USAGE);
+  return BigInt(count);
 }
 
 /** kit_roles._hub_letter_line：“<at，没有就 msg_id> <from> → <to> <type> <task_id>”，null 写成 -，未读的末尾加“（未读）”。 */

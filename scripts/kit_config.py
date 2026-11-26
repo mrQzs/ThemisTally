@@ -1669,15 +1669,19 @@ def build_parser() -> argparse.ArgumentParser:
     _preview_options(q)
     p.set_defaults(func=_roles_command("cmd_role"))
 
-    p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务的信")
+    p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("status", help="hub 的主任务、九个阶段的状态与各收件人的未读（r3 第 218 轮）：只读信箱的 state.json 与 new/，"
                                           "不读配置")
     q.add_argument("--json", action="store_true")
-    q = actions.add_parser("letters", help="一个主任务的信件往来（r3 第 222 轮）：只读各收件人的 new/ 与 cur/，不读配置")
-    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字，例如 T072（也给 T072-5-exec 这样的子任务的信）")
+    q = actions.add_parser("letters", help="信件往来（r3 第 222、227 轮）：--task 给一个主任务的，--to 给一个收件人的，两个都给取交集；"
+                                           "只读各收件人的 new/ 与 cur/，不读配置、不移动信")
+    q.add_argument("--task", help="主任务号：T 加 3 到 6 位数字，例如 T072（也给 T072-5-exec 这样的子任务的信）")
+    q.add_argument("--to", metavar="NAME", help="收件人：hub 名册里的一个或站主（同 hub status 列未读的名单），只读它自己的 new/ 与 cur/")
+    q.add_argument("--unread", action="store_true", help="只要未读的（new/ 里的）；要和 --to 一起用")
+    q.add_argument("--last", metavar="N", help="只要最后 N 封（1 到 1000，最新的 N 封，仍按时间先后）；要和 --to 一起用")
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("set", help="<岗位> <profile>；适配器要在这个岗位允许的范围里")
     q.add_argument("post")

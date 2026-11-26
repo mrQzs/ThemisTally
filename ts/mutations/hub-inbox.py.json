@@ -1,0 +1,236 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "tests/test_kernel_impl.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "HubLetters or HubInbox or config_handoff"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "P01 --task 与 --to 都不给也照答",
+      "file": "scripts/kit_roles.py",
+      "old": "    if args.task is None and args.to is None:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P02 --task 照旧必填：只给 --to 被 argparse 拦下",
+      "file": "scripts/kit_config.py",
+      "old": "q.add_argument(\"--task\", help=",
+      "new": "q.add_argument(\"--task\", required=True, help="
+    },
+    {
+      "name": "P03 --unread 不带 --to 也照答",
+      "file": "scripts/kit_roles.py",
+      "old": "(args.unread or args.last is not None)",
+      "new": "(args.last is not None)"
+    },
+    {
+      "name": "P04 --last 不带 --to 也照答",
+      "file": "scripts/kit_roles.py",
+      "old": "(args.unread or args.last is not None)",
+      "new": "(args.unread)"
+    },
+    {
+      "name": "P05 收件人不核",
+      "file": "scripts/kit_roles.py",
+      "old": "    if value not in HUB_RECIPIENTS:",
+      "new": "    if not value:"
+    },
+    {
+      "name": "P06 收件人去掉首尾空白再比（“站主 ”也收）",
+      "file": "scripts/kit_roles.py",
+      "old": "    if value not in HUB_RECIPIENTS:",
+      "new": "    if value.strip() not in HUB_RECIPIENTS:"
+    },
+    {
+      "name": "P07 报错不列可选的收件人",
+      "file": "scripts/kit_roles.py",
+      "old": "\"收件人只能是 %s 之一：%s\" % (\"、\".join(HUB_RECIPIENTS), value)",
+      "new": "\"收件人只能是 %s 之一：%s\" % (\"\", value)"
+    },
+    {
+      "name": "P08 --last 只要开头是数字（5 加空格也认）",
+      "file": "scripts/kit_roles.py",
+      "old": "HUB_LAST_RE.fullmatch(value)",
+      "new": "HUB_LAST_RE.match(value)"
+    },
+    {
+      "name": "P09 --last 认别的 Unicode 数字（str.isdigit）",
+      "file": "scripts/kit_roles.py",
+      "old": "HUB_LAST_RE.fullmatch(value)",
+      "new": "value.isdigit()"
+    },
+    {
+      "name": "P10 --last 收 0",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not 1 <= count <= HUB_LAST_MAX:",
+      "new": "    if not 0 <= count <= HUB_LAST_MAX:"
+    },
+    {
+      "name": "P11 --last 没有上限",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not 1 <= count <= HUB_LAST_MAX:",
+      "new": "    if not 1 <= count:"
+    },
+    {
+      "name": "P12 位数多的也交给 int()（超过 4300 位报 ValueError）",
+      "file": "scripts/kit_roles.py",
+      "old": " and len(digits) <= len(str(HUB_LAST_MAX)) else 0",
+      "new": " else 0"
+    },
+    {
+      "name": "P13 不去前导 0（0 很多的 0…2 被拒）",
+      "file": "scripts/kit_roles.py",
+      "old": "    digits = value.lstrip(\"0\")",
+      "new": "    digits = value"
+    },
+    {
+      "name": "P14 --to 也读了别的收件人",
+      "file": "scripts/kit_roles.py",
+      "old": "    matched = _hub_task_letters(mailbox, (to,), task)",
+      "new": "    matched = _hub_task_letters(mailbox, HUB_RECIPIENTS, task)"
+    },
+    {
+      "name": "P15 --to 时不按 --task 筛",
+      "file": "scripts/kit_roles.py",
+      "old": "_hub_task_letters(mailbox, (to,), task)",
+      "new": "_hub_task_letters(mailbox, (to,), None)"
+    },
+    {
+      "name": "P16 解析不出的也算进来",
+      "file": "scripts/kit_roles.py",
+      "old": "        if letter is None:\n            continue",
+      "new": "        if False:\n            continue"
+    },
+    {
+      "name": "P17 total 数的是文件（解析不出的也算）",
+      "file": "scripts/kit_roles.py",
+      "old": "\"total\": len(matched)",
+      "new": "\"total\": len(_hub_letter_files(mailbox, (to,)))"
+    },
+    {
+      "name": "P18 unread 数的是 new/ 里的文件（解析不出的也算）",
+      "file": "scripts/kit_roles.py",
+      "old": "    unread = sum(1 for letter in matched if letter[\"unread\"])",
+      "new": "    unread = sum(1 for _path, fresh in _hub_letter_files(mailbox, (to,)) if fresh)"
+    },
+    {
+      "name": "P19 同名的 cur 排在 new 前",
+      "file": "scripts/kit_roles.py",
+      "old": "found.sort(key=lambda item: (item[0], item[1], item[2]))",
+      "new": "found.sort(key=lambda item: (item[0], item[1], -item[2]))"
+    },
+    {
+      "name": "P20 不按文件名排（先 new/ 后 cur/）",
+      "file": "scripts/kit_roles.py",
+      "old": "found.sort(key=lambda item: (item[0], item[1], item[2]))",
+      "new": "found.sort(key=lambda item: (item[1], item[2], item[0]))"
+    },
+    {
+      "name": "P21 total 数的是交出的封数",
+      "file": "scripts/kit_roles.py",
+      "old": "\"total\": len(matched)",
+      "new": "\"total\": len(letters)"
+    },
+    {
+      "name": "P22 unread 不按 --task 筛（数这个收件人全部的未读）",
+      "file": "scripts/kit_roles.py",
+      "old": "    unread = sum(1 for letter in matched if letter[\"unread\"])",
+      "new": "    unread = sum(1 for letter in _hub_task_letters(mailbox, (to,), None) if letter[\"unread\"])"
+    },
+    {
+      "name": "P23 --unread 不筛",
+      "file": "scripts/kit_roles.py",
+      "old": "if letter[\"unread\"] or not args.unread]",
+      "new": "if True]"
+    },
+    {
+      "name": "P24 --last 取最早的 N 封",
+      "file": "scripts/kit_roles.py",
+      "old": "        letters = letters[-last:]",
+      "new": "        letters = letters[:last]"
+    },
+    {
+      "name": "P25 --last 先于 --unread",
+      "file": "scripts/kit_roles.py",
+      "old": "    letters = [letter for letter in matched if letter[\"unread\"] or not args.unread]\n    if last is not None:\n        letters = letters[-last:]",
+      "new": "    letters = matched if last is None else matched[-last:]\n    letters = [letter for letter in letters if letter[\"unread\"] or not args.unread]"
+    },
+    {
+      "name": "P26 JSON 的 total 与 unread 换了次序",
+      "file": "scripts/kit_roles.py",
+      "old": "\"total\": len(matched), \"unread\": unread, \"letters\": letters}",
+      "new": "\"unread\": unread, \"total\": len(matched), \"letters\": letters}"
+    },
+    {
+      "name": "P27 schema_version 写成 hub-letters.v1",
+      "file": "scripts/kit_roles.py",
+      "old": "HUB_INBOX_SCHEMA = \"hub-inbox.v1\"",
+      "new": "HUB_INBOX_SCHEMA = HUB_LETTERS_SCHEMA"
+    },
+    {
+      "name": "P28 last 交 argparse 的原样字符串",
+      "file": "scripts/kit_roles.py",
+      "old": "\"last\": last,",
+      "new": "\"last\": args.last,"
+    },
+    {
+      "name": "P29 unread_only 恒为 false",
+      "file": "scripts/kit_roles.py",
+      "old": "\"unread_only\": args.unread,",
+      "new": "\"unread_only\": False,"
+    },
+    {
+      "name": "P30 只给 --task 的 JSON 多了 to 键",
+      "file": "scripts/kit_roles.py",
+      "old": "_print_json({\"schema_version\": HUB_LETTERS_SCHEMA, \"task\": task, \"letters\": letters})",
+      "new": "_print_json({\"schema_version\": HUB_LETTERS_SCHEMA, \"task\": task, \"to\": None, \"letters\": letters})"
+    },
+    {
+      "name": "P31 只给 --task 的文字也加计数行",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not letters:\n        print(\"没有 %s 的信\" % task)",
+      "new": "    print(\"%s：共 %d 封\" % (task, len(letters)))"
+    },
+    {
+      "name": "P32 计数行只在有信时才打",
+      "file": "scripts/kit_roles.py",
+      "old": "    for letter in letters:\n        print(_hub_letter_line(letter))\n    print(\"%s：共 %d 封，未读 %d 封\" % (to, len(matched), unread))",
+      "new": "    for letter in letters:\n        print(_hub_letter_line(letter))\n        if letter is letters[-1]:\n            print(\"%s：共 %d 封，未读 %d 封\" % (to, len(matched), unread))"
+    },
+    {
+      "name": "P33 计数行数的是交出的封数",
+      "file": "scripts/kit_roles.py",
+      "old": "    print(\"%s：共 %d 封，未读 %d 封\" % (to, len(matched), unread))",
+      "new": "    print(\"%s：共 %d 封，未读 %d 封\" % (to, len(letters), unread))"
+    },
+    {
+      "name": "P34 读了配置（配置无效就报错）",
+      "file": "scripts/kit_roles.py",
+      "old": "    mailbox = _kc()._repo(args.repo).agent_dir / \"mailbox\"\n    if to is not None:",
+      "new": "    mailbox = _open(args)[1].agent_dir / \"mailbox\"\n    if to is not None:"
+    },
+    {
+      "name": "P35 读过的未读信移到 cur/",
+      "file": "scripts/kit_roles.py",
+      "old": "    matched = _hub_task_letters(mailbox, (to,), task)\n    unread = sum(1 for letter in matched if letter[\"unread\"])",
+      "new": "    matched = _hub_task_letters(mailbox, (to,), task)\n    for path, fresh in _hub_letter_files(mailbox, (to,)):\n        if fresh:\n            os.replace(path, path.parent.parent / \"cur\" / path.name)\n    unread = sum(1 for letter in matched if letter[\"unread\"])"
+    },
+    {
+      "name": "P36 转交给 TS 时漏了 to",
+      "file": "scripts/pi_dispatch.py",
+      "old": "(\"config\", \"hub\", \"letters\"): (\"repo\", \"task\", \"to\", \"unread\", \"last\", \"json\"),",
+      "new": "(\"config\", \"hub\", \"letters\"): (\"repo\", \"task\", \"unread\", \"last\", \"json\"),"
+    }
+  ]
+}

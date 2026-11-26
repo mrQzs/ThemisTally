@@ -3888,6 +3888,39 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
 - **检查**（round226/checks.txt，树是 themis-3.0 的 7d022f93 之上加本轮；整份在一个车道时段里跑完，04:07Z 到 04:22Z）：锚点 289 份规格、失效 0；检查脚本 lint 通过；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）17 条；base 包 process 与 harden 10 条；内核测试：test_pid_alive 6、exe_search 8（原有 9 条并掉 1 条）、内核实现 188、run_supervised 17、kit_config 持锁那条 1、调度器被杀与卡住的两条 2、旧调度器的 RecoverTests 3、hub 460，全过；契约（Python、Node、Bun）：locks 61（原有 58 加 PA2 三边各一条）、hub-heavy-scenes 7、hub-land-scenes 21（landing_blockers 照真的 pid_alive 判断）、supervise 25，全过；ui 包里拿 pidAlive 等子进程结束的 4 个文件（jobs-service、kernel-runner、control-routes、kernel-real）41 条过；变异如上。
 - **没做**：候选 #99 的 ②（DirLock 接连几分钟问不清主人时记 lock.owner_unknown）、③（status 写明车道锁的主人已不在、排头多久没接手）、④（站主侧，错题本 R09 已记）。TS 没用 bun:ffi 去对齐上面那两种造出来的情形。迁移文档里写的 tasklist 是当时的做法，没改。
 
+### 第 227 轮：config hub letters 加 --to：一个收件人跨主任务的信（给“站主收件箱”用），只给 --task 时逐字节照旧
+
+- **起因**：界面要做“站主收件箱”（路线图 C5）：列出七端发给站主（以及任一收件人）的信，跨所有主任务。第 222 轮的 `config hub letters` 只能按一个主任务列（`--task` 必填）。本机服务的读路由只起 `pi_dispatch.py … --json` 子进程，照第 218、222 轮的路数先由内核给一条只读命令，服务的路由与页面另开 hub 任务。主仓库信箱（11-26 08:00Z 只读复制的一份，3063 封）用新命令数：站主名下 414 封、未读 0；womovie-c8 1551 封（未读 1）、gate-sonnet 321、audit-sonnet 285、exec-step 239、contract-glm 158、planner-opus 93、jev-judge 2，加起来正好 3063 封。
+- **改法**（Python 与 TS 两份，Python、Node、Bun 与启动器逐字相同）：
+  - 命令：`config hub letters [--task T] [--to NAME] [--unread] [--last N] [--json]`。argparse 里 `--task` 不再必填；新加 `--to`、`--unread`（开关）与 `--last`（收原样的字符串，不让 argparse 转 int：int() 认首尾空白、正负号、下划线与全角数字）。转交名单 TS_CONFIG_COMMANDS 的这一条加上 to、unread、last；pyargs-v1 的这一支 task 改成字符串或 null，另加 to、last（字符串或 null）与 unread（布尔），四个都进 required。
+  - 用法错误（退出码 2，一行“ERROR: …”，都在找仓库之前；先核组合，再依次核任务号、收件人、封数）：
+    - 都不给：“要给 --task 或 --to（两个都给就取交集）”；
+    - 给了 --unread 或 --last 却没有 --to：“--unread、--last 只能和 --to 一起用”；
+    - --task 照第 222 轮：“任务号要是 T 加 3 到 6 位数字：<原值>”；
+    - --to 不逐字是 HUB_RECIPIENTS（hub status 数未读的同一份名单）里的一个：“收件人只能是 womovie-c8、planner-opus、contract-glm、gate-sonnet、audit-sonnet、exec-step、jev-judge、站主 之一：<原值>”。逐字比：不去首尾空白，大小写也要一样（Womovie-c8 不收；变异 P06、W05 钉住不去空白）。本机实测（ui/trailing_space_probe.py）：“站主 ”这样带尾空格的名字在 inbox/<名字>/new 里是路径中间的一级，Windows 不去掉这个空格，收下了也只会读不到信，不会落到站主的信箱；
+    - --last 不是整串 ASCII 十进制数字、或不在 1 到 1000：“--last 要是 1 到 1000 的整数（只写 ASCII 数字）：<原值>”。前导 0 照算（002 是 2）。Python 先去掉前导 0 再比位数，比 1000 位数多的不交给 int()：3.11 起超过 4300 位的数字串 int() 报 ValueError，会冒堆栈；TS 的 Number 认任意长的数字串（太大成 Infinity），照样拒。
+  - 选信（给了 --to）：只读 inbox/NAME/new 与 cur/，文件规矩与次序同第 222 轮的 _hub_box_files、_hub_letter_files（按文件名，同名的 new 在 cur 前），每封用 _hub_letter 解析，解析不出的跳过；再给了 --task 时照 _hub_task_letters 的同一条规则筛（task-id 等于 T 或以 T 加 - 开头）。这些是“匹配的信”：total 是封数，unread 是其中在 new/ 的封数；之后 --unread 只留未读，--last 再只留最后 N 封（最新的 N 封，仍按时间先后交出）。_hub_task_letters、_hub_letter_files（TS 的 hubTaskLetters、letterFiles）多了收件人名单这个参数，task 可以是 None（不筛）；只给 --task 时传 HUB_RECIPIENTS 全体，与原来一样。
+  - JSON（给了 --to）：`{"schema_version": "hub-inbox.v1", "to", "task", "unread_only", "last", "total", "unread", "letters"}`，键序就是这个；last 交整数或 null；每封的十个键与 hub-letters.v1 相同（同一个 _hub_letter、同一个 BODY_LIMIT）。文字：每封一行，照 _hub_letter_line；最后总是一行“<NAME>：共 <total> 封，未读 <unread> 封”，一封都不交时只有这一行。
+  - 只给 --task：JSON 与文字照旧（hub-letters.v1 的三个键，文字没有计数行，一封都没有时是“没有 <T> 的信”）；本机服务对 /hub/letters 的逐字段白名单不用动。
+  - 只读：不拿锁、不读配置、不移动任何信（收信 take 才把信移到 cur/）。
+  - 顺手（只改注释）：kit_hub.py 的 TRANSIENT_RE 上方那段原来写“claude 也认；quizs 不认”，照现在的代码改写：这条正则只看 pi 与 claude 的报错（还没有解除时刻、不是过载时）；quizs 的报错不走文字匹配，归进临时报错一类的按记号认：第 202 轮的上游连接错（QUIZS_UPSTREAM_CONNECTION）、第 204 轮的孤儿名额、第 225 轮的单纯上游错（QUIZS_UPSTREAM），见 TurnRunner 里的 quizs_transient。TS 的 hub/src/turn.ts 里 TRANSIENT 上方的“quizs 不认”同样改写。
+- **测试**：
+  - test_kit_roles 新加 HubInbox 10 条。夹具 build_inbox：站主 new/ 与 cur/ 里七封（同名的一封在 new、一封在 cur），new/ 里另有解析不出的（没有结束的 ---、不是 UTF-8）、点开头的、大写 .MD、.txt 与目录，womovie-c8、planner-opus 的信箱里各一封写给站主的。各条：只读这个收件人、按文件名排、同名 new 在前，顶层八个键与值；解析不出的跳过且不计数（先断言九样东西都在 new/）；--to 加 --task 取交集（T072-6-gate-post 进，T0721 不进）；--unread（计数不变）；--last（少于、等于、多于封数，1000；002 交出整数 2；4999 个 0 加 2 照认；先挑未读再取最后 N 封）；文字（每封一行加计数行，一封不交时只有计数行）；没有信箱、配置无效、配置锁被占着照答；跑完信箱逐字节不变；用法错误（33 种参数组合，各带不带 --json，查次序与先于找仓库）；只给 --task 的三种输出与改动之前的内核（c7a56168，ui/r227_old_sample.py 在同一个夹具上取）字节数与 sha256 都相同。
+  - roles-commands 契约（Python、Node、Bun 与启动器）加第 227 轮 5 个场景：用法错误（17 条，断言每种报错的原文、stdout 为空）；--to（顶层八个键、七封的次序与 unread 与正文、每封十个键、计数行，别人信箱里写给站主的那封只在那个收件人名下，没有信的收件人只有计数行）；--task 交集、--unread、--last（少于、等于、多于封数，前导 0）；没有信箱且配置无效；只给 --task（三个键、各收件人的信、整份文字逐行对上）。每个场景断言 Python 输出里必有的文字，再逐字比另三种实现，跑完信箱逐字节不变。读命令那条加 --to 的两种输出，不在 Git 仓库里另加三条（--to 站主、收件人不对、都不给：后两条先报用法错误）。第 222 轮的 hubLetters 改经新的 lettersCommand 拼参数（pyargs 带上 to、unread、last 的缺省值）。
+  - schemas.test 的 config 样例与 test_kernel_impl 的 CONFIG_SAMPLES（两份相同）里 hub letters 那条换成选项给全的；schemas.test 另加第 227 轮一条：task、to、last 是字符串或 null、unread 是布尔，四个键缺哪个都不过。
+  - 另用 ui/r227_task_compare.py 把主仓库信箱的 inbox 冻结一份（只读复制），旧内核（c7a56168）与本轮对 ledger 里每个主任务（加一个没有信的）各答 --task 的 JSON 与文字：79 个任务号（ledger 里的 78 个加没有信的 T999999）各两种输出共 158 份，逐字节相同，退出码都是 0、stderr 都是空的，合计 5358174 字节。只出计数与摘要，不打印信件正文。
+- **钉住面**（改之前搜过 tests、契约、ui 测试与门禁）：没有断言“--task 必填”（argparse 的“the following arguments are required: --task”）的；第 222 轮任务号不合规的几条断言一条没改，照样过。改了的只有样例与辅助：test_kernel_impl 与 schemas.test 的 hub letters 样例、契约里 hubLetters 的拼法。门禁 t073、t076 钉的是 readroutes.ts 里 `--task=<T>` 的写法，没动。
+- **变异**：新写 hub-inbox.py.json（Python 36 条：pytest 跑 test_kit_roles 的 HubLetters、HubInbox 与 test_kernel_impl 的转交用例）与 hub-inbox.ts.json（TS 32 条：契约的第 227 轮场景与 schemas.test 的第 227 轮那条，--bail 1），九条设计规则每条至少一条：
+  - py：都不给也照答、--task 照旧必填；--unread、--last 不带 --to 也照答；收件人不核、去空白再比、报错不列名单；--last 只看开头、认 isdigit、收 0、没有上限、位数多的也交给 int()、不去前导 0；读了别的收件人、不按 --task 筛、解析不出的也算进来、total 与 unread 数的是文件、同名 cur 在前、先按盒子排、total 数交出的、unread 不按 --task 筛、--unread 不筛、--last 取最早的、--last 先于 --unread；JSON 键序、schema_version、last 交原样字符串、unread_only 恒假；只给 --task 的 JSON 多了键、文字多了计数行；计数行只在有信时打、数交出的；读了配置、读过的未读信移到 cur/；转交名单漏了 to。
+  - ts：同上的组合、收件人、封数（含整串交给 Number）、选信、计数、键序与取值、只给 --task、计数行、读了配置；pyargs-v1 的 unread 收字符串、last 只收 null、不要求 to。
+  - 挨着改动的：第 222 轮 hub-letters 两份里锚在这一轮改过的函数上的 py P01、P02、P03、P11、P12 与 ts T01、T03、T10、T11、T12 单跑。
+  - py 36/36、ts 32/32、挨着改动的 py 5/5 与 ts 5/5，合计 78 条全部抓住，都是退出码 1，mutate 没留下改过的文件。P06 的名字是跑完之后改的（原来括号里写着“Windows 上站主加空格的目录名落到站主的信箱”，上面的实测说明不对），old 与 new 一个字没动。
+  - py 各条挂在哪：组合、收件人、封数的 11 条挂在用法错误那条用例上（去空白再比挂在“站主 ”那一步，交出的是“站主 ：共 0 封”；只看开头挂在“5 ”；isdigit 挂在“٥”；位数多的也交给 int() 是 Python 自己的 ValueError，5000 位）；--task 照旧必填挂在 8 条用 --to 的用例上（argparse 退出 2）；不去前导 0 挂在 4999 个 0 加 2 那一步；选信与计数的挂在 --to、交集、--unread、--last、文字各条上（解析不出的也算进来是取 task_id 时的 TypeError，第 222 轮的用例也红）；键序、schema_version 各挂 7 条；last 交原样字符串挂在 002；unread_only 恒假挂在 --unread 那条；只给 --task 多了键挂在第 222 轮取 JSON 的各条与逐字节那条上（12 条），多了计数行挂在第 222 轮的文字、没有信箱两条与逐字节那条上；计数行只在有信时打挂在两条一封不交的文字上；读了配置挂在两条没有信箱、配置无效的用例上；读过的信移到 cur/ 挂在信箱快照那条与之后的计数上；转交名单漏了 to 挂在 test_kernel_impl 的转交键对照上。
+  - ts 各条挂在哪：组合、收件人、封数 10 条挂在用法错误场景的逐字比上（Node 先与 Python 不同）；选信、计数、键序与取值挂在 --to 与交集两个场景上；只给 --task 的两条挂在只给 --task 场景上；读了配置挂在没有信箱、配置无效场景上；pyargs-v1 三条挂在 schemas.test 的第 227 轮那条上。
+  - 第 222 轮的 10 条挂在原来那几条用例与场景上：py 的 P01 在按 task-id 筛、P02 与 P11 在 new/ 是链接那条、P03 在十个键、P12 在任务号不合规；ts 的 T10 在“没有信箱”，T12 在“--task 不合规”，其余在“有信箱”。
+- **检查**（round227/checks.txt，树是 themis-3.0 的 c7a56168 之上加本轮；整份在一个车道时段里跑完，07:29Z 排进队、跟在 T077 的基线检查后面，07:46Z 到 08:33Z）：锚点 291 份规格、失效 0；检查脚本 lint 通过；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）18 条（原有 17 加 schemas.test 第 227 轮一条）；内核测试 kit_roles 137 过（原有 127 加 HubInbox 10 条，子测试 155）、kit_config 57 过、内核实现 188 过（hub letters 的样例换了，条数不变）、hub 460 过；契约（Python、Node、Bun 与启动器）roles-commands 26 过（原有 21 加第 227 轮 5 个场景）；ui 包里读 hub letters 与用 kit_config 解析器的 4 个文件（hub-letters-routes、hub-letters-real、argv-templates、write-argv）31 条过；新旧对比与变异如上。
+- **没做**：本机服务的读路由与“站主收件箱”页（另开 hub 任务）；README 的命令一览、桌面端文档没改；AGENTS.md“Codex 的沙箱”一节的只读命令里本来就列着 hub letters，没动。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

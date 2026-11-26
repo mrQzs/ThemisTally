@@ -2758,5 +2758,211 @@ class HubLetters(RolesRepo):
             "x-no-time - → planner-opus - T072（未读）"]) + LF, ""))
 
 
+#: config hub letters --to（r3 第 227 轮，站主收件箱）：给了 --to 时的顶层键依次是 INBOX_KEYS
+INBOX_KEYS = ["schema_version", "to", "task", "unread_only", "last", "total", "unread", "letters"]
+INBOX_RECIPIENTS = ["womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主"]
+#: build_inbox 在站主的 new/ 与 cur/ 里放的七封（msg_id, 盒子, task-id），按文件名排好就是这个次序；同名的 a4 new/、cur/ 各一封
+OWNER_LETTERS = (("20261125T010001000000Z-kernel-a1", "new", "T072"), ("20261125T010002000000Z-c8-a2", "cur", "T072-6-gate-post"),
+                 ("20261125T010003000000Z-c8-a3", "new", "T073"), ("20261125T010004000000Z-c8-a4", "new", "T072"),
+                 ("20261125T010004000000Z-c8-a4", "cur", "T072"), ("20261125T010005000000Z-c8-a5", "cur", "T0721"),
+                 ("x-no-time", "cur", "T072"))
+#: 改动之前的内核（c7a56168）在 build_inbox 的信箱上答 --task 的输出：（argv, stdout 的 UTF-8 字节数, sha256），ui/r227_old_sample.py 取得
+OLD_TASK_ANSWERS = ((["--task", "T072", "--json"], 2155, "aa84e0a9b40d3f48ec0be8c26c135a33b1231fb337956449b25407a67313b56f"),
+                    (["--task", "T072"], 404, "769e1d9bc8c739a4f382f3d3fbae806f2818c0382f92b85691cfdbcce8b92ba8"),
+                    (["--task", "T074"], 19, "571acaeecd108f2e44f3495b387e1ead5d1c626c261693e34e00d1c8f862447a"))
+
+
+def build_inbox(mailbox):
+    """站主收件箱的夹具：OWNER_LETTERS 七封（from 内核、to 站主，正文是“盒子/文件名的末两位”）；站主 new/ 里另有解析不出的（没有结束的
+    ---、不是 UTF-8）、点开头的、大写 .MD、.txt 与目录，都不算；womovie-c8、planner-opus 那里各有一封写给站主的 T072 的信，只在它们自己的
+    信箱里。ui/r227_old_sample.py 也用它搭旧内核的样例。"""
+    def put(name, box, file, data):
+        path = mailbox / "inbox" / name / box / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+    for msg_id, box, task_id in OWNER_LETTERS:
+        head = {"from": "内核", "to": "站主", "task-id": task_id, "type": "核验"}
+        put("站主", box, msg_id + ".md", letter_text(head, body=[box + "/" + msg_id[-2:]]))
+    good = letter_text({"to": "站主"})
+    put("站主", "new", "skip-noclose.md", "---" + LF + "task-id: T072" + LF + "正文没有结束线" + LF)
+    put("站主", "new", "skip-badutf8.md", good.encode("utf-8") + bytes([0xFF]))
+    for file in (".skip-hidden.md", "skip-upper.MD", "skip-notes.txt"):
+        put("站主", "new", file, good)
+    (mailbox / "inbox" / "站主" / "new" / "skip-dir.md").mkdir()
+    put("womovie-c8", "new", "20261125T010000000000Z-c8-w1.md", letter_text({"to": "站主"}))
+    put("planner-opus", "cur", "20261125T010006000000Z-planner-p1.md", letter_text({"from": "planner-opus", "to": "站主"}))
+
+
+class HubInbox(RolesRepo):
+    """r3 第 227 轮：config hub letters --to 只读这个收件人的 new/ 与 cur/，给了 --task 取交集；total、unread 数的是匹配的信，
+    --unread、--last 只挑交出的几封。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+
+    def inbox(self, *argv):
+        """--json 的整份输出：顶层键依次是 INBOX_KEYS、每封恰好十个键。"""
+        code, out, err = run_config(["hub", "letters", *argv, "--json"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        payload = json.loads(out)
+        self.assertEqual(list(payload), INBOX_KEYS)
+        self.assertEqual(payload["schema_version"], "hub-inbox.v1")
+        for letter in payload["letters"]:
+            self.assertEqual(list(letter), LETTER_KEYS)
+        return payload
+
+    def picked(self, *argv):
+        """（交出的各封的（msg_id, unread, body）, total, unread）。"""
+        payload = self.inbox(*argv)
+        return ([(letter["msg_id"], letter["unread"], letter["body"]) for letter in payload["letters"]], payload["total"],
+                payload["unread"])
+
+    def owner(self, *indexes):
+        """OWNER_LETTERS 里这几封的（msg_id, unread, body）。"""
+        return [(OWNER_LETTERS[i][0], OWNER_LETTERS[i][1] == "new", OWNER_LETTERS[i][1] + "/" + OWNER_LETTERS[i][0][-2:]) for i in indexes]
+
+    def test_to_gives_that_recipients_new_and_cur_in_file_name_order(self):
+        build_inbox(self.mailbox)
+        payload = self.inbox("--to", "站主")
+        self.assertEqual({key: payload[key] for key in INBOX_KEYS[:-1]}, {
+            "schema_version": "hub-inbox.v1", "to": "站主", "task": None, "unread_only": False, "last": None, "total": 7, "unread": 3})
+        self.assertEqual(self.picked("--to", "站主"), (self.owner(0, 1, 2, 3, 4, 5, 6), 7, 3))
+        first = payload["letters"][0]
+        self.assertEqual(first, {"msg_id": OWNER_LETTERS[0][0], "at": "2026-11-25T01:00:01Z", "from": "内核", "to": "站主", "task_id": "T072",
+                                 "in_reply_to": "none", "type": "核验", "unread": True, "body": "new/a1", "body_truncated": False})
+        # 写给站主却放在别人信箱里的信只在那个收件人名下
+        self.assertEqual(self.picked("--to", "womovie-c8")[0], [("20261125T010000000000Z-c8-w1", True, "正文")])
+        self.assertEqual(self.picked("--to", "planner-opus")[0], [("20261125T010006000000Z-planner-p1", False, "正文")])
+        self.assertEqual(self.picked("--to", "exec-step"), ([], 0, 0))
+
+    def test_letters_that_do_not_parse_or_are_not_md_files_are_skipped_and_not_counted(self):
+        build_inbox(self.mailbox)
+        new = self.mailbox / "inbox" / "站主" / "new"
+        names = sorted(path.name for path in new.iterdir())
+        self.assertEqual(names, [".skip-hidden.md", "20261125T010001000000Z-kernel-a1.md", "20261125T010003000000Z-c8-a3.md",
+                                 "20261125T010004000000Z-c8-a4.md", "skip-badutf8.md", "skip-dir.md", "skip-noclose.md", "skip-notes.txt",
+                                 "skip-upper.MD"])  # 对照：九样东西都在 new/ 里
+        letters, total, unread = self.picked("--to", "站主")
+        self.assertEqual((len(letters), total, unread), (7, 7, 3))
+        self.assertFalse(any(msg_id.startswith(("skip", ".skip")) for msg_id, _unread, _body in letters))
+
+    def test_to_and_task_take_the_intersection(self):
+        build_inbox(self.mailbox)
+        payload = self.inbox("--to", "站主", "--task", "T072")
+        self.assertEqual((payload["to"], payload["task"]), ("站主", "T072"))
+        self.assertEqual(self.picked("--to", "站主", "--task", "T072"), (self.owner(0, 1, 3, 4, 6), 5, 2))
+        self.assertEqual(self.picked("--task", "T0721", "--to", "站主"), (self.owner(5), 1, 0))
+        self.assertEqual(self.picked("--to", "站主", "--task", "T073"), (self.owner(2), 1, 1))
+        self.assertEqual(self.picked("--to", "站主", "--task", "T074"), ([], 0, 0))
+        self.assertEqual(self.picked("--to", "womovie-c8", "--task", "T073"), ([], 0, 0))
+
+    def test_unread_keeps_only_the_letters_in_new_and_the_counts_stay(self):
+        build_inbox(self.mailbox)
+        payload = self.inbox("--to", "站主", "--unread")
+        self.assertEqual((payload["unread_only"], payload["last"]), (True, None))
+        self.assertEqual(self.picked("--to", "站主", "--unread"), (self.owner(0, 2, 3), 7, 3))
+        self.assertEqual(self.picked("--to", "站主", "--unread", "--task", "T072"), (self.owner(0, 3), 5, 2))
+        self.assertEqual(self.picked("--to", "站主", "--unread", "--task", "T0721"), ([], 1, 0))
+
+    def test_last_keeps_the_newest_n_still_oldest_first(self):
+        build_inbox(self.mailbox)
+        self.assertEqual(self.picked("--to", "站主", "--last", "2"), (self.owner(5, 6), 7, 3))
+        self.assertEqual(self.picked("--to", "站主", "--last", "1"), (self.owner(6), 7, 3))
+        for count in ("7", "8", "1000"):  # 等于、多于封数：全给
+            self.assertEqual(self.picked("--to", "站主", "--last", count), (self.owner(0, 1, 2, 3, 4, 5, 6), 7, 3), count)
+        payload = self.inbox("--to", "站主", "--last", "002")  # 前导 0 照算，交出的是整数
+        self.assertEqual((payload["last"], [letter["msg_id"] for letter in payload["letters"]]), (2, [OWNER_LETTERS[5][0], OWNER_LETTERS[6][0]]))
+        long_two = "0" * 4999 + "2"  # 去掉前导 0 是 2：照样认
+        self.assertEqual(self.inbox("--to", "站主", "--last", long_two)["last"], 2)
+        # 先挑未读、再取最后 N 封；先按主任务筛
+        self.assertEqual(self.picked("--to", "站主", "--unread", "--last", "2"), (self.owner(2, 3), 7, 3))
+        self.assertEqual(self.picked("--to", "站主", "--task", "T072", "--unread", "--last", "1"), (self.owner(3), 5, 2))
+        self.assertEqual(self.picked("--to", "站主", "--task", "T072", "--last", "3"), (self.owner(3, 4, 6), 5, 2))
+
+    def test_the_text_lists_one_line_per_letter_and_always_ends_with_the_counts(self):
+        build_inbox(self.mailbox)
+        self.assertEqual(run_config(["hub", "letters", "--to", "站主", "--task", "T072"], self.repo), (0, LF.join([
+            "2026-11-25T01:00:01Z 内核 → 站主 核验 T072（未读）",
+            "2026-11-25T01:00:02Z 内核 → 站主 核验 T072-6-gate-post",
+            "2026-11-25T01:00:04Z 内核 → 站主 核验 T072（未读）",
+            "2026-11-25T01:00:04Z 内核 → 站主 核验 T072",
+            "x-no-time 内核 → 站主 核验 T072",
+            "站主：共 5 封，未读 2 封"]) + LF, ""))
+        self.assertEqual(run_config(["hub", "letters", "--to", "站主", "--unread", "--last", "1"], self.repo), (0, LF.join([
+            "2026-11-25T01:00:04Z 内核 → 站主 核验 T072（未读）", "站主：共 7 封，未读 3 封"]) + LF, ""))
+        # 一封都不交时只有计数那一行
+        self.assertEqual(run_config(["hub", "letters", "--to", "站主", "--task", "T0721", "--unread"], self.repo),
+                         (0, "站主：共 1 封，未读 0 封" + LF, ""))
+        self.assertEqual(run_config(["hub", "letters", "--to", "jev-judge"], self.repo), (0, "jev-judge：共 0 封，未读 0 封" + LF, ""))
+
+    def test_without_a_mailbox_the_counts_are_0_and_exit_0(self):
+        self.write({"runtimes": {"pi": {"adapter": "nope"}}})  # 配置无效也照答：不读配置
+        with kit_config.ConfigLock(pd.Repo.discover(str(self.repo))):  # 不拿配置锁：锁被占着也不等
+            self.assertEqual(self.picked("--to", "站主"), ([], 0, 0))
+            self.assertEqual(self.picked("--to", "站主", "--task", "T072", "--unread", "--last", "5"), ([], 0, 0))
+            self.assertEqual(run_config(["hub", "letters", "--to", "站主"], self.repo), (0, "站主：共 0 封，未读 0 封" + LF, ""))
+            build_inbox(self.mailbox)
+            self.assertEqual(self.picked("--to", "站主")[1:], (7, 3))
+
+    def test_nothing_in_the_mailbox_is_moved_or_changed(self):
+        build_inbox(self.mailbox)
+
+        def snapshot():
+            return sorted((str(path.relative_to(self.mailbox)), path.read_bytes() if path.is_file() else None)
+                          for path in self.mailbox.rglob("*"))
+
+        before = snapshot()
+        self.assertIn((str(Path("inbox", "站主", "new", "20261125T010001000000Z-kernel-a1.md")), letter_text(
+            {"from": "内核", "to": "站主", "task-id": "T072", "type": "核验"}, body=["new/a1"]).encode("utf-8")), before)
+        for argv in (["--to", "站主"], ["--to", "站主", "--unread"], ["--to", "站主", "--last", "1", "--json"], ["--to", "womovie-c8", "--json"]):
+            self.assertEqual(run_config(["hub", "letters", *argv], self.repo)[0], 0, argv)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(self.picked("--to", "站主")[2], 3)  # 读过之后照旧未读
+
+    def test_usage_errors_are_checked_in_order_before_the_repository(self):
+        neither = "要给 --task 或 --to（两个都给就取交集）"
+        alone = "--unread、--last 只能和 --to 一起用"
+
+        def stranger(value):
+            return "收件人只能是 %s 之一：%s" % ("、".join(INBOX_RECIPIENTS), value)
+
+        def bad_last(value):
+            return "--last 要是 1 到 1000 的整数（只写 ASCII 数字）：%s" % value
+
+        cases = [([], neither), (["--unread"], neither), (["--last", "5"], neither), (["--last", "abc"], neither),
+                 (["--task", "T072", "--unread"], alone), (["--task", "T072", "--last", "5"], alone),
+                 (["--task", "T07", "--unread"], alone),  # 组合先于取值
+                 (["--to", "站主", "--task", "T07"], "任务号要是 T 加 3 到 6 位数字：T07"),
+                 (["--to", "nobody", "--task", "T07"], "任务号要是 T 加 3 到 6 位数字：T07"),  # 任务号先于收件人
+                 (["--to", "nobody", "--last", "0"], stranger("nobody"))]  # 收件人先于封数
+        cases += [(["--to", value], stranger(value)) for value in ("nobody", "站主 ", " 站主", "Womovie-c8", "", "stranger", "owner")]
+        long_values = ("0" * 4999 + "1001", "1" * 5000)  # 位数多的不交给 int()，照样是用法错误
+        cases += [(["--to", "站主", "--last", value], bad_last(value)) for value in (
+            "0", "000", "1001", "abc", " 5", "5 ", "+5", "-1", "1_0", "5.0", "1e3", "", chr(0x665), chr(0xFF15)) + long_values]
+        for argv, message in cases:
+            for flags in ([], ["--json"]):
+                self.assertEqual(run_config(["hub", "letters", *argv, *flags], self.repo), (2, "", "ERROR: %s" % message + LF), argv)
+        self.assertTrue(stranger("x").startswith("收件人只能是 womovie-c8、planner-opus、contract-glm、gate-sonnet、audit-sonnet、exec-step、jev-judge、站主 之一"))
+        plain = self.work / "plain"
+        plain.mkdir()
+        for argv, message in (([], neither), (["--to", "nobody"], stranger("nobody")), (["--to", "站主", "--last", "0"], bad_last("0"))):
+            self.assertEqual(run_config(["hub", "letters", *argv], plain), (2, "", "ERROR: %s" % message + LF), argv)
+        self.assertIn("不在 Git 仓库里", run_config(["hub", "letters", "--to", "站主"], plain)[2])
+
+    def test_task_alone_answers_byte_for_byte_as_before(self):
+        # 只给 --task：照旧是 hub-letters.v1 的三个键、各收件人的信都读；整份输出与改动之前的内核逐字节相同（OLD_TASK_ANSWERS）
+        build_inbox(self.mailbox)
+        code, out, err = run_config(["hub", "letters", "--task", "T072", "--json"], self.repo)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["schema_version", "task", "letters"])
+        self.assertEqual([letter["msg_id"][-2:] for letter in payload["letters"]], ["w1", "a1", "a2", "a4", "a4", "p1", "me"])
+        for argv, size, digest in OLD_TASK_ANSWERS:
+            code, out, err = run_config(["hub", "letters", *argv], self.repo)
+            data = out.encode("utf-8")
+            self.assertEqual((code, err, len(data), hashlib.sha256(data).hexdigest()), (0, "", size, digest), argv)
+
+
 if __name__ == "__main__":
     unittest.main()

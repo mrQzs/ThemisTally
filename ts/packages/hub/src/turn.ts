@@ -41,7 +41,10 @@ const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
 /** 第 38 轮：pi 的模型接口限流（429、throttling、rate limit……）。 */
 const THROTTLE = compilePy(`${BS}b429${BS}b|throttl|rate[ _-]?limit|too many requests|quota`, FLAG_IGNORECASE);
-/** 第 158 轮：模型接口的临时报错（请求超时、Cloudflare 的拦截页、5xx、连接断开）；quizs 不认。 */
+/**
+ * 第 158 轮：模型接口的临时报错（请求超时、Cloudflare 的拦截页、5xx、连接断开），只看 pi 与 claude 的报错。quizs 的报错不走文字匹配，归进这一类的
+ * 按记号认：第 202 轮的上游连接错、第 204 轮的孤儿名额、第 225 轮的单纯上游错，见 TurnRunner 里的 quizsTransient。
+ */
 const TRANSIENT = compilePy(`timed ?out|timeout|attention required|cloudflare|${BS}b50[0234]${BS}b|econnreset|socket hang up|fetch failed`, FLAG_IGNORECASE);
 /** 第 179 轮：提供方集群过载（529、overloaded_error）单独一类，见 OVERLOAD_MAX_HOLDS；quizs 看 Quizs 回报的 provider_code（第 181 轮）。 */
 const OVERLOAD = compilePy(`${BS}b529${BS}b|overloaded`, FLAG_IGNORECASE);

@@ -1506,9 +1506,15 @@ def _regular_file(path: Path) -> bool:
     return status is not None and stat.S_ISREG(status.st_mode)
 
 
-# --- hub letters（一个主任务的信件往来，r3 第 222 轮）--------------------------------
+# --- hub letters（一个主任务的信件往来，r3 第 222 轮；一个收件人的信，第 227 轮）--------------
 
 HUB_LETTERS_SCHEMA = "hub-letters.v1"
+#: 给了 --to 时的输出（r3 第 227 轮，站主收件箱）。只给 --task 的照旧是 HUB_LETTERS_SCHEMA、一个键不加：本机服务对 /hub/letters
+#: 逐字段放行
+HUB_INBOX_SCHEMA = "hub-inbox.v1"
+#: --last 最多要的封数；值要整串是 ASCII 十进制数字（int() 还认首尾空白、正负号、下划线与别的 Unicode 数字，这里都不算）
+HUB_LAST_MAX = 1000
+HUB_LAST_RE = re.compile("[0-9]+")
 #: 正文最多交出的码点数（Python 的 str 下标）；TS 那份在 roles-binding.ts，roles-commands 契约比对
 BODY_LIMIT = 16000
 #: 收信（take）把信从 new/ 移到 cur/：new/ 里的是未读
@@ -1520,9 +1526,13 @@ HUB_LETTER_AT_RE = re.compile("([0-9]{8})T([0-9]{6})")
 
 
 def _hub_letter_list(args: Any) -> int:
-    """一个主任务的信件往来：只读各收件人的 new/ 与 cur/，不读配置、不拿锁。"""
-    task = _hub_task_arg(args.task)
-    letters = _hub_task_letters(_kc()._repo(args.repo).agent_dir / "mailbox", task)
+    """信件往来：--task 给一个主任务的（r3 第 222 轮），--to 给一个收件人的（第 227 轮），两个都给取交集。只读各收件人的 new/ 与
+    cur/，不读配置、不拿锁、不移动信。"""
+    task, to, last = _hub_letters_args(args)
+    mailbox = _kc()._repo(args.repo).agent_dir / "mailbox"
+    if to is not None:
+        return _hub_inbox(args, mailbox, to, task, last)
+    letters = _hub_task_letters(mailbox, HUB_RECIPIENTS, task)
     if args.json:
         _print_json({"schema_version": HUB_LETTERS_SCHEMA, "task": task, "letters": letters})
         return EXIT_OK
@@ -1533,6 +1543,36 @@ def _hub_letter_list(args: Any) -> int:
     return EXIT_OK
 
 
+def _hub_inbox(args: Any, mailbox: Path, to: str, task: Optional[str], last: Optional[int]) -> int:
+    """--to（r3 第 227 轮，站主收件箱）：这个收件人 new/ 与 cur/ 里解析得出的信（给了 --task 再照同一条规则筛）是匹配的信，total 与
+    unread 数的是它们；--unread 再只留未读，--last 再只留最后 N 封（最新的 N 封，仍按时间先后交出）。"""
+    matched = _hub_task_letters(mailbox, (to,), task)
+    unread = sum(1 for letter in matched if letter["unread"])
+    letters = [letter for letter in matched if letter["unread"] or not args.unread]
+    if last is not None:
+        letters = letters[-last:]
+    if args.json:
+        _print_json({"schema_version": HUB_INBOX_SCHEMA, "to": to, "task": task, "unread_only": args.unread, "last": last,
+                     "total": len(matched), "unread": unread, "letters": letters})
+        return EXIT_OK
+    for letter in letters:
+        print(_hub_letter_line(letter))
+    print("%s：共 %d 封，未读 %d 封" % (to, len(matched), unread))
+    return EXIT_OK
+
+
+def _hub_letters_args(args: Any) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    """（任务号, 收件人, 封数）：先核组合（--task、--to 至少给一个；--unread、--last 要和 --to 一起用），再依次核任务号、收件人、
+    封数，都在找仓库之前。"""
+    if args.task is None and args.to is None:
+        raise _error("要给 --task 或 --to（两个都给就取交集）", EXIT_USAGE)
+    if args.to is None and (args.unread or args.last is not None):
+        raise _error("--unread、--last 只能和 --to 一起用", EXIT_USAGE)
+    task = None if args.task is None else _hub_task_arg(args.task)
+    to = None if args.to is None else _hub_to_arg(args.to)
+    return task, to, None if args.last is None else _hub_last_arg(args.last)
+
+
 def _hub_task_arg(value: str) -> str:
     """--task 照 hub status 挑主任务的键：T 加 3 到 6 位 ASCII 数字、整串匹配（末尾带换行也不过）。"""
     if not HUB_TASK_RE.fullmatch(value):
@@ -1540,22 +1580,42 @@ def _hub_task_arg(value: str) -> str:
     return value
 
 
-def _hub_task_letters(mailbox: Path, task: str) -> List[Dict[str, Any]]:
-    """头部的 task-id 是这个主任务（T072）或以它加 - 开头（T072-5-exec）的信，次序照 _hub_letter_files；T0721、T07 不算。"""
+def _hub_to_arg(value: str) -> str:
+    """--to 逐字是 HUB_RECIPIENTS 里的一个（hub status 数未读用的同一份名单）。"""
+    if value not in HUB_RECIPIENTS:
+        raise _error("收件人只能是 %s 之一：%s" % ("、".join(HUB_RECIPIENTS), value), EXIT_USAGE)
+    return value
+
+
+def _hub_last_arg(value: str) -> int:
+    """--last：整串是 ASCII 十进制数字（前导 0 照算），值在 1 到 HUB_LAST_MAX 之间。去掉前导 0 还比 HUB_LAST_MAX 位数多的不交给
+    int()：Python 3.11 起超过 4300 位的数字串 int() 报 ValueError，这样的值照样是用法错误。"""
+    digits = value.lstrip("0")
+    count = int(digits or "0") if HUB_LAST_RE.fullmatch(value) and len(digits) <= len(str(HUB_LAST_MAX)) else 0
+    if not 1 <= count <= HUB_LAST_MAX:
+        raise _error("--last 要是 1 到 %d 的整数（只写 ASCII 数字）：%s" % (HUB_LAST_MAX, value), EXIT_USAGE)
+    return count
+
+
+def _hub_task_letters(mailbox: Path, names: Tuple[str, ...], task: Optional[str]) -> List[Dict[str, Any]]:
+    """names 里各收件人解析得出的信，次序照 _hub_letter_files。给了 task 时只留头部的 task-id 是这个主任务（T072）或以它加 - 开头
+    （T072-5-exec）的，T0721、T07 不算；task 是 None（只给了 --to）时不筛。"""
     found = []
-    for path, unread in _hub_letter_files(mailbox):
+    for path, unread in _hub_letter_files(mailbox, names):
         letter = _hub_letter(path, unread)
-        task_id = None if letter is None else letter["task_id"]
-        if task_id is not None and (task_id == task or task_id.startswith(task + "-")):
+        if letter is None:
+            continue
+        task_id = letter["task_id"]
+        if task is None or (task_id is not None and (task_id == task or task_id.startswith(task + "-"))):
             found.append(letter)
     return found
 
 
-def _hub_letter_files(mailbox: Path) -> List[Tuple[Path, bool]]:
-    """（信, 未读）：各收件人 new/ 与 cur/ 里的信，按（文件名，收件人在 HUB_RECIPIENTS 里的次序，new 在 cur 前）排。文件名是
+def _hub_letter_files(mailbox: Path, names: Tuple[str, ...]) -> List[Tuple[Path, bool]]:
+    """（信, 未读）：names 里各收件人 new/ 与 cur/ 里的信，按（文件名，收件人在 names 里的次序，new 在 cur 前）排。文件名是
     msg-id 加 .md，msg-id 以投递时刻开头，所以是时间先后。"""
     found = []
-    for rank, name in enumerate(HUB_RECIPIENTS):
+    for rank, name in enumerate(names):
         for order, box in enumerate(HUB_LETTER_BOXES):
             found.extend((entry.name, rank, order, entry) for entry in _hub_box_files(mailbox, name, box))
     found.sort(key=lambda item: (item[0], item[1], item[2]))

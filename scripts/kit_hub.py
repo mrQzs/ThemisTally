@@ -615,8 +615,10 @@ THROTTLE_RE = re.compile(r"\b429\b|throttl|rate[ _-]?limit|too many requests|quo
 THROTTLE_BACKOFF_SECONDS, THROTTLE_BACKOFF_MAX, THROTTLE_MAX_HOLDS = 300, 3600, 5
 #: 第 158 轮：模型接口的临时报错（请求超时、Cloudflare 的拦截页、5xx、连接断开）照限流扣信退避：从 5 分钟起加倍，连着 3 次还不好才交给
 #: 站主，扣信时不写信给站主。2026-11-13 上午 T036 的规划端撞上 Claude 接口的 Cloudflare 403，T034 的审核端连着三个回合 MiniMax 超时
-#: （10:55–11:18Z），每次都是阶段标成 failed、写信给站主，站主只能回“照原样重发”。claude 也认；quizs 不认（它自己分错误类别、在 Quizs
-#: 里排队重试，QUIZS_PERMIT_HELD 这类说明里也带着 500）。内核自己写的说明（起回合之前挡下的配置问题、读不到交差参数）里没有这几类字样
+#: （10:55–11:18Z），每次都是阶段标成 failed、写信给站主，站主只能回“照原样重发”。这条正则只看 pi 与 claude 的报错（还没有解除时刻、
+#: 不是过载时）；quizs 的报错不走文字匹配（Quizs 自己分错误类别，QUIZS_PERMIT_HELD 这类说明里也带着 500），归进这一类的按记号认：
+#: 第 202 轮的上游连接错（QUIZS_UPSTREAM_CONNECTION）、第 204 轮的孤儿名额、第 225 轮的单纯上游错（QUIZS_UPSTREAM），见 TurnRunner 里的
+#: quizs_transient。内核自己写的说明（起回合之前挡下的配置问题、读不到交差参数）里没有这几类字样
 TRANSIENT_RE = re.compile(r"timed ?out|timeout|attention required|cloudflare|\b50[0234]\b|econnreset|socket hang up|fetch failed", re.IGNORECASE)
 TRANSIENT_MAX_HOLDS, TRANSIENT_HOLD_REASON = 3, "模型接口临时报错"
 #: 第 179 轮：提供方集群过载（HTTP 529、overloaded_error，MiniMax 的报错原文写着“通常 1-5 分钟内恢复”）单独一类，扣得更久才交

@@ -6,7 +6,7 @@
 //     本机文件的写与删、preset use 列出的合同版本记录。
 // PATH 前面放临时目录里的假 pi、claude（只解析、不运行），后面接原来的 PATH（git、python 要用）。凭据库设 off。
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BODY_LIMIT } from "@themis/config/roles-binding";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -117,7 +117,22 @@ const roleSet = (role: string, target: string, extra: { host?: string; cadence?:
 };
 const hubShow = (json = false): Command => roles(["hub", "show"], json ? ["--json"] : [], { json });
 const hubStatus = (json = false): Command => roles(["hub", "status"], json ? ["--json"] : [], { json });
-const hubLetters = (task: string, json = false): Command => roles(["hub", "letters"], ["--task", task, ...(json ? ["--json"] : [])], { task, json });
+interface LetterOptions {
+  readonly task?: string;
+  readonly to?: string;
+  readonly unread?: boolean;
+  readonly last?: string;
+  readonly json?: boolean;
+}
+/** hub letters（r3 第 222、227 轮）：argv 照给的选项拼，pyargs 是 argparse 的 Namespace（没给的 task、to、last 是 null，unread 是 false）。 */
+const lettersCommand = (options: LetterOptions): Command => {
+  const argv = [
+    ...(options.task !== undefined ? ["--task", options.task] : []), ...(options.to !== undefined ? ["--to", options.to] : []),
+    ...(options.unread ? ["--unread"] : []), ...(options.last !== undefined ? ["--last", options.last] : []), ...(options.json ? ["--json"] : []),
+  ];
+  return roles(["hub", "letters"], argv, { task: options.task ?? null, to: options.to ?? null, unread: Boolean(options.unread), last: options.last ?? null, json: Boolean(options.json) });
+};
+const hubLetters = (task: string, json = false): Command => lettersCommand({ task, json });
 const hubSet = (post: string, profile: string, extra: { fallback?: string } & WriteOptions = {}): Command => {
   const { argv, fields } = flags(extra);
   return roles(["hub", "set"], [post, profile, ...(extra.fallback !== undefined ? ["--fallback", extra.fallback] : []), ...argv], {
@@ -439,13 +454,15 @@ describe("读命令", () => {
     mkdirSync(plain, { recursive: true });
     // r3 第 218 轮：hub status 不读配置，配置无效也照答；不在 Git 仓库里照样先报找不到仓库
     // r3 第 222 轮：hub letters 同 hub status；不在 Git 仓库里而任务号不合规时，先报任务号
+    // r3 第 227 轮：--to 也不读配置；不在 Git 仓库里时，用法错误（都不给、收件人不对）先报
     const reads = [runtimeList(), runtimeList(true), profileShow(), profileShow(null, true), roleShow(), roleShow(true), presetList(), presetList(true),
-      hubStatus(), hubStatus(true), hubLetters("T072"), hubLetters("T072", true)];
+      hubStatus(), hubStatus(true), hubLetters("T072"), hubLetters("T072", true), lettersCommand({ to: "站主" }), lettersCommand({ to: "站主", json: true })];
     const problems: unknown[] = [];
     for (const [repo, commands] of [
       [empty, reads],
       [invalid, reads],
-      [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true), hubLetters("T072", true), hubLetters("T07", true)]],
+      [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true), hubLetters("T072", true), hubLetters("T07", true),
+        lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "nobody" }), lettersCommand({ json: true })]],
     ] as const) {
       for (const command of commands) {
         const python = shown(run("python", repo, command), repo);
@@ -848,6 +865,181 @@ describe("hub letters（r3 第 222 轮）", () => {
         const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
         expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
       }
+    });
+  }
+});
+
+// --- hub letters --to（r3 第 227 轮，站主收件箱）：只读这个收件人的 new/ 与 cur/，给了 --task 取交集；total、unread 数匹配的信 ----------------
+
+/** 站主 new/ 与 cur/ 里解析得出的七封（msg_id, 盒子, task-id），按文件名排好就是这个次序；同名的 a4 new/、cur/ 各一封。 */
+const OWNER: readonly (readonly [string, string, string])[] = [
+  ["20261125T010001000000Z-kernel-a1", "new", "T072"], ["20261125T010002000000Z-c8-a2", "cur", "T072-6-gate-post"],
+  ["20261125T010003000000Z-c8-a3", "new", "T073"], ["20261125T010004000000Z-c8-a4", "new", "T072"],
+  ["20261125T010004000000Z-c8-a4", "cur", "T072"], ["20261125T010005000000Z-c8-a5", "cur", "T0721"], ["x-no-time", "cur", "T072"],
+];
+const INBOX_KEYS = ["schema_version", "to", "task", "unread_only", "last", "total", "unread", "letters"];
+const LETTER_KEYS = ["msg_id", "at", "from", "to", "task_id", "in_reply_to", "type", "unread", "body", "body_truncated"];
+const RECIPIENT_LIST = "womovie-c8、planner-opus、contract-glm、gate-sonnet、audit-sonnet、exec-step、jev-judge、站主";
+const BAD_LAST = "ERROR: --last 要是 1 到 1000 的整数（只写 ASCII 数字）：";
+
+/**
+ * 站主收件箱：OWNER 七封（from 内核、to 站主，正文是“盒子/文件名的末两位”）；站主 new/ 里另有解析不出的（没有结束的 ---、不是 UTF-8、BOM 开头）、
+ * 点开头的、大写 .MD、.txt、目录与文件链接，都不算；womovie-c8、planner-opus 那里各有一封写给站主的 T072 的信，只在它们自己的信箱里。
+ */
+function inboxMailbox(repo: string): void {
+  for (const [msgId, box, taskId] of OWNER) {
+    mail(repo, "站主", box, `${msgId}.md`, letterText({ from: "内核", to: "站主", "task-id": taskId, type: "核验" }, [`${box}/${msgId.slice(-2)}`]));
+  }
+  const fresh = join(mailboxOf(repo), "inbox", "站主", "new");
+  const good = letterText({ to: "站主" });
+  mail(repo, "站主", "new", "skip-noclose.md", ["---", "task-id: T072", "正文没有结束线", ""].join(LF));
+  mail(repo, "站主", "new", "skip-badutf8.md", Buffer.concat([Buffer.from(good, "utf8"), Buffer.from([0xff])]));
+  mail(repo, "站主", "new", "skip-bom.md", `${String.fromCharCode(0xfeff)}${good}`);
+  for (const file of [".skip-hidden.md", "skip-upper.MD", "skip-notes.txt"]) mail(repo, "站主", "new", file, good);
+  mkdirSync(join(fresh, "skip-dir.md"));
+  put(join(repo, "outside-letter.md"), good);
+  symlinkSync(join(repo, "outside-letter.md"), join(fresh, "skip-link.md"), "file");
+  mail(repo, "womovie-c8", "new", "20261125T010000000000Z-c8-w1.md", good);
+  mail(repo, "planner-opus", "cur", "20261125T010006000000Z-planner-p1.md", letterText({ from: "planner-opus", to: "站主" }));
+}
+
+/** 信箱里每一项的相对路径与内容（目录记成 <dir>）：命令跑完要原样不动（不移动、不改任何信）。 */
+function mailboxSnapshot(repo: string): string[] {
+  const root = mailboxOf(repo);
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, encoding: "utf8" }).sort().map((rel) => {
+    const path = join(root, rel);
+    return statSync(path).isDirectory() ? `${rel} <dir>` : `${rel} ${readFileSync(path).toString("base64")}`;
+  });
+}
+
+interface InboxPayload {
+  readonly total: unknown;
+  readonly unread: unknown;
+  readonly unread_only: unknown;
+  readonly last: unknown;
+  readonly letters: Record<string, unknown>[];
+}
+const inboxOf = (stdout: string): InboxPayload => JSON.parse(stdout) as InboxPayload;
+/** 交出的各封的（msg_id, unread, body）。 */
+const pickedOf = (stdout: string): unknown[][] => inboxOf(stdout).letters.map((letter) => [letter["msg_id"], letter["unread"], letter["body"]]);
+/** （total, unread, unread_only, last）。 */
+const countsOf = (stdout: string): unknown[] => {
+  const payload = inboxOf(stdout);
+  return [payload.total, payload.unread, payload.unread_only, payload.last];
+};
+/** OWNER 里这几封的（msg_id, unread, body）。 */
+const owner = (...indexes: number[]): unknown[][] =>
+  indexes.map((index) => {
+    const [msgId, box] = OWNER[index] ?? ["", ""];
+    return [msgId, box === "new", `${box}/${msgId.slice(-2)}`];
+  });
+const lfText = (stdout: string | undefined): string => (stdout ?? "").split(CR + LF).join(LF);
+
+const INBOX_SCENES: readonly LetterScene[] = [
+  {
+    name: "用法错误：报一行错，退出 2；先核组合，再依次核任务号、收件人、封数",
+    setup: () => undefined,
+    commands: [
+      lettersCommand({ json: true }), lettersCommand({ task: "T072", unread: true }), lettersCommand({ task: "T072", last: "5", json: true }),
+      lettersCommand({ task: "T07", unread: true }), lettersCommand({ to: "nobody", task: "T07" }), lettersCommand({ to: "nobody", last: "0", json: true }),
+      lettersCommand({ to: "站主 " }), lettersCommand({ to: "Womovie-c8", json: true }),
+      ...["0", "1001", "abc", " 5", "5 ", "+5", "1e3", String.fromCharCode(0x665), "1".repeat(5000)].map((last) => lettersCommand({ to: "站主", last })),
+    ],
+    exit: 2,
+    expect: [
+      `ERROR: 要给 --task 或 --to（两个都给就取交集）${LF}`, `ERROR: --unread、--last 只能和 --to 一起用${LF}`, `ERROR: 任务号要是 T 加 3 到 6 位数字：T07${LF}`,
+      `ERROR: 收件人只能是 ${RECIPIENT_LIST} 之一：nobody${LF}`, `之一：站主 ${LF}`, `之一：Womovie-c8${LF}`, `${BAD_LAST}0${LF}`, `${BAD_LAST}1001${LF}`,
+      `${BAD_LAST}abc${LF}`, `${BAD_LAST} 5${LF}`, `${BAD_LAST}5 ${LF}`, `${BAD_LAST}+5${LF}`, `${BAD_LAST}1e3${LF}`, `${BAD_LAST}${String.fromCharCode(0x665)}${LF}`,
+      `${BAD_LAST}${"1".repeat(5000)}${LF}`,
+    ],
+    absent: ['"letters"', '"total"'],
+    check: (stdouts) => expect(stdouts.filter((stdout) => stdout !== ""), "stdout 都是空的").toEqual([]),
+  },
+  {
+    name: "--to：只读这个收件人的 new/ 与 cur/，按文件名排、同名 new 在 cur 前；解析不出的、不是普通 .md 文件的、经链接的都跳过，不计数",
+    setup: inboxMailbox,
+    commands: [lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "站主" }), lettersCommand({ to: "womovie-c8", json: true }), lettersCommand({ to: "exec-step" })],
+    expect: [
+      '"schema_version": "hub-inbox.v1"', '"to": "站主"', '"task": null', '"unread_only": false', '"last": null', '"total": 7', '"unread": 3', '"to": "womovie-c8"',
+      "<AT> 内核 → 站主 核验 T072-6-gate-post", "x-no-time 内核 → 站主 核验 T072", `站主：共 7 封，未读 3 封${LF}`, `exec-step：共 0 封，未读 0 封${LF}`,
+    ],
+    absent: ["skip-", "正文没有结束线"],
+    check: ([json, text, other]) => {
+      expect(Object.keys(JSON.parse(json ?? "{}")), "顶层的键与次序").toEqual(INBOX_KEYS);
+      expect(pickedOf(json ?? "")).toEqual(owner(0, 1, 2, 3, 4, 5, 6));
+      expect(countsOf(json ?? "")).toEqual([7, 3, false, null]);
+      expect(inboxOf(json ?? "").letters.map((letter) => Object.keys(letter))).toEqual(OWNER.map(() => LETTER_KEYS));
+      expect(lfText(text).split(LF).slice(-3), "七行信、一行计数").toEqual(["x-no-time 内核 → 站主 核验 T072", "站主：共 7 封，未读 3 封", ""]);
+      expect(lfText(text).split(LF).length).toBe(9);
+      expect([pickedOf(other ?? ""), countsOf(other ?? "")]).toEqual([[["20261125T010000000000Z-c8-w1", true, "正文"]], [1, 1, false, null]]);
+    },
+  },
+  {
+    name: "--to 加 --task 取交集；--unread 只留未读、--last 只留最新的 N 封（仍从旧到新）；total 与 unread 数的是匹配的信",
+    setup: inboxMailbox,
+    commands: [
+      lettersCommand({ to: "站主", task: "T072", json: true }), lettersCommand({ to: "站主", unread: true, json: true }),
+      lettersCommand({ to: "站主", last: "2", json: true }), lettersCommand({ to: "站主", last: "7", json: true }), lettersCommand({ to: "站主", last: "1000", json: true }),
+      lettersCommand({ to: "站主", last: `${"0".repeat(4999)}2`, json: true }), lettersCommand({ to: "站主", task: "T072", unread: true, last: "1", json: true }),
+      lettersCommand({ to: "站主", unread: true, last: "2" }), lettersCommand({ to: "站主", task: "T0721", unread: true }),
+    ],
+    expect: ['"task": "T072"', '"unread_only": true', '"last": 2', '"last": 1000', `站主：共 7 封，未读 3 封${LF}`, `站主：共 1 封，未读 0 封${LF}`],
+    check: (stdouts) => {
+      const at = (index: number): string => stdouts[index] ?? "";
+      expect([pickedOf(at(0)), countsOf(at(0))]).toEqual([owner(0, 1, 3, 4, 6), [5, 2, false, null]]);
+      expect([pickedOf(at(1)), countsOf(at(1))]).toEqual([owner(0, 2, 3), [7, 3, true, null]]);
+      expect([pickedOf(at(2)), countsOf(at(2))], "--last 少于封数").toEqual([owner(5, 6), [7, 3, false, 2]]);
+      expect([pickedOf(at(3)), countsOf(at(3))], "--last 等于封数").toEqual([owner(0, 1, 2, 3, 4, 5, 6), [7, 3, false, 7]]);
+      expect([pickedOf(at(4)), countsOf(at(4))], "--last 多于封数").toEqual([owner(0, 1, 2, 3, 4, 5, 6), [7, 3, false, 1000]]);
+      expect([pickedOf(at(5)), countsOf(at(5))], "前导 0 照算").toEqual([owner(5, 6), [7, 3, false, 2]]);
+      expect([pickedOf(at(6)), countsOf(at(6))]).toEqual([owner(3), [5, 2, true, 1]]);
+      expect(lfText(at(7))).toBe(["<AT> 内核 → 站主 核验 T073（未读）", "<AT> 内核 → 站主 核验 T072（未读）", "站主：共 7 封，未读 3 封", ""].join(LF));
+      expect(lfText(at(8)), "一封都不交时只有计数一行").toBe(`站主：共 1 封，未读 0 封${LF}`);
+    },
+  },
+  {
+    name: "没有信箱、配置无效：total 与 unread 都是 0，文字只有计数一行；不读配置",
+    setup: (repo) => writeFileSync(join(repo, ".agent", "dispatch.config.json"), JSON.stringify({ runtimes: { pi: { adapter: "nope" } } })),
+    commands: [lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "站主" }), lettersCommand({ to: "站主", task: "T072", unread: true, last: "5", json: true })],
+    expect: ['"letters": []', '"total": 0', '"unread": 0', '"last": 5', `站主：共 0 封，未读 0 封${LF}`],
+    absent: ["配置无效", "ERROR"],
+  },
+  {
+    name: "只给 --task：照旧是 hub-letters.v1 的三个键、各收件人的信都读，文字没有计数行",
+    setup: inboxMailbox,
+    commands: [hubLetters("T072", true), hubLetters("T072"), hubLetters("T074", true), hubLetters("T074")],
+    expect: ['"schema_version": "hub-letters.v1"', '"task": "T074"', `没有 T074 的信${LF}`],
+    absent: ["hub-inbox", "unread_only", '"total"', "共 "],
+    check: ([json, text, none]) => {
+      for (const stdout of [json, none]) expect(Object.keys(JSON.parse(stdout ?? "{}")), "只有三个键").toEqual(["schema_version", "task", "letters"]);
+      expect(lettersOf(json ?? "").map((letter) => String(letter["msg_id"]).slice(-2))).toEqual(["w1", "a1", "a2", "a4", "a4", "p1", "me"]);
+      expect(lfText(text)).toBe([
+        "<AT> womovie-c8 → 站主 开工 T072（未读）", "<AT> 内核 → 站主 核验 T072（未读）", "<AT> 内核 → 站主 核验 T072-6-gate-post", "<AT> 内核 → 站主 核验 T072（未读）",
+        "<AT> 内核 → 站主 核验 T072", "<AT> planner-opus → 站主 开工 T072", "x-no-time 内核 → 站主 核验 T072", "",
+      ].join(LF));
+    },
+  },
+];
+
+describe("hub letters --to（r3 第 227 轮，站主收件箱）", () => {
+  for (const [index, scene] of INBOX_SCENES.entries()) {
+    it(scene.name, () => {
+      const repo = gitRepo(join(ROOT, `hub-inbox-${index}`));
+      scene.setup(repo);
+      const before = mailboxSnapshot(repo);
+      const [python, ...others] = RUNNERS.map((runner) => scene.commands.map((command) => ({ command: command.label, ...shown(run(runner, repo, command), repo) })));
+      const steps = python as Record<string, unknown>[];
+      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.commands.map(() => scene.exit ?? 0));
+      const text = steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF).split(CR + LF).join(LF);
+      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+      scene.check?.(steps.map((step) => String(step["stdout"])));
+      for (const [at, other] of others.entries()) {
+        const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
+      }
+      expect(mailboxSnapshot(repo), "四种实现跑完，信箱原样不动").toEqual(before);
     });
   }
 });

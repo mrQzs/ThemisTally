@@ -2018,6 +2018,9 @@
         "command",
         "repo",
         "task",
+        "to",
+        "unread",
+        "last",
         "json",
         "context"
       ],
@@ -2040,7 +2043,37 @@
           ]
         },
         "task": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "json": {
           "type": "boolean"

@@ -1,0 +1,209 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 227 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "W01 TS --task 与 --to 都不给也照答",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "if (task === null && to === null) throw new ConfigError(",
+      "new": "if (false) throw new ConfigError("
+    },
+    {
+      "name": "W02 TS --unread 不带 --to 也照答",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "(args.unread === true || last !== null)",
+      "new": "(last !== null)"
+    },
+    {
+      "name": "W03 TS --last 不带 --to 也照答",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "(args.unread === true || last !== null)",
+      "new": "(args.unread === true)"
+    },
+    {
+      "name": "W04 TS 收件人不核",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "if (!HUB_RECIPIENTS.includes(value)) throw",
+      "new": "if (!value) throw"
+    },
+    {
+      "name": "W05 TS 收件人去掉首尾空白再比",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "if (!HUB_RECIPIENTS.includes(value)) throw",
+      "new": "if (!HUB_RECIPIENTS.includes(value.trim())) throw"
+    },
+    {
+      "name": "W06 TS 报错不列可选的收件人",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "${HUB_RECIPIENTS.join(\"、\")} 之一",
+      "new": " 之一"
+    },
+    {
+      "name": "W07 TS --last 只要开头是数字",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "const HUB_LAST_RE = /^[0-9]+$/u;",
+      "new": "const HUB_LAST_RE = /^[0-9]+/u;"
+    },
+    {
+      "name": "W08 TS --last 不核写法、整串交给 Number（空白、正负号、小数、指数都认）",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "const count = HUB_LAST_RE.test(value) ? Number(value) : 0;",
+      "new": "const count = Number(value);"
+    },
+    {
+      "name": "W09 TS --last 收 0",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "count >= 1 &&",
+      "new": "count >= 0 &&"
+    },
+    {
+      "name": "W10 TS --last 没有上限",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": " && count <= HUB_LAST_MAX)",
+      "new": ")"
+    },
+    {
+      "name": "W11 TS --to 也读了别的收件人",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "hubTaskLetters(agentDir, [to], task)",
+      "new": "hubTaskLetters(agentDir, HUB_RECIPIENTS, task)"
+    },
+    {
+      "name": "W12 TS --to 时不按 --task 筛",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "hubTaskLetters(agentDir, [to], task)",
+      "new": "hubTaskLetters(agentDir, [to], null)"
+    },
+    {
+      "name": "W13 TS 只给 --to 时解析不出的也算进来",
+      "file": "ts/packages/config/src/roles-binding.ts",
+      "old": "    if (letter === null) continue;",
+      "new": "    if (letter === null && task !== null) continue;"
+    },
+    {
+      "name": "W14 TS 同名的 cur 排在 new 前",
+      "file": "ts/packages/config/src/roles-binding.ts",
+      "old": "cmpCodePoints(left[0], right[0]) || left[1] - right[1] || left[2] - right[2]",
+      "new": "cmpCodePoints(left[0], right[0]) || left[1] - right[1] || right[2] - left[2]"
+    },
+    {
+      "name": "W15 TS 不按文件名排（先 new/ 后 cur/）",
+      "file": "ts/packages/config/src/roles-binding.ts",
+      "old": "cmpCodePoints(left[0], right[0]) || left[1] - right[1] || left[2] - right[2]",
+      "new": "left[1] - right[1] || left[2] - right[2] || cmpCodePoints(left[0], right[0])"
+    },
+    {
+      "name": "W16 TS total 数的是交出的封数",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "[\"total\", BigInt(matched.length)]",
+      "new": "[\"total\", BigInt(letters.length)]"
+    },
+    {
+      "name": "W17 TS unread 不按 --task 筛",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "const unread = matched.filter(",
+      "new": "const unread = hubTaskLetters(agentDir, [to], null).filter("
+    },
+    {
+      "name": "W18 TS --unread 不筛",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "letter.get(\"unread\") === true || env.args.unread !== true",
+      "new": "true"
+    },
+    {
+      "name": "W19 TS --last 取最早的 N 封",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "letters.slice(-Number(last))",
+      "new": "letters.slice(0, Number(last))"
+    },
+    {
+      "name": "W20 TS --last 先于 --unread",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  let letters = matched.filter((letter) => letter.get(\"unread\") === true || env.args.unread !== true);\n  if (last !== null) letters = letters.slice(-Number(last));",
+      "new": "  let letters = last === null ? matched : matched.slice(-Number(last));\n  letters = letters.filter((letter) => letter.get(\"unread\") === true || env.args.unread !== true);"
+    },
+    {
+      "name": "W21 TS JSON 的 total 与 unread 换了次序",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "[\"total\", BigInt(matched.length)], [\"unread\", BigInt(unread)],",
+      "new": "[\"unread\", BigInt(unread)], [\"total\", BigInt(matched.length)],"
+    },
+    {
+      "name": "W22 TS schema_version 写成 hub-letters.v1",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "const HUB_INBOX_SCHEMA = \"hub-inbox.v1\";",
+      "new": "const HUB_INBOX_SCHEMA = HUB_LETTERS_SCHEMA;"
+    },
+    {
+      "name": "W23 TS last 交 argparse 的原样字符串",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "[\"last\", last]",
+      "new": "[\"last\", env.args.last ?? null]"
+    },
+    {
+      "name": "W24 TS unread_only 恒为 false",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "[\"unread_only\", env.args.unread === true]",
+      "new": "[\"unread_only\", false]"
+    },
+    {
+      "name": "W25 TS 只给 --task 的 JSON 多了 to 键",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "[\"task\", task], [\"letters\", letters]]));",
+      "new": "[\"task\", task], [\"to\", null], [\"letters\", letters]]));"
+    },
+    {
+      "name": "W26 TS 只给 --task 的文字也加计数行",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "if (letters.length === 0) env.out.print(`没有 ${task} 的信`);",
+      "new": "env.out.print(`${task}：共 ${letters.length} 封`);"
+    },
+    {
+      "name": "W27 TS 计数行只在有信时才打",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  env.out.print(`${to}：共 ${matched.length} 封",
+      "new": "  if (letters.length > 0) env.out.print(`${to}：共 ${matched.length} 封"
+    },
+    {
+      "name": "W28 TS 计数行数的是交出的封数",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "共 ${matched.length} 封",
+      "new": "共 ${letters.length} 封"
+    },
+    {
+      "name": "W29 TS 读了配置（配置无效就报错）",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "const agentDir = env.open().repo.agentDir;\n  if (to !== null)",
+      "new": "const agentDir = openChecked(env).ctx.repo.agentDir;\n  if (to !== null)"
+    },
+    {
+      "name": "S01 pyargs-v1 的 unread 收字符串",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"unread\": {\n          \"type\": \"boolean\"",
+      "new": "\"unread\": {\n          \"type\": \"string\""
+    },
+    {
+      "name": "S02 pyargs-v1 的 last 只收 null",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "        \"last\": {\n          \"anyOf\": [\n            {\n              \"type\": \"string\"\n            },",
+      "new": "        \"last\": {\n          \"anyOf\": [\n            {\n              \"type\": \"null\"\n            },"
+    },
+    {
+      "name": "S03 pyargs-v1 不要求 to",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"task\",\n        \"to\",\n        \"unread\",",
+      "new": "\"task\",\n        \"unread\","
+    }
+  ]
+}
