@@ -23,6 +23,7 @@ const { createHostRelay } = require("./src/hostrelay.js");
 const { SHELL_START_URL, SHELL_STATUS_URL } = require("./src/shellprotocol.js");
 const { trayTooltip, closeAction } = require("./src/tray.js");
 const { nextZoomFactor } = require("./src/zoom.js");
+const { allowPermission } = require("./src/permissions.js");
 const { shellAssetsRoot, serviceProgramPath } = require("./src/paths.js");
 
 Menu.setApplicationMenu(null);
@@ -30,12 +31,12 @@ Menu.setApplicationMenu(null);
 // themis-shell 协议登记成特权 scheme：只此一处、放在两个分支都经过的位置；privileges 只要 standard 与 secure
 protocol.registerSchemesAsPrivileged([{ scheme: "themis-shell", privileges: { standard: true, secure: true } }]);
 
-// 两种窗口走同一个建窗工厂：权限拒绝、新窗口拒绝与 will-navigate 的规则靠同一段代码保证相同。
+// 两种窗口走同一个建窗工厂：剪贴板写入的权限只放本窗口自己的页面、新窗口拒绝与 will-navigate 的规则靠同一段代码保证相同。
 // 导航判定由调用方给：服务窗口按 origin，外壳窗口按 isShellPageUrl。
 function guardedWindow({ partition, prefs, options, allowNavigation }) {
   const userSession = session.fromPartition(partition);
-  userSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  userSession.setPermissionCheckHandler(() => false);
+  userSession.setPermissionRequestHandler((_contents, permission, callback, details) => callback(allowPermission(permission, details?.requestingUrl, allowNavigation)));
+  userSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => allowPermission(permission, details?.requestingUrl ?? requestingOrigin, allowNavigation));
   const win = new BrowserWindow({ ...options, webPreferences: prefs });
   const contents = win.webContents;
   // 窗口缩放（站主 2026-11-25 实测 Electron 44.9.0）：Ctrl+= / Ctrl+Shift+= / Ctrl+小键盘加号 放大一档，
