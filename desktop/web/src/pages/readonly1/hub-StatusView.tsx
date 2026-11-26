@@ -1,14 +1,17 @@
-// 七端与信箱视图（合同第 12 步 / B7）：页首一行未读，下面每个主任务一行、九个阶段一格。两张表（没结项的在上、
-// 已结项的缺省收起）；主任务为空时放同一个空态。阶段格没有文字，无障碍名称与 title 逐字相同（B6 的 hubStageLabel），
-// 读屏念的是「阶段：状态（工人），开工 …，交付 …」。任务号是一枚按钮，点开右侧抽屉看这个主任务的信件
-// （./hub-LettersDrawer）；表格的 rows 用 useMemo 包住，重渲染时不抢表内焦点。视图只收数据：从 ./hub-logic 与
-// ./hub-LettersDrawer 引纯函数与组件，从 ../../api 只 import type。
+// 七端与信箱视图（合同第 12 步 / B7）：页首一行未读加一枚「站主收件箱」按钮，下面每个主任务一行、九个阶段一格。
+// 两张表（没结项的在上、已结项的缺省收起）；主任务为空时放同一个空态。阶段格没有文字，无障碍名称与 title 逐字相同
+// （B6 的 hubStageLabel），读屏念的是「阶段：状态（工人），开工 …，交付 …」。任务号是一枚按钮，点开右侧抽屉看这个主任务的
+// 信件（./hub-LettersDrawer）；页首那枚按钮点开站主收件箱抽屉（./hub-InboxDrawer），两个抽屉互斥。表格的 rows 用
+// useMemo 包住，重渲染时不抢表内焦点。视图只收数据：从 ./hub-logic 与 ./hub-LettersDrawer、./hub-InboxDrawer 引纯函数与
+// 组件，从 ../../api 只 import type。
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Drawer, EmptyState, Table, type TableColumn } from '../../components';
 import type { HubStatusData, HubStatusTask } from '../../api';
 import { HubLettersDrawer, type HubLettersReader } from './hub-LettersDrawer';
+import { HubInboxDrawer, type HubInboxReader } from './hub-InboxDrawer';
 import {
   hubDoneTasks,
+  hubInboxButtonLabel,
   hubOpenTasks,
   hubStageLabel,
   hubTaskStatusText,
@@ -109,18 +112,26 @@ function HubTaskTable({
   );
 }
 
-export function HubStatusView({ data, getLetters }: { data: HubStatusData; getLetters: HubLettersReader }) {
+/** 站主的未读数：大于 0 的 number 才算，其余（缺键、0、不是数字）按 0 算。 */
+function ownerUnread(unread: Record<string, number>): number {
+  const count = unread['站主'];
+  return typeof count === 'number' && count > 0 ? count : 0;
+}
+
+export function HubStatusView({ data, getLetters, getInbox }: { data: HubStatusData; getLetters: HubLettersReader; getInbox: HubInboxReader }) {
   // 分组也要记住：rows 的 useMemo 靠 tasks 的同一性才不会每次渲染都换新数组（Table 会因此把表内焦点挪到行）
   const open = useMemo(() => hubOpenTasks(data.tasks), [data.tasks]);
   const done = useMemo(() => hubDoneTasks(data.tasks), [data.tasks]);
   const [showDone, setShowDone] = useState(false);
   const [openTask, setOpenTask] = useState<string | null>(null);
+  const [openInbox, setOpenInbox] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const openTaskRef = useRef<string | null>(null);
 
   const openLetters = useCallback((taskNo: string) => {
     openTaskRef.current = taskNo;
     setOpenTask(taskNo);
+    setOpenInbox(false);
   }, []);
 
   // 关抽屉后把焦点还给那枚任务号按钮：按行上的 data-task 找回来（组件库的 Button 不收 ref，照 plugins-PluginsView 的做法）。
@@ -132,6 +143,18 @@ export function HubStatusView({ data, getLetters }: { data: HubStatusData; getLe
     rootRef.current?.querySelector<HTMLButtonElement>(`tbody tr[data-task="${taskNo}"] button`)?.focus();
   }, []);
 
+  // 两个抽屉互斥：开收件箱时关掉任务号抽屉；关抽屉后把焦点还给页首那枚按钮（Button 不收 ref，照上面的做法）。
+  const openInboxDrawer = useCallback(() => {
+    openTaskRef.current = null;
+    setOpenTask(null);
+    setOpenInbox(true);
+  }, []);
+
+  const closeInboxDrawer = useCallback(() => {
+    setOpenInbox(false);
+    rootRef.current?.querySelector<HTMLButtonElement>('[data-hub-inbox-button]')?.focus();
+  }, []);
+
   const openRow = openTask === null ? undefined : data.tasks.find((task) => task.task === openTask);
   const openTitle = openRow?.title ?? null;
 
@@ -140,6 +163,16 @@ export function HubStatusView({ data, getLetters }: { data: HubStatusData; getLe
       <p className="hub__unread" data-hub-unread>
         {hubUnreadText(data.unread)}
       </p>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="hub-inbox-button"
+        data-hub-inbox-button
+        aria-label={hubInboxButtonLabel(ownerUnread(data.unread))}
+        onClick={openInboxDrawer}
+      >
+        站主收件箱
+      </Button>
       {data.tasks.length === 0 ? (
         <EmptyState title={EMPTY_TITLE} />
       ) : (
@@ -158,6 +191,11 @@ export function HubStatusView({ data, getLetters }: { data: HubStatusData; getLe
       {openTask !== null && (
         <Drawer open onClose={closeLetters} title={openTitle === null ? openTask : `${openTask} ${openTitle}`}>
           <HubLettersDrawer key={openTask} task={openTask} title={openTitle} load={getLetters} />
+        </Drawer>
+      )}
+      {openInbox && (
+        <Drawer open onClose={closeInboxDrawer} title="站主收件箱">
+          <HubInboxDrawer load={getInbox} />
         </Drawer>
       )}
     </div>

@@ -394,6 +394,28 @@ export const HUB_LETTERS_ALLOW: AllowList = [
 ];
 
 /**
+ * /hub/inbox 的白名单（config hub letters --to=站主 --last=200 [--unread] --json 的
+ * {"schema_version", "to", "task", "unread_only", "last", "total", "unread", "letters":[…]}，scripts/kit_roles.py 的
+ * _hub_inbox）：七个顶层键逐条登记，信件九条复用 HUB_LETTERS_ALLOW 里 letters.* 的那几条（同一份内核输出、同一个
+ * _hub_letter，不另抄一份）。取值出处：schema_version 是 scripts/kit_roles.py:1514 的 HUB_INBOX_SCHEMA；to 是
+ * --to 收的收件人（本路由只给站主）；task 是 --task，本路由不给，内核给 None；unread_only 与 last 回显同一组选项
+ * （kit_roles.py:1555）；total 与 unread 是 new/ 与 cur/ 里数出来的封数（同 :1550、:1556），照 allowNonNegativeInt 放行。
+ * last 必须写 allowEnum(200n)：内核的 200 经 pyjson 解析成 bigint（ts/packages/base/src/pyjson.ts 的 Python int ↔
+ * bigint），写成 allowEnum(200) 会把 last 遮成 <redacted>，界面就读不到上限。正文 body 与 HUB_LETTERS_ALLOW 一样不
+ * 登记：照 redactJson 的默认口径过 redactSecrets（没登记的字符串只遮像凭据的片段，其余原样）。
+ */
+export const HUB_INBOX_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-inbox.v1")],
+  [["to"], allowEnum("站主")],
+  [["task"], allowEnum(null)],
+  [["unread_only"], allowEnum(true, false)],
+  [["last"], allowEnum(200n)],
+  [["total"], allowNonNegativeInt],
+  [["unread"], allowNonNegativeInt],
+  ...HUB_LETTERS_ALLOW.filter(([path]) => path[0] === "letters"),
+];
+
+/**
  * 插件 id（内核 scripts/kit_plugins.py 的 _validate_id，形状与 readroutes.ts 的 PLUGIN_ID_RE 一致）：
  * 小写字母开头，后接小写字母、数字与连字符，最长 64 个字符。
  */

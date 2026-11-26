@@ -403,9 +403,9 @@ def test_static_quizs_routes_registered():
             problems.append(f'READ_ROUTE_ARGV 里应有 "{name}" 的模板')
         elif not _argv_written(template.group(0), *argv):
             problems.append(f'READ_ROUTE_ARGV 的 {name} 模板应恰为 {list(argv)}')
-    # 条数注释：三处 25 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
-    if len(re.findall(r"25\s*条", text)) < 3:
-        problems.append("readroutes.ts 的条数注释应有三处改成 25 条（文件头、readRoutes() 说明、登记表说明）")
+    # 条数注释：三处 26 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
+    if len(re.findall(r"26\s*条", text)) < 3:
+        problems.append("readroutes.ts 的条数注释应有三处改成 26 条（文件头、readRoutes() 说明、登记表说明）")
     if re.search(r"api\.hub\.roles\.get\s*是第\s*20\s*条", text) is None or "追加在表末" not in text:
         problems.append("readroutes.ts 应保留「api.hub.roles.get 是第 20 条（追加在表末）」这句原文（T031 门禁点名）")
     at = text.find("export const READ_ROUTE_SPECS")
@@ -538,17 +538,19 @@ def test_static_locked_kernel_runner():
         values = [v.strip() for v in m.group(1).split(",") if v.strip()]
         if len(values) < 23:
             problems.append(f"时限数组不应少于 23 个值（末尾补 60、150、30），实际 {len(values)}")
-        if len(values) >= 5:
-            if values[-5] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):
-                problems.append(f"时限数组的倒数第五个值应是 60（providers），实际 {values[-5]}")
-            if values[-4] not in ("150", "QUIZS_LIVE_TIMEOUT"):
-                problems.append(f"时限数组的倒数第四个值应是 150（live），实际 {values[-4]}")
+        if len(values) >= 6:
+            if values[-6] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):
+                problems.append(f"时限数组的倒数第六个值应是 60（providers），实际 {values[-6]}")
+            if values[-5] not in ("150", "QUIZS_LIVE_TIMEOUT"):
+                problems.append(f"时限数组的倒数第五个值应是 150（live），实际 {values[-5]}")
+            if values[-4] not in ("30", "DEFAULT_TIMEOUT"):
+                problems.append(f"时限数组的倒数第四个值应是 30（hub status），实际 {values[-4]}")
             if values[-3] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第三个值应是 30（hub status），实际 {values[-3]}")
+                problems.append(f"时限数组的倒数第三个值应是 30（hub letters），实际 {values[-3]}")
             if values[-2] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第二个值应是 30（hub letters），实际 {values[-2]}")
+                problems.append(f"时限数组的倒数第二个值应是 30（plugins verify），实际 {values[-2]}")
             if values[-1] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的最后一个值应是 30（plugins verify），实际 {values[-1]}")
+                problems.append(f"时限数组的最后一个值应是 30（hub inbox），实际 {values[-1]}")
     if re.search(r'byName\.get\("api\.quizs\.providers\.get"\)\)\.toBe\(\s*60\s*\)', code) is None:
         problems.append('那条时限用例应按名字断言 byName.get("api.quizs.providers.get") 是 60')
     if re.search(r'byName\.get\("api\.quizs\.live\.get"\)\)\.toBe\(\s*150\s*\)', code) is None:

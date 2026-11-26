@@ -1,4 +1,4 @@
-// 25 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
+// 26 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
 // 会话（T17），查询参数与路径参数在起子进程之前校验，不合格回 400。命令行是 [python, kernel, "--repo", repo, ...argv]
 // （组装在 kernel.ts），argv 是列表、不经 shell；选项的值一律写成 --opt=值；所有位置参数都由正则保证不以 - 开头。
 // 响应先过 redactJson，再按路由登记的白名单做约束校验（redaction.ts）；file 路由给界面的是随机不透明句柄，内核
@@ -22,6 +22,7 @@ import {
 import {
   CONFIG_ALLOW,
   EVIDENCE_ALLOW,
+  HUB_INBOX_ALLOW,
   HUB_LETTERS_ALLOW,
   HUB_ROLES_ALLOW,
   PLUGINS_VERIFY_ALLOW,
@@ -123,6 +124,7 @@ export const READ_ROUTE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.hub.letters.get": ["config", "hub", "letters", "--task=T072", "--json"],
   "api.plugins.verify": ["plugins", "verify", "--json"],
   "api.plugins.verify.id": ["plugins", "verify", "example-plugin", "--json"],
+  "api.hub.inbox.get": ["config", "hub", "letters", "--to=站主", "--last=200", "--json"],
 };
 
 /**
@@ -134,6 +136,16 @@ export const READ_ROUTE_ARGV: Readonly<Record<string, readonly string[]>> = {
 export const FOLLOW_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.attempts.file.follow": ["logs", "cat", "demo-task/attempt-001", "events.jsonl", "--json", "--complete-lines"],
   "api.attempts.file.follow.cursor": ["logs", "cat", "demo-task/attempt-001", "events.jsonl", "--json", "--complete-lines", "--cursor=fake-cursor-0001"],
+};
+
+/**
+ * 站主收件箱（unread=1）的 argv 登记表：与无参那条只差一个 --unread，写在 --json 之前。**不并进 READ_ROUTE_ARGV**：
+ * --unread 是不含 = 的开关，并进去就破了 argv 模板的既有断言（VALUELESS_FLAGS 只有 --version 与 --json）；照 FOLLOW_ARGV
+ * 另立一张表。替身用例拿两条逐项对照，真内核用例拿它们过内核真正的解析器。
+ */
+export const HUB_INBOX_ARGV: Readonly<Record<string, readonly string[]>> = {
+  "api.hub.inbox.get": ["config", "hub", "letters", "--to=站主", "--last=200", "--json"],
+  "api.hub.inbox.get.unread": ["config", "hub", "letters", "--to=站主", "--last=200", "--unread", "--json"],
 };
 
 /** 一个字面路径的正则（路径里没有元字符，包起来就是精确匹配）。 */
@@ -453,7 +465,7 @@ function withHandle(state: ReadRoutesState, task: string, attempt: string, path:
 }
 
 /**
- * 建 25 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
+ * 建 26 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
  * （路由名 → 秒），CLI 与环境变量碰不到。
  */
 export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
@@ -675,14 +687,34 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         return jsonRoute(state, argv, at("api.plugins.verify", DEFAULT_TIMEOUT), input, PLUGINS_VERIFY_ALLOW);
       },
     },
+    {
+      // 路径不与 /api/v1/hub/letters/<T> 合流：收件人不开放成路径参数，只作查询参数 unread=1。
+      name: "api.hub.inbox.get",
+      method: "GET",
+      pattern: exact("/api/v1/hub/inbox"),
+      handle: async (_state, _params, input) => {
+        const params = new URL(input.request.url).searchParams;
+        const values = params.getAll("unread");
+        const others = [...params.keys()].filter((key) => key !== "unread");
+        // 只认两种：一个参数都没有（? 后为空也算没有），或恰好一个 unread=1；其余先 badParam 再返回，不起内核
+        if (others.length > 0 || values.length > 1 || (values.length === 1 && values[0] !== "1")) {
+          return badParam("收件箱参数不合格（只接受 unread=1）");
+        }
+        const unread = values.length === 1;
+        const argv = unread
+          ? ["config", "hub", "letters", "--to=站主", "--last=200", "--unread", "--json"]
+          : ["config", "hub", "letters", "--to=站主", "--last=200", "--json"];
+        return jsonRoute(state, argv, at("api.hub.inbox.get", DEFAULT_TIMEOUT), input, HUB_INBOX_ALLOW);
+      },
+    },
   ];
 }
 
 /**
- * 25 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
+ * 26 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
  * （追加在表末）：GET /api/v1/hub/roles → config hub show --json，时限 30 秒（DEFAULT_TIMEOUT）。后面两条是本片加的
  * Quizs 读路由（第 21、22 两条）：GET /api/v1/quizs/providers → config quizs providers --json（60 秒）与
- * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。
+ * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub inbox 读路由（第 26 条）：GET /api/v1/hub/inbox[?unread=1] → config hub letters --to=站主 --last=200 [--unread] --json，时限 30 秒（DEFAULT_TIMEOUT）。
  */
 export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.meta.get", path: "/api/v1/meta", timeoutSeconds: META_TIMEOUT },
@@ -710,4 +742,5 @@ export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.hub.status.get", path: "/api/v1/hub/status", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.hub.letters.get", path: "/api/v1/hub/letters/T072", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.plugins.verify", path: "/api/v1/plugins-verify", timeoutSeconds: DEFAULT_TIMEOUT },
+  { name: "api.hub.inbox.get", path: "/api/v1/hub/inbox", timeoutSeconds: DEFAULT_TIMEOUT },
 ];

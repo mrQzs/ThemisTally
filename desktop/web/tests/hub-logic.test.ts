@@ -1,9 +1,13 @@
 // 七端与信箱纯函数测试（合同第 13 步 / D05）：未读行的拼法与全 0、主任务的分组与排序、阶段与主任务状态的中文与
-// 着色、阶段格无障碍名称的逐字格式。时刻用本地时间构造 ISO 串，不写死时区。
+// 着色、阶段格无障碍名称的逐字格式，加站主收件箱的四个纯函数。时刻用本地时间构造 ISO 串，不写死时区。
 import { describe, expect, it } from 'vitest';
 import type { HubStatusStage, HubStatusTask } from '../src/api';
 import {
   hubDoneTasks,
+  hubInboxButtonLabel,
+  hubInboxEmptyText,
+  hubInboxSummary,
+  hubInboxTaskLabel,
   hubOpenTasks,
   hubStageLabel,
   hubStageName,
@@ -197,5 +201,30 @@ describe('信件抽屉复用的两个纯函数', () => {
     expect(hubPostName('exec')).toBe('执行端');
     expect(hubPostName('coordinator')).toBe('协调人');
     expect(hubPostName('bogus')).toBe('bogus');
+  });
+});
+
+describe('站主收件箱的四个纯函数', () => {
+  it('概况行：共几封、未读几封，超过上限接后半句', () => {
+    expect(hubInboxSummary(4, 2)).toBe('共 4 封，未读 2 封');
+    expect(hubInboxSummary(200, 0)).toBe('共 200 封，未读 0 封');
+    expect(hubInboxSummary(512, 7)).toBe('共 512 封，未读 7 封，显示最近 200 封');
+  });
+
+  it('按钮无障碍名称：0 时不带数字，大于 0 时报出封数', () => {
+    expect(hubInboxButtonLabel(0)).toBe('站主收件箱');
+    expect(hubInboxButtonLabel(3)).toBe('站主收件箱，3 封未读');
+  });
+
+  it('主任务号：带阶段后缀取开头，取不出写「—」', () => {
+    expect(hubInboxTaskLabel('T078-5-exec')).toBe('T078');
+    expect(hubInboxTaskLabel('T079')).toBe('T079');
+    expect(hubInboxTaskLabel(null)).toBe('—');
+    expect(hubInboxTaskLabel('T07')).toBe('—');
+  });
+
+  it('两种空态文案', () => {
+    expect(hubInboxEmptyText(false)).toBe('没有发给站主的信');
+    expect(hubInboxEmptyText(true)).toBe('没有未读的信');
   });
 });

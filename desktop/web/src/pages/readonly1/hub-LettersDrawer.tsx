@@ -1,9 +1,10 @@
 // 一个主任务的信件抽屉（合同第 12 步 / B6）：最新的在上，正文缺省只显示第一行、可展开。读取函数作参数，只认最后一次
 // 请求，卸载后不写状态（照 plugins-PluginDrawer.tsx 的写法）。信件正文是不可信内容：只当纯文本渲染，不解析链接、
-// Markdown 或 HTML；纯函数都从 ./hub-logic 引，逻辑不在这里抄一份。
+// Markdown 或 HTML；纯函数都从 ./hub-logic 引，逻辑不在这里抄一份。一封信的那一段 <li> 抽成同文件导出的
+// HubLetterRow：站主收件箱抽屉（./hub-InboxDrawer）复用同一段，展开状态（Set）仍由各自的父组件持有。
 import { useEffect, useState } from 'react';
 import { Button, Tag, type TagTone } from '../../components';
-import type { Envelope, HubLettersData } from '../../api';
+import type { Envelope, HubLetter, HubLettersData } from '../../api';
 import {
   hubLetterBodyParts,
   hubLetterName,
@@ -26,6 +27,38 @@ type State =
 /** 纯函数给的色调到组件库 Tag 的色调：none 归 neutral（Tag 没有这一档）。 */
 function tagTone(tone: HubTone): TagTone {
   return tone === 'none' ? 'neutral' : tone;
+}
+
+/**
+ * 一封信：头一行（时刻、发信人 → 收信人、类型标签、事由标签与未读标签）加正文（缺省只第一行，可展开）。展开状态由
+ * 父组件持有；taskLabel 给了就在事由标签后面再挂一枚主任务号（站主收件箱用），没给就不挂——两个抽屉的 DOM 只差这一枚。
+ */
+export function HubLetterRow({ letter, expanded, onToggle, taskLabel }: { letter: HubLetter; expanded: boolean; onToggle: () => void; taskLabel?: string | null }) {
+  const parts = hubLetterBodyParts(letter.body);
+  return (
+    <li className="hub-letter">
+      <p className="hub-letter__head">
+        <span className="hub-letter__at tt-num">{hubLetterTime(letter.at, letter.msg_id)}</span>
+        <span className="hub-letter__who">
+          {hubLetterName(letter.from)} → {hubLetterName(letter.to)}
+        </span>
+        {letter.type !== null && <Tag tone={tagTone(hubLetterTypeTone(letter.type))}>{letter.type}</Tag>}
+        <Tag tone="neutral">{hubLetterStage(letter.task_id)}</Tag>
+        {taskLabel !== undefined && taskLabel !== null && <Tag tone="neutral">{taskLabel}</Tag>}
+        {letter.unread && <Tag tone="info">未读</Tag>}
+      </p>
+      <p className="hub-letter__first">{parts.first}</p>
+      {parts.rest !== '' && (
+        <>
+          {expanded && <p className="hub-letter__rest">{parts.rest}</p>}
+          <Button variant="ghost" size="sm" aria-expanded={expanded} onClick={onToggle}>
+            {expanded ? '收起' : '展开'}
+          </Button>
+        </>
+      )}
+      {letter.body_truncated && <p className="hub-letters__hint">{hubLetterTruncatedNote(letter.body_truncated)}</p>}
+    </li>
+  );
 }
 
 export function HubLettersDrawer({ task, title, load }: { task: string; title: string | null; load: HubLettersReader }) {
@@ -78,38 +111,14 @@ export function HubLettersDrawer({ task, title, load }: { task: string; title: s
       {state.kind === 'ok' && state.data.letters.length === 0 && <p className="hub-letters__hint">这个主任务还没有信</p>}
       {state.kind === 'ok' && state.data.letters.length > 0 && (
         <ul className="hub-letters__list" aria-label={listLabel}>
-          {hubLettersNewestFirst(state.data.letters).map((letter) => {
-            const parts = hubLetterBodyParts(letter.body);
-            const isOpen = expanded.has(letter.msg_id);
-            return (
-              <li key={letter.msg_id} className="hub-letter">
-                <p className="hub-letter__head">
-                  <span className="hub-letter__at tt-num">{hubLetterTime(letter.at, letter.msg_id)}</span>
-                  <span className="hub-letter__who">
-                    {hubLetterName(letter.from)} → {hubLetterName(letter.to)}
-                  </span>
-                  {letter.type !== null && <Tag tone={tagTone(hubLetterTypeTone(letter.type))}>{letter.type}</Tag>}
-                  <Tag tone="neutral">{hubLetterStage(letter.task_id)}</Tag>
-                  {letter.unread && <Tag tone="info">未读</Tag>}
-                </p>
-                <p className="hub-letter__first">{parts.first}</p>
-                {parts.rest !== '' && (
-                  <>
-                    {isOpen && <p className="hub-letter__rest">{parts.rest}</p>}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-expanded={isOpen}
-                      onClick={() => toggle(letter.msg_id)}
-                    >
-                      {isOpen ? '收起' : '展开'}
-                    </Button>
-                  </>
-                )}
-                {letter.body_truncated && <p className="hub-letters__hint">{hubLetterTruncatedNote(letter.body_truncated)}</p>}
-              </li>
-            );
-          })}
+          {hubLettersNewestFirst(state.data.letters).map((letter) => (
+            <HubLetterRow
+              key={letter.msg_id}
+              letter={letter}
+              expanded={expanded.has(letter.msg_id)}
+              onToggle={() => toggle(letter.msg_id)}
+            />
+          ))}
         </ul>
       )}
     </div>

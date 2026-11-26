@@ -49,6 +49,7 @@ import { PLUGIN_SHOWS, type PluginShowData } from './mock/readonly2-plugin-show'
 import { HUB_ROLES_POSTS } from './mock/hub-roles';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
 import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
+import { EMPTY_HUB_INBOX, HUB_INBOX_DATA, HUB_INBOX_UNREAD } from './mock/hub-inbox';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
 import { EMPTY_PLUGINS_VERIFY, PLUGINS_VERIFY_DATA } from './mock/plugins-verify';
 
@@ -296,6 +297,20 @@ export interface HubLetter {
 export interface HubLettersData {
   schema_version: string;
   task: string | null;
+  letters: HubLetter[];
+}
+
+// 站主收件箱（GET /api/v1/hub/inbox 的 data）：七个顶层键加信件列表。task 是 --task，本路由不给，内核给 null；
+// unread_only 与 last 回显同一组选项（200 与 --unread 与否）；total 与 unread 是 new/ 与 cur/ 里数出来的封数；
+// letters 的形状同 HubLetter（同一个内核 _hub_letter），倒序成最新的在上由界面做。
+export interface HubInboxData {
+  schema_version: string;
+  to: string;
+  task: string | null;
+  unread_only: boolean;
+  last: number;
+  total: number;
+  unread: number;
   letters: HubLetter[];
 }
 
@@ -761,6 +776,17 @@ export function getHubLetters(task: string): Promise<Envelope<HubLettersData>> {
   if (client) return client.get<HubLettersData>(`/api/v1/hub/letters/${encodeURIComponent(task)}`, undefined, 30);
   return read(['config', 'hub', 'letters', `--task=${task}`, '--json'], (mode) =>
     okEnvelope(['config', 'hub', 'letters', `--task=${task}`, '--json'], mode === 'empty' ? clone(EMPTY_HUB_LETTERS) : clone(HUB_LETTERS_DATA)),
+  );
+}
+
+// 站主收件箱：真实模式 GET /api/v1/hub/inbox（30 秒），未读那次带查询参数 unread=1；服务的信封原样透传、失败不回落桩；
+// 桩模式走 read()（?mock= 的 loading/error 先于情景），empty 时给空样例，未读那次给未读那一份（unread_only 为真）。
+export function getHubInbox(unreadOnly: boolean): Promise<Envelope<HubInboxData>> {
+  const client = liveClient();
+  if (client) return client.get<HubInboxData>('/api/v1/hub/inbox', unreadOnly ? { unread: '1' } : undefined, 30);
+  const command = ['config', 'hub', 'letters', '--to=站主', '--last=200', ...(unreadOnly ? ['--unread'] : []), '--json'];
+  return read(command, (mode) =>
+    okEnvelope(command, mode === 'empty' ? clone(EMPTY_HUB_INBOX) : clone(unreadOnly ? HUB_INBOX_UNREAD : HUB_INBOX_DATA)),
   );
 }
 

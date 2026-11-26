@@ -146,3 +146,64 @@
 .tt-table td .hub-task-button {
   font: var(--tt-mono-sm);
 }
+
+/* 站主收件箱抽屉（本片）：范围切换、概况行、列表与出错。颜色一律取 --tt-* 令牌，尺寸取 --tt-space-*。 */
+.hub-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+/* 页首那枚「站主收件箱」按钮：贴在未读行下面，左对齐。 */
+.hub-inbox-button {
+  align-self: flex-start;
+}
+
+/* 读取中与空态的一行提示。 */
+.hub-inbox__hint {
+  margin: 0;
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+/* 概况行：共几封、未读几封（超过上限时带后半句）。 */
+.hub-inbox__summary {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+/* 出错：标题、内核报错原文（按原样换行）与「重试」。 */
+.hub-inbox__error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+}
+
+.hub-inbox__error-title {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+.hub-inbox__error-msg {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  background: var(--tt-surface-2);
+  border-radius: var(--tt-radius-md);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 信件列表：一封一项，最新的在上（顺序由 hub-logic 的 hubLettersNewestFirst 给）。 */
+.hub-inbox__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

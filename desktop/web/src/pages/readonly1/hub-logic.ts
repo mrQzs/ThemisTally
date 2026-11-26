@@ -240,3 +240,34 @@ export function hubLettersNewestFirst(letters: readonly HubLetter[]): HubLetter[
 export function hubLetterTruncatedNote(truncated: boolean): string {
   return truncated ? '正文过长，只显示了前 16000 字' : '';
 }
+
+// --- 站主收件箱（本片的 config hub letters --to=站主 --last=200）-----------------------------------------
+
+// 内核最多交出的封数（--last 的上限由服务写死成 200；超过时只显示最近这些）
+const INBOX_LAST = 200;
+
+/** 收件箱概况行：共几封、未读几封；超过上限时补一句只显示最近这么多。 */
+export function hubInboxSummary(total: number, unread: number): string {
+  const head = `共 ${total} 封，未读 ${unread} 封`;
+  return total > INBOX_LAST ? `${head}，显示最近 ${INBOX_LAST} 封` : head;
+}
+
+/** 页首那枚按钮的无障碍名称：没有未读时不带数字（读屏不必念一个 0）。 */
+export function hubInboxButtonLabel(unread: number): string {
+  return unread > 0 ? `站主收件箱，${unread} 封未读` : '站主收件箱';
+}
+
+// 事由开头的主任务号（scripts/kit_roles.py 的 HUB_TASK_RE）：T 加 3 到 6 位 ASCII 数字。
+const INBOX_TASK_RE = /^T[0-9]{3,6}/u;
+
+/** 事由里的主任务号：T078-5-exec 取 T078；取不出（null、空串、形状不认）写「—」。 */
+export function hubInboxTaskLabel(taskId: string | null): string {
+  if (taskId === null) return '—';
+  const found = INBOX_TASK_RE.exec(taskId);
+  return found === null ? '—' : found[0];
+}
+
+/** 空态文案：全部那档是「没有发给站主的信」，未读那档是「没有未读的信」。 */
+export function hubInboxEmptyText(unreadOnly: boolean): string {
+  return unreadOnly ? '没有未读的信' : '没有发给站主的信';
+}
