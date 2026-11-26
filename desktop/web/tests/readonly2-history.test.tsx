@@ -286,6 +286,7 @@ describe('历史与审计：差异抽屉', () => {
   it('焦点与 Esc 同 D05：提示出现后第一次 Esc 只关提示；焦点在抽屉外 Esc 不关、点抽屉外不关', async () => {
     await mount();
     const d = await open(5);
+    act(() => { closeBtn().focus(); });
     act(() => { vi.advanceTimersByTime(400); });
     expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
     fireEvent.keyDown(closeBtn(), { key: 'Escape' });
