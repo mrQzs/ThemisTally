@@ -54,11 +54,14 @@ export interface ProfileModelFieldProps {
 
 export function ProfileModelField({ runtime, adapter, model, onChange, help, error, validModel }: ProfileModelFieldProps) {
   const [jobId, setJobId] = useState<string | null>(null);
+  // 选了末项「手填…」就回到文本框（model 的值不清空）；换 runtime 或新的一次列出成功都会复位。
+  const [manual, setManual] = useState(false);
   const { job, createError, creating } = useJob('models', runtime);
   const busy = useBusyRuntime('models');
   // 换 runtime 就退回文本框（model 的值由 ProfileForm 留着）：不认上一个 runtime 的作业。
   useEffect(() => {
     setJobId(null);
+    setManual(false);
   }, [runtime]);
 
   const mine = job !== null && job.id === jobId ? job : null;
@@ -66,14 +69,19 @@ export function ProfileModelField({ runtime, adapter, model, onChange, help, err
   // 只认这次记下的作业 id 与这个 runtime 的结果。
   const listed = mine !== null && mine.state === 'succeeded' && data !== null && data.runtime === runtime;
   const options = listed ? modelOptions(data.models) : [];
-  const showSelect = options.length > 0;
+  const showSelect = options.length > 0 && !manual;
   const running = creating || (mine !== null && (mine.state === 'queued' || mine.state === 'running'));
+  // 失败只在终态且不是 succeeded（或建不了作业）时写：排队、运行中都还在跑，不是失败。
   const failure =
     createError !== null
       ? failedText(createError.messages)
-      : mine !== null && mine.state !== 'succeeded'
+      : mine !== null && terminal(mine.state) && mine.state !== 'succeeded'
         ? failedText(mine.envelope?.messages ?? [])
         : null;
+  // 新的一次列出成功：回到下拉（这次列出的结果优先，不把上一次的「手填…」留下来）。
+  useEffect(() => {
+    if (listed) setManual(false);
+  }, [listed]);
 
   // 先 ensureJob（已有作业不另建），拿到的作业已是终态且属于本 runtime 时再 restartJob；次序不能反。
   const start = () => {
@@ -89,10 +97,25 @@ export function ProfileModelField({ runtime, adapter, model, onChange, help, err
   const inList = showSelect && options.some((value) => value === model);
   const selectOptions = [...options.map((value) => ({ value, label: value })), MANUAL_OPTION];
 
+  // 「手填…」只把界面切回文本框：不调 onChange，model 的值照旧留在 ProfileForm 里。
+  const onSelectChange = (value: string) => {
+    if (value === '') {
+      setManual(true);
+      return;
+    }
+    setManual(false);
+    onChange(value);
+  };
+
   return (
     <div className="pmf-field">
       {showSelect ? (
-        <Select label="模型" value={inList ? model : ''} onChange={(e) => onChange(e.target.value)} options={selectOptions} />
+        <Select
+          label="模型"
+          value={inList ? model : ''}
+          onChange={(e) => onSelectChange(e.target.value)}
+          options={selectOptions}
+        />
       ) : (
         <TextField
           label="模型"

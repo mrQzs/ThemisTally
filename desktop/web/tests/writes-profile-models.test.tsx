@@ -198,12 +198,17 @@ describe('profile 模型字段：[列出模型]', () => {
     expect(select.value).toBe('stepfun/step-5-preview');
     expect(text(d), '选了列表项就不显示手填提示').not.toContain(MODEL_HELP);
     expect(text(d)).toContain('--model=stepfun/step-5-preview');
-    // 选「手填…」：提示回来，但值不清空
+    // 选「手填…」：回到文本框，提示回来，但 model 的值不清空（预览命令照旧带 --model=）。
     fireEvent.change(select, { target: { value: '' } });
     await advance(400);
-    expect(text(d)).toContain(MODEL_HELP);
-    expect(controlByLabel(d, '模型')).not.toBeNull();
-    expect((controlByLabel(d, '模型') as HTMLSelectElement).value).toBe('');
+    const manualField = controlByLabel(d, '模型') as HTMLInputElement;
+    expect(manualField.tagName, '选「手填…」回到文本框').toBe('INPUT');
+    expect(manualField.value, 'model 的值不清空').toBe('stepfun/step-5-preview');
+    expect(text(d), '手填提示回来').toContain(MODEL_HELP);
+    expect(text(d)).toContain('--model=stepfun/step-5-preview');
+    fireEvent.change(manualField, { target: { value: 'zz/own' } });
+    await advance(400);
+    expect(text(d)).toContain('--model=zz/own');
   }, 30000);
 
   it('列表为空：当没列出，仍是文本框', async () => {
@@ -216,6 +221,23 @@ describe('profile 模型字段：[列出模型]', () => {
     const field = controlByLabel(d, '模型') as HTMLInputElement;
     expect(field.tagName, '空列表退回文本框').toBe('INPUT');
     expect(text(d)).toContain(MODEL_HELP);
+  }, 30000);
+
+  it('作业还在跑：不写「没能列出模型」，按钮写「正在列出模型…」并禁用', async () => {
+    const d = await openForm();
+    jobState = 'running';
+    jobEnvelope = null;
+    fireEvent.click(buttonByText(d, '列出模型') as HTMLButtonElement);
+    await advance(0);
+    expect(text(d), '排队/运行中不是失败').not.toContain('没能列出模型');
+    const busy = buttonByText(d, '正在列出模型…') as HTMLButtonElement;
+    expect(busy, '跑时按钮写「正在列出模型…」').toBeTruthy();
+    expect(busy.disabled).toBe(true);
+    // 作业成功之后失败文案也不该出现
+    jobState = 'succeeded';
+    jobEnvelope = modelsEnv(MODELS);
+    await advance(1000);
+    expect(text(d)).not.toContain('没能列出模型');
   }, 30000);
 
   it('列不出来：写「没能列出模型」，文本框照旧可手填', async () => {
