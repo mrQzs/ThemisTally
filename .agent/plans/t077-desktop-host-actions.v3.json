@@ -1,0 +1,353 @@
+{
+  "schema_version": 1,
+  "task_id": "t077-desktop-host-actions",
+  "plan_version": 3,
+  "title": "任务页的复制、外部链接与在资源管理器中显示接通；思考档位多值拆开显示",
+  "repository": "ThemisTally",
+  "base_sha": "0ac0623b9db9786250ce5ddba155979c2ce330b3",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/pages/tasks/tab-Summary.tsx",
+      "desktop/web/src/pages/tasks/tab-Files.tsx",
+      "desktop/web/src/pages/tasks/tab-Events.tsx",
+      "desktop/web/src/pages/tasks/tab-Checks.tsx",
+      "desktop/web/src/pages/tasks/tab-Contract.tsx",
+      "desktop/web/src/pages/tasks/tab-Verdict.tsx",
+      "desktop/web/src/pages/tasks/common-EvidenceReader.tsx",
+      "desktop/web/src/components/EffortPair.tsx",
+      "desktop/web/src/shell/DisabledAction.tsx",
+      "desktop/web/tests/tasks-tabs.test.tsx",
+      "desktop/web/tests/tasks-app.test.tsx",
+      "desktop/web/tests/evidence-effort.test.tsx",
+      "tests/test_gate_t011_baseline.py",
+      "desktop/web/src/live/hostOpen.ts",
+      "desktop/web/tests/live-host-open.test.ts",
+      "desktop/web/tests/tasks-host-actions.test.tsx"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/live/hostOpen.ts",
+      "desktop/web/tests/live-host-open.test.ts",
+      "desktop/web/tests/tasks-host-actions.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t077_*.py",
+      "desktop/shell/**",
+      "ts/**",
+      "scripts/**",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/shell/DisabledAction.css",
+      "desktop/web/src/shell/Logo.tsx",
+      "desktop/web/src/shell/PageFrame.tsx",
+      "desktop/web/src/shell/PageFrame.css",
+      "desktop/web/src/shell/ShellMenu.tsx",
+      "desktop/web/src/shell/ShellMenu.css",
+      "desktop/web/src/shell/ShellStatusContext.tsx",
+      "desktop/web/src/shell/TabBar.tsx",
+      "desktop/web/src/shell/TabBar.css",
+      "desktop/web/src/shell/TitleBar.tsx",
+      "desktop/web/src/shell/TitleBar.css",
+      "desktop/web/src/shell/attemptGroups.ts",
+      "desktop/web/src/shell/relativeTime.ts",
+      "desktop/web/src/shell/router.ts",
+      "desktop/web/src/shell/routes.ts",
+      "desktop/web/src/shell/shortcuts.ts",
+      "desktop/web/src/shell/theme.ts",
+      "desktop/web/src/shell/useResolvedTheme.ts",
+      "desktop/web/src/shell/useShellConnection.ts",
+      "desktop/web/src/components/Table.tsx",
+      "desktop/web/src/components/TextViewer.tsx",
+      "desktop/web/src/components/LogFollow.tsx",
+      "desktop/web/src/components/SafeMarkdown.tsx",
+      "desktop/web/src/components/copyText.ts",
+      "desktop/web/src/components/CopyNote.tsx",
+      "desktop/web/src/pages/tasks/tasks-tabs.css",
+      "desktop/web/src/pages/tasks/tab-Patch.tsx",
+      "desktop/web/src/pages/tasks/tab-Scope.tsx",
+      "desktop/web/src/pages/tasks/tasks-detail.css",
+      "desktop/web/src/pages/tasks/tasks-list.css",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "docs/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t077_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4500,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "宿主读取点成立——desktop/web/src/live/hostOpen.ts 导出 HostOpenResult、hostHasOpenExternal、hostOpenExternal、hostHasReveal、hostReveal；能力判断不调用宿主；unavailable、internal、原样三类都有用例；永不 reject；只转交一个实参",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "页面只经一个口子碰宿主，坏回值不会炸界面"
+    },
+    {
+      "id": "D02",
+      "text": "复制接通——八处查看器的复制钮都把「已显示的文字」交给 copyText，三种剪贴板情形各显示对应文案（文案只在 copyText.ts）；没有剪贴板接口时只显示「这个环境没有剪贴板接口」这一行且不写任何内容；事件页签过滤之后只复制匹配的行；换文件清掉上一次的结果；src/pages/tasks/ 下不再有空 onCopy",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "复制到的是用户看到的那些行"
+    },
+    {
+      "id": "D03",
+      "text": "摘要链接——有宿主时点一次调一次 openExternal；ok 与 cancelled 都不写字；bad-url、open-failed、internal、forbidden 各写一行（含网址与原因码）；没有宿主时那一行逐字不变",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "链接真能打开，失败时说得清为什么"
+    },
+    {
+      "id": "D04",
+      "text": "全部文件页签——表头两列、表里没有按钮、单元格（tbody td）里没有可聚焦元素而行上的 roving tabindex 照旧；表上方与查看器上方各一个「在资源管理器中显示」，禁用态与可点态都带各自的 aria-label（「在资源管理器中显示 attempt 目录」「在资源管理器中显示 <证据相对路径>」）；可点态按钮是 .tasks-tab__file-row 的直接子元素；reveal 的实参恰为 runs/<task>/<attempt> 与 runs/<task>/<attempt>/<证据路径>，各一次；没有宿主时两个按钮禁用且悬停提示仍是「第二阶段接入」；失败写一行",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "目录与点开的文件能在资源管理器里定位到"
+    },
+    {
+      "id": "D05",
+      "text": "思考档位拆值——high,xhigh 对 high 显示「生效 high、xhigh」并带「与要求不同」；high 不带标记；空串、缺失、只有逗号与空白显示「未知」；数组输入照旧；不去重",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "一个运行里出现过的多个档位要看得见"
+    },
+    {
+      "id": "D06",
+      "text": "旧断言按写死的改法改过——T011 的十一处、tasks-tabs.test.tsx 的四处、tasks-app.test.tsx 的一处逐处照「兼容性」一节改；it 条数不变；既有用例一条不删、不跳过、不弱化",
+      "evidence": [
+        "G01",
+        "R01",
+        "V01"
+      ],
+      "intent": "门禁与新行为对齐，不削弱门禁"
+    },
+    {
+      "id": "D07",
+      "text": "界面规则——不动 tasks-tabs.css；按钮行复用 .tasks-tab__file-row；失败行复用 .tasks-tab__note；单元格（tbody td）里没有可聚焦元素；出错行不设 role=status；两个按钮在禁用态与可点态都带各自的 aria-label 且以可见文字开头；DisabledAction 除新增一个可选 aria-label 转发外渲染逐字不变（其它页面不受影响）",
+      "evidence": [
+        "V01",
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "键盘与读屏都能用，共享组件的其它用法不受影响"
+    },
+    {
+      "id": "D08",
+      "text": "范围与依赖——所有修改都在允许集合内（scope 报告无越界，含新增允许的 desktop/web/src/shell/DisabledAction.tsx）；src/pages/tasks/ 仍恰 23 个文件；package.json 与锁文件一字未改；没有新增依赖",
+      "evidence": [
+        "scope",
+        "review"
+      ]
+    },
+    {
+      "id": "D09",
+      "text": "检查全绿——V01、V02、G01、R01 都过",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01",
+        "R01"
+      ]
+    },
+    {
+      "id": "D10",
+      "text": "执行报告逐项说明 D01–D09，列出自检命令与结果、遗留问题与阻塞原因",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 16200,
+    "cost_budget": null
+  }
+}
