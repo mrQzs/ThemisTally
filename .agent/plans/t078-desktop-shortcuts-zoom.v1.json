@@ -1,0 +1,436 @@
+{
+  "schema_version": 1,
+  "task_id": "t078-desktop-shortcuts-zoom",
+  "plan_version": 1,
+  "title": "键盘快捷键与窗口缩放：Ctrl+R、Ctrl+F、Alt+←、?，Ctrl+加号/减号/0",
+  "repository": "ThemisTally",
+  "base_sha": "d75febbd351bf973ab7c9a1b8d022ee9db60cd4a",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/shell/main.js",
+      "desktop/shell/package.json",
+      "desktop/web/src/App.tsx",
+      "desktop/web/src/shell/shortcuts.ts",
+      "desktop/web/src/shell/PageFrame.tsx",
+      "desktop/web/src/pages/tasks/TaskListView.tsx",
+      "desktop/web/src/pages/readonly2/logs-SearchPanel.tsx"
+    ],
+    "allowed_new_files": [
+      "desktop/shell/src/zoom.js",
+      "desktop/shell/tests/zoom.test.js",
+      "desktop/web/src/shell/pageReload.ts",
+      "desktop/web/src/shell/ShortcutHelp.tsx",
+      "desktop/web/tests/shell-keyboard.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t078_*.py",
+      "tests/test_gate_t*_baseline.py",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "desktop/shell/package-lock.json",
+      "desktop/shell/README.md",
+      "desktop/web/tests/shell-app.test.tsx",
+      "desktop/web/tests/shell-shortcuts.test.ts",
+      "desktop/web/tests/shell-no-network.test.ts",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/components/**",
+      "desktop/web/src/mock/**",
+      "desktop/web/src/live/**",
+      "desktop/web/src/writes/**",
+      "desktop/web/src/jobs/**",
+      "desktop/web/src/showcase/**",
+      "desktop/web/src/icons/**",
+      "desktop/web/src/shellpages/**",
+      "desktop/web/src/shell/routes.ts",
+      "desktop/web/src/shell/router.ts",
+      "desktop/web/src/shell/theme.ts",
+      "desktop/web/src/shell/TabBar.tsx",
+      "desktop/web/src/shell/TitleBar.tsx",
+      "desktop/web/src/shell/ShellMenu.tsx",
+      "desktop/web/src/shell/Logo.tsx",
+      "desktop/web/src/shell/ShellStatusContext.tsx",
+      "desktop/web/src/shell/useShellConnection.ts",
+      "desktop/web/src/shell/useResolvedTheme.ts",
+      "desktop/web/src/shell/attemptGroups.ts",
+      "desktop/web/src/shell/relativeTime.ts",
+      "desktop/web/src/shell/DisabledAction.tsx",
+      "desktop/shell/src/args.js",
+      "desktop/shell/src/control.js",
+      "desktop/shell/src/core.js",
+      "desktop/shell/src/detect.js",
+      "desktop/shell/src/handshake.js",
+      "desktop/shell/src/host.js",
+      "desktop/shell/src/hostcheck.js",
+      "desktop/shell/src/hostrelay.js",
+      "desktop/shell/src/ipc.js",
+      "desktop/shell/src/launch.js",
+      "desktop/shell/src/paths.js",
+      "desktop/shell/src/python.js",
+      "desktop/shell/src/service.js",
+      "desktop/shell/src/serviceflow.js",
+      "desktop/shell/src/settings.js",
+      "desktop/shell/src/shellapi.js",
+      "desktop/shell/src/shellipc.js",
+      "desktop/shell/src/shellprotocol.js",
+      "desktop/shell/src/tray.js",
+      "desktop/shell/src/window.js",
+      "ts/**",
+      "scripts/**",
+      "始终禁止：本合同、AGENTS.md（及 CLAUDE.md，如有）、.agent/、.agents/、.claude/、.codex/、.pi/、scripts/pi_dispatch.py、scripts/dispatch-pi.sh"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "tests/shell-keyboard.test.tsx"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/shell",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "# pass"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t078_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4500,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "外壳缩放纯函数按八条档位规则算新系数：三种放大键（`=`、`+` 带 Shift、`+` 来自小键盘）各放大一档、两种缩小键各缩小一档、两种复原键回到 1.0；两端停住（2.0 放大仍 2.0、0.8 缩小仍 0.8）但照样拦下按键；不在档位上的当前值照同一规则（1.05 → 1.1 / 1.0）；浮点误差按 0.001 容差（当前 1.0999999999999999 放大得 1.25）",
+      "evidence": [
+        "V05",
+        "G01",
+        "R01"
+      ],
+      "intent": "缩放的档位与边界是站主在真窗口里按出来的手感，纯函数是它唯一可测的地方"
+    },
+    {
+      "id": "D02",
+      "text": "外壳纯函数只认 keyDown、control 真、alt 与 meta 假；按 `input.key` 判不按 `code`；`+` 允许 Shift，`=`/`-`/`0` 不许带 Shift；不带 Ctrl 的 `=`/`-`/`0`、Ctrl+1、Ctrl+Insert（NumLock 关时的小键盘 0）、带 Alt 或 Meta 的组合一律返回 null（不拦）",
+      "evidence": [
+        "V05",
+        "G01"
+      ],
+      "intent": "前端自己的 Ctrl+1…9 与浏览器的 Ctrl+0 不能被外壳抢走"
+    },
+    {
+      "id": "D03",
+      "text": "接线只在 `guardedWindow` 函数体内：监听 `before-input-event`，先判 null 再 `preventDefault`，用 `getZoomFactor()` 读、`setZoomFactor()` 写；`guardedWindow(` 调用仍恰好五处、`new BrowserWindow` 仍一处、`Menu.setApplicationMenu(null)` 保留、不接 `zoom-changed`、新模块不 require electron",
+      "evidence": [
+        "V05",
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "所有窗口一处生效，又不碰 t061/t025 钉住的形状"
+    },
+    {
+      "id": "D04",
+      "text": "Ctrl+R 让当前页照 [刷新] 的路重读一次：有登记时 load 次数恰好多一次、卸载后 load 次数不再增加、没有登记时不 preventDefault、长按只拦不重复触发",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01",
+        "R01"
+      ],
+      "intent": "[刷新] 按钮在刷新中是禁用的，快捷键不能绕过这层保护"
+    },
+    {
+      "id": "D05",
+      "text": "Alt+← 调 `history.back()` 恰好一次；修饰键不符、输入法组合中、事件已被 preventDefault、模态框打开时都不触发",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01",
+        "R01"
+      ],
+      "intent": "返回上一页是只做 ← 的小动作，不该抢别的键"
+    },
+    {
+      "id": "D06",
+      "text": "Ctrl+F 把焦点放进当前页第一个可用的 `[aria-keyshortcuts=\"Control+F\"]` 并全选里面的文字；页面上没有这种元素时什么都不做、也不 preventDefault；两个搜索框各加了这一个属性、别的属性没动",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01",
+        "R01"
+      ],
+      "intent": "查找框的位置由页面自己声明（读屏也认这个提示），快捷键只负责找过去"
+    },
+    {
+      "id": "D07",
+      "text": "? 打开快捷键说明框；不带 Ctrl/Alt/Meta、允许 Shift；输入法组合中、事件已被 preventDefault、模态框打开、焦点在可编辑元素里时都不触发；说明框是 `Dialog` + `KeyValueList`、无底栏按钮、15 行（十行由 TABS 生成 + Ctrl+R/Ctrl+F/Alt+←/?/缩放五行）、缩放那行注明只在桌面外壳里有效",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "说明框是给用户看的入口，? 在输入框里按要留给输入框"
+    },
+    {
+      "id": "D08",
+      "text": "前端用例放新文件 `desktop/web/tests/shell-keyboard.test.tsx`，正反用例成对（四个键各自的触发与每一种不触发），history.back 用 spy 断言调用恰一次，不用 skip/only/todo、至少一条 `it(`；既有 `tests/shell-app.test.tsx` 与 `tests/shell-shortcuts.test.ts` 一个字没改",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01",
+        "R01",
+        "scope",
+        "review"
+      ],
+      "intent": "验收看的是行为有没有被测住，不是测试文件在不在"
+    },
+    {
+      "id": "D09",
+      "text": "既有关门禁照旧绿：t006 的 D04 探针（不拦 Ctrl+0、Ctrl+a、Ctrl+Escape、Ctrl+ArrowRight，不拦带 Alt/Shift/Meta 的 Ctrl+2 与 Ctrl+逗号，组合中/已 preventDefault/模态框打开时不切，非模态抽屉不挡，卸载后不再拦）与 D14 守卫、t072 S05 头注释、t034 S04/S12 词面、t022 S06 与 t024 S09 的 PageFrame 正则、t010/t011 的搜索框探针与 D12 白名单、t025/t030/t033/t035/t060/t061/t064/t067 的形状、t074 的 S05/S06 与 FRAME_KEEPS、t009 的过渡断言",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "本片是加功能，不是改旧口径"
+    },
+    {
+      "id": "D10",
+      "text": "所有修改都在允许集合内（改 7 个、新增 5 个、无删除），没有碰 forbidden_paths（门禁基准文件、两个既有前端测试文件、`desktop/web/package.json` 与锁文件、`desktop/shell` 其余 src 文件、`desktop/web/src/components/**` 等）",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "这一片不许顺手改别的片的地盘"
+    },
+    {
+      "id": "D11",
+      "text": "`npm test`（desktop/web）、`npm run typecheck`、`npm run build`、`npm test`（desktop/shell）全过，既有门禁基准（t001–t076）照旧通过",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "R01"
+      ],
+      "intent": "不能为了加四个键把别处弄坏"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 10800,
+    "max_wall_seconds_total": 32400,
+    "cost_budget": null
+  }
+}
