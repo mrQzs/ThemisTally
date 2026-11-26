@@ -710,8 +710,8 @@ export function followFile(
         () => ({ status: 0, body: badEnvelope<FileData>('ERROR: 没有收到服务的回应') }),
       );
   }
-  // 夹具模式没有跟随读：回 501 的缺数据信封（真实路径不会走到这里）。
-  return Promise.resolve({ status: 501, body: badEnvelope<FileData>('ERROR: 夹具模式不支持跟随读取') });
+  // 夹具模式不支持跟随读：回 400 与缺数据信封（真实路径不会走到这里）。
+  return Promise.resolve({ status: 400, body: badEnvelope<FileData>('ERROR: 夹具模式不支持跟随读') });
 }
 
 export function getRoles(): Promise<Envelope<RolesData>> {

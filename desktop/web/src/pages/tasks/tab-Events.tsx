@@ -141,10 +141,13 @@ function FollowEvents({ task, attempt, state }: TabEventsProps) {
     const handle = startFileFollow({
       read,
       onPage: (page, info) => {
-        const next = keepRecent([...pagesRef.current, page], MAX_KEEP_CHARS);
-        if (next.length < pagesRef.current.length + 1) setTrimmed(true);
-        pagesRef.current = next;
-        setPages(next);
+        // 空页没有行可显示，不追加；只把「到尾了吗」记下来（hasMore 照它算）。
+        if (page.mode === 'jsonl' && page.lines.length > 0) {
+          const next = keepRecent([...pagesRef.current, page], MAX_KEEP_CHARS);
+          if (next.length < pagesRef.current.length + 1) setTrimmed(true);
+          pagesRef.current = next;
+          setPages(next);
+        }
         setAtTail(info.atTail);
         setFailure(null);
       },

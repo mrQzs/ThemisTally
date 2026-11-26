@@ -216,11 +216,9 @@ export function startFileFollow(options: FileFollowOptions): FileFollowHandle {
     }
     failures = 0;
     const lines = Array.isArray(data.lines) ? data.lines : [];
-    // 空页不追加；写完整的行才算一页，末尾没换行的半行服务根本不往下给。
-    if (lines.length > 0) {
-      const atTail = data.done === true;
-      options.onPage({ mode: 'jsonl', lines: lines as unknown as ViewerJsonlLine[] }, { atTail });
-    }
+    // 写完整的行才算一页，末尾没换行的半行服务根本不往下给；空页照样报「到尾了」（调用方决定要不要追加）。
+    const atTail = lines.length === 0 || data.done === true;
+    options.onPage({ mode: 'jsonl', lines: lines as unknown as ViewerJsonlLine[] }, { atTail });
     cursor = typeof data.next_cursor === 'string' && data.next_cursor !== '' ? data.next_cursor : null;
     // 拿不到可接续的游标就停轮询（不算失败）；补读与手动加载之后也不排计时器。
     if (cursor === null || !following) {

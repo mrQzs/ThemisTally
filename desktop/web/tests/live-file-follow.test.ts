@@ -130,6 +130,7 @@ describe('startFileFollow', () => {
     expect(h.reads).toEqual([[null, true], ['h1', true]]);
     expect(h.t.pending.size, '空页带句柄：接着轮询').toBe(1);
     expect(withLines(h.pages).length, '空页不追加').toBe(1);
+    expect(h.tails[h.tails.length - 1], '空页也算到尾（hasMore 为假）').toBe(true);
     expect(h.t.fire()).toBe(2000);
     reply = () => ok(followPage([line(2, 'l2')], null, { done: true }));
     await flush();
