@@ -22,6 +22,7 @@ const { createServiceFlow } = require("./src/serviceflow.js");
 const { createHostRelay } = require("./src/hostrelay.js");
 const { SHELL_START_URL, SHELL_STATUS_URL } = require("./src/shellprotocol.js");
 const { trayTooltip, closeAction } = require("./src/tray.js");
+const { nextZoomFactor } = require("./src/zoom.js");
 const { shellAssetsRoot, serviceProgramPath } = require("./src/paths.js");
 
 Menu.setApplicationMenu(null);
@@ -37,6 +38,15 @@ function guardedWindow({ partition, prefs, options, allowNavigation }) {
   userSession.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({ ...options, webPreferences: prefs });
   const contents = win.webContents;
+  // 窗口缩放（站主 2026-11-25 实测 Electron 44.9.0）：Ctrl+= / Ctrl+Shift+= / Ctrl+小键盘加号 放大一档，
+  // Ctrl+- / Ctrl+小键盘减号 缩小一档，Ctrl+0 / Ctrl+小键盘 0 回到 100%。档位固定、两端停住，按键照样拦下；
+  // 每个窗口各持自己的系数、不持久化。写在这里：所有经本工厂建的窗口一处生效。
+  contents.on("before-input-event", (event, input) => {
+    const next = nextZoomFactor(input, contents.getZoomFactor());
+    if (next === null) return;
+    event.preventDefault();
+    contents.setZoomFactor(next);
+  });
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event, url) => {
     if (!allowNavigation(url)) {

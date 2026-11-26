@@ -7,6 +7,7 @@ import { Button, Banner, EmptyState, Skeleton, Tag } from '../components';
 import { CircleXIcon } from '../icons';
 import { RefreshCwIcon } from '../icons/frame';
 import { DisabledAction } from './DisabledAction';
+import { registerPageReload } from './pageReload';
 import { useShellConnection } from './useShellConnection';
 import { useReportPage } from './ShellStatusContext';
 import type { Envelope } from '../api';
@@ -170,6 +171,10 @@ export function PageFrame<T>({
     request(true);
     return Promise.resolve();
   }, [request]);
+
+  // Ctrl+R 重读当前页：挂载时登记这个 reload（与 [刷新] 按钮同一条路），卸载时撤销。
+  // 同一时刻可以有多个页面挂着（页签切换的间隙）：登记处保证最后挂载的那个优先。
+  useEffect(() => registerPageReload(reload), [reload]);
 
   const renderBody = () => {
     if (phase === 'loading') return <Skeleton />;

@@ -1,5 +1,6 @@
 // 根组件：应用框架（合同第 1、6、9 条与 Steps 9）：标题栏 + 内容区（按路由 key 重挂载以滚回顶部）+ 底部 Tab 栏（10 个 Tab）。
-// 快捷键 Ctrl+1…9 与 Ctrl+, 切页；document.title 随页面变；外壳级 getStatus 供 Tab 栏计数；
+// 快捷键 Ctrl+1…9 与 Ctrl+, 切页；Ctrl+R 刷新当前页、Alt+← 返回上一页、Ctrl+F 在当前页查找、? 打开快捷键说明框；
+// document.title 随页面变；外壳级 getStatus 供 Tab 栏计数；
 // 页面框架经 ShellStatusContext 向 Tab 栏上报加载状态。陈列页（#/showcase）不是 Tab，由 ShowcasePage 渲染。
 // #/first-run、#/service-status 由根上的外壳窗口整窗渲染，不挂服务窗口；外观（主题与密度）在根上，
 // 经 ThemePrefProvider 交给设置页。外观由桌面外壳保存：服务窗口经宿主、外壳页经桥；启动时同步读一次当前值，
@@ -9,6 +10,7 @@ import { getMeta, getMetaNow, getStatus, type MetaData } from './api';
 import { TABS } from './shell/routes';
 import { useHashRoute } from './shell/router';
 import { installShortcuts } from './shell/shortcuts';
+import { ShortcutHelp } from './shell/ShortcutHelp';
 import { applyDensity, applyTheme, type DensityPref, type ThemePref } from './shell/theme';
 import { TitleBar } from './shell/TitleBar';
 import { TabBar } from './shell/TabBar';
@@ -137,16 +139,18 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   const [meta, setMeta] = useState<MetaData>(() => (live ? PLACEHOLDER_META : getMetaNow()));
   const [counts, setCounts] = useState<StatusCounts | null>(null);
   const [page, setPage] = useState<PageReport>({ phase: 'loading', at: null });
+  // 快捷键说明框（? 打开、Esc 或关闭钮关掉）：与 tt-app 并列的兄弟节点，模态框开着时快捷键一律不拦。
+  const [helpOpen, setHelpOpen] = useState(false);
   // 推送代数：每次推送回调自增；本组件发起的 getStatus 请求发起时记下当时的代数。
   const pushGenRef = useRef(0);
 
-  // 快捷键：Ctrl+1…9 切前 9 个 Tab，Ctrl+, 切设置。
+  // 快捷键：Ctrl+1…9 切前 9 个 Tab，Ctrl+, 切设置；Ctrl+R 刷新当前页、Alt+← 返回上一页、Ctrl+F 查找、? 打开说明框。
   useEffect(
     () =>
       installShortcuts((tabId) => {
         const tab = TABS.find((t) => t.id === tabId);
         if (tab) navigate(tab.path);
-      }),
+      }, () => setHelpOpen(true)),
     [navigate],
   );
 
@@ -227,6 +231,7 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
           {renderPage()}
         </main>
       </div>
+      <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
     </ShellStatusProvider>
   );
 }

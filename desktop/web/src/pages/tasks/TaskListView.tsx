@@ -175,6 +175,7 @@ export function TaskListView({
                 id={searchId}
                 className="tasks-list__search-input"
                 type="search"
+                aria-keyshortcuts="Control+F"
                 placeholder="搜索任务…"
                 aria-label="搜索任务"
                 value={query}

@@ -71,6 +71,7 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
         <TextField
           className="r2-search__q"
           label="检索"
+          aria-keyshortcuts="Control+F"
           help="Python 正则表达式"
           mono
           type="search"
