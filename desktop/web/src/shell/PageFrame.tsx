@@ -14,6 +14,9 @@ import './PageFrame.css';
 
 type Phase = 'loading' | 'data' | 'empty' | 'error';
 
+// 窗口回到前台重读的冷却：距本页上一次读开始不足这么久就不读（挂载、手动刷新、写后重读都算起点）。
+const FOREGROUND_REFRESH_MS = 5000;
+
 interface ErrorInfo {
   command: string[];
   exit_code: number | null;
@@ -51,6 +54,9 @@ export function PageFrame<T>({
   const [refreshing, setRefreshing] = useState(false);
   const reqRef = useRef(0);
   const mountedRef = useRef(true);
+  // 上一次读开始的时刻与在途标记：窗口回前台时按它们决定要不要重读。
+  const lastReadAtRef = useRef(0);
+  const inFlightRef = useRef(false);
   const phaseRef = useRef<Phase>('loading');
   phaseRef.current = phase;
   // 断线与刷新失败要在 Promise 兑现时读，那时闭包里的 offline/live 可能是旧值；连接状态是模块级单例，
@@ -73,12 +79,15 @@ export function PageFrame<T>({
     (phaseRef.current === 'data' || phaseRef.current === 'empty');
 
   const request = useCallback(
-    (isRefresh: boolean) => {
+    (isRefresh: boolean, fromForeground = false) => {
       const my = (reqRef.current += 1);
+      lastReadAtRef.current = Date.now();
+      inFlightRef.current = true;
       if (isRefresh) setRefreshing(true);
       load()
         .then((env) => {
           if (!mountedRef.current || my !== reqRef.current) return;
+          inFlightRef.current = false;
           const now = Date.now();
           if (env.ok && env.data != null) {
             const emptyNow = isEmpty ? isEmpty(env.data) : false;
@@ -93,6 +102,11 @@ export function PageFrame<T>({
             }
             reportPage({ phase: 'data', at: now });
           } else {
+            // 窗口回前台触发的那一次失败：保留旧数据与原 phase，不向 Tab 栏报 error。
+            if (fromForeground && (phaseRef.current === 'data' || phaseRef.current === 'empty')) {
+              if (isRefresh) setRefreshing(false);
+              return;
+            }
             if (keepStale()) {
               if (isRefresh) setRefreshing(false);
               return;
@@ -105,6 +119,11 @@ export function PageFrame<T>({
         })
         .catch(() => {
           if (!mountedRef.current || my !== reqRef.current) return;
+          inFlightRef.current = false;
+          if (fromForeground && (phaseRef.current === 'data' || phaseRef.current === 'empty')) {
+            if (isRefresh) setRefreshing(false);
+            return;
+          }
           if (keepStale()) {
             if (isRefresh) setRefreshing(false);
             return;
@@ -124,6 +143,24 @@ export function PageFrame<T>({
     reportPage({ phase: 'loading', at: null });
     request(false);
     // request 依赖稳定的 load/isEmpty/reportPage，挂载跑一次。
+  }, [request]);
+
+  // 窗口回到前台（focus 或可见性变化）：可见、没有在途请求、没有模态框、过了冷却，才重读一次。
+  // 走同一条 request(true)：按钮进「刷新中…」、旧数据保留；这一次失败不打断当前这一屏。
+  useEffect(() => {
+    const onForeground = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (inFlightRef.current) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return;
+      if (Date.now() - lastReadAtRef.current < FOREGROUND_REFRESH_MS) return;
+      request(true, true);
+    };
+    window.addEventListener('focus', onForeground);
+    document.addEventListener('visibilitychange', onForeground);
+    return () => {
+      window.removeEventListener('focus', onForeground);
+      document.removeEventListener('visibilitychange', onForeground);
+    };
   }, [request]);
 
   const hasData = phase === 'data' || phase === 'empty';

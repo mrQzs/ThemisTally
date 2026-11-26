@@ -372,6 +372,11 @@ function errorEnvelope<T>(command: string[]): Envelope<T> {
   return { ok: false, exit_code: 2, data: null, output: [], messages: [ERROR_MESSAGE], command, elapsed_ms: 0 };
 }
 
+// 拿不到可用的信封时合成：退出码与命令都空，只留一行原文（跟随读的失败口径与页内出错块对齐）。
+function badEnvelope<T>(message: string): Envelope<T> {
+  return { ok: false, exit_code: null, data: null, output: [], messages: [message], command: [], elapsed_ms: 0 };
+}
+
 // 服务端时限（ts/packages/ui/src/writeroutes.ts：PREVIEW_TIMEOUT = 30、WRITE_TIMEOUT = 90；操作查询照预览的 30 秒）。
 const PREVIEW_TIMEOUT_SECONDS = 30;
 const OPERATION_TIMEOUT_SECONDS = 30;
@@ -677,6 +682,36 @@ export function readFile(
     if (path === 'events.jsonl') return okEnvelope(command, clone(fileEventsJson));
     return missingEnvelope(command, `${task}/${attempt}/${path}`);
   });
+}
+
+// 跟随读（T074）：GET …/file?path=…&follow=1[&cursor=]，时限 60；正文原样交回（getRaw 不归成信封），
+// 不是七字段信封时按失败信封合成；拿不到回应（传输层 reject）也按失败处理，不 reject 到界面。
+export function followFile(
+  task: string,
+  attempt: string,
+  path: string,
+  cursor?: string,
+  follow: boolean = true
+): Promise<HttpReply<FileData>> {
+  const client = liveClient();
+  if (client) {
+    const query: Record<string, string | undefined> = { path };
+    if (cursor != null) query.cursor = cursor;
+    if (follow) query.follow = '1';
+    return client
+      .getRaw<FileData>(`/api/v1/attempts/${encodeURIComponent(task)}/${encodeURIComponent(attempt)}/file`, query, 60)
+      .then(
+        (reply) => ({
+          status: reply.status,
+          body: isEnvelope(reply.body)
+            ? (reply.body as unknown as Envelope<FileData>)
+            : badEnvelope<FileData>('ERROR: 服务的响应不是跟随页（不是七字段信封）'),
+        }),
+        () => ({ status: 0, body: badEnvelope<FileData>('ERROR: 没有收到服务的回应') }),
+      );
+  }
+  // 夹具模式没有跟随读：回 501 的缺数据信封（真实路径不会走到这里）。
+  return Promise.resolve({ status: 501, body: badEnvelope<FileData>('ERROR: 夹具模式不支持跟随读取') });
 }
 
 export function getRoles(): Promise<Envelope<RolesData>> {

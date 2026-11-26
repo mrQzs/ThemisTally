@@ -4,7 +4,7 @@
 // #/first-run、#/service-status 由根上的外壳窗口整窗渲染，不挂服务窗口；外观（主题与密度）在根上，
 // 经 ThemePrefProvider 交给设置页。外观由桌面外壳保存：服务窗口经宿主、外壳页经桥；启动时同步读一次当前值，
 // 之后跟着外观广播变；标题栏的主题菜单按宿主 → 桥 → 内存三档保存。
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getMeta, getMetaNow, getStatus, type MetaData } from './api';
 import { TABS } from './shell/routes';
 import { useHashRoute } from './shell/router';
@@ -22,6 +22,7 @@ import { ThemePrefProvider } from './shellpages/themePref';
 import { shellAppearanceNow, shellBridgeInstance, shellOnAppearance } from './shellpages/shellBridge';
 import { hostGetAppearance, hostOnAppearance, hostSaveTheme } from './live/hostSettings';
 import { startAttemptNotices } from './live/attemptNotices';
+import { liveEvents } from './live/events';
 
 // 外观的当前取值与它的来源：宿主（服务窗口）优先，其次外壳桥（设置、首启、服务状态窗口）；
 // 同步读与订阅按同一个来源走，免得两种桥同时在时收到重复广播。
@@ -125,12 +126,19 @@ interface ServiceAppProps {
 // 真实模式下 meta 未兑现时的占位：首屏不闪夹具里的 demo-repo 与 kit 2.12.0。
 const PLACEHOLDER_META: MetaData = { kit_version: '—', repo_name: '—' };
 
+// 两个计数与当前值相同就不换引用：Tab 栏的计数胶囊与状态段按引用变化才重渲染。
+function sameCounts(cur: StatusCounts | null, next: StatusCounts): boolean {
+  return cur !== null && cur.running === next.running && cur.needJudge === next.needJudge;
+}
+
 function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   const { route, navigate } = useHashRoute();
   const { live, state } = useShellConnection();
   const [meta, setMeta] = useState<MetaData>(() => (live ? PLACEHOLDER_META : getMetaNow()));
   const [counts, setCounts] = useState<StatusCounts | null>(null);
   const [page, setPage] = useState<PageReport>({ phase: 'loading', at: null });
+  // 推送代数：每次推送回调自增；本组件发起的 getStatus 请求发起时记下当时的代数。
+  const pushGenRef = useRef(0);
 
   // 快捷键：Ctrl+1…9 切前 9 个 Tab，Ctrl+, 切设置。
   useEffect(
@@ -165,14 +173,30 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   useEffect(() => {
     let alive = true;
     setCounts(null);
+    // 请求发起时记下推送代数：回来时代数变了说明期间到过推送，这次旧响应丢掉。
+    const gen = pushGenRef.current;
     getStatus().then((env) => {
       if (!alive) return;
+      if (gen !== pushGenRef.current) return;
       if (env.ok && env.data) setCounts(countByGroup(env.data));
     });
     return () => {
       alive = false;
     };
   }, [route.query]);
+
+  // 计数随推送更新：与下面的 attempt 通知同一条流（订阅引用计数，不另开流、不发额外请求）。
+  // 夹具模式 subscribe 是空操作，不建流、不读 status。
+  useEffect(() => {
+    const unsubscribe = liveEvents.subscribe(() => {
+      pushGenRef.current += 1;
+      const rows = liveEvents.getStatus();
+      if (rows === null) return;
+      const next = countByGroup(rows);
+      setCounts((cur) => (sameCounts(cur, next) ? cur : next));
+    });
+    return unsubscribe;
+  }, []);
 
   // attempt 状态变化经宿主弹系统通知：真实模式且有宿主能力时才订阅事件流；卸载时退订并复位。
   useEffect(() => startAttemptNotices(), []);

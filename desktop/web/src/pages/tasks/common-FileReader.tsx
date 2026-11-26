@@ -1,6 +1,6 @@
 // 页签里的文件读取（合同 §4 的 K8）：读一个证据文件，转成 TextViewer 的页，管分页与行内出错。
-// 读取中写「正在读取 <路径>…」；出错写「没能读到 <路径>：命令（<command>）返回退出码 N。」，messages 进 pre 按纯文本显示。
-// 都不设 role，也不嵌套 PageFrame。
+// 读取中写「正在读取 <路径>…」；出错写「没能读到 <路径>」加报错原文（命令与退出码都有时照旧写「命令（…）返回退出码 N。」），
+// messages 进 pre 按纯文本显示。都不设 role，也不嵌套 PageFrame。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Envelope, FileData } from '../../api';
 import type { ViewerPage } from '../../components/evidence/viewerLines';
@@ -116,12 +116,20 @@ export interface ReadFailure {
   messages: string[];
 }
 
-/** 页签内的行内出错块（K8）。 */
+/** 页签内的行内出错块（K8）。命令与退出码都在时照旧写命令与退出码；否则（服务合成的失败信封）只写路径与报错原文。 */
 export function ReadErrorNote({ path, failure }: { path: string; failure: ReadFailure }) {
+  const withCommand = failure.command.length > 0 && failure.exit_code !== null;
   return (
     <div className="tasks-tab__read tasks-tab__read--bad">
       <p className="tasks-tab__read-bad">
-        没能读到 {path}：命令（{failure.command.join(' ')}）返回退出码 {failure.exit_code}。
+        没能读到 {path}：
+        {withCommand ? (
+          <>
+            命令（{failure.command.join(' ')}）返回退出码 {failure.exit_code}。
+          </>
+        ) : (
+          <>内核报错如下（纯文本，已脱敏）：</>
+        )}
       </p>
       <pre className="tasks-tab__read-msg">{failure.messages.join('\n')}</pre>
     </div>
