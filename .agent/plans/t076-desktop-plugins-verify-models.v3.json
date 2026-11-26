@@ -1,0 +1,385 @@
+{
+  "schema_version": 1,
+  "task_id": "t076-desktop-plugins-verify-models",
+  "plan_version": 3,
+  "title": "插件核对接通内核；新建 profile 时模型可以从列出的模型里选",
+  "repository": "ThemisTally",
+  "base_sha": "969784601cbaaf2fa8d0cc066ab77a0986f6a5ec",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/README.md",
+      "ts/packages/ui/test/routes-auth.test.ts",
+      "ts/packages/ui/test/kernel-runner.test.ts",
+      "ts/packages/ui/test/argv-templates.test.ts",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/PluginsPage.tsx",
+      "desktop/web/src/pages/readonly2/plugins-PluginsView.tsx",
+      "desktop/web/src/pages/readonly2/plugins-PluginDrawer.tsx",
+      "desktop/web/src/pages/readonly2/plugins-logic.ts",
+      "desktop/web/src/pages/readonly2/plugins-styles.css",
+      "desktop/web/src/writes/ProfileForm.tsx",
+      "desktop/web/src/writes/RuntimeModels.tsx",
+      "desktop/web/tests/readonly2-app.test.tsx",
+      "desktop/web/tests/readonly2-plugins.test.tsx",
+      "tests/test_gate_t010_baseline.py",
+      "tests/test_gate_t022_baseline.py",
+      "tests/test_gate_t042_baseline.py",
+      "tests/test_gate_t072_baseline.py",
+      "tests/test_gate_t073_baseline.py",
+      "docs/themis-tally-3.0-桌面端.md",
+      "docs/themis-tally-3.0-桌面端-UI设计.md",
+      "desktop/web/src/mock/plugins-verify.ts",
+      "desktop/web/src/pages/readonly2/plugins-verify.ts",
+      "desktop/web/src/writes/ProfileModelField.tsx",
+      "desktop/web/src/writes/profile-model-field.css",
+      "desktop/web/tests/api-plugins-verify.test.ts",
+      "desktop/web/tests/plugins-verify.test.tsx",
+      "desktop/web/tests/writes-profile-models.test.tsx",
+      "ts/packages/ui/test/plugins-verify-real.test.ts",
+      "ts/packages/ui/test/plugins-verify-routes.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/test/plugins-verify-routes.test.ts",
+      "ts/packages/ui/test/plugins-verify-real.test.ts",
+      "desktop/web/src/mock/plugins-verify.ts",
+      "desktop/web/src/pages/readonly2/plugins-verify.ts",
+      "desktop/web/src/writes/ProfileModelField.tsx",
+      "desktop/web/src/writes/profile-model-field.css",
+      "desktop/web/tests/plugins-verify.test.tsx",
+      "desktop/web/tests/api-plugins-verify.test.ts",
+      "desktop/web/tests/writes-profile-models.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t076_*.py",
+      "scripts/**",
+      "ts/packages/config/**",
+      "ts/packages/base/**",
+      "base/**",
+      "README.md",
+      "desktop/web/tests/live-api.test.ts",
+      "desktop/web/src/pages/readonly1/**",
+      "desktop/web/src/shell/PageFrame.tsx",
+      "desktop/web/src/pages/tasks/tab-Events.tsx",
+      "desktop/web/src/writes/profile-form.css"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^\\s*$"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/plugins-verify-routes.test.ts",
+        "packages/ui/test/plugins-verify-real.test.ts",
+        "packages/ui/test/routes-auth.test.ts",
+        "packages/ui/test/kernel-runner.test.ts",
+        "packages/ui/test/argv-templates.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^\\s*$"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t076_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4320,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "服务新增第 25 条读路由 `api.plugins.verify`（`GET /api/v1/plugins-verify`，可选查询参数 `id`）：argv 两种形态、参数不合规回 400 且不起内核、退出 1 且 stdout 是合法 JSON 时 `data` 照给而 `ok=false`、`exit_code=1`",
+      "evidence": [
+        "V03",
+        "V04",
+        "G01"
+      ],
+      "intent": "核对走的是内核真的 `plugins verify`，不是界面自己算的锁与资源"
+    },
+    {
+      "id": "D02",
+      "text": "`PLUGINS_VERIFY_ALLOW` 恰 8 条路径与 `allowPluginId` 就位：合格值原样、越界枚举与凭据形状被遮成 `<redacted>`",
+      "evidence": [
+        "V03",
+        "G01"
+      ],
+      "intent": "核对结果里混进的凭据形状文字不会原样进界面"
+    },
+    {
+      "id": "D03",
+      "text": "插件页 [核对全部] 与 [重新核对] 可用、跑时写「正在核对…」、成功后显示结果并刷新列表、失败有失败块与 [重试]、退出 1 但有 data 照样显示",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "站主点的两枚按钮真的接到内核"
+    },
+    {
+      "id": "D04",
+      "text": "核对结果只在锁与资源仍等于列表行时显示，对不上的旧结果不显示",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "列表重读后不把过期的核对结论留在界面上"
+    },
+    {
+      "id": "D05",
+      "text": "模型字段——pi 运行时才有 [列出模型]、成功可从下拉选、选列表项不再显示手填提示、手填路径一字未变、失败写「没能列出模型」、换 runtime 退回文本框且值保留、quizs 一支不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "模型可以选，但不把手填的路堵死，也不改别的适配器的行为"
+    },
+    {
+      "id": "D06",
+      "text": "「兼容性」一节点名的旧断言逐处按写死的改法改过（同一输入、新的结果），没有整条删测试、没有弱化断言",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "门禁继续钉住本片要保的行为，而不是被删成绿的"
+    },
+    {
+      "id": "D07",
+      "text": "条数与文档一致（本片之后读路由是 25 条），旧门禁里的条数记号同步改过",
+      "evidence": [
+        "R01",
+        "review"
+      ]
+    },
+    {
+      "id": "D08",
+      "text": "所有修改都在允许集合内（新增文件都在 `allowed_new_files`，门禁文件 `tests/test_gate_t076_*.py` 没碰）",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D09",
+      "text": "没有删除、跳过或弱化既有测试（除了「兼容性」一节逐条写死的改写）",
+      "evidence": [
+        "review"
+      ]
+    },
+    {
+      "id": "D10",
+      "text": "执行报告逐项说明 D01…，列出自检命令与结果；若真内核 `plugins verify --json` 的输出形状与本合同写死的不一致，以真内核为准并在报告里写明差异",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 10800,
+    "cost_budget": null
+  }
+}
