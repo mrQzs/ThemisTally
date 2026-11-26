@@ -1,0 +1,329 @@
+{
+  "schema_version": 1,
+  "task_id": "t081-desktop-shell-clipboard-write",
+  "plan_version": 1,
+  "title": "外壳放行剪贴板写入：真窗口里的复制钮能用（只放 clipboard-sanitized-write，只对本窗口自己的页面）",
+  "repository": "ThemisTally",
+  "base_sha": "b2109c39dc2e12629029bf7829f4e67cc32025bb",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/shell/main.js",
+      "desktop/shell/package.json",
+      "desktop/shell/README.md"
+    ],
+    "allowed_new_files": [
+      "desktop/shell/src/permissions.js",
+      "desktop/shell/tests/permissions.test.js"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t081_*.py",
+      "tests/test_gate_t*_baseline.py",
+      "desktop/shell/package-lock.json",
+      "desktop/shell/preload.js",
+      "desktop/shell/shell-preload.js",
+      "desktop/shell/src/args.js",
+      "desktop/shell/src/control.js",
+      "desktop/shell/src/core.js",
+      "desktop/shell/src/detect.js",
+      "desktop/shell/src/handshake.js",
+      "desktop/shell/src/host.js",
+      "desktop/shell/src/hostcheck.js",
+      "desktop/shell/src/hostrelay.js",
+      "desktop/shell/src/ipc.js",
+      "desktop/shell/src/launch.js",
+      "desktop/shell/src/paths.js",
+      "desktop/shell/src/python.js",
+      "desktop/shell/src/service.js",
+      "desktop/shell/src/serviceflow.js",
+      "desktop/shell/src/settings.js",
+      "desktop/shell/src/shellapi.js",
+      "desktop/shell/src/shellipc.js",
+      "desktop/shell/src/shellprotocol.js",
+      "desktop/shell/src/tray.js",
+      "desktop/shell/src/window.js",
+      "desktop/shell/src/zoom.js",
+      "desktop/shell/tests/args.test.js",
+      "desktop/shell/tests/control.test.js",
+      "desktop/shell/tests/core.test.js",
+      "desktop/shell/tests/detect.test.js",
+      "desktop/shell/tests/handshake.test.js",
+      "desktop/shell/tests/host.test.js",
+      "desktop/shell/tests/hostcheck.test.js",
+      "desktop/shell/tests/hostrelay.test.js",
+      "desktop/shell/tests/ipc.test.js",
+      "desktop/shell/tests/launch.test.js",
+      "desktop/shell/tests/package.test.js",
+      "desktop/shell/tests/packagedservice.test.js",
+      "desktop/shell/tests/paths.test.js",
+      "desktop/shell/tests/preload.test.js",
+      "desktop/shell/tests/python.test.js",
+      "desktop/shell/tests/service.test.js",
+      "desktop/shell/tests/serviceflow.test.js",
+      "desktop/shell/tests/settings.test.js",
+      "desktop/shell/tests/shellapi.test.js",
+      "desktop/shell/tests/shellipc.test.js",
+      "desktop/shell/tests/shellpreload.test.js",
+      "desktop/shell/tests/shellprotocol.test.js",
+      "desktop/shell/tests/shellshape.test.js",
+      "desktop/shell/tests/tray.test.js",
+      "desktop/shell/tests/window.test.js",
+      "desktop/shell/tests/zoom.test.js",
+      "desktop/web/**",
+      "ts/**",
+      "docs/**",
+      "scripts/**",
+      "始终禁止：本合同、AGENTS.md（及 CLAUDE.md，如有）、.agent/、.agents/、.claude/、.codex/、.pi/、scripts/pi_dispatch.py、scripts/dispatch-pi.sh"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        "tests/permissions.test.js"
+      ],
+      "cwd": "desktop/shell",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "# fail 0"
+      ],
+      "output_must_not_match": [
+        "# fail [1-9]"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/shell",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "# pass"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t081_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4560,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "判定模块按五条规则工作：权限名逐字等于 clipboard-sanitized-write、地址是字符串、allowNavigation 是函数且回 true，三条都满足才放行；超串、子串、大小写不同、空串、别的权限名、地址缺省或不是字符串、allowNavigation 回假或抛错或不是函数，一律拒绝；返回值严格是布尔；永不抛异常",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "只放一种权限、只放本窗口自己的页面，两道闸都要硬"
+    },
+    {
+      "id": "D02",
+      "text": "main.js 的请求处理函数与检查处理函数接同一条判定：请求处用 callback( 包着判定结果并取 details.requestingUrl，检查处直接返回判定结果并在 details 缺 requestingUrl 时回退 requestingOrigin；其余权限与 clipboard-read 照旧拒绝；两个处理函数名照旧在 main.js 里",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "站主实测写入成败看请求处理函数、query 结果看检查处理函数，只改一边就有一边不成立"
+    },
+    {
+      "id": "D03",
+      "text": "只对本窗口自己的页面放行：服务窗口用 isServiceUrl、外壳页窗口用 isShellPageUrl，另一个端口、另一个主机与另一种协议一律拒绝；凭据窗口也吃同一条规则（只放写入、不放读取）",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "跨来源的页面不许借这个窗口写剪贴板"
+    },
+    {
+      "id": "D04",
+      "text": "外壳既有 27 份测试与既有门禁（t025、t026、t030、t033、t035、t060、t061、t064、t065、t067、t068、t078）照旧通过；main.js 的计数与字面量一个没变（new BrowserWindow 一处、runShell( 一处、.protocol.handle( 一处、createHost( 两处、guardedWindow( 五处、ipcMain.on( 三处、空菜单保留、不出现 zoom-changed）",
+      "evidence": [
+        "V02",
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "本片是放行一种权限，不是改旧口径"
+    },
+    {
+      "id": "D05",
+      "text": "新测试覆盖每条判定规则，且三个点名变异各被至少一条用例杀死（权限名改成包含或前缀匹配、去掉来源判定、请求与检查只改一边）；main.js 的接线由一条只读文本的静态用例核对，不加载 main.js；新测试文件不出现 require electron、ipcMain.on、ipcRenderer.send、skip/only/todo",
+      "evidence": [
+        "V01",
+        "G01",
+        "review"
+      ],
+      "intent": "验收看的是行为有没有被测住，不是测试文件在不在"
+    },
+    {
+      "id": "D06",
+      "text": "所有修改都在允许集合内（改 desktop/shell/main.js、desktop/shell/package.json、desktop/shell/README.md，新增 desktop/shell/src/permissions.js 与 desktop/shell/tests/permissions.test.js，无删除），没有碰 forbidden_paths，没有删除、跳过或弱化既有测试；README 的那一句与新规则一致",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "这一片不许顺手改别的片的地盘"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 16200,
+    "cost_budget": null
+  }
+}
