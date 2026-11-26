@@ -1,5 +1,5 @@
 // 对话框（W6）：模态，role=dialog、aria-modal=true，带 tt-enter；遮罩盖满窗口、挂到 body 下的挂载层，点遮罩不关闭。
-// 焦点：打开时进框内第一个可聚焦元素，关闭/卸载时还给打开前的元素；困焦点（末元素 Tab 回首、首元素 Shift+Tab 到末），
+// 焦点：打开时进框内第一个不是页头关闭钮的可聚焦元素，关闭/卸载时还给打开前的元素；困焦点（末元素 Tab 回首、首元素 Shift+Tab 到末），
 // Esc 由对话框处理并 stopPropagation。关闭钮在头部。
 // 遮罩只在点到自身时阻止 mousedown 默认（防止点遮罩抢走框内焦点、拖选文字）；点到框内（输入框、正文、标题、底栏）不拦，
 // 因此框内输入框可聚焦、可拖选（T005 7.1）。
@@ -75,7 +75,7 @@ export function Dialog({ open, onClose, title, children, footer, dismissible = t
         >
           <div className="tt-dialog__head">
             <h2 className="tt-dialog__title" id={titleId}>{title}</h2>
-            <IconButton label="关闭（Esc）" icon={<XIcon />} size="sm" onClick={onClose} disabled={!dismissible} />
+            <IconButton label="关闭（Esc）" icon={<XIcon />} size="sm" onClick={onClose} disabled={!dismissible} data-overlay-close="" />
           </div>
           <div className="tt-dialog__body">{children}</div>
           {footer && <div className="tt-dialog__footer">{footer}</div>}

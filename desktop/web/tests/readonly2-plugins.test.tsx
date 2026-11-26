@@ -48,6 +48,11 @@ const cells = (row: Element) => Array.from(row.querySelectorAll('td'));
 const rowOf = (id: string) => rows().find((r) => text(cells(r)[0]) === id) as HTMLElement;
 const dialog = () => document.querySelector('[role="dialog"]') as HTMLElement | null;
 const closeBtn = () => dialog()!.querySelector('button[aria-label="关闭（Esc）"]') as HTMLElement;
+// 与 src/components/overlay/focusable.ts 同一套选择器：初始焦点跳过带 data-overlay-close 的页头关闭钮
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), '
+  + 'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const focusables = (root: Element) => Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE))
+  .filter((el) => !el.hasAttribute('hidden') && !el.hasAttribute('disabled'));
 async function settle() {
   await act(async () => {
     for (let i = 0; i < 12; i += 1) await Promise.resolve();
@@ -157,7 +162,7 @@ describe('插件页：表', () => {
 });
 
 describe('插件页：抽屉', () => {
-  it('Enter 打开；aria-modal=false、没有遮罩；打开后焦点在关闭钮；Esc 关闭且焦点回触发行', async () => {
+  it('Enter 打开；aria-modal=false、没有遮罩；打开后焦点在抽屉内且不是关闭钮；Esc 关闭且焦点回触发行', async () => {
     await mount();
     const rs = rows();
     expect(dialog()).toBeNull();
@@ -166,8 +171,14 @@ describe('插件页：抽屉', () => {
     expect(d.getAttribute('aria-modal')).toBe('false');
     expect(document.querySelectorAll('[aria-modal="true"]').length).toBe(0);
     expect((d.parentElement as HTMLElement).querySelector('[class*="scrim"], [class*="backdrop"]')).toBeNull();
-    expect(document.activeElement).toBe(closeBtn());
-    fireEvent.keyDown(closeBtn(), { key: 'Escape' });
+    expect(d.contains(document.activeElement), '焦点在抽屉内').toBe(true);
+    expect(document.activeElement, '焦点不是页头关闭钮').not.toBe(closeBtn());
+    // 打开那一刻正文还是「正在读取…」，抽屉里第一个不是关闭钮的可聚焦元素就是底栏第一个按钮「重新核对」
+    expect(document.activeElement, '焦点在抽屉底栏第一个按钮上').toBe(buttonByText(d, '重新核对'));
+    const rest = focusables(d).filter((el) => !el.hasAttribute('data-overlay-close'));
+    expect(rest, '焦点是抽屉里不是关闭钮的可聚焦元素之一').toContain(document.activeElement);
+    expect(focusables(d), '关闭钮仍留在可聚焦列表里').toContain(closeBtn());
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(rs[0]);
     expect(rs[0].hasAttribute('data-selected')).toBe(true);
@@ -318,6 +329,7 @@ describe('插件页：抽屉', () => {
     await mount();
     const rs = rows();
     await openByEnter(rs[0]);
+    act(() => { closeBtn().focus(); });
     act(() => { vi.advanceTimersByTime(400); });
     expect(document.querySelector('[role="tooltip"]'), '400ms 后关闭钮的提示应出现').not.toBeNull();
     fireEvent.keyDown(closeBtn(), { key: 'Escape' });

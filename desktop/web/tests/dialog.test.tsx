@@ -16,21 +16,24 @@ function focusables(root: Element) {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => !el.hasAttribute('hidden'));
 }
 
-function Harness({ onClose }: { onClose: () => void }) {
+type Shape = 'input' | 'footer' | 'close-only';
+function Harness({ onClose, shape }: { onClose: () => void; shape: Shape }) {
   const [open, setOpen] = useState(false);
   return (
     <div>
       <button type="button" id="t" onClick={() => setOpen(true)}>打开</button>
-      <Dialog open={open} onClose={() => { onClose(); setOpen(false); }} title="确认操作" footer={FOOTER}>
+      <Dialog open={open} onClose={() => { onClose(); setOpen(false); }} title="确认操作"
+        footer={shape === 'close-only' ? undefined : FOOTER}>
         <p>正文</p>
-        <input aria-label="名称" />
+        {shape === 'input' && <input aria-label="名称" />}
       </Dialog>
     </div>
   );
 }
-function openDialog() {
+const closeOf = (root: Element) => root.querySelector('[data-overlay-close]') as HTMLElement;
+function openDialog(shape: Shape = 'input') {
   const onClose = vi.fn();
-  const r = render(<Harness onClose={onClose} />);
+  const r = render(<Harness onClose={onClose} shape={shape} />);
   const trigger = r.container.querySelector('#t') as HTMLButtonElement;
   act(() => { trigger.focus(); });
   fireEvent.click(trigger);
@@ -59,11 +62,70 @@ describe('Dialog', () => {
     expect(scrim.contains(dialog)).toBe(true);
   });
 
-  it('打开时焦点进框内第一个可聚焦元素（关闭钮「关闭（Esc）」）', () => {
-    const { dialog } = openDialog();
+  it('打开时焦点在正文第一个输入框（不是页头关闭钮，也不是框的根）', () => {
+    const { dialog } = openDialog('input');
+    const input = dialog.querySelector('input') as HTMLElement;
+    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).not.toBe(closeOf(dialog));
+    expect(document.activeElement).not.toBe(dialog);
+  });
+
+  it('落点：框内没有正文可聚焦元素、只有底栏按钮时，打开后焦点在底栏第一个按钮「取消」上', () => {
+    const { dialog } = openDialog('footer');
+    expect(dialog.querySelector('input')).toBeNull();
+    const cancel = focusables(dialog)[1];
+    expect((cancel.textContent || '').trim()).toBe('取消');
+    expect(document.activeElement).toBe(cancel);
+  });
+
+  it('落点：框内除关闭钮外没有可聚焦元素时，打开后焦点在框的根上', () => {
+    const { dialog } = openDialog('close-only');
     const list = focusables(dialog);
-    expect(document.activeElement).toBe(list[0]);
-    expect(list[0].getAttribute('aria-label')).toBe('关闭（Esc）');
+    expect(list).toHaveLength(1);
+    expect(list[0]).toBe(closeOf(dialog));
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it('打开后推进 1 秒，在当前焦点元素上按一下 Esc 就关：框消失、onClose 恰好一次、焦点回触发按钮', () => {
+    vi.useFakeTimers();
+    const { trigger, onClose } = openDialog('input');
+    act(() => { vi.advanceTimersByTime(1000); });
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('关闭钮仍可经 Tab 到达：末元素 Tab 回到带 data-overlay-close 的页头关闭钮；提示浮出后第一下 Esc 只收提示、第二下才关', () => {
+    vi.useFakeTimers();
+    const { trigger, onClose, dialog } = openDialog('input');
+    const list = focusables(dialog);
+    const close = closeOf(dialog);
+    expect(list[0]).toBe(close);
+    expect(close.getAttribute('data-overlay-close')).toBe('');
+    expect(close.getAttribute('aria-label')).toBe('关闭（Esc）');
+    const last = list[list.length - 1];
+    act(() => { last.focus(); });
+    expect(key('Tab')).toBe(false);
+    expect(document.activeElement).toBe(close);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('关闭后焦点回到打开前的触发按钮：框内只有关闭钮时从框根上按 Esc 关，也一样还焦点', () => {
+    const { trigger, onClose, dialog } = openDialog('close-only');
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('焦点陷阱：末元素 Tab 回首、首元素 Shift+Tab 到末，均 preventDefault', () => {
