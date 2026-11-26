@@ -1,4 +1,4 @@
-// 全部文件页签（合同第 4 节）：证据清单三列，点一行或按 Enter 按段打开；每行一个禁用的「在资源管理器中显示」。
+// 全部文件页签（合同第 4 节）：证据清单两列，点一行或按 Enter 按段打开；表上方与查看器上方各一个「在资源管理器中显示」。
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Table, TextViewer, copyText, type TableColumn, type CopyResult } from '../../components';
 import { CopyNote } from '../../components/CopyNote';

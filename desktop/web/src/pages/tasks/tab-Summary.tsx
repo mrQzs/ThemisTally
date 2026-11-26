@@ -1,4 +1,4 @@
-// 摘要页签（合同第 4 节）：文件行、安全 Markdown 内容、截断提示与 [查看全文]、外部链接的第二阶段接入提示。
+// 摘要页签（合同第 4 节）：文件行、安全 Markdown 内容、截断提示与 [查看全文]、外部链接经宿主打开（没有宿主时才提示第二阶段接入）。
 import { useCallback, useState } from 'react';
 import { Banner, Button, SafeMarkdown, TextViewer, copyText, type CopyResult } from '../../components';
 import { CopyNote } from '../../components/CopyNote';
