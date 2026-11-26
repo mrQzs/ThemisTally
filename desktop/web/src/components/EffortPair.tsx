@@ -1,6 +1,7 @@
 // 思考档位（UI 文档 7.24、架构文档 D11）：要求与生效并列显示，规则如下。
 //   一致：两个值，不加标记；不同：加 warning 标签「与要求不同」；生效未知：「生效 未知」；没有要求：「—」。
 // 逐字相同才算一致；生效有多个时原样列出，任一不同即不一致；不用金色。
+import { Fragment } from 'react';
 import { Tag } from './Tag';
 import './EffortPair.css';
 
@@ -13,8 +14,11 @@ export interface EffortPairProps {
 
 function effectiveList(effective: EffortPairProps['effective']): string[] {
   if (effective == null) return [];
-  const items = typeof effective === 'string' ? [effective] : Array.from(effective);
-  return items.filter((v) => v !== '');
+  // 字符串：内核 collect 把多个生效档位用英文逗号连成一个串，这里拆开（去首尾空白、去空项、不去重）。
+  if (typeof effective === 'string') {
+    return effective.split(',').map((v) => v.trim()).filter((v) => v !== '');
+  }
+  return Array.from(effective).filter((v) => v !== '');
 }
 
 export function EffortPair({ requested, effective }: EffortPairProps) {
@@ -37,10 +41,10 @@ export function EffortPair({ requested, effective }: EffortPairProps) {
         <span className="tt-effort__label">未知</span>
       ) : (
         list.map((v, i) => (
-          <span className="tt-effort__level" key={`${v}-${i}`}>
+          <Fragment key={`${v}-${i}`}>
             {i > 0 ? '、' : ''}
-            {v}
-          </span>
+            <span className="tt-effort__level">{v}</span>
+          </Fragment>
         ))
       )}
       {state === 'differs' && (

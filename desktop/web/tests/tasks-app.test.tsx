@@ -125,7 +125,8 @@ describe('夹具下的具体值', () => {
     await settle();
     const table = qa(document, 'table[aria-label="证据文件"]')[0];
     expect(qa(table, 'tbody tr').length).toBe(5);
-    expect(qa(table, 'button').filter((b) => text(b) === '在资源管理器中显示').length).toBe(5);
+    expect(qa(table, 'button').filter((b) => text(b) === '在资源管理器中显示').length, '表里没有按钮').toBe(0);
+    expect(qa(document, 'main button').filter((b) => text(b) === '在资源管理器中显示').length, '表上方一个禁用入口').toBe(1);
     fireEvent.click(tabs().filter((t) => text(t) === '补丁')[0]);
     await settle();
     expect(qa(document, '.tt-diff').length, '补丁取自本片夹具').toBe(1);

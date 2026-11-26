@@ -2,7 +2,8 @@
 // 多次检查时顶部分段控件切换；点一行或按 Enter 在下面用文本查看器打开 checks/<NN>/<ID>.log。
 // 清单里没有任何 checks.json 时保持原来的样子：汇总行取自 status 行，证据清单里的检查日志列成表。
 import { useCallback, useState } from 'react';
-import { SegmentedControl, Table, TextViewer, type TableColumn } from '../../components';
+import { SegmentedControl, Table, TextViewer, copyText, type TableColumn, type CopyResult } from '../../components';
+import { CopyNote } from '../../components/CopyNote';
 import type { StatusRow } from '../../api';
 import { FileReadNote, ReadErrorNote, useFilePages, type ReadFailure } from './common-FileReader';
 import { EvidenceFile } from './common-EvidenceReader';
@@ -213,15 +214,21 @@ function CheckLog({ task, attempt, path }: { task: string; attempt: string; path
     [task, attempt, path],
   );
   const file = useFilePages(read);
+  const [copy, setCopy] = useState<CopyResult | null>(null);
   if (file.status === 'error') return <FileReadNote path={path} read={file} />;
   return (
-    <TextViewer
-      title={path}
-      pages={file.pages}
-      hasMore={file.hasMore}
-      onLoadMore={file.loadMore}
-      loadingMore={file.loadingMore}
-      onCopy={() => undefined}
-    />
+    <>
+      <TextViewer
+        title={path}
+        pages={file.pages}
+        hasMore={file.hasMore}
+        onLoadMore={file.loadMore}
+        loadingMore={file.loadingMore}
+        onCopy={(text) => {
+          void copyText(text).then(setCopy);
+        }}
+      />
+      <CopyNote result={copy} />
+    </>
   );
 }

@@ -4,7 +4,8 @@
 // 上一次请求的迟到响应不会覆盖新内容。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Envelope, FileData } from '../../api';
-import { TextViewer } from '../../components';
+import { TextViewer, copyText, type CopyResult } from '../../components';
+import { CopyNote } from '../../components/CopyNote';
 import type { ViewerPage } from '../../components/evidence/viewerLines';
 import { ReadErrorNote, toViewerPage } from './common-FileReader';
 import { readAttemptFile } from './tasks-data';
@@ -131,6 +132,7 @@ export interface EvidenceFileProps {
 /** 一个 JSON 证据文件：读取中、读失败、解析不出来三种情形各有自己的文字。 */
 export function EvidenceFile({ task, attempt, path, children }: EvidenceFileProps) {
   const file = useJsonFile<JsonObject>(task, attempt, path, parseJsonObject);
+  const [copy, setCopy] = useState<CopyResult | null>(null);
   if (path == null) return null;
   if (file.status === 'loading') return <p className="tasks-tab__read">正在读取 {path}…</p>;
   if (file.status === 'error') return <ReadErrorNote path={`${task}/${attempt}`} failure={file} />;
@@ -138,7 +140,15 @@ export function EvidenceFile({ task, attempt, path, children }: EvidenceFileProp
     return (
       <>
         <p className="tasks-tab__empty">这份文件不是可读的 JSON</p>
-        <TextViewer title={path} pages={file.pages} hasMore={false} onCopy={() => undefined} />
+        <TextViewer
+          title={path}
+          pages={file.pages}
+          hasMore={false}
+          onCopy={(text) => {
+            void copyText(text).then(setCopy);
+          }}
+        />
+        <CopyNote result={copy} />
       </>
     );
   }

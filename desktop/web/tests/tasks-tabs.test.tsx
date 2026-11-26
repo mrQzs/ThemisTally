@@ -72,6 +72,32 @@ async function settle() {
   });
 }
 
+/** 临时把 navigator.clipboard 换成给定值，跑完还原（jsdom 里默认没有剪贴板接口）。 */
+async function withClipboard(clip: unknown, run: () => Promise<void>) {
+  const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { value: clip, configurable: true, writable: true });
+  try {
+    await run();
+  } finally {
+    if (desc) Object.defineProperty(navigator, 'clipboard', desc);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+  }
+}
+
+/** 点查看器的复制钮，等结果行出现，返回结果行文字与写进剪贴板的内容。 */
+async function clickCopy(): Promise<{ note: string; written: string }> {
+  let written = '';
+  await withClipboard({ writeText: (t: string) => { written = t; return Promise.resolve(); } }, async () => {
+    const btn = qa(panel(), '[aria-label="复制已显示的文字"]')[0] as HTMLElement;
+    expect(btn, '应有一个复制钮').toBeTruthy();
+    await act(async () => {
+      fireEvent.click(btn);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  });
+  return { note: text(panel().querySelector('.tt-copy-note')), written };
+}
+
 describe('摘要页签', () => {
   it('文件行与安全 Markdown 内容原样', async () => {
     set('getAttempt', attemptEnv());
@@ -291,7 +317,7 @@ describe('事件页签', () => {
 });
 
 describe('全部文件页签', () => {
-  it('三列与大小格式、禁用入口、整行打开与 caption', async () => {
+  it('两列与大小格式、禁用入口、整行打开与 caption', async () => {
     set('getAttempt', attemptEnv());
     const evidence = [
       { path: 'summary.md', bytes: 512 }, { path: 'candidate.patch', bytes: 18342 },
@@ -302,21 +328,26 @@ describe('全部文件页签', () => {
     await settle();
     const table = qa(panel(), 'table[aria-label="证据文件"]')[0];
     expect(table, '证据文件表').toBeTruthy();
-    expect(qa(table, 'thead th').length).toBe(3);
+    expect(qa(table, 'thead th').length).toBe(2);
     const rows = qa(table, 'tbody tr');
     expect(rows.length).toBe(5);
     const paths = rows.map((r) => text(qa(r, 'td')[0]));
     expect(paths.slice().sort()).toEqual(['candidate.patch', 'checks/01/V01.log', 'events.jsonl',
       'executor-report.md', 'summary.md']);
-    const sizeAt = qa(table, 'thead th').length - 2;
+    const sizeAt = qa(table, 'thead th').length - 1;
     expect(text(qa(rows[0], 'td')[sizeAt])).toBe('512 B');
     expect(text(qa(rows[1], 'td')[sizeAt])).toMatch(/17\.9\s*KB/);
     expect(text(qa(rows[2], 'td')[sizeAt])).toBe('2.7 MB');
     const reveals = qa(table, 'button').filter((b) => text(b) === '在资源管理器中显示');
-    expect(reveals.length, '每行一个禁用入口').toBe(5);
-    reveals.forEach((b) => expect((b as HTMLButtonElement).disabled).toBe(true));
+    expect(reveals.length, '表里没有按钮').toBe(0);
+    const panelReveals = qa(panel(), 'button').filter((b) => text(b) === '在资源管理器中显示');
+    expect(panelReveals.length, '表上方一个禁用入口').toBe(1);
+    panelReveals.forEach((b) => expect((b as HTMLButtonElement).disabled).toBe(true));
     fireEvent.click(rows[2]);
     await settle();
+    const openedReveals = qa(panel(), 'button').filter((b) => text(b) === '在资源管理器中显示');
+    expect(openedReveals.length, '表上方与查看器上方各一个').toBe(2);
+    openedReveals.forEach((b) => expect((b as HTMLButtonElement).disabled).toBe(true));
     const viewer = qa(panel(), '.tt-viewer');
     expect(viewer.length, '点一行按段打开').toBeGreaterThan(0);
     expect(text(qa(viewer[0], '.tt-viewer__title')[0])).toBe('events.jsonl');
@@ -369,6 +400,102 @@ describe('页签内的读取态', () => {
     expect(t).toContain('没能读到 executor-report.md');
     expect(t).toContain('命令（logs cat logs-cat/attempt-002 executor-report.md）返回退出码 2');
     expect(text(qa(panel(), 'pre')[0])).toContain('ERROR 夹具里没有这份数据');
+  });
+});
+
+describe('查看器复制（B2）', () => {
+  async function openReport() {
+    set('readFile', () => Promise.resolve(env({
+      path: 'executor-report.md', mode: 'text', done: true, next_cursor: null,
+      text: '第一行\n第二行\n',
+    }, ['logs', 'cat', 'logs-cat/attempt-002', 'executor-report.md'])));
+    set('getAttempt', attemptEnv());
+    render(<TabReport task="logs-cat" attempt="attempt-002" />);
+    await settle();
+  }
+
+  it('点复制钮把已显示的文字交给 copyText：copied 显示「已复制」', async () => {
+    await openReport();
+    const { note, written } = await clickCopy();
+    expect(note).toBe('已复制');
+    expect(written, '复制的是已显示的文字').toBe('第一行\n第二行');
+    cleanup();
+  });
+
+  it('剪贴板 writeText 被拒：failed 显示「复制失败」', async () => {
+    await openReport();
+    let note = '';
+    await withClipboard({ writeText: () => Promise.reject(new Error('denied')) }, async () => {
+      const btn = qa(panel(), '[aria-label="复制已显示的文字"]')[0] as HTMLElement;
+      await act(async () => {
+        fireEvent.click(btn);
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+      note = text(panel().querySelector('.tt-copy-note'));
+    });
+    expect(note).toBe('复制失败');
+    cleanup();
+  });
+
+  it('没有剪贴板接口：只出现「这个环境没有剪贴板接口」这一行', async () => {
+    await openReport();
+    let note = '';
+    await withClipboard({}, async () => {
+      const btn = qa(panel(), '[aria-label="复制已显示的文字"]')[0] as HTMLElement;
+      await act(async () => {
+        fireEvent.click(btn);
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+      note = text(panel().querySelector('.tt-copy-note'));
+    });
+    expect(note).toBe('这个环境没有剪贴板接口');
+    expect(qa(panel(), '.tt-copy-note').length, '只有一行复制结果').toBe(1);
+    cleanup();
+  });
+
+  it('事件页签过滤之后只复制匹配的行', async () => {
+    set('readFile', () => Promise.resolve(env({
+      path: 'events.jsonl', mode: 'jsonl', done: true, next_cursor: null,
+      lines: [
+        { n: 1, text: 'apple pie' },
+        { n: 2, text: 'banana split' },
+        { n: 3, text: 'apple tart' },
+      ],
+    }, ['logs', 'cat', 'logs-cat/attempt-002', 'events.jsonl'])));
+    set('getAttempt', attemptEnv());
+    render(<TabEvents task="logs-cat" attempt="attempt-002" state="NEEDS_REVIEW" />);
+    await settle();
+    const filter = qa(panel(), 'input[aria-label="过滤事件"]')[0] as HTMLInputElement;
+    expect(filter, '过滤框').toBeTruthy();
+    fireEvent.change(filter, { target: { value: 'apple' } });
+    await settle();
+    const { note, written } = await clickCopy();
+    expect(note).toBe('已复制');
+    expect(written, '只复制匹配的行').toBe('apple pie\napple tart');
+    cleanup();
+  });
+
+  it('换文件清掉上一次的复制结果', async () => {
+    const evidence = [
+      { path: 'summary.md', bytes: 512 }, { path: 'candidate.patch', bytes: 18342 },
+      { path: 'events.jsonl', bytes: 2841107 }, { path: 'executor-report.md', bytes: 3920 },
+      { path: 'checks/01/V01.log', bytes: 1844 },
+    ];
+    set('readFile', (_t: unknown, _a: unknown, path: unknown) => Promise.resolve(env({
+      path, mode: 'text', done: true, next_cursor: null, text: `${String(path)} 内容\n`,
+    }, ['logs', 'cat', 'logs-cat/attempt-002', String(path)])));
+    render(<TabFiles task="logs-cat" attempt="attempt-002" evidence={evidence} skippedLinks={0} attemptFailure={null} />);
+    await settle();
+    const rows = qa(qa(panel(), 'table[aria-label="证据文件"]')[0], 'tbody tr');
+    fireEvent.click(rows[0]);
+    await settle();
+    const first = await clickCopy();
+    expect(first.note).toBe('已复制');
+    expect(qa(panel(), '.tt-copy-note').length, '打开文件后有复制结果行').toBe(1);
+    fireEvent.click(rows[1]);
+    await settle();
+    expect(panel().querySelector('.tt-copy-note'), '换文件清掉复制结果').toBeNull();
+    cleanup();
   });
 });
 

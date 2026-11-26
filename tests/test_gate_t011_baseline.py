@@ -31,7 +31,7 @@ D08–D11 九个页签（tabs 探针）、D12 不可信内容与写入口（app 
 D14 回归与范围（npm 四步、执行端测试在位、流水线不改工作区；V02、V03 由合同另证）。改动范围由调度器的范围门禁证明，这里不写相对基线的范围断言。
 
 过渡断言（``test_transitional_`` 开头，docstring 第一行写明哪项后续工作推翻它）：经 ``?mock=`` 渲染 App 两页的五态、由夹具得到的具体值
-（6 个任务、胶囊计数 1/2/1/1/1、logs-cat 两行、5 个禁用入口、T009 四个指标卡地址下的任务列表与计数）、tasks-data 取本片夹具的那几条、
+（6 个任务、胶囊计数 1/2/1/1/1、logs-cat 两行、全部文件页签表上方一个禁用入口、T009 四个指标卡地址下的任务列表与计数）、tasks-data 取本片夹具的那几条、
 运行中 attempt 的跟随模拟。其余（分组与地址规则、列表与详情视图、页签同步、九个页签内容、不可信内容、写入口白名单、指标卡导航、
 CSS 取值、源码扫描）是长期断言。
 
@@ -2105,27 +2105,32 @@ async function openTabSafe(label: string) {
 }
 
 describe('D11 全部文件', () => {
-  it('三列与大小格式、每行「在资源管理器中显示」禁用、整行打开文本查看器、caption 写跳过的链接数', async () => {
+  it('两列与大小格式、表上方与查看器上方各一个禁用的「在资源管理器中显示」、整行打开文本查看器、caption 写跳过的链接数', async () => {
     set('getStatus', env([logsCatRow()], ['status']));
     set('getAttempt', attemptEnv());
     await mountApp('#/tasks/logs-cat/attempt-002?tab=files&mock=data');
     const table = qa(panel(), 'table[aria-label="证据文件"]');
     expect(table.length, '证据文件表').toBe(1);
-    expect(headersOf(table[0]).length).toBe(3);
+    expect(headersOf(table[0]).length).toBe(2);
     const rows = tableRows(table[0]);
     expect(rows.length).toBe(5);
     const paths = rows.map((r) => textOf(cellsOf(r)[0]));
     expect(paths.slice().sort()).toEqual(['candidate.patch', 'checks/01/V01.log', 'events.jsonl',
       'executor-report.md', 'summary.md']);
-    const sizeAt = headersOf(table[0]).length - 2;
+    const sizeAt = headersOf(table[0]).length - 1;
     expect(textOf(cellsOf(rows[0])[sizeAt])).toBe('512 B');
     expect(textOf(cellsOf(rows[1])[sizeAt])).toMatch(/17\.9\s*KB/);
     expect(textOf(cellsOf(rows[2])[sizeAt])).toBe('2.7 MB');
     const reveals = qa(table[0], 'button').filter((b) => textOf(b) === '在资源管理器中显示');
-    expect(reveals.length, '每行一个禁用入口').toBe(5);
-    reveals.forEach((b) => expect(b.disabled, '在资源管理器中显示应禁用').toBe(true));
+    expect(reveals.length, '表里没有按钮').toBe(0);
+    const panelReveals = qa(panel(), 'button').filter((b) => textOf(b) === '在资源管理器中显示');
+    expect(panelReveals.length, '表上方一个禁用入口').toBe(1);
+    panelReveals.forEach((b) => expect(b.disabled, '在资源管理器中显示应禁用').toBe(true));
     fireEvent.click(rows[2]);
     await settle();
+    const openedReveals = qa(panel(), 'button').filter((b) => textOf(b) === '在资源管理器中显示');
+    expect(openedReveals.length, '表上方与查看器上方各一个').toBe(2);
+    openedReveals.forEach((b) => expect(b.disabled, '在资源管理器中显示应禁用').toBe(true));
     const viewer = qa(panel(), '.tt-viewer');
     expect(viewer.length, '点一行按段打开').toBeGreaterThan(0);
     expect(textOf(qa(viewer[0], '.tt-viewer__title')[0])).toBe('events.jsonl');
@@ -2361,7 +2366,7 @@ describe('TRANS 夹具下的具体值', () => {
     expect(cellText(table, 1, '费用')).toBe('未知');
   });
 
-  it('详情：页头与 attempt 表外的夹具值；全部文件页签 5 个禁用入口', async () => {
+  it('详情：页头与 attempt 表外的夹具值；全部文件页签表上方一个禁用入口', async () => {
     await mountApp('#/tasks/logs-cat/attempt-002?mock=data');
     expect(textOf(h1El())).toBe('logs-cat · attempt-002');
     const dl: Record<string, string> = {};
@@ -2375,7 +2380,8 @@ describe('TRANS 夹具下的具体值', () => {
     await settle();
     const table = qa(panel(), 'table[aria-label="证据文件"]')[0];
     expect(tableRows(table).length).toBe(5);
-    expect(qa(table, 'button').filter((b) => textOf(b) === '在资源管理器中显示').length).toBe(5);
+    expect(qa(table, 'button').filter((b) => textOf(b) === '在资源管理器中显示').length, '表里没有按钮').toBe(0);
+    expect(qa(panel(), 'button').filter((b) => textOf(b) === '在资源管理器中显示').length, '表上方一个禁用入口').toBe(1);
     fireEvent.click(tabByLabel('补丁'));
     await settle();
     expect(qa(panel(), '.tt-diff').length, '补丁取自本片夹具').toBe(1);
@@ -2556,14 +2562,16 @@ describe('D12 写入口与白名单', () => {
     expect(found).toEqual([]);
   }, 60000);
 
-  it('每个「在资源管理器中显示」都 disabled；两页上没有别的写入口按钮', async () => {
+  it('「在资源管理器中显示」都 disabled；两页上没有别的写入口按钮', async () => {
     set('getStatus', env([logsCatRow()], ['status']));
     set('getAttempt', attemptEnv());
     await mountApp('#/tasks/logs-cat/attempt-002?tab=files&mock=data');
     const table = qa(panel(), 'table[aria-label="证据文件"]')[0];
     const reveals = qa(table, 'button').filter((b) => textOf(b) === '在资源管理器中显示');
-    expect(reveals.length).toBe(5);
-    reveals.forEach((b) => expect(b.disabled).toBe(true));
+    expect(reveals.length, '表里没有按钮').toBe(0);
+    const panelReveals = qa(panel(), 'button').filter((b) => textOf(b) === '在资源管理器中显示');
+    expect(panelReveals.length, '表上方一个禁用入口').toBe(1);
+    panelReveals.forEach((b) => expect(b.disabled).toBe(true));
     const others = qa(document.querySelector('main'), 'button')
       .filter((b) => b.disabled && textOf(b) !== '在资源管理器中显示');
     expect(others.map(textOf), '两页上没有别的写入口').toEqual([]);
@@ -3161,7 +3169,7 @@ def test_transitional_events_probe_follow(pipeline):
 
 
 def test_d11_probe_files(pipeline):
-    """D11（长期）：tabs 探针——证据文件表三列与大小格式、每行「在资源管理器中显示」禁用、整行按段打开（jsonl 的隐藏行占位）、caption 的跳过链接数、悬停 400ms 出「第二阶段接入」。"""
+    """D11（长期）：tabs 探针——证据文件表两列与大小格式、表上方与查看器上方各一个禁用的「在资源管理器中显示」、整行按段打开（jsonl 的隐藏行占位）、caption 的跳过链接数、悬停 400ms 出「第二阶段接入」。"""
     assert_probe_group(pipeline, "tabs", "D11 全部文件")
 
 
@@ -3175,7 +3183,7 @@ def test_transitional_app_probe_five_states(pipeline):
 def test_transitional_app_probe_fixture_values(pipeline):
     """接本机服务那一片推翻（夹具与 ?mock= 开关换成真实数据；tasks-data 的夹具兜底去掉）
 
-    app 探针：夹具下的具体值——列表 6 个任务、胶囊计数 1/2/1/1/1、缺省选中 ui-readonly-api、logs-cat 两行倒序与 token 千分位；详情页头与全部文件页签 5 个禁用入口；补丁页签取自本片夹具。"""
+    app 探针：夹具下的具体值——列表 6 个任务、胶囊计数 1/2/1/1/1、缺省选中 ui-readonly-api、logs-cat 两行倒序与 token 千分位；详情页头与全部文件页签表上方一个禁用入口；补丁页签取自本片夹具。"""
     assert_probe_group(pipeline, "app", "TRANS 夹具下的具体值")
 
 

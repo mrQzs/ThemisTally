@@ -11,6 +11,8 @@ export interface DisabledActionProps {
   variant?: ButtonVariant;
   size?: ButtonSize;
   icon?: ReactNode;
+  /** 转发给内部 button 的 aria-label（读屏用）；不传时 DOM 上不出现该属性。 */
+  'aria-label'?: string;
 }
 
 export function DisabledAction({
@@ -19,10 +21,11 @@ export function DisabledAction({
   variant = 'secondary',
   size = 'md',
   icon,
+  'aria-label': ariaLabel,
 }: DisabledActionProps) {
   return (
     <Tooltip content={reason}>
-      <Button variant={variant} size={size} disabled className="tt-disabled-action">
+      <Button variant={variant} size={size} disabled className="tt-disabled-action" aria-label={ariaLabel}>
         {icon}
         {label}
       </Button>

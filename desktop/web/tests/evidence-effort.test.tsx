@@ -93,6 +93,34 @@ describe('思考档位 EffortPair', () => {
     mount({ requested: 'high', effective: 'high' });
     expect(document.querySelector('[role="status"]')).toBeNull();
   });
+
+  it('字符串按英文逗号拆开（B5）：high,xhigh 拆成两个档位，不去重', () => {
+    const a = mount({ requested: 'high', effective: 'high,xhigh' });
+    expect(textOf(a.root)).toBe('要求 high · 生效 high、xhigh 与要求不同');
+    expect(a.root.getAttribute('data-state')).toBe('differs');
+    expect(warnTag(a.root)).not.toBeNull();
+    const b = mount({ requested: 'high', effective: 'high' });
+    expect(textOf(b.root)).toBe('要求 high · 生效 high');
+    expect(b.root.getAttribute('data-state')).toBe('same');
+    expect(warnTag(b.root)).toBeNull();
+    const c = mount({ requested: 'high', effective: 'high,high' });
+    expect(textOf(c.root)).toBe('要求 high · 生效 high、high');
+    expect(c.root.getAttribute('data-state')).toBe('same');
+    expect(warnTag(c.root)).toBeNull();
+  });
+
+  it('字符串只有逗号与空白、缺失 → 未知；数组输入照旧不拆（B5）', () => {
+    for (const eff of ['', ' ', ',', ' , ', ',,', null, undefined]) {
+      const { root, unmount } = mount({ requested: 'high', effective: eff });
+      expect(textOf(root), JSON.stringify(eff)).toBe('要求 high · 生效 未知');
+      expect(root.getAttribute('data-state'), JSON.stringify(eff)).toBe('unknown');
+      expect(warnTag(root)).toBeNull();
+      unmount();
+    }
+    const arr = mount({ requested: 'max', effective: ['high', 'max'] });
+    expect(textOf(arr.root)).toBe('要求 max · 生效 high、max 与要求不同');
+    expect(arr.root.getAttribute('data-state')).toBe('differs');
+  });
 });
 
 describe('EffortPair.css 的取值（读 CSS 文本）', () => {

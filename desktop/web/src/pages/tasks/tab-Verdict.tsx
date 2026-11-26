@@ -2,7 +2,8 @@
 // 门禁 G0–G6 逐个写通过 / 没过 / 未知，没过的列 problems，豁免写原因，notes 缺省收起。
 // 同名 verdicts/<NN>.md 在清单里才给按钮，点了才读，读到后按纯文本显示（不渲染 Markdown）。
 import { useCallback, useState } from 'react';
-import { Button, StatusTag, TextViewer } from '../../components';
+import { Button, StatusTag, TextViewer, copyText, type CopyResult } from '../../components';
+import { CopyNote } from '../../components/CopyNote';
 import { ReadErrorNote, useFilePages } from './common-FileReader';
 import { EvidenceFile } from './common-EvidenceReader';
 import { readAttemptFile } from './tasks-data';
@@ -162,6 +163,7 @@ function ReviewText({ task, attempt, path }: { task: string; attempt: string; pa
     [task, attempt, path],
   );
   const file = useFilePages(read);
+  const [copy, setCopy] = useState<CopyResult | null>(null);
   if (file.status === 'error') {
     return (
       <div className="tasks-tab">
@@ -170,13 +172,18 @@ function ReviewText({ task, attempt, path }: { task: string; attempt: string; pa
     );
   }
   return (
-    <TextViewer
-      title={path}
-      pages={file.pages}
-      hasMore={file.hasMore}
-      onLoadMore={file.loadMore}
-      loadingMore={file.loadingMore}
-      onCopy={() => undefined}
-    />
+    <>
+      <TextViewer
+        title={path}
+        pages={file.pages}
+        hasMore={file.hasMore}
+        onLoadMore={file.loadMore}
+        loadingMore={file.loadingMore}
+        onCopy={(text) => {
+          void copyText(text).then(setCopy);
+        }}
+      />
+      <CopyNote result={copy} />
+    </>
   );
 }

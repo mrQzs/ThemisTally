@@ -1,7 +1,8 @@
 // 事件页签（合同第 4 节）：LogFollow 带过滤框与跟随开关。真实模式自己跟随服务长出行（follow=1 串行轮询），
 // 已结束时跟随禁用、只读已有的一屏；夹具模式由 tasks-live 按 1000ms 模拟追加，陈列页行为不变。
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LogFollow } from '../../components';
+import { LogFollow, copyText, type CopyResult } from '../../components';
+import { CopyNote } from '../../components/CopyNote';
 import type { ViewerPage } from '../../components/evidence/viewerLines';
 import { followFile } from '../../api';
 import type { StatusData } from '../../api';
@@ -54,6 +55,7 @@ function PagedEvents({ task, attempt, state }: TabEventsProps) {
     [task, attempt],
   );
   const file = useFilePages(read);
+  const [copy, setCopy] = useState<CopyResult | null>(null);
   const running = groupOfState(state) === 'running';
   const pagesRef = useRef<readonly ViewerPage[]>(file.pages);
   pagesRef.current = file.pages;
@@ -90,9 +92,12 @@ function PagedEvents({ task, attempt, state }: TabEventsProps) {
         hasMore={file.hasMore}
         onLoadMore={file.loadMore}
         loadingMore={file.loadingMore}
-        onCopy={() => undefined}
+        onCopy={(text) => {
+          void copyText(text).then(setCopy);
+        }}
         followDisabledReason={running ? undefined : ENDED_REASON}
       />
+      <CopyNote result={copy} />
     </div>
   );
 }
@@ -104,6 +109,7 @@ function FollowEvents({ task, attempt, state }: TabEventsProps) {
   // 变过的值：拿挂载那一刻的值当基线，之后变了才算这一处，挂载前的残留不判这一处。
   const pushedNow = useLiveStatus(NO_PUSH_ROWS);
   const [pushed, setPushed] = useState<StatusData>(NO_PUSH_ROWS);
+  const [copy, setCopy] = useState<CopyResult | null>(null);
   const pushedBaseline = useRef(pushedNow);
   useEffect(() => {
     if (pushedNow !== pushedBaseline.current) setPushed(pushedNow);
@@ -215,9 +221,12 @@ function FollowEvents({ task, attempt, state }: TabEventsProps) {
           else handle.loadMore();
         }}
         loadingMore={false}
-        onCopy={() => undefined}
+        onCopy={(text) => {
+          void copyText(text).then(setCopy);
+        }}
         followDisabledReason={disabledReason}
       />
+      <CopyNote result={copy} />
     </div>
   );
 }
