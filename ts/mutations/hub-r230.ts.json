@@ -1,0 +1,125 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-turn.contract.test.ts",
+    "packages/contracts/test/hub-exec-scenes.contract.test.ts",
+    "packages/contracts/test/hub-commands-scenes.contract.test.ts",
+    "-t",
+    "第 230 轮"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "T01 TS 门禁回合的原始输出上限照旧 256 KiB",
+      "file": "ts/packages/dispatcher/src/quizs.ts",
+      "old": "export const QUIZS_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: 4194304, summary_bytes: 4096, envelope_bytes: 8192 };",
+      "new": "export const QUIZS_OUTPUT_LIMITS: Readonly<Record<string, number>> = { raw_bytes: 262144, summary_bytes: 4096, envelope_bytes: 8192 };"
+    },
+    {
+      "name": "T02 TS turnMetrics 不换算旧的 claude 记录",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "    const usage = piUsage(pyGet(record, \"usage\"));",
+      "new": "    const usage = pyGet(record, \"usage\");"
+    },
+    {
+      "name": "T03 TS 有 pi 键名的也换算",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "if (usage instanceof Map && ![...USAGE_PROMPT_KEYS, \"output\"].some((key) => usage.has(key))",
+      "new": "if (usage instanceof Map"
+    },
+    {
+      "name": "T04 TS output 不算 pi 键名",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "![...USAGE_PROMPT_KEYS, \"output\"].some(",
+      "new": "![...USAGE_PROMPT_KEYS].some("
+    },
+    {
+      "name": "T05 TS 没有 claude 键名的也换算",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "    && CLAUDE_USAGE_KEYS.some(([, name]) => usage.has(name))) return claudeUsage(",
+      "new": "    ) return claudeUsage("
+    },
+    {
+      "name": "T06 TS 换算不照 claudeUsage 的规矩",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "return claudeUsage(new Map<string, PyValue>([[\"usage\", usage]]));",
+      "new": "return new Map<string, PyValue>(CLAUDE_USAGE_KEYS.map(([key, name]) => [key, usage.get(name) ?? null]));"
+    },
+    {
+      "name": "T07 TS 派遣时不照重写之后的那一版重算",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "      && carryable(attempt, reworkCommits(ts), rewrittenScope(hub, ts))) return [attempt, \"rewrite\"];",
+      "new": "      && carryable(attempt, reworkCommits(ts))) return [attempt, \"rewrite\"];"
+    },
+    {
+      "name": "T08 TS 新版本只认 allowed_new_files",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "[\"allowed_new_files\", \"allowed_modified_files\"].flatMap(",
+      "new": "[\"allowed_new_files\"].flatMap("
+    },
+    {
+      "name": "T09 TS 新版本只认 allowed_modified_files",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "[\"allowed_new_files\", \"allowed_modified_files\"].flatMap(",
+      "new": "[\"allowed_modified_files\"].flatMap("
+    },
+    {
+      "name": "T10 TS 别的越界也能被新版本盖住",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "item instanceof Map && pyGet(item, \"kind\") === SCOPE_COVERABLE",
+      "new": "item instanceof Map"
+    },
+    {
+      "name": "T11 TS 条目不核是不是对象",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "!(item instanceof Map && pyGet(item, \"kind\")",
+      "new": "!(pyGet(item, \"kind\")"
+    },
+    {
+      "name": "T12 TS 路径不核是不是字符串",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "&& typeof pyGet(item, \"path\") === \"string\" && covered(",
+      "new": "&& covered("
+    },
+    {
+      "name": "T13 TS 越界不是列表时也逐条过",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "if (covered !== null && Array.isArray(violations)) {",
+      "new": "if (covered !== null) {"
+    },
+    {
+      "name": "T14 TS 读的不是合同现在这一版的 Scope",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "mdScopeLists(readText(contractPaths(hub, ts)[0]))",
+      "new": "mdScopeLists(readText(contractPaths(hub, ts)[1]))"
+    },
+    {
+      "name": "T15 TS 发信时只差 Scope 的越界也当场拒",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "reworkCommits(ts as PyDict), () => true)) {",
+      "new": "reworkCommits(ts as PyDict))) {"
+    },
+    {
+      "name": "T16 TS 发信时不告诉站主哪几条要等新版本",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (deferred.length > 0) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T17 TS 提示里列的不是路径",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ".map((item) => pyStrValue(pyItem(item, \"path\")));",
+      "new": ".map((item) => pyStrValue(pyItem(item, \"kind\")));"
+    },
+    {
+      "name": "T18 TS 拒收的说法变了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "只差 Scope 的（${SCOPE_COVERABLE}）之外",
+      "new": "只差 Scope 的（${SCOPE_COVERABLE}）以外"
+    }
+  ]
+}

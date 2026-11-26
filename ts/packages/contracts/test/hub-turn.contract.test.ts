@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
-import { COORDINATOR, ROSTER, type RosterSpec } from "@themis/hub/constants";
+import { COORDINATOR, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_LIMITS, QUIZS_WORKTREE_BUDGETS, ROSTER, type RosterSpec } from "@themis/hub/constants";
 import { afterAll, describe, expect, it } from "vitest";
 import { type Tagged, fromTagged, toTagged } from "../src/tagged.ts";
 import { IMPLS, PYTHON as PYTHON_IMPL, type ProbeRequest, type ProbeResult, REPLAY_TIMEOUT, missingOf, removeDir, runBatch, scratchDir } from "./harness.ts";
@@ -665,5 +665,40 @@ describe("第 229 轮：quizs 回合撞上这一回合的预算（手写）", ()
     expect(summary("claude-usage")).toContain('["usage",["<dict>",["input","46n"],["cacheRead","1642911n"],["cacheWrite","111693n"],["output","34428n"]]]');
     expect(summary("claude-usage")).toContain('["thinking_tokens","20024n"]');
     expect(summary("claude-usage-partial")).toContain('["usage",null]');
+  }, 300_000);
+});
+
+describe("第 230 轮：门禁回合的命令原始输出上限放到 4 MiB（手写）", () => {
+  it("门禁在 quizs 上走工作区模式：回合目录里的 output-limits.json 三边都写 raw_bytes 4194304（与执行端相同），一条命令超过它时阻塞的说法照它写；Quizs 收得下", () => {
+    // Quizs 起回合时核 ceil(raw/3)*4+4096 不超过这一回合的 max_object_bytes（command-output.ts 的 validateOutputLimits），内核给门禁的 --max-object-bytes 是 8388608
+    const objectBytes = Number(Object.fromEntries(QUIZS_WORKTREE_BUDGETS)["--max-object-bytes"]);
+    expect([QUIZS_OUTPUT_LIMITS, Math.ceil(Number(QUIZS_OUTPUT_LIMITS["raw_bytes"]) / 3) * 4 + 4096, objectBytes])
+      .toEqual([{ raw_bytes: 4194304, summary_bytes: 4096, envelope_bytes: 8192 }, 5596504, 8388608]);
+    // 假的 Quizs 源码树：QUIZS_CMD 指向它的源码入口，原生组件从那里推出（dist/native 里两个 exe 在就算，同 test_kit_hub 那一条）
+    const quizs = join(LONG, "quizs230");
+    const main = join(quizs, "ts", "packages", "quizs", "cli", "src", "main.ts");
+    mkdirSync(join(main, ".."), { recursive: true });
+    writeFileSync(main, "// fake");
+    mkdirSync(join(quizs, "dist", "native"), { recursive: true });
+    for (const name of QUIZS_NATIVE_FILES) writeFileSync(join(quizs, "dist", "native", name), "");
+    const live = (repo: string, workspace: string): void => {
+      const dir = join(repo, ".agent", "mailbox", "quizs-live", "glm");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "plan.json"), JSON.stringify({ plan_id: "tt-glm-1", final_response_policy: "fenced_json_final_once_v1", turn_timeout_ms: 2400000 }));
+      writeFileSync(join(dir, "profile.json"), JSON.stringify({ id: "glm-coding-plan" }));
+      writeFileSync(join(dir, "qualification.json"), JSON.stringify({ expires_at_ms: 9_000_000_000_000 }));
+      expect(spawnSync("git", ["init", "-q", workspace], { windowsHide: true }).status).toBe(0);
+    };
+    const usage = { total_input: 687131, cache_read: 585216, cache_write: null, output: 32073, reasoning: 28895 };
+    const events = b64(stream({ type: "tool_call", name: "read" }, { type: "tool_call", name: "bash" },
+      { type: "result", exit_code: 5, error_class: "OUTPUT_BUDGET_EXCEEDED", actual_model: "glm-5.4", usage, final_text: "", error_details: {
+        cancel_source: "budget_controller", cancel_reason: "OUTPUT_BUDGET_EXCEEDED", call_id: "call_1", output_ref: "f".repeat(64), isolation_state: "restored" } }));
+    const cases = replay({
+      "gate-output-limit": { agent: "gate-sonnet", key: "T001-3-gate-pre", inputs: true, roster: { "gate-sonnet": { ...(ROSTER["gate-sonnet"] as object), adapter: "quizs", provider: "glm" } },
+        env: { QUIZS_CMD: JSON.stringify([PYTHON, main]) }, script: { stdout: events, exit_code: 5, wall_seconds: 512.024 }, prepare: live },
+    });
+    const turn = cases["gate-output-limit"] as { summary: string; files: Record<string, string | null> };
+    expect(JSON.parse(String(turn.files["output-limits.json"]))).toEqual({ raw_bytes: 4194304, summary_bytes: 4096, envelope_bytes: 8192 });
+    expect(turn.summary).toContain('["reason","命令输出超过上限：一条命令的原始输出超过 4194304 字节，Quizs 结束了回合（本回合模型输出 32073 token）"]');
   }, 300_000);
 });

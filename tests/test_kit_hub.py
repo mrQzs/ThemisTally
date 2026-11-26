@@ -6935,6 +6935,53 @@ def test_owner_named_attempt_is_carried_across_a_contract_rewrite(tmp_path):
     assert "合同在这个候选之后重写过" not in kh.rework_section(passed, "a" * 40, "", 1, "upstream")
 
 
+def test_a_named_attempt_is_carried_when_the_rewritten_contract_covers_its_violations(tmp_path):
+    # 第 230 轮（候选 #108）：T079 a001 越界的那一条正是合同 v3 错列进 allowed_modified_files 的新文件（desktop/web/src/mock/hub-inbox.ts，
+    # “状态 A 不在允许集合”），v4 改进 allowed_new_files 之后 carryable 照旧要越界 0 条，站主的 --carry 接不上。派遣时照重写之后的这一版重算：
+    # out_of_scope 的路径都被这一版的 allowed_new_files 或 allowed_modified_files 认的算 0 条；没认的、别的越界照旧不接
+    repo, hub, ts, plans, first = rework_setup(tmp_path)
+    ts["exec"], ts["audit_post"] = {}, {}
+    ts["contract"].update(key="t001-doc.v2", version=2, written_version=2)
+    ts["owner_carry"] = {"attempt": "attempt-001"}
+    (first / "meta.json").write_text(json.dumps({"plan_version": 1}), encoding="utf-8")
+    failed_checks(first)
+    new_file = {"path": "desktop/web/src/mock/hub-inbox.ts", "kind": "out_of_scope", "detail": "状态 A 不在允许集合"}
+    other = {"path": "src/外面.ts", "kind": "out_of_scope", "detail": "状态 M 不在允许集合"}
+
+    def carried(scope_lines, *violations):
+        """v2 的 Scope 写成给定的几行；attempt-001 带这几条越界时 carry_source 交回什么。"""
+        (plans / "t001-doc.v2.md").write_text(chr(10).join(["# TASK: t001-doc", "- plan_version: 2", "", "## Scope"] + list(scope_lines)
+                                                         + ["- allowed_deleted_files: 无", "- forbidden_paths: 无", "", "## Behavior", "- x", ""]),
+                                              encoding="utf-8")
+        (first / "scope.json").write_text(json.dumps({"violations": list(violations)}, ensure_ascii=False), encoding="utf-8")
+        return kh.carry_source(hub, ts)
+
+    listed_new = ["- allowed_modified_files:", "  - src/page.tsx", "- allowed_new_files: desktop/web/src/mock/hub-inbox.ts、src/b.ts"]
+    assert carried(listed_new, new_file) == (first, "rewrite")
+    # 认一张表就够（接上之后它在返工基线里，ensure_rework_scope 补进 allowed_modified_files）；路径照合同的通配
+    assert carried(["- allowed_modified_files:", "  - desktop/web/src/mock/hub-inbox.ts", "- allowed_new_files: 无"], new_file) == (first, "rewrite")
+    assert carried(["- allowed_modified_files: 无", "- allowed_new_files:", "  - desktop/web/src/**/*.ts", "  - src/*.ts"], new_file, other) == (first, "rewrite")
+    # 没认的不接：新版本照旧没列它（v3 那样），或者两条里只认了一条
+    assert carried(["- allowed_modified_files:", "  - src/page.tsx", "- allowed_new_files: src/b.ts"], new_file) is None
+    assert carried(listed_new, new_file, other) is None
+    # 只认 out_of_scope：受保护的路径、forbidden_paths、改了 HEAD 的越界，新版本列了也不接；路径不是字符串、条目不是对象的不接
+    for bad in (dict(new_file, kind="forbidden_path"), dict(new_file, kind="protected_path"), {"path": "HEAD", "kind": "head_moved"},
+                dict(new_file, path=None), dict(new_file, kind=None), "desktop/web/src/mock/hub-inbox.ts"):
+        assert carried(listed_new, bad) is None, bad
+    assert carried(listed_new) == (first, "rewrite")  # 越界 0 条照旧接
+    (first / "scope.json").write_text(json.dumps({"violations": 5}), encoding="utf-8")
+    assert kh.carry_source(hub, ts) is None  # 越界不是列表的照旧按真假判
+    # 新版本还没写出（合同还是 attempt 的那一版）：不走指名那条路，越界照旧不接
+    ts["contract"].update(key="t001-doc.v1", version=1, written_version=1)
+    assert carried(listed_new, new_file) is None
+    (first / "scope.json").write_text(json.dumps({"violations": []}), encoding="utf-8")
+    assert kh.carry_source(hub, ts) == (first, "upstream")
+    # 合同指到的这一版读不出（不在）：什么也不认
+    ts["contract"].update(key="t001-doc.v3", version=3, written_version=3)
+    (first / "scope.json").write_text(json.dumps({"violations": [new_file]}, ensure_ascii=False), encoding="utf-8")
+    assert kh.carry_source(hub, ts) is None
+
+
 def test_a_rewrite_carry_moves_the_candidate_onto_the_new_baseline(tmp_path, monkeypatch):
     # 第 190 轮：站主指名的候选建在旧的基准测试上（合同重写之后门禁重交过），照热修补那条路搬上去，合同末尾写明接着改
     repo, _head = git_repo(tmp_path)
@@ -7031,6 +7078,43 @@ def test_owner_names_the_attempt_to_carry_with_a_contract_rework(tmp_path, monke
     assert "合同重写之后，执行端接着 attempt-001 的候选改（下一次派遣时用掉）" in out.getvalue()
     events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
     assert [e["attempt"] for e in events if e["event"] == "owner_carry.requested"] == ["attempt-001"]
+    assert "条越界不在原合同的 Scope 里" not in out.getvalue()  # 越界 0 条的不多那一行（第 230 轮）
+
+
+def test_owner_names_an_attempt_whose_scope_violations_wait_for_the_rewritten_contract(tmp_path, monkeypatch):
+    # 第 230 轮（候选 #108）：站主发 --rework 2-contract --carry 的时候合同还没重写，新版本的 Scope 还没有。只差 Scope 的越界（out_of_scope）
+    # 先不算，把这几条路径告诉站主，派遣时照重写之后的那一版重算（carry_back）；别的越界（受保护的路径、forbidden_paths、改了 HEAD……）照旧当场拒
+    import io
+    repo, hub, ts, plans, first = rework_setup(tmp_path)
+    failed_checks(first)
+    hub.save_state({"tasks": {"T001": ts}})
+    base = ["--repo", str(repo), "send", "T001", "--type", "回复", "--rework", "2-contract", "--carry", "attempt-001"]
+    new_file = {"path": "desktop/web/src/mock/hub-inbox.ts", "kind": "out_of_scope", "detail": "状态 A 不在允许集合"}
+    other = {"path": "src/外面.ts", "kind": "out_of_scope", "detail": "状态 M 不在允许集合"}
+
+    def send(*violations):
+        (first / "scope.json").write_text(json.dumps({"violations": list(violations)}, ensure_ascii=False), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        monkeypatch.setattr(sys, "stdin", io.StringIO("合同把 hub-inbox.ts 挪进 allowed_new_files"))
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setattr(sys, "stderr", err)
+        return kh.main(base), out.getvalue(), err.getvalue()
+
+    refused = "ERROR: attempt-001 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（out_of_scope）之外越界 0 条"
+    for bad in ([dict(new_file, kind="protected_path")], [dict(new_file, kind="forbidden_path")], [new_file, {"path": "HEAD", "kind": "head_moved"}],
+                [{"path": "x"}], [dict(new_file, path=None)], ["desktop/web/src/mock/hub-inbox.ts"]):
+        code, out, err = send(*bad)
+        assert (code, out, err.strip()) == (kh.EXIT_USAGE, "", refused), bad
+    assert hub.unread(kh.COORDINATOR) == [] and "owner_carry" not in hub.load_state()["tasks"]["T001"]
+    code, out, err = send(new_file, other)
+    assert (code, err) == (kh.EXIT_OK, "")
+    assert out.splitlines()[1:] == [
+        "合同重写之后，执行端接着 attempt-001 的候选改（下一次派遣时用掉）",
+        "attempt-001 有 2 条越界不在原合同的 Scope 里（desktop/web/src/mock/hub-inbox.ts、src/外面.ts）：派遣时照重写之后的那一版重算，"
+        "新版本的 allowed_new_files 或 allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来"]
+    saved = hub.load_state()["tasks"]["T001"]
+    assert saved["owner_carry"]["attempt"] == "attempt-001" and saved["owner_rework"]["suffix"] == "2-contract"
+    assert len(hub.unread(kh.COORDINATOR)) == 1
 
 
 def test_facts_checked_before_the_plan_is_delivered_says_why(tmp_path):
@@ -7970,8 +8054,9 @@ def test_a_gate_turn_on_quizs_stopped_by_a_commands_output_says_so(tmp_path, mon
         return runner.run("gate-sonnet", "T001-3-gate-pre", workspace, "角色", "输入", inputs=inputs)
 
     turn = run(calls + [result()])
-    reason = "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合（本回合模型输出 32073 token）"
-    assert json.loads((Path(turn["turn_dir"]) / kh.QUIZS_OUTPUT_FILE).read_text(encoding="utf-8"))["raw_bytes"] == 262144
+    # 第 230 轮：内核给门禁回合定的上限从 262144 放到 4194304（T077 那一回合撞上的是旧的 262144）
+    reason = "命令输出超过上限：一条命令的原始输出超过 4194304 字节，Quizs 结束了回合（本回合模型输出 32073 token）"
+    assert json.loads((Path(turn["turn_dir"]) / kh.QUIZS_OUTPUT_FILE).read_text(encoding="utf-8"))["raw_bytes"] == 4194304
     assert turn["api_error"] == kh.QUIZS_OUTPUT_STOP and turn["usage"] == {"input": 101915, "cacheRead": 585216, "cacheWrite": 0, "output": 32073}
     assert turn["output_error"] == reason + "（这一回合的预算，不是模型接口报错）；" + kh.QUIZS_OUTPUT_STOP
     assert turn["budget_stop"] == {"kind": "output", "reason": reason,
@@ -7979,14 +8064,14 @@ def test_a_gate_turn_on_quizs_stopped_by_a_commands_output_says_so(tmp_path, mon
                                    "usage": "跑了 512 秒，工具调用 4 次（read 1、bash 2、edit 1），模型输出 32073 token"}
     # 没回报用量：不写 token 数
     bare = run([result(usage=None)])
-    assert bare["budget_stop"]["reason"] == "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合"
+    assert bare["budget_stop"]["reason"] == "命令输出超过上限：一条命令的原始输出超过 4194304 字节，Quizs 结束了回合"
     assert bare["budget_stop"]["usage"] == "跑了 512 秒，工具调用 0 次，模型输出没有回报"
     # 门禁回合的取消照时限那一条判：用时没到 plan 上限的 95%，照旧是接口报错
     cancelled = run([result(error_class="CANCELLED", error_details={"cancel_source": "signal"})])
     assert cancelled["output_error"] == "模型接口报错（环境问题，不是工人的输出问题）：" + kh.QUIZS_CANCELLED and "budget_stop" not in cancelled
     # 用量里的 output 是 true 不当 token 数；上限读出来是 0 不算（直接问，回合都跑完之后才改这一回合目录里的文件）
     turn_dir = Path(turn["turn_dir"])
-    plain = "命令输出超过上限：一条命令的原始输出超过 262144 字节，Quizs 结束了回合"
+    plain = "命令输出超过上限：一条命令的原始输出超过 4194304 字节，Quizs 结束了回合"
     assert kh.quizs_budget_stop(turn_dir, kh.QUIZS_OUTPUT_STOP, 512.0, {"output": True}, {}, 2400)["reason"] == plain
     (turn_dir / kh.QUIZS_OUTPUT_FILE).write_text(json.dumps({"raw_bytes": 0}), encoding="utf-8")
     assert kh.quizs_budget_stop(turn_dir, kh.QUIZS_OUTPUT_STOP, 512.0, None, {}, 2400) is None
@@ -8409,6 +8494,7 @@ def test_the_gate_on_quizs_writes_in_its_live_worktree_and_reads_the_inputs_by_r
     assert profile["python"] == shutil.which("python") and profile["cacheRoot"] == str(hub.root / kh.QUIZS_CACHE_DIR / "gate")
     assert str(Path(shutil.which("node")).parent) in profile["pathEntries"] and str(Path(shutil.which("git")).parent) in profile["pathEntries"]
     assert json.loads((turn_dir / kh.QUIZS_OUTPUT_FILE).read_text(encoding="utf-8")) == kh.QUIZS_OUTPUT_LIMITS
+    assert kh.QUIZS_OUTPUT_LIMITS["raw_bytes"] == 4194304  # 第 230 轮
     assert json.loads((turn_dir / kh.QUIZS_JOB_FILE).read_text(encoding="utf-8")) == kh.QUIZS_JOB_LIMITS
     assert (hub.root / kh.QUIZS_CACHE_DIR / "gate" / kh.QUIZS_CACHE_MARK).is_file(), "the cache root got its Low label once"
     # 原生组件不见了：名册写了替补的岗位这一回合换成 pi（effective_spec 交回原因）
@@ -8418,6 +8504,20 @@ def test_the_gate_on_quizs_writes_in_its_live_worktree_and_reads_the_inputs_by_r
     monkeypatch.setitem(kh.ROSTER, "gate-sonnet", substitute)
     spec, reason = kh.effective_spec("gate-sonnet", int(time.time()), hub.root)
     assert spec["adapter"] == "pi" and "原生组件" in reason
+
+
+def test_the_gate_raw_command_output_limit_is_four_mib_and_fits_one_quizs_object():
+    # 第 230 轮：11-26 T077 的门禁热修补回合（glm-5.4 走 Quizs 的工作区模式）一条 bash 的原始输出超过内核写的 262144 字节，Quizs 以
+    # OUTPUT_BUDGET_EXCEEDED 结束了整个回合（第 229 轮查明）。门禁回合的 raw_bytes 放到与执行端相同的 4194304，摘要与信封不变。
+    # Quizs 起回合时核 ceil(raw/3)*4+4096 不超过这一回合的 max_object_bytes（command-output.ts 的 validateOutputLimits，取
+    # --max-object-bytes、live plan 与会话库三者的较小者），内核给门禁的 --max-object-bytes 是 8388608
+    assert kh.QUIZS_OUTPUT_LIMITS == {"raw_bytes": 4194304, "summary_bytes": 4096, "envelope_bytes": 8192}
+    assert kh.pd.QUIZS_PURPOSES["gate"][2] is kh.QUIZS_OUTPUT_LIMITS  # 门禁回合目录里的 output-limits.json 就是这一份
+    raw, object_bytes = kh.QUIZS_OUTPUT_LIMITS["raw_bytes"], int(dict(kh.QUIZS_WORKTREE_BUDGETS)["--max-object-bytes"])
+    assert ((raw + 2) // 3 * 4 + 4096, object_bytes) == (5596504, 8388608)
+    # 别的岗位不动：执行端照旧是这几个数，门禁每回合被拒、格式错的次数照旧
+    assert kh.pd.QUIZS_EXEC_OUTPUT_LIMITS == kh.QUIZS_OUTPUT_LIMITS and kh.pd.QUIZS_EXEC_OUTPUT_LIMITS is not kh.QUIZS_OUTPUT_LIMITS
+    assert kh.QUIZS_WORKTREE_LIMITS == (("--max-format-recoveries", "2"), ("--max-command-denials", "5"))
 
 
 def test_the_gate_prompt_on_quizs_lists_the_inputs_by_root_and_explains_the_tools(tmp_path, monkeypatch):
@@ -10326,6 +10426,46 @@ def test_claude_turns_record_their_tokens_under_the_pi_keys(tmp_path):
     assert [(row["prompt_tokens"], row["cache_read_tokens"], row["output_tokens"]) for row in rows] == [
         (46 + 1642911 + 111693, 1642911, 34428), (None, None, None), (None, None, None), (3, 0, 4), (None, None, None), (None, None, None)]
     assert kh.token_sum(rows[1:3], "output_tokens") == "未记" and kh.token_sum(rows[:1], "prompt_tokens") == "175.5 万"
+
+
+def test_turn_metrics_reads_old_claude_records_under_the_pi_keys(tmp_path):
+    # 第 230 轮：第 229 轮之前的 claude 回合把 result 帧的 usage 原样记下（input_tokens 之类），turn_metrics 按 pi 的键名取不到，规划端的
+    # token 都加成 0（花费照样回报了）。读的时候照 claude_usage 换算，与第 229 轮起写下的一样；有 pi 键名的、两种都没有的照旧（空字典照旧
+    # 记 0，没有 usage 的照旧未回报）。旧记录文件不改
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    raw = {"input_tokens": 46, "cache_creation_input_tokens": 111693, "cache_read_input_tokens": 1642911, "output_tokens": 34428,
+           "server_tool_use": {"web_search_requests": 0}, "service_tier": "standard",
+           "cache_creation": {"ephemeral_1h_input_tokens": 111693, "ephemeral_5m_input_tokens": 0}}
+    usages = [raw, {"input_tokens": 3, "output_tokens": 4}, {"output_tokens": 5}, {"input_tokens": True, "output_tokens": 4},
+              {"cache_read_input_tokens": 9}, {}, None, {"input": 7, "cacheRead": 2, "output": 1, "output_tokens": 999},
+              {"input": 20000, "cacheRead": 70000, "cacheWrite": 4000, "cacheWrite1h": 1000, "output": 3600},
+              {"output": 3, "input_tokens": 5, "output_tokens": 6}]
+    for at, usage in enumerate(usages):
+        turn = hub.root / "turns" / "planner-opus" / ("20261020T00000%dZ-ab" % at)
+        turn.mkdir(parents=True)
+        record = {"turn_id": turn.name, "agent": "planner-opus", "session_key": "T001-1-plan", "session_id": "s", "cost_usd": 1.0,
+                  "session_cost_usd": 1.0, "wall_seconds": 60}
+        if usage is not None:
+            record["usage"] = usage
+        (turn / "result.json").write_text(json.dumps(record), encoding="utf-8")
+    before = sorted((path, path.read_bytes()) for path in (hub.root / "turns").rglob("result.json"))
+    rows = kh.turn_metrics(hub)
+    assert [(row["prompt_tokens"], row["cache_read_tokens"], row["output_tokens"]) for row in rows] == [
+        (46 + 1642911 + 111693, 1642911, 34428),  # 旧的 claude 回合：照 claude_usage 换算
+        (3, 0, 4),  # 缓存两项没回报记 0
+        (None, None, None), (None, None, None), (None, None, None),  # 没回报 input_tokens、input_tokens 是 true、只有缓存：未回报
+        (0, 0, 0),  # 两种键名都没有的空字典：照旧记 0
+        (None, None, None),  # 没有 usage：照旧未回报
+        (9, 2, 1),  # 有 pi 键名的照 pi 的取，claude 的键名不看
+        (95000, 70000, 3600),  # pi 的回合照旧
+        (0, 0, 3)]  # 只有 output 一个 pi 键名也照 pi 的取
+    assert kh.token_sum(rows[:2], "prompt_tokens") == "175.5 万" and kh.token_sum(rows[2:5], "output_tokens") == "未记"
+    assert sorted((path, path.read_bytes()) for path in (hub.root / "turns").rglob("result.json")) == before
+    # 主任务的 token 上限用的是同一份 turn_metrics：旧的 claude 回合从此也算进去
+    ts = kh.new_task_state("T001", "doc", "改文档", BASE, True)
+    ts["spend_cap"] = {"usd": None, "tokens": 2000000}
+    assert kh.spend_cap_problem(hub, ts, "planner-opus") == "token：已用 188.8 万，这一回合预占 178.9 万，上限 200.0 万"
 
 
 def test_no_deliver_or_a_bad_one_is_an_invalid_output(tmp_path):

@@ -1,0 +1,127 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-k",
+    "four_mib or stopped_by_a_commands_output or the_gate_on_quizs_writes or reads_old_claude_records or covers_its_violations or wait_for_the_rewritten_contract"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "P01 门禁回合的原始输出上限照旧 256 KiB",
+      "file": "scripts/pi_dispatch.py",
+      "old": "QUIZS_OUTPUT_LIMITS = {\"raw_bytes\": 4194304, \"summary_bytes\": 4096, \"envelope_bytes\": 8192}",
+      "new": "QUIZS_OUTPUT_LIMITS = {\"raw_bytes\": 262144, \"summary_bytes\": 4096, \"envelope_bytes\": 8192}"
+    },
+    {
+      "name": "P02 turn_metrics 不换算旧的 claude 记录",
+      "file": "scripts/kit_hub.py",
+      "old": "        usage = pi_usage(record.get(\"usage\"))",
+      "new": "        usage = record.get(\"usage\")"
+    },
+    {
+      "name": "P03 有 pi 键名的也换算",
+      "file": "scripts/kit_hub.py",
+      "old": "    if (isinstance(usage, dict) and not any(key in usage for key in USAGE_PROMPT_KEYS + (\"output\",))",
+      "new": "    if (isinstance(usage, dict)"
+    },
+    {
+      "name": "P04 output 不算 pi 键名",
+      "file": "scripts/kit_hub.py",
+      "old": "not any(key in usage for key in USAGE_PROMPT_KEYS + (\"output\",))",
+      "new": "not any(key in usage for key in USAGE_PROMPT_KEYS)"
+    },
+    {
+      "name": "P05 没有 claude 键名的也换算",
+      "file": "scripts/kit_hub.py",
+      "old": "            and any(name in usage for _key, name in CLAUDE_USAGE_KEYS)):",
+      "new": "            ):"
+    },
+    {
+      "name": "P06 换算不照 claude_usage 的规矩",
+      "file": "scripts/kit_hub.py",
+      "old": "        return claude_usage({\"usage\": usage})",
+      "new": "        return {key: usage.get(name) for key, name in CLAUDE_USAGE_KEYS}"
+    },
+    {
+      "name": "P07 派遣时不照重写之后的那一版重算",
+      "file": "scripts/kit_hub.py",
+      "old": "                and carryable(attempt, rework_commits(ts), rewritten_scope(hub, ts))):",
+      "new": "                and carryable(attempt, rework_commits(ts))):"
+    },
+    {
+      "name": "P08 新版本只认 allowed_new_files",
+      "file": "scripts/kit_hub.py",
+      "old": "pd.compile_patterns(list(lists.get(\"allowed_new_files\") or []) + list(lists.get(\"allowed_modified_files\") or []))",
+      "new": "pd.compile_patterns(list(lists.get(\"allowed_new_files\") or []))"
+    },
+    {
+      "name": "P09 新版本只认 allowed_modified_files",
+      "file": "scripts/kit_hub.py",
+      "old": "pd.compile_patterns(list(lists.get(\"allowed_new_files\") or []) + list(lists.get(\"allowed_modified_files\") or []))",
+      "new": "pd.compile_patterns(list(lists.get(\"allowed_modified_files\") or []))"
+    },
+    {
+      "name": "P10 别的越界也能被新版本盖住",
+      "file": "scripts/kit_hub.py",
+      "old": "isinstance(item, dict) and item.get(\"kind\") == SCOPE_COVERABLE",
+      "new": "isinstance(item, dict)"
+    },
+    {
+      "name": "P11 条目不核是不是对象",
+      "file": "scripts/kit_hub.py",
+      "old": "not (isinstance(item, dict) and item.get(\"kind\")",
+      "new": "not (item.get(\"kind\")"
+    },
+    {
+      "name": "P12 路径不核是不是字符串",
+      "file": "scripts/kit_hub.py",
+      "old": "and isinstance(item.get(\"path\"), str) and covered(item[\"path\"])",
+      "new": "and covered(item[\"path\"])"
+    },
+    {
+      "name": "P13 越界不是列表时也逐条过",
+      "file": "scripts/kit_hub.py",
+      "old": "if covered is not None and isinstance(violations, list):",
+      "new": "if covered is not None:"
+    },
+    {
+      "name": "P14 读的不是合同现在这一版的 Scope",
+      "file": "scripts/kit_hub.py",
+      "old": "lists = pd._md_scope_lists(read_text(contract_paths(hub, ts)[0]))",
+      "new": "lists = pd._md_scope_lists(read_text(contract_paths(hub, ts)[1]))"
+    },
+    {
+      "name": "P15 发信时只差 Scope 的越界也当场拒",
+      "file": "scripts/kit_hub.py",
+      "old": "                                               rework_commits(ts), lambda path: True):",
+      "new": "                                               rework_commits(ts)):"
+    },
+    {
+      "name": "P16 发信时不告诉站主哪几条要等新版本",
+      "file": "scripts/kit_hub.py",
+      "old": "    if deferred:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P17 提示里列的不是路径",
+      "file": "scripts/kit_hub.py",
+      "old": "deferred = [item[\"path\"] for item in json.loads(read_text(scope) or \"{}\").get(\"violations\") or []]",
+      "new": "deferred = [item[\"kind\"] for item in json.loads(read_text(scope) or \"{}\").get(\"violations\") or []]"
+    },
+    {
+      "name": "P18 拒收的说法变了",
+      "file": "scripts/kit_hub.py",
+      "old": "只差 Scope 的（%s）之外",
+      "new": "只差 Scope 的（%s）以外"
+    }
+  ]
+}

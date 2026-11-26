@@ -10195,10 +10195,13 @@ def find_bun(env: Optional[Dict[str, str]] = None) -> Optional[Path]:
 QUIZS_STATE_DIR, QUIZS_FENCE_OPEN, QUIZS_FENCE_CLOSE = "quizs-state", "```json", "```"
 #: 第 141 轮：真实请求要的三份文件（Quizs 的 live plan、提供方档案与资格证书）由环境给路径；测试与 fake 提供方都不设
 QUIZS_LIVE_FILES = (("--live-plan", "QUIZS_LIVE_PLAN"), ("--provider-profile", "QUIZS_PROVIDER_PROFILE"), ("--qualification", "QUIZS_QUALIFICATION"))
-#: 第 198 轮：被拒的命令回反馈、第 6 次才结束回合；参数格式错可以重来 2 次。命令输出：原始 256 KiB、摘要 4 KiB、交给模型的信封 8 KiB
-#: （QUIZS_TOOL_PREVIEW 装得下）；作业对象 128 个进程、8 GiB（11-19 实测三：T047 门禁的 npm ci 与 vitest 在这里面 51 秒跑完）
+#: 第 198 轮：被拒的命令回反馈、第 6 次才结束回合；参数格式错可以重来 2 次。命令输出：原始 4 MiB、摘要 4 KiB、交给模型的信封 8 KiB
+#: （QUIZS_TOOL_PREVIEW 装得下）；作业对象 128 个进程、8 GiB（11-19 实测三：T047 门禁的 npm ci 与 vitest 在这里面 51 秒跑完）。
+#: 第 230 轮：原始输出从 256 KiB 放到与执行端相同的 4 MiB。11-26 T077 的门禁热修补回合一条 bash 的输出超过 262144 字节，Quizs 以
+#: OUTPUT_BUDGET_EXCEEDED 结束了整个回合。Quizs 起回合时要 ceil(raw/3)×4＋4096 不超过这一回合的 max_object_bytes（command-output.ts
+#: 的 validateOutputLimits；取 --max-object-bytes、live plan 与会话库的较小者，门禁三样都是 8388608），4 MiB 是 5596504
 QUIZS_WORKTREE_LIMITS = (("--max-format-recoveries", "2"), ("--max-command-denials", "5"))
-QUIZS_OUTPUT_LIMITS = {"raw_bytes": 262144, "summary_bytes": 4096, "envelope_bytes": 8192}
+QUIZS_OUTPUT_LIMITS = {"raw_bytes": 4194304, "summary_bytes": 4096, "envelope_bytes": 8192}
 QUIZS_JOB_LIMITS = {"activeProcessLimit": 128, "memoryLimitBytes": 8589934592, "basis": "tt-gate"}
 #: 第 212 轮（执行端迁 Quizs 阶段 D4）：执行端的工作区模式另有一套上限。被拒的命令、参数格式错与一条命令的原始输出用执行说明里写的
 #: 那几个数（QUIZS_EXEC_COMMAND_DENIALS、QUIZS_EXEC_FORMAT_RECOVERIES、QUIZS_EXEC_RAW_OUTPUT_BYTES，只此一处来源；格式错第 220 轮从 4 次放到 16 次）

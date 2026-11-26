@@ -4059,7 +4059,12 @@ def rework_commits(ts: Dict[str, Any]) -> Set[str]:
             if c.get("commit")}
 
 
-def carryable(run_dir: Path, carried: Collection[str] = ()) -> bool:
+#: 第 230 轮（候选 #108）：合同重写之后能由新版本的 Scope 盖住的那一种越界（调度器 evaluate_scope 的 kind：路径不在允许的表里）。
+#: 受保护的路径、forbidden_paths、符号链接、子模块、依赖变更、改了 HEAD 这几种，新版本怎么写都照旧挡
+SCOPE_COVERABLE = "out_of_scope"
+
+
+def carryable(run_dir: Path, carried: Collection[str] = (), covered: Optional[Callable[[str], bool]] = None) -> bool:
     """这个 attempt 的候选能不能给下一轮接着改（第 35 轮）：没有结论、越界 0 条、候选里有活，而且是跑满了时限
     或输出被截断（活没干完，第 39 轮），或者自己收了尾、内核跑出了检查结果（检查全过的之后终审或门禁热修补还要它改）。
     第 120 轮之前，检查没过、自己收了尾的从基线重来（第 19 轮）。账本里这样重派的 5 次，3 次补丁非空：
@@ -4068,7 +4073,11 @@ def carryable(run_dir: Path, carried: Collection[str] = ()) -> bool:
     第 19 轮怕的是越界的改动混进返工提交，越界 0 条已经挡住了；没过检查与跑满时限的候选一样接着改。
 
     候选里有活：自己的补丁非空，或者基线就是返工提交（carried，第 40 轮）。T012 的 attempt-004 接着 attempt-002
-    改，一行没动就被截断，补丁是空的；门禁热修补之后往前找，跳过它、停在已记 REVISE 的 attempt-002，从头重来。"""
+    改，一行没动就被截断，补丁是空的；门禁热修补之后往前找，跳过它、停在已记 REVISE 的 attempt-002，从头重来。
+
+    第 230 轮（候选 #108）：给了 covered（站主随合同重写指名的 attempt）时，out_of_scope 一种、路径 covered 认的越界不算：派遣时
+    covered 是重写之后那一版的 allowed_new_files 与 allowed_modified_files（rewritten_scope），发信时那一版还没写出，先一律不算。
+    T079 a001 越界的那一条正是 v3 错列进 allowed_modified_files 的新文件，v4 改对之后照样判接不上。"""
     state = pd.get_state(run_dir)
     patch = run_dir / "candidate.patch"
     scope = run_dir / "scope.json"
@@ -4076,9 +4085,21 @@ def carryable(run_dir: Path, carried: Collection[str] = ()) -> bool:
         return False
     if not patch.stat().st_size and json.loads(read_text(run_dir / "meta.json") or "{}").get("base_sha") not in carried:
         return False
-    if json.loads(read_text(scope) or "{}").get("violations"):
+    violations = json.loads(read_text(scope) or "{}").get("violations")
+    if covered is not None and isinstance(violations, list):
+        violations = [item for item in violations if not (isinstance(item, dict) and item.get("kind") == SCOPE_COVERABLE
+                                                          and isinstance(item.get("path"), str) and covered(item["path"]))]
+    if violations:
         return False
     return state == "TIMEOUT" or cut_off(run_dir) or bool(latest_checks(run_dir))
+
+
+def rewritten_scope(hub: Hub, ts: Dict[str, Any]) -> Callable[[str], bool]:
+    """第 230 轮：合同现在这一版（重写之后的）Scope 的 allowed_new_files 或 allowed_modified_files 认不认这条路径。
+    接着改的候选里新增的文件进了返工基线，下一轮再改是“修改”，ensure_rework_scope 会把它补进 allowed_modified_files，两张表认一张就够。"""
+    lists = pd._md_scope_lists(read_text(contract_paths(hub, ts)[0]))
+    allowed = pd.compile_patterns(list(lists.get("allowed_new_files") or []) + list(lists.get("allowed_modified_files") or []))
+    return lambda path: pd.matches(allowed, path)
 
 
 def checks_passed(run_dir: Path) -> bool:
@@ -4107,7 +4128,8 @@ def carry_back(hub: Hub, ts: Dict[str, Any], why: Optional[str]) -> Optional[Tup
     跳过接着往前找。
 
     第 190 轮（候选 #62）：站主随合同返工指名的 attempt（send --carry，记在 owner_carry）跨重写接着改，why 是
-    rewrite。T047、T051 的合同重写只放开了旧门禁的可改范围，上一次的实现已经做完、越界 0，执行端照旧从基准测试重来。"""
+    rewrite。T047、T051 的合同重写只放开了旧门禁的可改范围，上一次的实现已经做完、越界 0，执行端照旧从基准测试重来。
+    第 230 轮（候选 #108）：指名的那个越界照重写之后的这一版重算（rewritten_scope）；没重写过的照旧越界 0 条才接。"""
     written = ts["contract"].get("written_version")
     named = (ts.get("owner_carry") or {}).get("attempt")
     runs = hub.repo / ".agent" / "runs" / ts["contract_task"]
@@ -4117,7 +4139,8 @@ def carry_back(hub: Hub, ts: Dict[str, Any], why: Optional[str]) -> Optional[Tup
             continue
         meta = json.loads(read_text(attempt / "meta.json") or "{}")
         if (named is not None and attempt.name == named and state not in ATTEMPT_CONCLUDED and written
-                and int(meta.get("plan_version") or 0) < written and carryable(attempt, rework_commits(ts))):
+                and int(meta.get("plan_version") or 0) < written
+                and carryable(attempt, rework_commits(ts), rewritten_scope(hub, ts))):
             return attempt, "rewrite"
         if state in ATTEMPT_CONCLUDED or (written and int(meta.get("plan_version") or 0) < written):
             return None  # 更早的已经有了去处（返工、结项），或者是按旧合同做的
@@ -7756,6 +7779,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     errors = letter_errors(meta, fields, len(fields["摘要"].splitlines()) + 5)
     if errors:
         raise HubError("；".join(errors), EXIT_USAGE)
+    deferred: List[str] = []
     with DirLock(hub.root / ".lock"):
         state = hub.load_state()
         ts = state["tasks"].get(args.task)
@@ -7767,10 +7791,14 @@ def cmd_send(args: argparse.Namespace) -> int:
                                 and answers_question(hub, args.reply_to))
         if args.rework and ts is None:
             raise HubError("没有登记主任务 %s" % args.task, EXIT_USAGE)
+        # 第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算，派遣时照重写之后的那一版重算（carry_back）
         if carry is not None and not carryable(hub.repo / ".agent" / "runs" / ts["contract_task"] / carry,
-                                               rework_commits(ts)):
-            raise HubError("%s 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、越界 0 条、候选里有活"
-                           % carry, EXIT_USAGE)
+                                               rework_commits(ts), lambda path: True):
+            raise HubError("%s 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（%s）之外"
+                           "越界 0 条" % (carry, SCOPE_COVERABLE), EXIT_USAGE)
+        if carry is not None:  # carryable 放过的越界只剩只差 Scope 的那一种
+            scope = hub.repo / ".agent" / "runs" / ts["contract_task"] / carry / "scope.json"
+            deferred = [item["path"] for item in json.loads(read_text(scope) or "{}").get("violations") or []]
         if args.facts_checked and not ((ts or {}).get("external_facts") or {}).get("pending"):
             # 第 35 轮：T012 的规划端先发“提问”，站主答复时顺手核实了事实，带上标志被拒，却不知道为什么
             early = ts is not None and ts["stages"]["1-plan"]["status"] != "delivered"
@@ -7807,6 +7835,9 @@ def cmd_send(args: argparse.Namespace) -> int:
         print("已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）")
     if carry is not None:
         print("合同重写之后，执行端接着 %s 的候选改（下一次派遣时用掉）" % carry)
+    if deferred:
+        print("%s 有 %d 条越界不在原合同的 Scope 里（%s）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 "
+              "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来" % (carry, len(deferred), "、".join(deferred)))
     return EXIT_OK
 
 
@@ -7877,8 +7908,18 @@ def running_hub(runner: Path) -> str:
 
 
 #: 回合读进去的上下文：每次模型调用的新输入、缓存读、缓存写之和（pi 的 usage 键名）。pi 岗位不回报花费，
-#: 配额花在哪只看得到这几项。claude 回合第 229 轮起也照这几个键名记（claude_usage）；之前的记录是 claude 的原样，键名对不上，加成 0
+#: 配额花在哪只看得到这几项。claude 回合第 229 轮起也照这几个键名记（claude_usage）；之前的记录是 claude 的原样，第 230 轮起读的时候换算（pi_usage）
 USAGE_PROMPT_KEYS = ("input", "cacheRead", "cacheWrite", "cacheWrite1h")
+
+
+def pi_usage(usage: Any) -> Any:
+    """turn_metrics 取 token 用的 usage（第 230 轮）：第 229 轮之前的 claude 回合把 result 帧的 usage 原样记下（input_tokens 之类），
+    pi 的键名一个都取不到，规划端的 token 全加成 0。没有 pi 键名、有 claude 键名的照 claude_usage 换算，与第 229 轮起写下的一样
+    （input_tokens 或 output_tokens 不是整数时 None，当未回报）；有 pi 键名的与两种都没有的原样交回，取法照旧。旧记录文件不改。"""
+    if (isinstance(usage, dict) and not any(key in usage for key in USAGE_PROMPT_KEYS + ("output",))
+            and any(name in usage for _key, name in CLAUDE_USAGE_KEYS)):
+        return claude_usage({"usage": usage})
+    return usage
 
 
 def turn_metrics(hub: Hub) -> List[Dict[str, Any]]:
@@ -7902,7 +7943,7 @@ def turn_metrics(hub: Hub) -> List[Dict[str, Any]]:
             total, previous = float(cost), last_total.get(str(record.get("session_id")))
             cost = total if previous is None or total < previous else round(total - previous, 6)
             last_total[str(record.get("session_id"))] = total
-        usage = record.get("usage")
+        usage = pi_usage(record.get("usage"))
 
         def tokens(*keys: str) -> Optional[int]:
             if not isinstance(usage, dict):
@@ -7926,7 +7967,8 @@ def recorded_sum(rows: List[Dict[str, Any]], key: str) -> str:
 
 def spend_cap_problem(hub: Hub, ts: Dict[str, Any], agent: str) -> Optional[str]:
     """任务的花费上限（第 136 轮）：已知花费加上这一回合的预占（同一工人在这个主任务里花得最多的一回合）超过上限时
-    交回说明，否则 None。美元只有 claude 回合回报，token 是 pi、quizs 回合与第 229 轮起的 claude 回合回报；执行端（调度器 run）的花费不在回合记录里。
+    交回说明，否则 None。美元只有 claude 回合回报，token 是 pi、quizs 回合与 claude 回合回报（第 229 轮之前的 claude 记录第 230 轮起
+    读的时候换算）；执行端（调度器 run）的花费不在回合记录里。
     没设上限的主任务不读回合记录。"""
     cap = ts.get("spend_cap")
     if not isinstance(cap, dict):

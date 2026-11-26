@@ -7,6 +7,7 @@ import { PyUnicodeDecodeError, pyReadText } from "@themis/base/pyio";
 import { purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
+import { CLAUDE_USAGE_KEYS, claudeUsage } from "./audit.ts";
 import { EXIT_USAGE } from "./constants.ts";
 import { HubError } from "./errors.ts";
 import { stageOf } from "./letters.ts";
@@ -14,9 +15,19 @@ import type { Hub } from "./mailbox.ts";
 
 /**
  * 回合读进去的上下文：每次模型调用的新输入、缓存读、缓存写之和（pi 的 usage 键名）。pi 岗位不回报花费，配额花在哪只看得到这几项；
- * claude 回合的记录里没有 usage，记为没有。
+ * claude 回合第 229 轮起也照这几个键名记，之前的记录是 claude 的原样，第 230 轮起读的时候换算（piUsage）。
  */
 const USAGE_PROMPT_KEYS = ["input", "cacheRead", "cacheWrite", "cacheWrite1h"];
+
+/**
+ * 第 230 轮：kit_hub 的 pi_usage。turnMetrics 取 token 用的 usage：第 229 轮之前的 claude 回合把 result 帧的 usage 原样记下（input_tokens
+ * 之类），没有 pi 键名、有 claude 键名的照 claudeUsage 换算，与第 229 轮起写下的一样；有 pi 键名的与两种都没有的原样交回，取法照旧。
+ */
+export function piUsage(usage: PyValue): PyValue {
+  if (usage instanceof Map && ![...USAGE_PROMPT_KEYS, "output"].some((key) => usage.has(key))
+    && CLAUDE_USAGE_KEYS.some(([, name]) => usage.has(name))) return claudeUsage(new Map<string, PyValue>([["usage", usage]]));
+  return usage;
+}
 
 /** 有一个就交回 null 的 dict.get：值不是 dict 时照 Python 抛 AttributeError。 */
 function getOf(value: PyValue, key: string): PyValue {
@@ -52,7 +63,7 @@ export function turnMetrics(hub: Hub): PyDict[] {
     }
     const sessionKey = pyGet(record, "session_key");
     const wall = pyGet(record, "wall_seconds");
-    const usage = pyGet(record, "usage");
+    const usage = piUsage(pyGet(record, "usage"));
     const tokens = (...keys: string[]): PyValue => usage instanceof Map
       ? keys.map((key) => usage.get(key)).filter((value): value is bigint => typeof value === "bigint").reduce((a, b) => a + b, 0n)
       : null;
@@ -100,7 +111,8 @@ const orZero = (value: PyValue): number => (pyTruthy(value) ? pyFloatOf(value) :
 
 /**
  * 任务的花费上限（第 136 轮）：已知花费加上这一回合的预占（同一工人在这个主任务里花得最多的一回合）超过上限时交回说明，否则 null。
- * 美元只有 claude 回合回报，token 只有 pi 回合回报；执行端（调度器 run）的花费不在回合记录里。没设上限的主任务不读回合记录。
+ * 美元只有 claude 回合回报，token 是 pi、quizs 回合与 claude 回合回报（第 229 轮之前的 claude 记录第 230 轮起读的时候换算）；执行端（调度器 run）
+ * 的花费不在回合记录里。没设上限的主任务不读回合记录。
  */
 export function spendCapProblem(hub: Hub, ts: PyDict, agent: string): string | null {
   const cap = pyGet(ts, "spend_cap");

@@ -23,8 +23,8 @@
     {
       "name": "P02 指名的越界候选照样接",
       "file": "scripts/kit_hub.py",
-      "old": "                and int(meta.get(\"plan_version\") or 0) < written and carryable(attempt, rework_commits(ts))):",
-      "new": "                and int(meta.get(\"plan_version\") or 0) < written):"
+      "old": "                and carryable(attempt, rework_commits(ts), rewritten_scope(hub, ts))):",
+      "new": "                and True):"
     },
     {
       "name": "P03 返工节对 rewrite 照旧写“Scope、DoD 不变”",

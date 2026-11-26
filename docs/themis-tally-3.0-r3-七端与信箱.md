@@ -4015,6 +4015,48 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - 旧的 claude 回合记录照旧是原样的 usage，turn_metrics 照旧加成 0；要让历史也有数，可以在 turn_metrics 读的时候认 claude 的键名（这一轮没做）。
   - 时限那一类按 95% 判：冻快照的时间超过名册时限的 5%（120 秒）时会退回旧说法；要更准可以把 Quizs 的 cancel_source（deadline）带进审计。
 
+### 第 230 轮：门禁回合的命令原始输出上限放到 4 MiB；turn_metrics 读第 229 轮之前的 claude 回合时照 claude_usage 换算；站主随合同重写指名的 attempt，越界照重写之后的那一版重算（候选 #108）
+
+- **起因**（三件都由站主定下）：
+  - 第 229 轮查明：T077 门禁热修补回合以 OUTPUT_BUDGET_EXCEEDED 结束，是一条 bash 的原始输出超过内核写进回合目录的 output-limits.json 的 raw_bytes（门禁 262144，执行端 4194304）。站主定：门禁也放到 4194304，别的岗位不动。
+  - 第 229 轮起 claude 回合照 pi 的键名记 usage；之前的记录仍是 claude 的原样键名（input_tokens、output_tokens、cache_read_input_tokens、cache_creation_input_tokens），turn_metrics 一个都取不到、按 0 加，hub metrics 里规划端的 token 全是 0。站主定：旧记录不改，只改读法；两种键名都没有的照旧。
+  - 候选 #108：`send --rework 2-contract --carry attempt-NNN` 的 carryable 要求那个 attempt 越界 0 条。T079 a001 越界的那一条（desktop/web/src/mock/hub-inbox.ts，“状态 A 不在允许集合”）正是合同 v3 错列进 allowed_modified_files 的新文件，v4 挪进 allowed_new_files 之后照样判接不上。
+- **查清的事实**：
+  - Quizs 怎样核这个上限：tools/src/command-output.ts 的 validateOutputLimits 要 ceil(raw_bytes/3)×4＋4096 不超过这一回合的 max_object_bytes；core/src/turn.ts 第 118、119、141 行取 --max-object-bytes、live plan 的 max_object_bytes 与会话库的上限（cli/src/main.ts 第 388 行，就是 --max-object-bytes）三者的较小者。任务书写的是 max_response_bytes，源码核的是 max_object_bytes；两样在这里都是 8388608：内核给门禁的 QUIZS_WORKTREE_BUDGETS（--max-response-bytes、--max-object-bytes）与主仓库信箱里三家的 live plan（glm、minimax、stepfun，11-26 读的 max_response_bytes、max_object_bytes）。raw_bytes 4194304 时左边是 5596504，收得下（8388608 能收的 raw 最多 6288384）。摘要 4096、信封 8192 不变，交给模型的照旧是 8 KiB 以内的信封；原始输出存成会话库里的一个对象（两路输出最坏按 base64 约 5.6 MB）。报这个码的只有 tools/src/worktree-tools.ts 第 243 行（第 229 轮已查）。
+  - 主仓库回合记录的 usage 键名（ui/r230_usage_keys.py，冻结副本上 r230_metrics_compare.py 再数一遍，见新旧对比）：claude 原样键名的不只规划端：womovie-c8、gate-sonnet、audit-sonnet 在 10-18 到 10-21（第 36 轮把它们换到 pi 之前）也是 claude 回合，同样是原样键名；这些记录的 input_tokens、output_tokens 都是整数。两种键名都没有的全是空字典（规划端 4 份、门禁 11 份、合同端 1 份），usage 不是字典的是没回报。
+  - carry 的时序：cmd_send 判 carryable 时合同还没重写（--rework 2-contract 正是叫合同端去写新版本）；owner_carry 在 run_exec 派遣时由 carry_back 用掉，那时 written_version 大于 attempt 的 plan_version，新版本已经写出、过了 validate。
+- **改法**（Python 与 TS 两份，Python、Node、Bun 逐字相同）：
+  - 门禁的命令输出上限：QUIZS_OUTPUT_LIMITS（pi_dispatch.py 与 dispatcher/src/quizs.ts，门禁回合目录里的 output-limits.json 就是它）的 raw_bytes 262144 改成 4194304；摘要、信封、作业上限、被拒与格式错的次数都不变。执行端那一份 QUIZS_EXEC_OUTPUT_LIMITS 不动（数一样，各是各的；QUIZS_EXEC_RAW_OUTPUT_BYTES 照旧只管执行端与执行说明）。
+  - turn_metrics 的读法：新函数 pi_usage（TS 的 piUsage，在 turn_metrics 旁边）：usage 是字典、没有 pi 的键名（USAGE_PROMPT_KEYS 加 output）、有 claude 的键名（CLAUDE_USAGE_KEYS）时，照 claude_usage 换算（input_tokens 或 output_tokens 不是整数时 None，缓存两项没回报记 0），与第 229 轮起写下的一样；别的原样交回、取法照旧（不是字典的照旧 None，空字典照旧 0）。turn_metrics 取 token 之前先过它；config hub metrics、kit_hub.py metrics 与主任务的 token 上限（spend_cap_problem）用的都是这一份，读的地方只此一处。旧记录文件一个字节不改。
+  - 候选 #108：carryable 加可选参数 covered（认路径的函数）：给了时，out_of_scope 一种、条目是对象、路径是字符串、covered 认的越界不算；violations 不是列表的照旧按真假判；受保护的路径、forbidden_paths、符号链接、子模块、依赖变更、改了 HEAD 这几种照旧挡（新常量 SCOPE_COVERABLE）。判定分在两个时刻：
+    - 发信时（cmd_send）：新版本还没写出，covered 一律认，只差 Scope 的先不算，别的越界照旧当场拒（拒收的说法改成“…候选里有活，只差 Scope 的（out_of_scope）之外越界 0 条”）；收下时在“合同重写之后，执行端接着 attempt-NNN 的候选改”后面多打一行“attempt-NNN 有 N 条越界不在原合同的 Scope 里（路径、路径）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来”。
+    - 派遣时（carry_back 指名的那一支，plan_version 小于 written_version）：covered 是 rewritten_scope（TS 的 rewrittenScope）：合同现在这一版 md 的 Scope 里 allowed_new_files 与 allowed_modified_files 两张表（_md_scope_lists 加 compile_patterns，同 ensure_rework_scope 的读法），认一张就够：接上之后那个新文件进了返工基线，下一轮再改它是修改，ensure_rework_scope 会把它补进 allowed_modified_files。没盖住的照旧不接，owner_carry 照旧用掉，执行端从基准测试重来。
+    - 没重写过的（plan_version 不小于 written_version）、没指名的续作、终审退回与跑满时限的照旧越界 0 条才接（不传 covered）。
+    - 为什么分两个时刻：只在发信时判，新版本还不存在，判不了；只在派遣时判，受保护的路径这类新版本怎么写都救不了的越界，站主要等到派遣才知道白指名了。两个时刻各判一次，只多一个参数，发信时那一行提示让站主知道要在合同里盖住哪几条。
+- **测试**：
+  - test_kit_hub 新加 4 条：门禁的上限（4194304、门禁回合目录用的就是这一份、ceil(raw/3)×4＋4096 是 5596504、--max-object-bytes 是 8388608，执行端照旧、门禁被拒与格式错的次数照旧）；turn_metrics 读旧的 claude 记录（原样键名换算、缓存没回报记 0、没回报 input_tokens、input_tokens 是 true、只有缓存键的未回报，空字典照旧 0，没有 usage 照旧未回报，有 pi 键名的不看 claude 键名、只有 output 一个 pi 键名的也算 pi 的，token_sum，旧记录逐字节不变，主任务的 token 上限把它们算进去）；派遣时的重算（v2 列在 allowed_new_files、只列在 allowed_modified_files、通配盖住两条的接；没列、两条只盖一条的不接；forbidden_path、protected_path、head_moved、路径不是字符串、kind 不是字符串、条目不是对象的不接；越界 0 条照旧接；violations 是 5 照旧不接；新版本还没写出的不走指名那一支；合同指到的那一版不在的不接）；发信时（只差 Scope 的两条收下、两行原文；受保护的路径、forbidden_path、混着 head_moved、没有 kind、路径是 null、条目是字符串的都当场拒，原文一致，信不投、不记指名）。旧用例 test_owner_names_the_attempt_to_carry_with_a_contract_rework 加一句：越界 0 条的不多那一行。
+  - 契约（Python、Node、Bun）：hub-turn 第 230 轮 1 条（门禁在 quizs 上走工作区模式，回合目录里的 output-limits.json 三边都是 4194304，撞上时阻塞的说法照它写；常量与 Quizs 的约束）；hub-exec-scenes 第 230 轮 1 条（carry_back 17 组：列在哪张表、通配、两条只盖一条、各种 kind、路径与条目的怪类型、violations 是字符串、空字典、5，新版本不在、还没重写）；hub-commands-scenes 第 230 轮 2 条（send --carry 四场：只差 Scope 的收下与两行原文、forbidden_path 与 head_moved 拒收、越界 0 条；metrics 五个规划端回合的 JSON 与文字表）。
+- **钉住面**（改之前搜过 tests、契约、采样与变异清单）：
+  - raw_bytes：test_kit_hub 的 test_a_gate_turn_on_quizs_stopped_by_a_commands_output_says_so 里四处 262144（内核写进回合目录的上限与由它算出的说法）改成 4194304，是这一轮唯一改了期望值的旧断言；test_the_gate_on_quizs_writes_in_its_live_worktree_and_reads_the_inputs_by_root 比的是 kh.QUIZS_OUTPUT_LIMITS 本身（加一句 4194304）。hub-prompt 契约第 229 轮手写的 output-limits.json（262144）与 test_kit_hub 那两份手写的 budget_stop（T077 当时的数）不来自常量，没改；run-quizs 契约的 4194304 是执行端的。两条门禁用例都在 hub-turn 的采样名单里，三边比的是同一个新值。变异清单里没有锚在这一行上的。
+  - turn_metrics：test_kit_hub 的 metrics 用例、test_kit_roles 的 HubMetrics、roles-commands 第 228 轮场景与 hub-commands 采样的夹具都是 pi 键名或没有 usage，读法不变；第 229 轮那条 claude 用例比的是新写下的记录。
+  - carryable：test_kit_hub 两条第 190 轮的用例与 hub-exec-scenes 的 carry_back、carryable 场景里越界写的是 {"path": "x"}（没有 kind），两个时刻照旧不接、照旧当场拒；拒收的原文没有断言钉着（hub-commands 采样三边比的是同一句新话）。变异锚点：hub-carry-rewrite.py.json 的 P02、hub-carry-rewrite.ts.json 的 T02（指名那一支）与 hub-g1.ts.json 的 E14（carryable 看越界的那一句）锚在改过的语句上，ui/r230_reanchor.py 照原意搬到新语句（只换这三条的 old、new，别的字节不动），单跑见下。
+- **新旧对比**（ui/r230_metrics_compare.py：把主仓库 hub 的回合记录与账本冻结一份，旧内核 51722cde 与本轮各自答 config hub metrics；另按键名独立换算一遍，只出计数与 token 的和）：
+  - 冻结 1735 份 result.json 与账本（4040268 字节）。usage 是 claude 原样键名的：planner-opus 98、womovie-c8 202、gate-sonnet 50、audit-sonnet 40，全部 input_tokens、output_tokens 是整数；两种都没有的空字典 planner-opus 4、gate-sonnet 11、contract-glm 1。
+  - planner-opus 的 prompt_tokens、cache_read_tokens、output_tokens 从 (0, 0, 0) 变成 (453127830, 434759147, 7005099)，等于独立换算的 98 个回合之和。
+  - 其余工人不是都不变：womovie-c8 加 (38034928, 34067458, 1294231)、gate-sonnet 加 (233879778, 226825457, 3592715)、audit-sonnet 加 (384149133, 370257849, 5186563)，正好是各自 claude 回合的和（10-18 到 10-21，第 36 轮把它们换到 pi 之前）；contract-glm 没有 claude 回合，一个数不变。合计 prompt_tokens 1714387650 → 2823579319、output_tokens 35987829 → 53066437，增量就是这四个工人之和。
+  - 别的字段（回合数、用时、花费、交差退回）与 82 个主任务逐项不变，与期望不符的字段 0 个；文字表 810 行，变了的 116 行全在这四个工人的行与合计那一行；经真启动器（TS 答）的 JSON（17663 字节）与文字（60095 字节）与 Python 逐字节相同。
+  - 是每回合的数、不是会话累计（ui/r230_usage_sessions.py）：多回合的 claude 会话 37 个里，output_tokens 每一步都变大的只有 3 个；对照组（已知是会话累计的旧 cost_usd）10 个里 8 个每一步都变大。所以按回合相加是对的。
+- **变异**：新写 hub-r230.py.json（Python 18 条：pytest 跑 test_kit_hub 第 230 轮的 4 条与两条数字跟着变的门禁用例）与 hub-r230.ts.json（TS 18 条：hub-turn、hub-exec-scenes、hub-commands-scenes 三份契约的第 230 轮场景，Python、Node、Bun），都由 ui/r230_specs.py 生成，每条规则至少一条：门禁的上限回到 256 KiB；turn_metrics 不换算、有 pi 键名的也换算、output 不算 pi 键名、没有 claude 键名的也换算、换算不照 claude_usage 的规矩；派遣时不照新版本重算、只认一张表（两条）、别的越界也能盖住、条目不核是不是对象、路径不核是不是字符串、violations 不是列表也逐条过、读的不是合同现在这一版；发信时只差 Scope 的也当场拒、不告诉站主、提示里列的不是路径、拒收的说法变了。
+  - py 18/18、ts 18/18 全部抓住，都是退出码 1，mutate 没留下改过的文件（跑完 git status 与跑前一样）。
+  - py 各条挂在哪：门禁上限挂在三条门禁用例（命令输出那条、工作区那条、第 230 轮那条）；turn_metrics 五条挂在“读旧的 claude 记录”那条（不换算是第一行成了 0；有 pi 键名的也换算是混着两种键名那一行成了 None；output 不算是只有 output 那一行换成了 (5, 0, 6)；没有 claude 键名的也换算是空字典成了 None；不照规矩是只有 output_tokens 那一行成了 (0, 0, 5)）；派遣时的七条挂在“派遣时的重算”那条（条目不核是不是对象、路径不核、不是列表也逐条过，分别在用例里抛 AttributeError、TypeError、TypeError），别的越界也能盖住、条目与路径两条同时挂在发信那条；发信时的四条挂在发信那条。
+  - ts 各条挂在哪：门禁上限挂在 hub-turn 第 230 轮（常量那一句）；turnMetrics 五条挂在 hub-commands-scenes 的 metrics 场景（Node 先与 Python 不同）；派遣时的七条挂在 hub-exec-scenes 第 230 轮；发信时四条与别的越界也能盖住挂在 hub-commands-scenes 的 send 场景。
+  - 搬过锚点的三条与挨着改动的：hub-carry-rewrite.py.json P02（挂在第 190 轮的指名用例）、hub-carry-rewrite.ts.json T02（hub-exec-scenes 第 190 轮的 carry_back 场景）、hub-g1.ts.json E14（hub-exec-scenes 的 carryable 场景）各 1/1；hub-budget-stop.py.json 里挂在数字跟着变的那条门禁用例上的 P02、P09、P10、P11 4/4。合计 43 条全部抓住。
+- **检查**（round230/checks.txt，树是 themis-3.0 的 51722cde 之上加本轮；整份在一个车道时段里跑完，23:28Z 排进队、跟在 T082 的落地检查后面，23:31Z 到 23:57Z）：锚点 297 份规格、失效 0；检查脚本 lint 通过；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）19 条；内核测试 内核实现 189、kit_hub 469（原有 465 加 4 条）、kit_roles 144；契约（Python、Node、Bun）hub-turn 13（原有 12 加 1 条）、hub-exec 与 hub-exec-scenes 17（加 1 条）、hub-runexec 1、hub-commands 与 hub-commands-scenes 27（加 2 条）、roles-commands 31、hub-engine 3；新旧对比通过；变异如上，全过。
+- **没做**：
+  - 派遣时指名的 attempt 没被新版本盖住、没接上，内核照旧不写信、不记事件（第 190 轮起就是“接没接上都用掉”）；站主只在发信时看到那一行提示。要的话另加一个账本事件或阻塞信。
+  - 门禁在 quizs 上的工具说明（QUIZS_WORKTREE_NOTE）没写命令输出的上限（执行端的执行说明写着 4 MiB）；撞上之后重做的那一节照第 229 轮写做法。
+  - 第 229 轮“没做”里的另外两件（合同端返工回合的时限、按 cancel_source 判时限）照旧没动。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

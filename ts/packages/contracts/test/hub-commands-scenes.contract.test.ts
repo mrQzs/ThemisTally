@@ -470,3 +470,48 @@ describe("第 223 轮：task new 核对任务书的 git status 带 --no-optional
       .toEqual([[true, true], [true, true], [true, true]]);
   }, 600_000);
 });
+
+describe("第 230 轮（手写）", () => {
+  it("send --rework 2-contract --carry（候选 #108）：合同还没重写，只差 Scope 的越界（out_of_scope）先收下、告诉站主派遣时照重写之后的那一版重算；别的越界照旧当场拒，信不投", () => {
+    const runDir = (repo: string): string => join(repo, ".agent", "runs", "t001-doc", "attempt-001");
+    const newFile = { path: "desktop/web/src/mock/hub-inbox.ts", kind: "out_of_scope", detail: "状态 A 不在允许集合" };
+    const other = { path: "src/外面.ts", kind: "out_of_scope", detail: "状态 M 不在允许集合" };
+    const at = (violations: unknown[]): Scene => stateScene(() => undefined, (repo) => {
+      put(runDir(repo), "state.json", JSON.stringify({ state: "NEEDS_REVIEW" }));
+      put(runDir(repo), "candidate.patch", `diff --git a/x b/x${LF}`);
+      put(runDir(repo), "scope.json", JSON.stringify({ violations }));
+      put(runDir(repo), "checks/01/checks.json", JSON.stringify({ results: [{ id: "V01", status: "failed" }] }));
+    });
+    const send = (sc: Scene) => ({
+      ...flow("cmd_send", sc, [{ repo: sc.repo, command: "send", task: "T001", type: "回复", file: "-", reply_to: null, rework: "2-contract", carry: "attempt-001",
+        facts_checked: false, decision: false, no_decision: false }]),
+      stdin: "合同把 hub-inbox.ts 挪进 allowed_new_files",
+    });
+    const states = agreeFlow([at([newFile, other]), at([{ ...newFile, kind: "forbidden_path" }]), at([newFile, { path: "HEAD", kind: "head_moved", detail: "x" }]), at([])].map(send));
+    const out = (index: number): string[] => stdoutOf(states[index]).split(LF);
+    expect([returned(states[0]), out(0).slice(1)]).toEqual([0n, ["合同重写之后，执行端接着 attempt-001 的候选改（下一次派遣时用掉）",
+      "attempt-001 有 2 条越界不在原合同的 Scope 里（desktop/web/src/mock/hub-inbox.ts、src/外面.ts）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 "
+      + "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来", ""]]);
+    expect([stateAfter(states[0])["T001"]?.["owner_carry"], lettersTo(states[0], COORDINATOR).length]).toMatchObject([{ attempt: "attempt-001" }, 1]);
+    const refused = "attempt-001 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（out_of_scope）之外越界 0 条";
+    expect([failure(states[1]), failure(states[2]), lettersTo(states[1], COORDINATOR), lettersTo(states[2], COORDINATOR)]).toEqual([["HubError", refused], ["HubError", refused], [], []]);
+    expect([returned(states[3]), out(3).length]).toEqual([0n, 3]); // 越界 0 条的照旧：已投递、接着改那一行，不多越界那一行
+  }, 600_000);
+
+  it("metrics：第 229 轮之前的 claude 回合把 usage 原样记下（input_tokens 之类），照 claude_usage 换算成 pi 的键名；没回报 input_tokens 的未回报，有 pi 键名的、空字典照旧", () => {
+    const record = (id: string, usage: unknown): string => JSON.stringify({ turn_id: id, agent: "planner-opus", session_key: "T001-1-plan", session_id: "s",
+      cost_usd: 1.0, session_cost_usd: 1.0, wall_seconds: 60, usage });
+    const raw = { input_tokens: 46, cache_creation_input_tokens: 111693, cache_read_input_tokens: 1642911, output_tokens: 34428, service_tier: "standard" };
+    const turns = stateScene(() => undefined, (repo) => {
+      put(repo, `${BOX}/turns/planner-opus/t1/result.json`, record("20261020T000001Z-ab", raw));
+      put(repo, `${BOX}/turns/planner-opus/t2/result.json`, record("20261020T000002Z-ab", { output_tokens: 5 }));
+      put(repo, `${BOX}/turns/planner-opus/t3/result.json`, record("20261020T000003Z-ab", {}));
+      put(repo, `${BOX}/turns/planner-opus/t4/result.json`, record("20261020T000004Z-ab", { input: 7, cacheRead: 2, output: 1, output_tokens: 999 }));
+      put(repo, `${BOX}/turns/planner-opus/t5/result.json`, record("20261020T000005Z-ab", { output: 3, input_tokens: 5, output_tokens: 6 }));
+    });
+    const states = agreeFlow([flow("cmd_metrics", turns, [command(turns.repo, "metrics", { json: true })]), flow("cmd_metrics", turns, [command(turns.repo, "metrics", { json: false })])]);
+    const rows = (JSON.parse(stdoutOf(states[0])) as { turns: Record<string, unknown>[] }).turns.map((row) => [row["prompt_tokens"], row["cache_read_tokens"], row["output_tokens"]]);
+    expect(rows).toEqual([[46 + 1642911 + 111693, 1642911, 34428], [null, null, null], [0, 0, 0], [9, 2, 1], [0, 0, 3]]);
+    expect(stdoutOf(states[1])).toContain(`| planner-opus | 5 | 5.0 | 5.00 | 未记 | 未记 | 未记 | 175.5 万 | 164.3 万 | 3.4 万 |${LF}`);
+  }, 600_000);
+});

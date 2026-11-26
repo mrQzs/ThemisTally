@@ -26,7 +26,7 @@ import {
 import { answersQuestion, contractPaths } from "./contract.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, releaseDependents } from "./engine.ts";
 import { HubError } from "./errors.ts";
-import { ATTEMPT_IN_FLIGHT, CARRY_NAME_RE, attemptsLeft, carryable, reworkCommits } from "./exec.ts";
+import { ATTEMPT_IN_FLIGHT, CARRY_NAME_RE, SCOPE_COVERABLE, attemptsLeft, carryable, reworkCommits } from "./exec.ts";
 import { heavyHolder, laneQueue } from "./heavy.ts";
 import { git } from "./kernel.ts";
 import { landingBlockers } from "./land.ts";
@@ -561,6 +561,7 @@ export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), 
   if ((decision || noDecision) && kind !== "回复") throw new HubError("--decision、--no-decision 只能随“回复”发", EXIT_USAGE);
   const errors = letterErrors(letter, fields, pySplitlines(fields.get("摘要") as string).length + 5);
   if (errors.length > 0) throw new HubError(errors.join("；"), EXIT_USAGE);
+  let deferred: string[] = [];
   const msg = await withStateLock(hub, async () => {
     const state = hub.loadState();
     const ts = pyGet(state.tasks(), task) as PyDict | null;
@@ -569,8 +570,14 @@ export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), 
     decision = decision || (!noDecision && ts !== null && kind === "回复" && !rework
       && !pyTruthy(getOf(orMap(getOf(ts, "contract")), "version")) && answersQuestion(hub, replyTo));
     if (rework && ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
-    if (carry !== null && !carryable(purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts as PyDict, "contract_task")), carry), reworkCommits(ts as PyDict))) {
-      throw new HubError(`${carry} 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、越界 0 条、候选里有活`, EXIT_USAGE);
+    // 第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算，派遣时照重写之后的那一版重算（carryBack）
+    if (carry !== null && !carryable(purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts as PyDict, "contract_task")), carry), reworkCommits(ts as PyDict), () => true)) {
+      throw new HubError(`${carry} 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（${SCOPE_COVERABLE}）之外越界 0 条`, EXIT_USAGE);
+    }
+    if (carry !== null) { // carryable 放过的越界只剩只差 Scope 的那一种
+      const scope = purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts as PyDict, "contract_task")), carry, "scope.json");
+      const violations = getOf(loads(readText(scope) || "{}"), "violations");
+      deferred = pyIter(pyTruthy(violations) ? violations : []).map((item) => pyStrValue(pyItem(item, "path")));
     }
     if (factsChecked && !pyTruthy(getOf(orMap(getOf(ts ?? new Map(), "external_facts")), "pending"))) {
       const early = ts !== null && !pyEq(pyItem(pyItem(pyItem(ts, "stages"), "1-plan"), "status"), "delivered");
@@ -611,6 +618,10 @@ export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), 
   out.print(`已投递 ${msg}`);
   if (decision) out.print("已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）");
   if (carry !== null) out.print(`合同重写之后，执行端接着 ${carry} 的候选改（下一次派遣时用掉）`);
+  if (deferred.length > 0) {
+    out.print(`${carry} 有 ${deferred.length} 条越界不在原合同的 Scope 里（${deferred.join("、")}）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 `
+      + "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来");
+  }
   return EXIT_OK;
 }
 

@@ -105,8 +105,8 @@
     {
       "name": "E14 carryable 不看越界",
       "file": "ts/packages/hub/src/exec.ts",
-      "old": "  if (pyTruthy(pyGet(readJson(scope), \"violations\"))) return false;",
-      "new": "  readJson(scope);"
+      "old": "  if (pyTruthy(violations)) return false;",
+      "new": "  if (false) return false;"
     },
     {
       "name": "E15 carryable 收了尾的不要检查结果",

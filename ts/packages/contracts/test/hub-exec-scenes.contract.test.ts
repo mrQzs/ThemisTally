@@ -194,6 +194,35 @@ describe("第 ⑤g1 片：接着改从哪儿来（手写，三边逐字比）", 
       "AttributeError: 'list' object has no attribute 'get'", "TypeError: '<' not supported between instances of 'int' and 'str'", [at("attempt-001"), "rewrite"]]);
   });
 
+  it("第 230 轮（候选 #108）：站主指名的 attempt 越界照重写之后的这一版重算：out_of_scope 的路径都被 allowed_new_files 或 allowed_modified_files 认的接；没认的、别的越界、这一版读不出、还没重写的不接", () => {
+    const newFile = { path: "desktop/web/src/mock/hub-inbox.ts", kind: "out_of_scope", detail: "状态 A 不在允许集合" };
+    const other = { path: "src/外面.ts", kind: "out_of_scope", detail: "状态 M 不在允许集合" };
+    const scope = (...rows: string[]): string => lines("# TASK: t001-doc", "- plan_version: 2", "", "## Scope", ...rows, "- allowed_deleted_files: 无", "- forbidden_paths: 无", "",
+      "## Behavior", "- x");
+    const listed = scope("- allowed_modified_files:", "  - src/page.tsx", "- allowed_new_files: desktop/web/src/mock/hub-inbox.ts、src/b.ts");
+    // （越界, 合同 v2 的文字（null 是没有这个文件）, written_version）
+    const cases: [unknown, string | null, number][] = [
+      [[newFile], listed, 2],
+      [[newFile], scope("- allowed_modified_files:", "  - desktop/web/src/mock/hub-inbox.ts", "- allowed_new_files: 无"), 2],
+      [[newFile, other], scope("- allowed_modified_files: 无", "- allowed_new_files:", "  - desktop/web/src/**/*.ts", "  - src/*.ts"), 2],
+      [[newFile], scope("- allowed_modified_files:", "  - src/page.tsx", "- allowed_new_files: src/b.ts"), 2],
+      [[newFile, other], listed, 2],
+      [[{ ...newFile, kind: "forbidden_path" }], listed, 2], [[{ ...newFile, kind: "protected_path" }], listed, 2], [[{ ...newFile, kind: null }], listed, 2],
+      [[{ ...newFile, path: null }], listed, 2], [[{ ...newFile, path: ["desktop/web/src/mock/hub-inbox.ts"] }], listed, 2], [["desktop/web/src/mock/hub-inbox.ts"], listed, 2],
+      ["desktop/web/src/mock/hub-inbox.ts", listed, 2], [[newFile], null, 2], [[newFile], listed, 1], [[], listed, 2], [{}, listed, 2], [5, listed, 2],
+    ];
+    const repos = cases.map(([violations, md]) => {
+      const repo = runs({ "attempt-001": { "state.json": state("NEEDS_REVIEW"), "candidate.patch": "x", "scope.json": { violations }, "meta.json": { plan_version: 1 },
+        "checks/x/checks.json": { results: [{ id: "R01", status: "failed" }] } } });
+      if (md !== null) put(repo, ".agent/plans/t001-doc.v2.md", md);
+      return repo;
+    });
+    const named = (written: number): PyDict => taskState({ contract: { key: "t001-doc.v2", written_version: written }, owner_carry: { attempt: "attempt-001" } });
+    const results = agree(cases.map(([, , written], index) => call("carry_back", [repos[index], named(written), "upstream"])));
+    const carried = (index: number): unknown => [join(repos[index] as string, ".agent", "runs", "t001-doc", "attempt-001"), "rewrite"];
+    expect(results.map(valueOf)).toEqual([carried(0), carried(1), carried(2), null, null, null, null, null, null, null, null, null, null, null, carried(14), carried(15), null]);
+  });
+
   it("interrupted_attempt、failed_attempt：没有 attempt、还在办、已有结论、名字的大小写与 Unicode 数字；check_ok 只认 False、写过重派说明的不算", () => {
     const empty = tempDir("exec-none");
     const busy = runs({ "attempt-001": { "state.json": state("PASS") }, "attempt-002": { "state.json": state("RUNNING") } });

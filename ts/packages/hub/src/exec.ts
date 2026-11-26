@@ -16,7 +16,9 @@ import { S, ci, cmpCodePoints, codePoints, pyLower, pyRegex, pySplit, pySplitlin
 import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
 import { PySet, hashKey, pyLess } from "@themis/base/pyset";
 import { pyEq } from "@themis/base/pyvalue";
+import { mdScopeLists } from "@themis/dispatcher/contract";
 import { globPaths } from "@themis/dispatcher/instruction";
+import { compilePatterns, matches } from "@themis/dispatcher/patterns";
 import { getState } from "@themis/dispatcher/status";
 import { comparePaths } from "./audit.ts";
 import { EXIT_BLOCKED, RETURN_TARGETS } from "./constants.ts";
@@ -195,18 +197,39 @@ export function reworkCommits(ts: PyDict): PySet {
   return commits;
 }
 
+/** 第 230 轮（候选 #108）：合同重写之后能由新版本的 Scope 盖住的那一种越界（调度器 evaluateScope 的 kind：路径不在允许的表里）；
+ *  受保护的路径、forbidden_paths、符号链接、子模块、依赖变更、改了 HEAD 这几种，新版本怎么写都照旧挡。 */
+export const SCOPE_COVERABLE = "out_of_scope";
+
 /**
  * 这个 attempt 的候选能不能给下一轮接着改（第 35 轮）：没有结论、越界 0 条、候选里有活，而且是跑满了时限或输出被截断（活没干完，
  * 第 39 轮），或者自己收了尾、内核跑出了检查结果（第 120 轮）。候选里有活：自己的补丁非空，或者基线就是返工提交（carried，第 40 轮）。
+ * 第 230 轮（候选 #108）：给了 covered（站主随合同重写指名的 attempt）时，out_of_scope 一种、路径 covered 认的越界不算：派遣时是重写之后
+ * 那一版的两张表（rewrittenScope），发信时那一版还没写出，先一律不算。
  */
-export function carryable(runDir: string, carried: PySet | PyValue = []): boolean {
+export function carryable(runDir: string, carried: PySet | PyValue = [], covered: ((path: string) => boolean) | null = null): boolean {
   const state = getState(runDir);
   const patch = purePathStr(runDir, "candidate.patch");
   const scope = purePathStr(runDir, "scope.json");
   if (!["TIMEOUT", "NEEDS_REVIEW"].includes(state) || !isFile(patch) || !isFile(scope)) return false;
   if (!statSync(patch).size && !pyIn(pyGet(readJson(purePathStr(runDir, "meta.json")), "base_sha"), carried)) return false;
-  if (pyTruthy(pyGet(readJson(scope), "violations"))) return false;
+  let violations = pyGet(readJson(scope), "violations");
+  if (covered !== null && Array.isArray(violations)) {
+    violations = violations.filter((item) => !(item instanceof Map && pyGet(item, "kind") === SCOPE_COVERABLE
+      && typeof pyGet(item, "path") === "string" && covered(pyGet(item, "path") as string)));
+  }
+  if (pyTruthy(violations)) return false;
   return state === "TIMEOUT" || cutOff(runDir) || pyTruthy(latestChecks(runDir));
+}
+
+/**
+ * 第 230 轮：kit_hub 的 rewritten_scope。合同现在这一版（重写之后的）Scope 的 allowed_new_files 或 allowed_modified_files 认不认这条路径；
+ * 接着改的候选里新增的文件进了返工基线，下一轮再改是“修改”，ensureReworkScope 会把它补进 allowed_modified_files，两张表认一张就够。
+ */
+export function rewrittenScope(hub: Hub, ts: PyDict): (path: string) => boolean {
+  const lists = mdScopeLists(readText(contractPaths(hub, ts)[0]));
+  const allowed = compilePatterns(["allowed_new_files", "allowed_modified_files"].flatMap((name) => pyIter(or(lists.get(name) ?? null, []))) as string[]);
+  return (path) => matches(allowed, path);
 }
 
 /** attempt 最近一次 check 有结果，而且条条通过。 */
@@ -228,7 +251,7 @@ export const CARRY_NAME_RE = /^attempt-[0-9]{3}$/u;
 /**
  * 从最近的 attempt 往前找能接着改的：合同没有重写（只是升版）、之前没有去处的。why 为 None 时只认活没干完的与检查没过的。
  * 站主停掉的（ABANDONED，第 39 轮）不算去处，跳过接着往前找。第 190 轮（候选 #62）：站主随合同返工指名的 attempt（owner_carry）
- * 跨重写接着改，why 是 rewrite。
+ * 跨重写接着改，why 是 rewrite。第 230 轮（候选 #108）：指名的那个越界照重写之后的这一版重算（rewrittenScope）。
  */
 export function carryBack(hub: Hub, ts: PyDict, why: PyValue): [string, PyValue] | null {
   const written = pyGet(pyItem(ts, "contract"), "written_version");
@@ -238,7 +261,8 @@ export function carryBack(hub: Hub, ts: PyDict, why: PyValue): [string, PyValue]
     if (state === "ABANDONED") continue;
     const meta = readJson(purePathStr(attempt, "meta.json"));
     if (named !== null && purePathName(attempt) === named && !ATTEMPT_CONCLUDED.includes(state) && pyTruthy(written)
-      && pyLess(pyIntOf(or(pyGet(meta, "plan_version"), 0n)), written) && carryable(attempt, reworkCommits(ts))) return [attempt, "rewrite"];
+      && pyLess(pyIntOf(or(pyGet(meta, "plan_version"), 0n)), written)
+      && carryable(attempt, reworkCommits(ts), rewrittenScope(hub, ts))) return [attempt, "rewrite"];
     // 更早的已经有了去处（返工、结项），或者是按旧合同做的
     if (ATTEMPT_CONCLUDED.includes(state) || (pyTruthy(written) && pyLess(pyIntOf(or(pyGet(meta, "plan_version"), 0n)), written))) return null;
     if (carryable(attempt, reworkCommits(ts))) {
