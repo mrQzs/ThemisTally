@@ -253,3 +253,42 @@ describe("/hub/roles 的白名单：每行的 turn 与 last_turn（T047 片一�
     expect(paths).toHaveLength(30);
   });
 });
+
+describe("/preview 的白名单：站主回信的 preview.* 八条（T083 片一）", () => {
+  const replyTo = "20261127T120000000000Z-planner-opus-abcdef";
+  /** 把内核预览 JSON 过 PREVIEW_ALLOW，取出 preview 对象转成普通对象（state 已在别处 dropState，这里测白名单本身）。 */
+  const previewOf = (fields: string): Record<string, unknown> => {
+    const shown = redactJson(loads(`{"dry_run":true,"action":"hub.reply","needs_yes":false,"notes":[],"preview":${fields}}`), PREVIEW_ALLOW) as Map<string, unknown>;
+    return plain(shown.get("preview") as PyValue) as Record<string, unknown>;
+  };
+
+  it("合格值原样放行：from/to/type 三个枚举、task_id、in_reply_to、rework/carry 为 null、sha256_12", () => {
+    const shown = previewOf(
+      `{"from":"站主","to":"womovie-c8","type":"回复","task_id":"T083","in_reply_to":"${replyTo}",`
+      + `"decision":false,"rework":null,"carry":null,"facts_checked":false,"chars":16,"sha256_12":"abcdef012345"}`,
+    );
+    expect(shown).toEqual({
+      from: "站主", to: "womovie-c8", type: "回复", task_id: "T083", in_reply_to: replyTo,
+      decision: false, rework: null, carry: null, facts_checked: false, chars: 16n, sha256_12: "abcdef012345",
+    });
+  });
+
+  it("带阶段后缀的 task_id 与七个 rework 放行；JEV 的 3j-jev/6j-jev 遮掉", () => {
+    expect(previewOf('{"task_id":"T083-5-exec"}').task_id).toBe("T083-5-exec");
+    expect(previewOf('{"rework":"3-gate-pre"}').rework).toBe("3-gate-pre");
+    expect(previewOf('{"rework":"3j-jev"}').rework).toBe("<redacted>");
+    expect(previewOf('{"rework":"6j-jev"}').rework).toBe("<redacted>");
+  });
+
+  it("越界值遮成 <redacted>：枚举之外、坏形状的 sha256_12 与 null/大写的 sha256_12", () => {
+    expect(previewOf('{"from":"someone-else"}').from).toBe("<redacted>");
+    expect(previewOf('{"to":"内核"}').to).toBe("<redacted>");
+    expect(previewOf('{"type":"提问"}').type).toBe("<redacted>");
+    expect(previewOf('{"task_id":"t083"}').task_id).toBe("<redacted>");
+    expect(previewOf('{"in_reply_to":"not-a-msg-id"}').in_reply_to).toBe("<redacted>");
+    expect(previewOf('{"carry":"attempt-001"}').carry).toBe("<redacted>"); // carry 本片恒 null，非 null 遮掉
+    expect(previewOf('{"sha256_12":"xyz"}').sha256_12).toBe("<redacted>");
+    expect(previewOf('{"sha256_12":null}').sha256_12).toBe("<redacted>"); // allowSha256_12 不放行 null
+    expect(previewOf('{"sha256_12":"ABCDEF012345"}').sha256_12).toBe("<redacted>"); // 只收小写十六进制
+  });
+});

@@ -90,6 +90,11 @@ export function allowPreviewText(value: PyValue): boolean {
   return typeof value === "string" && redactSecrets(value) === value;
 }
 
+/** 正文 sha256 的前 12 位（scripts/kit_roles.py 的 _hub_reply_preview 给出 sha256_12）：只收 12 位小写十六进制的字符串，不放行 null。 */
+export function allowSha256_12(value: PyValue): boolean {
+  return typeof value === "string" && /^[0-9a-f]{12}$/u.test(value);
+}
+
 /**
  * 七端岗位每一回合拿到了什么（scripts/kit_roles.py 的 _hub_turn 与 _hub_last_turn，r3 T047 片一）：内核在每行加
  * turn 与 last_turn 两个对象——turn 是 {timeout_seconds, tools, budgets}（budgets 只在载体是 quizs 的岗位有，
@@ -289,6 +294,8 @@ export const QUIZS_LIVE_ALLOW: AllowList = [
  * 字段（profile/runtime/adapter/provider/model/thinking；mode 是枚举，不进白名单，照 redactSecrets 处理）、
  * hub_changes.*（岗位名，两侧的 source、六个绑定字段与替补的六个字段；r3 第 162 轮）、
  * resources.*.changed_keys.*、notes.*、warnings.*、running_attempts.*、running_turns.*（改到的岗位此刻在跑的回合，r3 第 163 轮）。
+ * T083 片一在末尾追加 8 条 preview.*（站主回信的预览对象，config hub reply：from/to/type 三个枚举、task_id、
+ * in_reply_to、rework、carry 与 sha256_12；decision/facts_checked/chars 不登记，布尔与整数照 redactJson 的默认口径放行）。
  * 白名单不为任何凭据值开口子；unreadable 不进
  * 白名单（内核的报错文字，照 messages 逐项过 redactSecrets）。放行的值原样保留，该遮的位置（凭据形状、敏感键下的值）
  * 一律变成 <redacted>。
@@ -338,6 +345,14 @@ export const PREVIEW_ALLOW: AllowList = [
   [["warnings", "*"], allowPreviewText],
   [["running_attempts", "*"], allowPreviewText],
   [["running_turns", "*"], allowPreviewText],
+  [["preview", "from"], allowEnum("站主")],
+  [["preview", "to"], allowEnum("womovie-c8")],
+  [["preview", "type"], allowEnum("回复")],
+  [["preview", "task_id"], allowHubLetterTaskId],
+  [["preview", "in_reply_to"], allowHubLetterMsgId],
+  [["preview", "rework"], allowEnum(null, "1-plan", "2-contract", "3-gate-pre", "4-audit-pre", "5-exec", "6-gate-post", "7-audit-post")],
+  [["preview", "carry"], allowEnum(null)],
+  [["preview", "sha256_12"], allowSha256_12],
 ];
 
 /**

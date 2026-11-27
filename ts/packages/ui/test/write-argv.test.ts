@@ -75,10 +75,10 @@ describe("W1：七条基础 argv 过内核真正的解析器（dry_run/json/expe
     }
   });
 
-  it("config 组加 --yes 解析出 yes 为真；plugins 组没有 --yes", () => {
+  it("config 组加 --yes 解析出 yes 为真；plugins 组与 config hub reply 没有 --yes", () => {
     for (const [name, base] of Object.entries(WRITE_ARGV)) {
-      if (base[0] === "plugins") {
-        expect(() => parse([...base, "--yes"]), `${name}（plugins）不该接受 --yes`).toThrow();
+      if (base[0] === "plugins" || name === "hub.reply") {
+        expect(() => parse([...base, "--yes"]), `${name} 不该接受 --yes`).toThrow();
       } else {
         expect(parse([...base, "--yes"]).yes, `${name} 应解析出 yes`).toBe(true);
       }
@@ -86,14 +86,14 @@ describe("W1：七条基础 argv 过内核真正的解析器（dry_run/json/expe
   });
 });
 
-describe("W2：开放集合 = 内核 --dry-run 集合 = 14 条；不开放名单被拒且不相交", () => {
-  it("OPEN_WRITE_COMMAND_PATHS 恰好 14 条，与内核 --dry-run 集合逐条相等", () => {
-    // config hub set、config hub unset 已由 T031 挪进开放集合，PENDING_WRITE_COMMAND_PATHS 现在是空数组（导出保留给后续片）。
+describe("W2：开放集合 = 内核 --dry-run 集合 = 15 条；不开放名单被拒且不相交", () => {
+  it("OPEN_WRITE_COMMAND_PATHS 恰好 15 条，与内核 --dry-run 集合逐条相等", () => {
+    // config hub set、config hub unset 由 T031、config hub reply 由 T083 片一挪进开放集合，PENDING_WRITE_COMMAND_PATHS 现在是空数组（导出保留给后续片）。
     // 两张表合起来仍要与内核的集合逐条相等、互不相交：内核再加可预览的写命令时照旧会被拦下来。
     const open = [...OPEN_WRITE_COMMAND_PATHS].sort();
     const known = [...OPEN_WRITE_COMMAND_PATHS, ...PENDING_WRITE_COMMAND_PATHS].sort();
     const seen = dryRunCommands().map((path) => path.join(" ")).sort();
-    expect(open).toHaveLength(14);
+    expect(open).toHaveLength(15);
     expect(new Set(known).size, "开放的与还没做路由的不相交").toBe(known.length);
     expect(seen).toEqual(known);
   });
@@ -131,6 +131,7 @@ describe("W3：七条基础 argv 不含 --dry-run/--json/--expect-state/--yes", 
       "runtime.remove": { runtime: "demo-runtime" },
       "hub.set": { post: "coordinator", profile: "demo-profile", fallback: "demo-fallback" },
       "hub.unset": { post: "coordinator" },
+      "hub.reply": { task: "T083", reply_to: "20261127T120000000000Z-planner-opus-abcdef", text: "demo reply body" },
     };
     for (const [action, args] of Object.entries(examples)) {
       const argv = buildWriteArgv(action, args);
@@ -164,7 +165,7 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
       bad(name, {}, "action 不合法");
     }
     expect(Object.keys(WRITE_ACTIONS).sort()).toEqual([
-      "config.rollback", "hub.set", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
+      "config.rollback", "hub.reply", "hub.set", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
       "profile.add", "profile.edit", "profile.remove", "role.set", "runtime.add", "runtime.remove",
     ]);
   });
@@ -293,5 +294,67 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
       "config", "hub", "set", "coordinator", "demo-profile", "--fallback=demo-fallback",
     ]);
     expect(buildWriteArgv("hub.unset", { post: "coordinator" })).toEqual(["config", "hub", "unset", "coordinator"]);
+  });
+
+  it("hub.reply 的 task/reply_to/text/decision/rework 取值（先合法基线，再只改受测条件）", () => {
+    const replyTo = "20261127T120000000000Z-planner-opus-abcdef";
+    const base = { task: "T083", reply_to: replyTo, text: "demo reply body" };
+    ok("hub.reply", base);
+    ok("hub.reply", { ...base, decision: true });
+    ok("hub.reply", { ...base, decision: false });
+    ok("hub.reply", { ...base, rework: "2-contract" });
+    // task：T 加 3 到 6 位 ASCII 数字；小写 slug（base 的 TASK_ID_RE）与位数不对都不合法
+    bad("hub.reply", { ...base, task: "T-83" }, "task 不合法");
+    bad("hub.reply", { ...base, task: "t083" }, "task 不合法");
+    bad("hub.reply", { ...base, task: "T08" }, "task 不合法");
+    bad("hub.reply", { ...base, task: "T0831234" }, "task 不合法");
+    bad("hub.reply", { ...base, task: "demo-task" }, "task 不合法");
+    // reply_to：信件编号形状（小写十六进制段、十个发信人之一）
+    bad("hub.reply", { ...base, reply_to: "not-a-msg-id" }, "reply_to 不合法");
+    bad("hub.reply", { ...base, reply_to: "20261127T120000000000Z-planner-opus-ABCDEF" }, "reply_to 不合法");
+    bad("hub.reply", { ...base, reply_to: "20261127T120000000000Z-nope-abcdef" }, "reply_to 不合法");
+    // text：空（只有空白）、超 2000 码点、C0 控制字符、DEL
+    bad("hub.reply", { ...base, text: "   " }, "text 不合法");
+    bad("hub.reply", { ...base, text: "x".repeat(2001) }, "text 不合法");
+    bad("hub.reply", { ...base, text: "a\u0001b" }, "text 不合法");
+    bad("hub.reply", { ...base, text: "a\u007fb" }, "text 不合法");
+    ok("hub.reply", { ...base, text: "x".repeat(2000) });
+    ok("hub.reply", { ...base, text: "第一行\n第二行" }); // \n 在 \t\n\r 白名单里
+    // 码点边界（杀 UTF-16 长度）：1999 个 BMP 加 1 个非 BMP 字 = 2000 码点合法；2001 个不合法
+    ok("hub.reply", { ...base, text: "x".repeat(1999) + "\u{1f600}" });
+    bad("hub.reply", { ...base, text: "x".repeat(2000) + "\u{1f600}" }, "text 不合法");
+    // decision：只认布尔
+    bad("hub.reply", { ...base, decision: "true" }, "decision 不合法");
+    bad("hub.reply", { ...base, decision: 1 }, "decision 不合法");
+    // rework：七个阶段之一；JEV 的 3j-jev/6j-jev 与任意字符串都不合法
+    bad("hub.reply", { ...base, rework: "3j-jev" }, "rework 不合法");
+    bad("hub.reply", { ...base, rework: "6j-jev" }, "rework 不合法");
+    bad("hub.reply", { ...base, rework: "nope" }, "rework 不合法");
+    // carry 与 facts_checked 不开放（内核有这两个选项，本片不登记）
+    bad("hub.reply", { ...base, carry: "attempt-001" }, "参数含有未知键");
+    bad("hub.reply", { ...base, facts_checked: true }, "参数含有未知键");
+    // 缺必填键
+    bad("hub.reply", { reply_to: replyTo, text: "x" }, "参数缺少必填键");
+  });
+
+  it("buildWriteArgv 的 hub.reply：argv 逐项与次序，--body-b64 是标准 base64、解出来逐字等于正文", () => {
+    const replyTo = "20261127T120000000000Z-planner-opus-abcdef";
+    expect(buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: "demo reply body" })).toEqual([
+      "config", "hub", "reply", "--task=T083", `--reply-to=${replyTo}`, "--body-b64=ZGVtbyByZXBseSBib2R5",
+    ]);
+    // decision 两种写法是不取值的开关；缺省两个开关都不给
+    expect(buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: "x", decision: true })).toContain("--decision");
+    expect(buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: "x", decision: true })).not.toContain("--decision=true");
+    expect(buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: "x", decision: false })).toContain("--no-decision");
+    expect(buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: "x" }).some((p) => p.startsWith("--decision") || p.startsWith("--no-decision"))).toBe(false);
+    // 给了 decision 与 rework：--decision/--no-decision 在 --body-b64 之后、--rework= 在最后
+    expect(buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: "x", decision: true, rework: "2-contract" })).toEqual([
+      "config", "hub", "reply", "--task=T083", `--reply-to=${replyTo}`, "--body-b64=eA==", "--decision", "--rework=2-contract",
+    ]);
+    // base64 解出来逐字等于正文（含非 ASCII）
+    const body = "站主回复：可以开工";
+    const encoded = buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: body }).find((p) => p.startsWith("--body-b64="))?.slice("--body-b64=".length) ?? "";
+    expect(encoded).toBe("56uZ5Li75Zue5aSN77ya5Y+v5Lul5byA5bel");
+    expect(Buffer.from(encoded, "base64").toString("utf8")).toBe(body);
   });
 });
