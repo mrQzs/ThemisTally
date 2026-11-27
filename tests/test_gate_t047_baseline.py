@@ -83,6 +83,10 @@ BASELINE_PAGE_COUNT = 10
 # roles-styles.css（T038 S08 的基线前缀 sha256）、两份包内测试、ui 的两条路由文件）
 # 站主门禁准备（2026-11-17）：T048 要在 RolesPage 单独读一次 getQuizsLive、经 RolesView 传给 HubPosts，这两份不再字节冻结；
 # RolesPage 的并行四读与 load={loadRoles} 由 S10 钉住，RolesView 里 HubPosts 的写法由 T038、T045 的门禁钉住
+# 站主门禁收窄（2026-11-27）：ts/packages/ui/src/writeroutes.ts 不再字节冻结。第 231 轮的内核加了 config hub reply（带 --dry-run 的
+# 写命令），T031 门禁的 write-argv W2 要求“开放的加上 PENDING 等于内核里带 --dry-run 的写命令”，所以 PENDING_WRITE_COMMAND_PATHS
+# 必须加这一条；T083 还要在这里开放回信路由。T047 只是不许改它，这份冻结在 T047 落地之后已经完成任务；写路由的行为由 T031 的门禁
+# 与后续各片的门禁钉住
 BASELINE_DIGESTS = {
     f"{WEB_REL}/package.json": (820, "094d3622e54097e0f50f0ab2a71a5caa22491dba9d3ac6ef83047426f8c57f5a"),
     f"{WEB_REL}/package-lock.json": (108793, "1bc4e1fbfeb02a17280d0de1d98a5f3b2721fa91229c271c66d590d059d82d28"),
@@ -90,7 +94,6 @@ BASELINE_DIGESTS = {
     "ts/bun.lock": (25475, "a845dc902d2d410846d46610d6f4186b4f958bb06776662459abf76aa1b94f90"),
     f"{PAGES_RO}/roles-styles.css": (4282, "a81ce331e93a3ef9b06f44c76ee3c72d75c0a52f965169437bf9e9f8bd338d06"),
     f"{TESTS_REL}/roles-hub-logic.test.ts": (3724, "039a63b960171c919681cd66ac6b59583326afda6e7d861e74aee40c6dd4bf26"),
-    "ts/packages/ui/src/writeroutes.ts": (32897, "ef4dd4d345a0820d8031bfccabec97a6f6af05a25941d9f58ca8b57cbdc0fd76"),
 }
 
 # HUB_ROLES_ALLOW 既有的 15 条（T031 合同；路径、次序与校验函数一个都不动）
@@ -814,7 +817,7 @@ def test_s09_package_tests():
 
 def test_s10_shared_surfaces():
     """S10 / D12、D13、兼容性：共享面——src/mock 仍恰 14 份 JSON、src/pages 顶层仍恰 9 个 *Page.tsx；
-    禁改文件字节冻结（依赖与锁文件、roles-styles.css、两份包内测试、ui 的 readroutes/writeroutes）；
+    禁改文件字节冻结（依赖与锁文件、roles-styles.css、两份包内测试；ui 的 readroutes/writeroutes 先后由站主收窄出冻结）；
     RolesPage 的并行四读与 load={loadRoles} 一字不改（T048 起 RolesPage 可以另用 useState/useEffect 读一次 getQuizsLive）。"""
     problems = []
     mock_jsons = sorted(p.name for p in (REPO_ROOT / SRC_REL / "mock").glob("*.json"))
