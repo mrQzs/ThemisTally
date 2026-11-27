@@ -7,7 +7,7 @@ import { redactTokens } from "@themis/base/secrets";
 import { type ConfigArgs, cmdHistory, cmdSecret, cmdShow, cmdValidate } from "./commands.ts";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { PLUGINS_ACTIONS, type PluginsArgs, runPluginsCommand } from "./plugins-commands.ts";
-import { type HubMetricsSource, ROLES_COMMANDS, type RolesArgs, type RolesEnv, runRolesCommand } from "./roles-commands.ts";
+import { type HubMetricsSource, type HubReplyCommand, ROLES_COMMANDS, type RolesArgs, type RolesEnv, runRolesCommand } from "./roles-commands.ts";
 import { PROBE_COMMANDS, runProbeCommand } from "./roles-probe.ts";
 import { WriteMode, previewPayload, setWriteMode } from "./transaction.ts";
 import { type WriteArgs, cmdDecisions, cmdInit, cmdRollback, cmdSet, cmdUnset, writeContext } from "./write-commands.ts";
@@ -36,6 +36,7 @@ export const CONFIG_COMMANDS = [
   "config decisions",
   "config rollback",
   ...ROLES_COMMANDS.map((path) => `config ${path}`),
+  "config hub reply",
   ...PROBE_COMMANDS.map((path) => `config ${path}`),
   ...PLUGINS_ACTIONS.map((action) => `plugins ${action}`),
 ];
@@ -95,11 +96,15 @@ function runPlugins(args: PluginsArgs & WriteModeArgs, kit: Kit, lockWait: numbe
   }
 }
 
-/** hubMetrics：config hub metrics 要的 hub 统计（r3 第 228 轮），启动器只在这条命令上交来（hub 包依赖 config，这里引不到它）。 */
+/**
+ * hubMetrics：config hub metrics 要的 hub 统计（r3 第 228 轮）；hubReply：config hub reply 的落信（第 231 轮）。启动器只在这两条命令上交来
+ * （hub 包依赖 config，这里引不到它）。
+ */
 export async function runConfig(
   args: ConfigArgs & WriteArgs & WriteModeArgs & { readonly context?: ConfigContext },
   out: PyOut,
   hubMetrics: HubMetricsSource | null = null,
+  hubReply: HubReplyCommand | null = null,
 ): Promise<number> {
   const kitRoot = args.context?.kit_root;
   const rawWait = args.context?.lock_wait_seconds;
@@ -134,6 +139,10 @@ export async function runConfig(
         const handler = (o: PyOut): number => cmdRollback(writeContext(args, kit, lockWait, o), args);
         return inWriteMode(args) ? runInWriteMode(args, out, handler) : handler(out);
       }
+      case "config hub reply":
+        // kit_config.cmd_hub_reply：预览与令牌比的是信箱里的事实、拿的是信箱的状态锁，不走写模式
+        if (hubReply === null) throw new ConfigError("内部错误：启动器没有交来 hub 的回信（config hub reply）");
+        return await hubReply({ args: args as unknown as RolesArgs, out, open: () => writeContext(args, kit, lockWait, out), hubMetrics });
       default: {
         const path = args.command.slice(1).join(" ");
         const rolesEnv = (o: PyOut): RolesEnv => ({ args: args as unknown as RolesArgs, out: o, open: () => writeContext(args, kit, lockWait, o), hubMetrics });

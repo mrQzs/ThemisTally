@@ -2150,6 +2150,115 @@
       "required": [
         "command",
         "repo",
+        "task",
+        "reply_to",
+        "decision",
+        "no_decision",
+        "rework",
+        "carry",
+        "facts_checked",
+        "body_b64",
+        "dry_run",
+        "expect_state",
+        "json",
+        "context"
+      ],
+      "properties": {
+        "command": {
+          "const": [
+            "config",
+            "hub",
+            "reply"
+          ]
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "type": "string"
+        },
+        "reply_to": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "boolean"
+        },
+        "no_decision": {
+          "type": "boolean"
+        },
+        "rework": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "carry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "facts_checked": {
+          "type": "boolean"
+        },
+        "body_b64": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "expect_state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kit_root",
+            "lock_wait_seconds"
+          ],
+          "properties": {
+            "kit_root": {
+              "type": "string"
+            },
+            "lock_wait_seconds": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "repo",
         "json",
         "context"
       ],

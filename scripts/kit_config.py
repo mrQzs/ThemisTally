@@ -579,8 +579,13 @@ def _valid_record(record: Any) -> bool:
 
 
 def _append_audit(repo: Any, record: Dict[str, Any]) -> None:
-    """只在配置锁内调用：同一时间只有一个追加者。文件不以换行结尾时先补一个，中断留下的半行单独成行。"""
-    path = audit_path(repo)
+    """只在配置锁内调用：同一时间只有一个追加者。"""
+    _append_line(audit_path(repo), record)
+
+
+def _append_line(path: Path, record: Dict[str, Any]) -> None:
+    """审计文件追加一行（management.jsonl 与 r3 第 231 轮的 hub.jsonl 共用）：调用方保证同一时间只有一个追加者。文件不以换行
+    结尾时先补一个，中断留下的半行单独成行。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     prefix = b""
     if path.exists():
@@ -594,6 +599,26 @@ def _append_audit(repo: Any, record: Dict[str, Any]) -> None:
         handle.write(line)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+#: 站主经 config hub reply 落信的审计（r3 第 231 轮）：与 management.jsonl 同一个目录、同一种写法，另放一个文件。management.jsonl
+#: 的每一条都是某个配置资源（config、local）的事务，history、中断事务的补判与外部改动都逐条按资源解析它，信箱不是那里的资源
+HUB_AUDIT_NAME = "hub.jsonl"
+
+
+def hub_audit_path(repo: Any) -> Path:
+    return repo.agent_dir / AUDIT_DIR / HUB_AUDIT_NAME
+
+
+def append_hub_audit(repo: Any, action: str, fields: Dict[str, Any]) -> str:
+    """记一条站主改信箱的审计，交回审计编号（aud- 加 32 位十六进制，同配置写入的）。谁记 CODEKIT_ACTOR 的自声明（同 _actor：
+    桌面端本机服务给子进程设 user-ui，命令行没设记 undeclared），何时记 UTC 时刻，其余由 action 与 fields 给。只在信箱的状态锁里
+    调用：同一时间只有一个追加者。"""
+    record = {"record_type": "hub-audit", "schema_version": 1, "action": action, "audit_id": "aud-%s" % _secrets.token_hex(16),
+              "at": pd.utc_now(), "actor": _actor()}
+    record.update(fields)
+    _append_line(hub_audit_path(repo), record)
+    return record["audit_id"]
 
 
 def _secret_reason(data: bytes) -> Optional[str]:
@@ -953,6 +978,12 @@ def _roles_command(name: str) -> Callable[[argparse.Namespace], int]:
     def run(args: argparse.Namespace) -> int:
         return int(getattr(_kit_roles(), name)(args))
     return run
+
+
+def cmd_hub_reply(args: argparse.Namespace) -> int:
+    """config hub reply（r3 第 231 轮）：站主回信，由 kit_roles 办。它的预览与令牌比的是信箱里的事实、拿的是信箱的状态锁，
+    不走 run_in_write_mode（那一套比对的是配置文件、拿的是配置锁），--json 也不必与 --dry-run 一起用。"""
+    return int(_kit_roles().cmd_hub_reply(args))
 
 
 def _kit_roles() -> Any:
@@ -1670,7 +1701,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_roles_command("cmd_role"))
 
     p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信，"
-                                   "metrics 读各工人、各主任务的回合用量")
+                                   "metrics 读各工人、各主任务的回合用量；reply 是站主回一封站主收件箱里的信")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
     q.add_argument("--json", action="store_true")
@@ -1687,6 +1718,27 @@ def build_parser() -> argparse.ArgumentParser:
     q = actions.add_parser("metrics", help="各工人、各主任务的回合数、用时、花费与 token，执行端的 attempt（r3 第 228 轮）：--json 只交"
                                            "汇总（hub-metrics.v1），文字同 kit_hub.py metrics 的表；只读回合记录与账本，不读配置")
     q.add_argument("--json", action="store_true")
+    q = actions.add_parser("reply", help="站主回一封站主收件箱里的信（r3 第 231 轮）：校验与落信同 kit_hub.py send --type 回复，正文经 "
+                                         "--body-b64 交；--dry-run --json 预览，--expect-state 带预览给的令牌执行；落信后记审计 .agent/audit/hub.jsonl")
+    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字")
+    q.add_argument("--reply-to", required=True, dest="reply_to", metavar="MSG",
+                   help="被回的信的 msg-id：站主收件箱（inbox/站主 的 new/ 或 cur/）里的一封，它的 task-id 是这个主任务或它的阶段")
+    marking = q.add_mutually_exclusive_group()
+    marking.add_argument("--decision", action="store_true",
+                         help="记为站主决定：之后合同端交的合同末尾附上原文。合同写出来之前答复“提问”时默认就记")
+    marking.add_argument("--no-decision", action="store_true", dest="no_decision", help="不记为站主决定")
+    q.add_argument("--rework", help="同时要某一阶段返工（阶段后缀，例如 2-contract；JEV 不用返工）")
+    q.add_argument("--carry", help="随 --rework 2-contract 指名合同重写之后执行端接着哪个 attempt 的候选改（例如 attempt-001）")
+    q.add_argument("--facts-checked", action="store_true", dest="facts_checked",
+                   help="站主已核实规划依赖的仓库外事实（正文里写每条的结果），放行合同端开工")
+    q.add_argument("--body-b64", required=True, dest="body_b64", metavar="B64",
+                   help="正文：UTF-8 的标准 base64（不用命令行传原文，避开引号与换行），去掉首尾空白后 1 到 2000 字")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="只预览，不落信、不改状态（要与 --json 一起用）：信头、生效的决定与 state 令牌")
+    q.add_argument("--expect-state", dest="expect_state", metavar="STATE",
+                   help="预览给的 state：在信箱的状态锁里重算，主任务、被回的信或站主对它的回信在预览之后变了就退出 4、不落信")
+    q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或落下的 msg-id、生效的决定与审计编号")
+    q.set_defaults(func=cmd_hub_reply)
     q = actions.add_parser("set", help="<岗位> <profile>；适配器要在这个岗位允许的范围里")
     q.add_argument("post")
     q.add_argument("profile")
@@ -1828,7 +1880,7 @@ def main(argv: Optional[Sequence[str]] = None, repo: Optional[str] = None) -> in
         return EXIT_USAGE
     check_parsed(parser, args)
     try:
-        if hasattr(args, "dry_run") and (args.dry_run or args.json or args.expect_state is not None):
+        if args.func is not cmd_hub_reply and hasattr(args, "dry_run") and (args.dry_run or args.json or args.expect_state is not None):
             return run_in_write_mode(args)
         return int(args.func(args))
     except ConfigError as exc:

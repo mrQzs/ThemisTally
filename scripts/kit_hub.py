@@ -7754,6 +7754,16 @@ def cmd_task_cleanup(args: argparse.Namespace) -> int:
 def cmd_send(args: argparse.Namespace) -> int:
     hub = Hub(find_repo(args.repo))
     text = Path(args.file).read_text(encoding="utf-8") if args.file != "-" else sys.stdin.read()
+    meta, fields = owner_letter(args, text)
+    msg, decision, deferred = owner_send(hub, args, meta, fields)
+    owner_sent(msg, decision, getattr(args, "carry", None), deferred)
+    return EXIT_OK
+
+
+def owner_letter(args: Any, text: str) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """站主的信落信之前、不看状态的那几条校验（第 231 轮从 cmd_send 抽出，config hub reply 也用）：字数、--rework、--carry、
+    --facts-checked、--decision 的规矩与 letter_errors，交回信头与正文的栏目。args 要有 task、type、reply_to、rework、carry、
+    facts_checked、decision、no_decision（cmd_send 的 Namespace，或 config hub reply 照它搭的一份）。"""
     fields = {key: "无" for key in FIELDS}
     if len(text.strip()) > MAX_OWNER_CHARS:
         # 第 51 轮：以前悄悄截到 2000 字，T011 的门禁热修补信写了 2430 字，后面几条缺陷会整段丢掉
@@ -7779,10 +7789,22 @@ def cmd_send(args: argparse.Namespace) -> int:
     errors = letter_errors(meta, fields, len(fields["摘要"].splitlines()) + 5)
     if errors:
         raise HubError("；".join(errors), EXIT_USAGE)
+    return meta, fields
+
+
+def owner_send(hub: Hub, args: Any, meta: Dict[str, str], fields: Dict[str, str], dry_run: bool = False,
+               check: Optional[Callable[[Dict[str, Any], Optional[Dict[str, Any]]], None]] = None,
+               after: Optional[Callable[[str, bool], None]] = None) -> Tuple[Optional[str], bool, List[str]]:
+    """拿着信箱的状态锁核对主任务、落信、改状态（第 231 轮从 cmd_send 抽出）：交回 (msg-id, 记没记为站主决定, 只差 Scope 的越界)。
+    config hub reply 另给三样：dry_run 是预览（不拿锁，核对完就交回、msg-id 是 None，什么也不写）；check(state, ts) 在读出状态之后、
+    别的核对之前（令牌与被回的信）；after(msg, decision) 在存完状态、放锁之前（审计）。"""
+    carry, decision, no_decision = getattr(args, "carry", None), getattr(args, "decision", False), getattr(args, "no_decision", False)
     deferred: List[str] = []
-    with DirLock(hub.root / ".lock"):
+    with (contextlib.nullcontext() if dry_run else DirLock(hub.root / ".lock")):
         state = hub.load_state()
         ts = state["tasks"].get(args.task)
+        if check is not None:
+            check(state, ts)
         if decision and ts is None:
             raise HubError("没有登记主任务 %s" % args.task, EXIT_USAGE)
         # 第 50 轮：合同写出来之前，站主对“提问”的答复就是规划的决定，默认记下、附进之后的合同
@@ -7805,6 +7827,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             raise HubError("%s 没有待核实的仓库外事实%s" % (args.task, "：规划端还没交付，事实在交付时才登记。"
                            "这次先不带 --facts-checked 回复（核实结果写进正文），交付后内核会再来信" if early else ""),
                            EXIT_USAGE)
+        if dry_run:
+            return None, decision, deferred
         msg = hub.deliver(meta, fields)
         if ts is not None and args.type == "停止":
             ts["status"] = "stopped"
@@ -7830,15 +7854,26 @@ def cmd_send(args: argparse.Namespace) -> int:
             ts["exec"]["gate_claim"] = False  # 站主看过了：热修补还是返工执行端，按站主的答复办
             hub.append_event("exec.gate_claim_answered", task=args.task, msg=msg)
         hub.save_state(state)
+        if after is not None:
+            after(msg, decision)
+    return msg, decision, deferred
+
+
+def owner_sent(msg: str, decision: bool, carry: Optional[str], deferred: List[str]) -> None:
+    """落信之后告诉站主的几行（cmd_send 与 config hub reply 不带 --json 时）。"""
     print("已投递 %s" % msg)
     if decision:
         print("已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）")
     if carry is not None:
         print("合同重写之后，执行端接着 %s 的候选改（下一次派遣时用掉）" % carry)
     if deferred:
-        print("%s 有 %d 条越界不在原合同的 Scope 里（%s）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 "
-              "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来" % (carry, len(deferred), "、".join(deferred)))
-    return EXIT_OK
+        print(carry_note(carry, deferred))
+
+
+def carry_note(carry: Optional[str], deferred: List[str]) -> str:
+    """指名的 attempt 里只差 Scope 的越界（第 230 轮）：派遣时照重写之后的那一版重算。config hub reply 的预览与 --json 放进 notes。"""
+    return ("%s 有 %d 条越界不在原合同的 Scope 里（%s）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 "
+            "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来" % (carry, len(deferred), "、".join(deferred)))
 
 
 def cmd_exec_recheck(args: argparse.Namespace) -> int:

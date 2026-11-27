@@ -305,10 +305,29 @@ export function hubTaskLetters(agentDir: string, names: readonly string[], task:
   for (const [path, name, unread] of letterFiles(join(agentDir, "mailbox"), names)) {
     const letter = letterRow(path, name, unread);
     if (letter === null) continue;
-    const taskId = letter.get("task_id");
-    if (task === null || (typeof taskId === "string" && (taskId === task || taskId.startsWith(`${task}-`)))) found.push(letter);
+    if (task === null || hubOfTask(letter.get("task_id"), task)) found.push(letter);
   }
   return found;
+}
+
+/** kit_roles._hub_of_task：头部的 task-id 是这个主任务或以它加 - 开头（config hub letters 的 --task、config hub reply 的 --reply-to 共用）。 */
+export function hubOfTask(taskId: PyValue | undefined, task: string): boolean {
+  return typeof taskId === "string" && (taskId === task || taskId.startsWith(`${task}-`));
+}
+
+/** kit_roles._hub_letter_index（config hub reply，r3 第 231 轮）：一个收件人 new/ 与 cur/ 里的信，文件名 → [路径, 未读]，规矩同 letterFiles，同名的 new 在 cur 前。 */
+export function hubLetterIndex(agentDir: string, name: string): Map<string, [string, boolean]> {
+  const index = new Map<string, [string, boolean]>();
+  for (const [path, entry, unread] of letterFiles(join(agentDir, "mailbox"), [name])) if (!index.has(entry)) index.set(entry, [path, unread]);
+  return index;
+}
+
+/** kit_roles._hub_named_letter：index 里这个文件名的信与它解析出的十个键（letterRow）；没有、解析不出的 null。 */
+export function hubNamedLetter(index: ReadonlyMap<string, [string, boolean]>, fileName: string): [string, PyDict] | null {
+  const found = index.get(fileName);
+  if (found === undefined) return null;
+  const letter = letterRow(found[0], fileName, found[1]);
+  return letter === null ? null : [found[0], letter];
 }
 
 /** kit_roles._hub_letter_files：names 里各收件人的（路径, 文件名, 未读），按（文件名，收件人在 names 里的次序，new 在 cur 前）排。 */

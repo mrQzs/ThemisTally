@@ -6,11 +6,15 @@
 //     本机文件的写与删、preset use 列出的合同版本记录。
 // PATH 前面放临时目录里的假 pi、claude（只解析、不运行），后面接原来的 PATH（git、python 要用）。凭据库设 off。
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { BODY_LIMIT } from "@themis/config/roles-binding";
+import { Hub, canonicalState } from "@themis/hub/mailbox";
+import { newTaskState } from "@themis/hub/taskstate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type Command, CONTEXT, RUNNERS, gitRepo, run, shown, state } from "./config-cli.ts";
+import { type Command, CONTEXT, RUNNERS, type Runner, gitRepo, normalize, run, shown, state } from "./config-cli.ts";
 import { REPO, removeDir, scratchDir } from "./harness.ts";
 
 const ROOT = realpathSync.native(scratchDir("roles-cmd"));
@@ -1216,4 +1220,293 @@ describe("hub metrics（r3 第 228 轮，界面的“用量按工人”）", () 
     expect(config["status"]).toBe(0);
     expect(lfText(String(config["stdout"]))).toBe(lfText(done.stdout));
   });
+});
+
+// --- hub reply（r3 第 231 轮，站主回信）：校验与落信同 kit_hub.py send --type 回复；--dry-run --json 什么也不写；--expect-state 先比令牌；
+// 落信之后记审计 .agent/audit/hub.jsonl。每种实现各在一份新摆的夹具上跑同一串命令，逐步的输出与最后的信箱、审计都与 Python 一致 -----------
+
+/** 站主收件箱里的信：(msg-id, 盒子, 发信人, task-id, 类型)；task-id 是 null 的那封头部没有这一行（同 test_kit_roles 的 REPLY_INBOX）。 */
+const REPLY_INBOX: readonly (readonly [string, string, string, string | null, string])[] = [
+  ["20261126T010001000000Z-planner-opus-a00001", "new", "planner-opus", "T001-1-plan", "提问"],
+  ["20261126T010002000000Z-kernel-a00002", "cur", "内核", "T001", "阻塞"],
+  ["20261126T010003000000Z-kernel-a00003", "cur", "内核", "T002", "核验"],
+  ["20261126T010004000000Z-kernel-a00004", "new", "内核", "T0011", "核验"],
+  ["20261126T010005000000Z-kernel-a00005", "new", "内核", null, "核验"],
+  ["20261126T010006000000Z-kernel-a00006", "new", "内核", "T003", "提问"],
+];
+const [QUESTION, BLOCKED, OTHER_TASK, LOOKALIKE, NO_TASK, UNREGISTERED] = REPLY_INBOX.map((row) => row[0]) as [string, string, string, string, string, string];
+/** 站主早先回过 BLOCKED 的一封与内核一封 in-reply-to 是 QUESTION 的信（都在协调人的 cur/ 里，账本记着投递）。 */
+const EARLIER = "20261126T010010000000Z-owner-a00010";
+const KERNEL_ECHO = "20261126T010011000000Z-kernel-a00011";
+const OWNER_MSG = /[0-9]{8}T[0-9]{12}Z-owner-[0-9a-f]{6}/gu;
+const REPLY_AT = "2026-11-26T01:00:00Z";
+const DECIDED = "已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）";
+const STALE_TAIL = " 在预览之后变了：什么也没写，重新预览";
+const NOT_IN_INBOX = "不是站主收件箱（inbox/站主 的 new/ 或 cur/）里的信";
+const REFUSED = "attempt-001 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（out_of_scope）之外越界 0 条";
+const CARRY_NOTE = "attempt-001 有 1 条越界不在原合同的 Scope 里（src/新文件.ts）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 "
+  + "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来";
+const b64Of = (text: string): string => Buffer.from(text, "utf8").toString("base64");
+const sha256Of = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
+
+/** T001、T002 两个主任务（T001 的合同还没写出来，T003 没登记）与上面两组信；edit 再改 T001。 */
+function replyMailbox(repo: string, edit: (ts: PyDict) => void = () => undefined): void {
+  new Hub(repo).ensure();
+  const t001 = newTaskState("T001", "doc", "改文档", "a".repeat(40), true, REPLY_AT);
+  edit(t001);
+  put(stateOf(repo), canonicalState(new Map<string, PyValue>([["tasks", new Map<string, PyValue>([["T001", t001], ["T002", newTaskState("T002", "ui", "改界面", "a".repeat(40), true, REPLY_AT)]])]])));
+  for (const [msgId, box, sender, taskId, kind] of REPLY_INBOX) {
+    mail(repo, "站主", box, `${msgId}.md`, letterText({ "msg-id": msgId, from: sender, to: "站主", "task-id": taskId, type: kind }, [`摘要: 第 ${msgId.slice(-2)} 封`]));
+  }
+  const events = [EARLIER, KERNEL_ECHO].map((msgId) => {
+    const sender = msgId === EARLIER ? "站主" : "内核";
+    const text = letterText({ "msg-id": msgId, from: sender, to: "womovie-c8", "task-id": "T001", "in-reply-to": msgId === EARLIER ? BLOCKED : QUESTION, type: "回复" });
+    mail(repo, "womovie-c8", "cur", `${msgId}.md`, text);
+    return JSON.stringify({ at: REPLY_AT, event: "letter.delivered", msg_id: msgId, sender, sha256: sha256Of(text), task_id: "T001", to: "womovie-c8", type: "回复" });
+  });
+  put(join(mailboxOf(repo), "ledger", "events.jsonl"), [...events, ""].join(LF));
+}
+
+/** t001-doc 的 attempt-001：跑满了时限、候选里有活，越界是一条只差 Scope 的新文件（发信时先不算，交回提示）。 */
+function carryableAttempt(repo: string): void {
+  const run = join(repo, ".agent", "runs", "t001-doc", "attempt-001");
+  put(join(run, "state.json"), JSON.stringify({ state: "TIMEOUT" }));
+  put(join(run, "candidate.patch"), "diff");
+  put(join(run, "scope.json"), JSON.stringify({ violations: [{ path: "src/新文件.ts", kind: "out_of_scope" }] }));
+}
+
+interface ReplyOptions {
+  readonly task?: string;
+  readonly to?: string;
+  readonly body?: string;
+  readonly b64?: string;
+  readonly decision?: boolean;
+  readonly noDecision?: boolean;
+  readonly rework?: string;
+  readonly carry?: string;
+  readonly factsChecked?: boolean;
+  readonly dryRun?: boolean;
+  readonly expectState?: string;
+  readonly json?: boolean;
+}
+/** hub reply：argv 照给的选项拼（正文缺省是“选 A”的 base64），pyargs 是 argparse 的 Namespace。 */
+function replyCommand(options: ReplyOptions = {}): Command {
+  const task = options.task ?? "T001";
+  const to = options.to ?? QUESTION;
+  const body = options.b64 ?? b64Of(options.body ?? "选 A");
+  const json = options.json ?? Boolean(options.dryRun);
+  const argv = [
+    "--task", task, "--reply-to", to, "--body-b64", body, ...(options.decision ? ["--decision"] : []), ...(options.noDecision ? ["--no-decision"] : []),
+    ...(options.rework !== undefined ? ["--rework", options.rework] : []), ...(options.carry !== undefined ? ["--carry", options.carry] : []),
+    ...(options.factsChecked ? ["--facts-checked"] : []), ...(options.dryRun ? ["--dry-run"] : []),
+    ...(options.expectState !== undefined ? [`--expect-state=${options.expectState}`] : []), ...(json ? ["--json"] : []),
+  ];
+  return roles(["hub", "reply"], argv, {
+    task, reply_to: to, decision: Boolean(options.decision), no_decision: Boolean(options.noDecision), rework: options.rework ?? null,
+    carry: options.carry ?? null, facts_checked: Boolean(options.factsChecked), body_b64: body, dry_run: Boolean(options.dryRun),
+    expect_state: options.expectState ?? null, json,
+  });
+}
+
+/** 一步：一条命令；或由之前各步的 stdout 拼出的命令（带上预览给的令牌）；或在两条命令之间改信箱。 */
+type ReplyStep = Command | ((stdouts: readonly string[]) => Command) | { readonly act: (repo: string) => void };
+const tokenOf = (stdout: string | undefined): string => String((JSON.parse(stdout ?? "{}") as { state?: unknown }).state);
+const editState = (change: (tasks: Record<string, Record<string, unknown>>) => void) => (repo: string): void => {
+  const data = JSON.parse(readFileSync(stateOf(repo), "utf8")) as { tasks: Record<string, Record<string, unknown>> };
+  change(data.tasks);
+  writeFileSync(stateOf(repo), `${JSON.stringify(data, null, 2)}${LF}`);
+};
+
+interface ReplyScene {
+  readonly name: string;
+  readonly setup: (repo: string) => void;
+  readonly steps: readonly ReplyStep[];
+  /** Python 每一步的退出码（改信箱的一步记 null） */
+  readonly exits: readonly (number | null)[];
+  readonly expect: readonly string[];
+  readonly absent?: readonly string[];
+  readonly check?: (stdouts: readonly string[], repo: string) => void;
+}
+
+/**
+ * 跑完之后的信箱与审计（只看文件）：新落的信（协调人 new/ 里 owner 的信）先核账本记着它的 sha256，再换成占位；其余照原样。
+ * 审计目录列出文件名（management.jsonl 不该出现），hub.jsonl 整份。
+ */
+function replyFiles(repo: string): string {
+  const root = mailboxOf(repo);
+  let ledger = readFileSync(join(root, "ledger", "events.jsonl"), "utf8");
+  const parts: string[] = [];
+  for (const rel of readdirSync(root, { recursive: true, encoding: "utf8" }).sort()) {
+    const path = join(root, rel);
+    if (statSync(path).isDirectory() || rel.endsWith("events.jsonl")) continue;
+    if (rel.includes("womovie-c8") && rel.includes(`${BS}new${BS}`) && /-owner-[0-9a-f]{6}[.]md$/u.test(rel)) {
+      const sha = sha256Of(readFileSync(path));
+      expect(ledger, `账本记着 ${rel} 的 sha256`).toContain(sha);
+      ledger = ledger.replaceAll(sha, "<LETTER_SHA>");
+    }
+    parts.push(`${rel}${LF}${readFileSync(path, "utf8")}`);
+  }
+  const audit = join(repo, ".agent", "audit");
+  const names = existsSync(audit) ? readdirSync(audit).sort() : [];
+  parts.push(`ledger${LF}${ledger}`, `audit: ${names.join(",")}${LF}${names.includes("hub.jsonl") ? readFileSync(join(audit, "hub.jsonl"), "utf8") : ""}`);
+  return parts.join(`${LF}=====${LF}`);
+}
+
+/** 一种实现在一份新摆的夹具上跑完一个场景：逐步的（退出码、stdout、stderr）与最后的文件，落下的 msg-id 依次换成 <MSG1>…，再照 normalize 遮仓库、审计号与时刻。 */
+function replyRun(runner: Runner, scene: ReplyScene, index: number): { steps: unknown[]; files: string; stdouts: string[]; repo: string } {
+  const repo = gitRepo(join(ROOT, `hub-reply-${index}-${runner}`));
+  scene.setup(repo);
+  const raw: { status: number | null; stdout: string; stderr: string }[] = [];
+  for (const step of scene.steps) {
+    if ("act" in step) {
+      step.act(repo);
+      raw.push({ status: null, stdout: "", stderr: "" });
+      continue;
+    }
+    const command = typeof step === "function" ? step(raw.map((item) => item.stdout)) : step;
+    const result = run(runner, repo, command);
+    raw.push({ status: result.status, stdout: result.stdout.toString("utf8"), stderr: result.stderr.toString("utf8") });
+  }
+  const ids: string[] = [];
+  for (const item of raw) for (const found of item.stdout.matchAll(OWNER_MSG)) if (found[0] !== EARLIER && !ids.includes(found[0])) ids.push(found[0]);
+  const swap = (text: string): string => ids.reduce((acc, id, at) => acc.replaceAll(id, `<MSG${at + 1}>`), text);
+  const text = normalize(swap(`${JSON.stringify(raw)}${LF}#####${LF}${replyFiles(repo)}`), repo);
+  const [steps, files] = text.split(`${LF}#####${LF}`);
+  return { steps: JSON.parse(steps ?? "[]") as unknown[], files: files ?? "", stdouts: raw.map((item) => item.stdout), repo };
+}
+
+/** 用法错误的一串：预览与令牌的组合、任务号（先于正文）、正文（先于 send 的那几条）、send 的那几条，再是要看信箱的被回的信与主任务。 */
+const USAGE_STEPS: readonly Command[] = [
+  replyCommand({ dryRun: true, expectState: `v1;letter=absent;replies=absent;task=${"1".repeat(64)}` }), replyCommand({ dryRun: true, json: false, task: "T01" }),
+  replyCommand({ expectState: `v1;config=${"0".repeat(64)}` }), replyCommand({ task: "T01", b64: "QQ" }), replyCommand({ task: "T001-1-plan" }),
+  ...["QQ", "QQ=", "QR==", "Q-==", "中文", "=QQ="].map((value) => replyCommand({ b64: value, rework: "3j-jev" })),
+  replyCommand({ b64: Buffer.from([0xed, 0xa0, 0x80]).toString("base64") }), replyCommand({ b64: Buffer.from([0xc0, 0xaf]).toString("base64") }),
+  replyCommand({ body: ` ${LF}${String.fromCharCode(9)}` }), replyCommand({ body: String.fromCharCode(0x3000) }), replyCommand({ b64: "" }),
+  replyCommand({ body: "长".repeat(2001) }), replyCommand({ body: Array.from({ length: 36 }, (_unused, at) => `第 ${at} 行`).join(LF) }),
+  replyCommand({ rework: "6j-jev" }), replyCommand({ carry: "attempt-001" }), replyCommand({ rework: "2-contract", carry: "attempt-1" }),
+  replyCommand({ to: OTHER_TASK, json: true }), replyCommand({ to: LOOKALIKE, dryRun: true }), replyCommand({ to: NO_TASK }), replyCommand({ to: EARLIER }),
+  replyCommand({ to: QUESTION.toUpperCase() }), replyCommand({ to: `../站主/new/${QUESTION}` }), replyCommand({ factsChecked: true, dryRun: true }),
+  replyCommand({ rework: "2-contract", carry: "attempt-001" }), replyCommand({ task: "T003", to: UNREGISTERED, decision: true }),
+];
+
+const REPLY_SCENES: readonly ReplyScene[] = [
+  {
+    name: "用法错误：报一行错、退出 2、stdout 空，什么也不写；先核预览与令牌的组合、任务号、正文、send 的那几条，再核被回的信与主任务",
+    setup: (repo) => replyMailbox(repo),
+    steps: USAGE_STEPS,
+    exits: USAGE_STEPS.map(() => 2),
+    expect: [
+      "ERROR: --dry-run 与 --expect-state 不能一起用", "ERROR: --dry-run 只输出 JSON：加 --json", "ERROR: --expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state",
+      "ERROR: 任务号要是 T 加 3 到 6 位数字：T01", "ERROR: 任务号要是 T 加 3 到 6 位数字：T001-1-plan",
+      "ERROR: --body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", "ERROR: --body-b64 解出来不是 UTF-8",
+      "ERROR: 正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有", "ERROR: 信有 2001 字，超过 2000 字：压缩一下，或把细节写进仓库里的文件、在信里给路径",
+      "ERROR: 正文 41 行，超过 40 行：细节放进 report.md", "ERROR: --rework 只能随“回复”发，写阶段后缀（例如 2-contract；JEV 不用返工）",
+      "ERROR: --carry 只能随 --rework 2-contract 发，写 attempt 的目录名（例如 attempt-001）",
+      `ERROR: --reply-to ${OTHER_TASK} 不是 T001 的信：它的 task-id 是 T002`, `ERROR: --reply-to ${LOOKALIKE} 不是 T001 的信：它的 task-id 是 T0011`,
+      `ERROR: --reply-to ${NO_TASK} 不是 T001 的信：它的头部没有 task-id`, `ERROR: --reply-to ${EARLIER} ${NOT_IN_INBOX}`, `${QUESTION.toUpperCase()} ${NOT_IN_INBOX}`,
+      "ERROR: T001 没有待核实的仓库外事实：规划端还没交付", `ERROR: ${REFUSED}`, "ERROR: 没有登记主任务 T003",
+    ],
+    absent: ['"delivered"', "已投递", '"dry_run"'],
+    check: (stdouts, repo) => {
+      expect(stdouts.filter((stdout) => stdout !== ""), "stdout 都是空的").toEqual([]);
+      expect(existsSync(join(repo, ".agent", "audit")), "没有审计").toBe(false);
+    },
+  },
+  {
+    name: "--dry-run --json：信头、生效的决定（缺省照 send 算）、标志、正文的字数与 sha256 前 12 位、令牌，什么也不写",
+    setup: (repo) => {
+      replyMailbox(repo);
+      carryableAttempt(repo);
+    },
+    steps: [
+      replyCommand({ dryRun: true }), replyCommand({ dryRun: true, to: BLOCKED }), replyCommand({ dryRun: true, noDecision: true }),
+      replyCommand({ dryRun: true, decision: true, to: BLOCKED }), replyCommand({ dryRun: true, rework: "2-contract", carry: "attempt-001", body: "接着改" }),
+      { act: editState((tasks) => Object.assign(tasks["T001"]?.["contract"] as object, { version: 1 })) },
+      replyCommand({ dryRun: true }),
+    ],
+    exits: [0, 0, 0, 0, 0, null, 0],
+    expect: ['"dry_run": true', '"action": "hub.reply"', '"needs_yes": false', `"in_reply_to": "${QUESTION}"`, '"to": "womovie-c8"', '"chars": 3', CARRY_NOTE],
+    absent: ["选 A", "ERROR"],
+    check: (stdouts) => {
+      const at = (index: number): Record<string, Record<string, unknown>> => JSON.parse(stdouts[index] ?? "{}") as Record<string, Record<string, unknown>>;
+      expect(Object.keys(at(0)), "顶层的键与次序").toEqual(["dry_run", "action", "preview", "needs_yes", "notes", "state"]);
+      expect(at(0)["preview"]).toEqual({
+        from: "站主", to: "womovie-c8", task_id: "T001", in_reply_to: QUESTION, type: "回复", decision: true, rework: null, carry: null, facts_checked: false,
+        chars: 3, sha256_12: sha256Of("选 A").slice(0, 12),
+      });
+      expect([1, 2, 3, 4, 6].map((index) => at(index)["preview"]?.["decision"]), "答复的不是提问、--no-decision、--decision、带 --rework、合同写出来之后").toEqual([false, false, true, false, false]);
+      expect(String(at(0)["state"])).toMatch(/^v1;letter=[0-9a-f]{64};replies=absent;task=[0-9a-f]{64}$/u);
+      expect(String(at(1)["state"]), "站主回过 BLOCKED").toMatch(/^v1;letter=[0-9a-f]{64};replies=[0-9a-f]{64};task=[0-9a-f]{64}$/u);
+      expect(at(4)["notes"]).toEqual([CARRY_NOTE]);
+      expect(at(6)["state"], "合同版本变了，令牌跟着变").not.toBe(at(0)["state"]);
+    },
+  },
+  {
+    name: "落信：--json 交 msg-id、生效的决定、审计号；文字照 send 的几行；信、状态与账本照 send，审计不记正文",
+    setup: (repo) => {
+      replyMailbox(repo);
+      carryableAttempt(repo);
+    },
+    steps: [
+      replyCommand({ json: true, body: "选 A：照合同 v1 的写法" }), replyCommand({ to: BLOCKED, rework: "2-contract", carry: "attempt-001", body: "接着 attempt-001 改" }),
+      replyCommand({ task: "T003", to: UNREGISTERED, body: `第一行${CR}${LF}第二行` }),
+    ],
+    exits: [0, 0, 0],
+    expect: ['"delivered": "<MSG1>"', '"decision": true', '"audit": "<aud0>"', "已投递 <MSG2>", "合同重写之后，执行端接着 attempt-001 的候选改（下一次派遣时用掉）", CARRY_NOTE,
+      "已投递 <MSG3>", "owner_rework.requested", "owner_carry.requested", "owner.decision_recorded", '"actor": "user"', '"action": "hub.reply"', "摘要: 第一行"],
+    absent: ["management.jsonl", "ERROR"],
+    check: (stdouts, repo) => {
+      expect(Object.keys(JSON.parse(stdouts[0] ?? "{}"))).toEqual(["delivered", "decision", "audit", "notes"]);
+      expect(stdouts[1]?.split(CR + LF).join(LF).split(LF).length, "三行加末尾的换行").toBe(4);
+      const lines = readFileSync(join(repo, ".agent", "audit", "hub.jsonl"), "utf8").split(LF).filter((line) => line !== "");
+      expect(lines.length).toBe(3);
+      const first = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+      expect(Object.keys(first), "sort_keys 写出").toEqual([
+        "action", "actor", "at", "audit_id", "chars", "decision", "delivered", "expect_state", "flags", "in_reply_to", "record_type", "schema_version", "sha256", "task"]);
+      expect([first["chars"], first["sha256"], first["decision"], first["in_reply_to"]]).toEqual([14, sha256Of("选 A：照合同 v1 的写法"), true, QUESTION]);
+      expect((JSON.parse(lines[1] ?? "{}") as Record<string, unknown>)["flags"]).toEqual({ carry: "attempt-001", decision: false, facts_checked: false, no_decision: false, rework: "2-contract" });
+      expect(lines.join(LF), "审计不记正文").not.toContain("照合同");
+    },
+  },
+  {
+    name: "--expect-state：相符就落信；站主刚回过、被回的信不在了、主任务的状态变了都退出 4、不落信，报变了的几项；收信挪进 cur 不算变",
+    setup: (repo) => replyMailbox(repo),
+    steps: [
+      replyCommand({ dryRun: true }), (stdouts) => replyCommand({ json: true, expectState: tokenOf(stdouts[0]) }),
+      (stdouts) => replyCommand({ json: true, expectState: tokenOf(stdouts[0]) }),
+      replyCommand({ dryRun: true, to: BLOCKED }),
+      { act: (repo) => renameSync(join(mailboxOf(repo), "inbox", "站主", "cur", `${BLOCKED}.md`), join(mailboxOf(repo), "inbox", "站主", "new", `${BLOCKED}.md`)) },
+      { act: editState((tasks) => Object.assign(tasks["T001"] as object, { notes: ["一条备注"], coordinator_rejections: 3 })) },
+      (stdouts) => replyCommand({ expectState: tokenOf(stdouts[3]), to: BLOCKED, noDecision: true }),
+      replyCommand({ dryRun: true, to: OTHER_TASK, task: "T002" }),
+      { act: (repo) => unlinkSync(join(mailboxOf(repo), "inbox", "站主", "cur", `${OTHER_TASK}.md`)) },
+      { act: editState((tasks) => Object.assign(tasks["T002"] as object, { status: "stopped" })) },
+      (stdouts) => replyCommand({ expectState: tokenOf(stdouts[7]), to: OTHER_TASK, task: "T002" }),
+    ],
+    exits: [0, 0, 4, 0, null, null, 0, 0, null, null, 4],
+    expect: [`ERROR: 站主对 ${QUESTION} 的回信${STALE_TAIL}`, `ERROR: 被回的信 ${OTHER_TASK}、主任务 T002 的状态${STALE_TAIL}`, "已投递 <MSG2>", '"expect_state": "v1;letter='],
+    check: (stdouts) => {
+      expect([stdouts[2], stdouts[10]], "过期时 stdout 空").toEqual(["", ""]);
+    },
+  },
+];
+
+describe("hub reply（r3 第 231 轮，站主回信）", () => {
+  for (const [index, scene] of REPLY_SCENES.entries()) {
+    it(scene.name, () => {
+      const [python, ...others] = RUNNERS.map((runner) => ({ runner, ...replyRun(runner, scene, index) }));
+      const first = python as { steps: unknown[]; files: string; stdouts: string[]; repo: string };
+      const steps = first.steps as Record<string, unknown>[];
+      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.exits);
+      const text = `${steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF)}${LF}${first.files}`.split(CR + LF).join(LF);
+      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+      scene.check?.(first.stdouts, first.repo);
+      for (const other of others) {
+        const differ = other.steps.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: other.runner, python: steps[differ], other: other.steps[differ] }).toEqual(null);
+        expect(other.files, `${other.runner} 跑完的信箱与审计`).toBe(first.files);
+      }
+    }, 600_000);
+  }
 });

@@ -1,0 +1,192 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 231 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "T01 TS 令牌不算主任务的 status",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    [\"status\", ts.get(\"status\") ?? null],\n    [\"stages\", new Map",
+      "new": "    [\"stages\", new Map"
+    },
+    {
+      "name": "T02 TS 令牌算进整个阶段",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[suffix, objectOf(stages.get(suffix)).get(\"status\") ?? null]",
+      "new": "[suffix, objectOf(stages.get(suffix))]"
+    },
+    {
+      "name": "T03 TS 令牌不算待用的 owner_rework",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    [\"owner_rework\", ts.get(\"owner_rework\") ?? null], [\"owner_carry\", ts.get(\"owner_carry\") ?? null],",
+      "new": "    [\"owner_carry\", ts.get(\"owner_carry\") ?? null],"
+    },
+    {
+      "name": "T04 TS 令牌不算合同版本",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    [\"contract_version\", objectOf(ts.get(\"contract\")).get(\"version\") ?? null],\n",
+      "new": ""
+    },
+    {
+      "name": "T05 TS 令牌不算被回的信",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  const letter = found !== null ? sha256Hex(readFileSync(found[0])) : \"absent\";",
+      "new": "  const letter = \"absent\";"
+    },
+    {
+      "name": "T06 TS 回信不看 in-reply-to",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    if (sent !== null && sent[1].get(\"in_reply_to\") === msgId) found.push(",
+      "new": "    if (sent !== null) found.push("
+    },
+    {
+      "name": "T07 TS 回信不看发信人",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": " || !pyEq(event.get(\"sender\") ?? null, OWNER)) continue;",
+      "new": ") continue;"
+    },
+    {
+      "name": "T08 TS --expect-state 不比",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      if (args.expect_state != null && token !== args.expect_state) throw replyStale(",
+      "new": "      if (false) throw replyStale("
+    },
+    {
+      "name": "T09 TS 落信在比对之前",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    sent = await ownerSend(hub, owner, { dryRun: args.dry_run === true, check, after });",
+      "new": "    sent = await ownerSend(hub, owner, { dryRun: args.dry_run === true, after: (msg, decision) => { check(hub.loadState(), null); after(msg, decision); } });"
+    },
+    {
+      "name": "T10 TS 过期提示列出全部三项",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ".filter(([name]) => mine.get(name) !== theirs.get(name))",
+      "new": ".filter(() => true)"
+    },
+    {
+      "name": "T11 TS 过期时退出 2",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "什么也没写，重新预览`, EXIT_STALE);",
+      "new": "什么也没写，重新预览`, EXIT_USAGE);"
+    },
+    {
+      "name": "T12 TS 审计记了正文",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"chars\", BigInt(codePoints(summary).length)], [\"sha256\", sha256Hex(encodeUtf8(summary))],",
+      "new": "[\"chars\", BigInt(codePoints(summary).length)], [\"body\", summary], [\"sha256\", sha256Hex(encodeUtf8(summary))],"
+    },
+    {
+      "name": "T13 TS 审计写进 management.jsonl",
+      "file": "ts/packages/config/src/transaction.ts",
+      "old": "  appendLine(joinPath(ctx.repo.agentDir, AUDIT_DIR, HUB_AUDIT_NAME), record);",
+      "new": "  appendAudit(ctx.repo, record);"
+    },
+    {
+      "name": "T14 TS 审计的来源写死",
+      "file": "ts/packages/config/src/transaction.ts",
+      "old": "[\"at\", utcNow()], [\"actor\", actor(ctx)], ...fields,",
+      "new": "[\"at\", utcNow()], [\"actor\", \"user-ui\"], ...fields,"
+    },
+    {
+      "name": "T15 TS 决定的缺省算反",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    decision = decision || (!noDecision && ts !== null && kind === \"回复\" && !rework",
+      "new": "    decision = decision || (noDecision && ts !== null && kind === \"回复\" && !rework"
+    },
+    {
+      "name": "T16 TS --reply-to 不核任务",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (!hubOfTask(taskId, task)) throw new ConfigError(",
+      "new": "  if (false) throw new ConfigError("
+    },
+    {
+      "name": "T17 TS 被回的信在协调人的信箱里找",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "hubLetterIndex(ctx.repo.agentDir, OWNER)",
+      "new": "hubLetterIndex(ctx.repo.agentDir, COORDINATOR)"
+    },
+    {
+      "name": "T18 TS base64 不要求逐字还原",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (data.toString(\"base64\") !== value) throw new ConfigError(",
+      "new": "  if (false) throw new ConfigError("
+    },
+    {
+      "name": "T19 TS 解不出 UTF-8 的照收",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    text = pyDecodeUtf8(data);",
+      "new": "    text = data.toString(\"utf8\");"
+    },
+    {
+      "name": "T20 TS 空正文照收",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (!pyStrip(text)) throw new ConfigError(\"正文是空的",
+      "new": "  if (false) throw new ConfigError(\"正文是空的"
+    },
+    {
+      "name": "T21 TS 不做通用换行",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  text = text.split(CR + LF).join(LF).split(CR).join(LF);",
+      "new": "  text = `${text}`;"
+    },
+    {
+      "name": "T22 TS 预览也落信",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    if (options.dryRun) return null;",
+      "new": "    if (false) return null;"
+    },
+    {
+      "name": "T23 TS --dry-run 不带 --json 也预览",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (args.dry_run === true && args.json !== true) throw",
+      "new": "  if (false) throw"
+    },
+    {
+      "name": "T24 TS 令牌的形状不核",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (args.expect_state != null && !HUB_REPLY_STATE_RE.test(args.expect_state)) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T25 TS 预览交了正文",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"chars\", BigInt(codePoints(summary).length)], [\"sha256_12\", sha256Hex(encodeUtf8(summary)).slice(0, 12)],",
+      "new": "[\"chars\", BigInt(codePoints(summary).length)], [\"body\", summary], [\"sha256_12\", sha256Hex(encodeUtf8(summary)).slice(0, 12)],"
+    },
+    {
+      "name": "T26 TS 信的类型不是回复",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    task, type: \"回复\", reply_to: replyTo,",
+      "new": "    task, type: \"停止\", reply_to: replyTo,"
+    },
+    {
+      "name": "T27 TS 启动器没把回信交给 config",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "args.command.join(\" \") === \"config hub reply\" ?",
+      "new": "args.command.join(\" \") === \"config hub replies\" ?"
+    },
+    {
+      "name": "T28 TS 转交名单没有 config hub reply",
+      "file": "ts/packages/config/src/cli.ts",
+      "old": "  \"config hub reply\",\n",
+      "new": ""
+    },
+    {
+      "name": "T29 TS pyargs-v1 的 reply_to 收 null",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "        \"reply_to\": {\n          \"type\": \"string\"\n        },",
+      "new": "        \"reply_to\": {\n          \"type\": [\"string\", \"null\"]\n        },"
+    }
+  ]
+}

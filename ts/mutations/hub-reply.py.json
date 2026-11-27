@@ -1,0 +1,225 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "tests/test_kernel_impl.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "HubReply or config_handoff or config_and_plugins_leaf"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 令牌不算主任务的 status",
+      "file": "scripts/kit_roles.py",
+      "old": "    facts = {\"status\": ts.get(\"status\"), \"stages\": {suffix: _object(stages.get(suffix)).get(\"status\") for suffix in kh.STAGE_ORDER},",
+      "new": "    facts = {\"stages\": {suffix: _object(stages.get(suffix)).get(\"status\") for suffix in kh.STAGE_ORDER},"
+    },
+    {
+      "name": "P02 令牌只算第一个阶段的 status",
+      "file": "scripts/kit_roles.py",
+      "old": "for suffix in kh.STAGE_ORDER},",
+      "new": "for suffix in kh.STAGE_ORDER[:1]},"
+    },
+    {
+      "name": "P03 令牌算进阶段的时刻与备注（整个阶段）",
+      "file": "scripts/kit_roles.py",
+      "old": "\"stages\": {suffix: _object(stages.get(suffix)).get(\"status\") for",
+      "new": "\"stages\": {suffix: _object(stages.get(suffix)) for"
+    },
+    {
+      "name": "P04 令牌不算待用的 owner_rework",
+      "file": "scripts/kit_roles.py",
+      "old": "             \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"),",
+      "new": "             \"owner_carry\": ts.get(\"owner_carry\"),"
+    },
+    {
+      "name": "P05 令牌不算待用的 owner_carry",
+      "file": "scripts/kit_roles.py",
+      "old": "             \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"),",
+      "new": "             \"owner_rework\": ts.get(\"owner_rework\"),"
+    },
+    {
+      "name": "P06 令牌不算合同版本",
+      "file": "scripts/kit_roles.py",
+      "old": "             \"contract_version\": _object(ts.get(\"contract\")).get(\"version\")}",
+      "new": "             }"
+    },
+    {
+      "name": "P07 令牌不算被回的信",
+      "file": "scripts/kit_roles.py",
+      "old": "    letter = hashlib.sha256(found[0].read_bytes()).hexdigest() if found is not None else \"absent\"",
+      "new": "    letter = \"absent\""
+    },
+    {
+      "name": "P08 令牌不算站主的回信",
+      "file": "scripts/kit_roles.py",
+      "old": "    sent = hashlib.sha256(chr(10).join(replies).encode(\"utf-8\")).hexdigest() if replies else \"absent\"",
+      "new": "    sent = \"absent\""
+    },
+    {
+      "name": "P09 回信不看 in-reply-to",
+      "file": "scripts/kit_roles.py",
+      "old": "        if sent is not None and sent[1][\"in_reply_to\"] == msg_id:",
+      "new": "        if sent is not None:"
+    },
+    {
+      "name": "P10 回信不看发信人（内核的信也算）",
+      "file": "scripts/kit_roles.py",
+      "old": " and event.get(\"sender\") == kh.OWNER):",
+      "new": "):"
+    },
+    {
+      "name": "P11 --expect-state 不比",
+      "file": "scripts/kit_roles.py",
+      "old": "            if args.expect_state is not None and token != args.expect_state:",
+      "new": "            if False:"
+    },
+    {
+      "name": "P12 落信在比对之前",
+      "file": "scripts/kit_roles.py",
+      "old": "        msg, decision, deferred = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after)",
+      "new": "        msg, decision, deferred = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=None, after=lambda msg, decision: (check(None, kh.Hub(repo.root).load_state()[\"tasks\"].get(task)), after(msg, decision)))"
+    },
+    {
+      "name": "P13 过期提示列出全部三项",
+      "file": "scripts/kit_roles.py",
+      "old": "changed = [label % {\"msg\": msg_id, \"task\": task} for name, label in HUB_REPLY_FACTS if mine[name] != theirs[name]]",
+      "new": "changed = [label % {\"msg\": msg_id, \"task\": task} for name, label in HUB_REPLY_FACTS]"
+    },
+    {
+      "name": "P14 过期时退出 2",
+      "file": "scripts/kit_roles.py",
+      "old": "\"、\".join(changed), _kc().EXIT_STALE)",
+      "new": "\"、\".join(changed), EXIT_USAGE)"
+    },
+    {
+      "name": "P15 审计记了正文",
+      "file": "scripts/kit_roles.py",
+      "old": "\"chars\": len(body), \"sha256\": hashlib.sha256(body.encode(\"utf-8\")).hexdigest()})",
+      "new": "\"chars\": len(body), \"body\": body, \"sha256\": hashlib.sha256(body.encode(\"utf-8\")).hexdigest()})"
+    },
+    {
+      "name": "P16 审计记的是命令行的 --decision",
+      "file": "scripts/kit_roles.py",
+      "old": "\"task\": task, \"in_reply_to\": args.reply_to, \"decision\": decision,",
+      "new": "\"task\": task, \"in_reply_to\": args.reply_to, \"decision\": args.decision,"
+    },
+    {
+      "name": "P17 审计写进 management.jsonl",
+      "file": "scripts/kit_config.py",
+      "old": "    _append_line(hub_audit_path(repo), record)",
+      "new": "    _append_line(audit_path(repo), record)"
+    },
+    {
+      "name": "P18 审计的来源写死",
+      "file": "scripts/kit_config.py",
+      "old": "\"at\": pd.utc_now(), \"actor\": _actor()}",
+      "new": "\"at\": pd.utc_now(), \"actor\": \"user\"}"
+    },
+    {
+      "name": "P19 决定的缺省算反（答复提问不记、别的记）",
+      "file": "scripts/kit_hub.py",
+      "old": "                                and answers_question(hub, args.reply_to))",
+      "new": "                                and not answers_question(hub, args.reply_to))"
+    },
+    {
+      "name": "P20 --reply-to 不核任务",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not _hub_of_task(task_id, task):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P21 被回的信在协调人的信箱里找",
+      "file": "scripts/kit_roles.py",
+      "old": "_hub_letter_index(hub.root, kh.OWNER)",
+      "new": "_hub_letter_index(hub.root, kh.COORDINATOR)"
+    },
+    {
+      "name": "P22 base64 不要求逐字还原",
+      "file": "scripts/kit_roles.py",
+      "old": "    if data is None or base64.b64encode(data).decode(\"ascii\") != value:",
+      "new": "    if data is None:"
+    },
+    {
+      "name": "P23 解不出 UTF-8 的照收",
+      "file": "scripts/kit_roles.py",
+      "old": "        text = data.decode(\"utf-8\")",
+      "new": "        text = data.decode(\"utf-8\", \"replace\")"
+    },
+    {
+      "name": "P24 空正文照收",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not text.strip():",
+      "new": "    if False:"
+    },
+    {
+      "name": "P25 不做通用换行",
+      "file": "scripts/kit_roles.py",
+      "old": "    text = text.replace(chr(13) + chr(10), chr(10)).replace(chr(13), chr(10))",
+      "new": "    text = str(text)"
+    },
+    {
+      "name": "P26 不查 2000 字",
+      "file": "scripts/kit_hub.py",
+      "old": "    if len(text.strip()) > MAX_OWNER_CHARS:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P27 预览也落信",
+      "file": "scripts/kit_hub.py",
+      "old": "        if dry_run:\n            return None, decision, deferred",
+      "new": "        if False:\n            return None, decision, deferred"
+    },
+    {
+      "name": "P28 预览也拿信箱的状态锁",
+      "file": "scripts/kit_hub.py",
+      "old": "    with (contextlib.nullcontext() if dry_run else DirLock(hub.root / \".lock\")):",
+      "new": "    with DirLock(hub.root / \".lock\"):"
+    },
+    {
+      "name": "P29 --dry-run 不带 --json 也预览",
+      "file": "scripts/kit_roles.py",
+      "old": "    if args.dry_run and not args.json:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P30 令牌的形状不核",
+      "file": "scripts/kit_roles.py",
+      "old": "    if args.expect_state is not None and not HUB_REPLY_STATE_RE.fullmatch(args.expect_state):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P31 预览交了正文",
+      "file": "scripts/kit_roles.py",
+      "old": "\"chars\": len(body), \"sha256_12\": hashlib.sha256(body.encode(\"utf-8\")).hexdigest()[:12]}",
+      "new": "\"chars\": len(body), \"body\": body, \"sha256_12\": hashlib.sha256(body.encode(\"utf-8\")).hexdigest()[:12]}"
+    },
+    {
+      "name": "P32 信的类型不是回复",
+      "file": "scripts/kit_roles.py",
+      "old": "request = argparse.Namespace(task=task, type=\"回复\",",
+      "new": "request = argparse.Namespace(task=task, type=\"停止\","
+    },
+    {
+      "name": "P33 转交名单漏了 body_b64",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    (\"config\", \"hub\", \"reply\"): (\"repo\", \"task\", \"reply_to\", \"decision\", \"no_decision\", \"rework\", \"carry\", \"facts_checked\", \"body_b64\",\n                                 \"dry_run\", \"expect_state\", \"json\"),",
+      "new": "    (\"config\", \"hub\", \"reply\"): (\"repo\", \"task\", \"reply_to\", \"decision\", \"no_decision\", \"rework\", \"carry\", \"facts_checked\",\n                                 \"dry_run\", \"expect_state\", \"json\"),"
+    },
+    {
+      "name": "P34 hub reply 也走写模式",
+      "file": "scripts/kit_config.py",
+      "old": "        if args.func is not cmd_hub_reply and hasattr(args, ",
+      "new": "        if hasattr(args, "
+    }
+  ]
+}

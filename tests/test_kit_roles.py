@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1509,7 +1511,9 @@ class PreviewAndExpectedState(RolesRepo):
             ("runtime", "remove"): ["runtime", "remove", "spare"],
             ("rollback",): ["rollback", "{last}"],
             ("hub", "set"): ["hub", "set", "exec", "exec-low"],
-            ("hub", "unset"): ["hub", "unset", "exec"]}
+            ("hub", "unset"): ["hub", "unset", "exec"],
+            # r3 第 231 轮：站主回信；回的是 build_reply 夹具里 QUESTION 那封，正文是“选 A”的 base64
+            ("hub", "reply"): ["hub", "reply", "--task", "T001", "--reply-to", "20261126T010001000000Z-planner-opus-a00001", "--body-b64", "6YCJIEE="]}
 
     def setUp(self):
         super().setUp()
@@ -1555,6 +1559,7 @@ class PreviewAndExpectedState(RolesRepo):
         config = json.loads(self.config_file.read_text(encoding="utf-8"))
         config["kill_grace_seconds"] = 30
         self.write(config)
+        build_reply(self.repo)  # hub reply 回的信要在站主收件箱里（r3 第 231 轮）
         for path, argv in sorted(self.ARGV.items()):
             with self.subTest(command=path):
                 before = self.agent_files()
@@ -3143,6 +3148,422 @@ class HubMetrics(RolesRepo):
         with mock.patch.dict(sys.modules, {"kit_hub": None}):
             self.assertEqual(run_config(["hub", "metrics", "--json"], self.repo),
                              (1, "", "ERROR: config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+
+
+# --- config hub reply（r3 第 231 轮，站主回信）--------------------------------------------------------
+
+#: 站主收件箱里的信：(msg-id, 盒子, 发信人, task-id, 类型)；task-id 是 None 的那封头部没有这一行
+REPLY_INBOX = (("20261126T010001000000Z-planner-opus-a00001", "new", "planner-opus", "T001-1-plan", "提问"),
+               ("20261126T010002000000Z-kernel-a00002", "cur", "内核", "T001", "阻塞"),
+               ("20261126T010003000000Z-kernel-a00003", "cur", "内核", "T002", "核验"),
+               ("20261126T010004000000Z-kernel-a00004", "new", "内核", "T0011", "核验"),
+               ("20261126T010005000000Z-kernel-a00005", "new", "内核", None, "核验"),
+               ("20261126T010006000000Z-kernel-a00006", "new", "内核", "T003", "提问"))
+QUESTION, BLOCKED, OTHER_TASK, LOOKALIKE, NO_TASK, UNREGISTERED = (row[0] for row in REPLY_INBOX)
+#: 站主早先回过 BLOCKED 的一封（协调人的 cur/ 里，账本记着）；内核那封 in-reply-to 是 QUESTION，可它不是站主发的
+EARLIER, KERNEL_ECHO = "20261126T010010000000Z-owner-a00010", "20261126T010011000000Z-kernel-a00011"
+REPLY_PREVIEW_KEYS = ["from", "to", "task_id", "in_reply_to", "type", "decision", "rework", "carry", "facts_checked", "chars", "sha256_12"]
+REPLY_AUDIT_KEYS = ["action", "actor", "at", "audit_id", "chars", "decision", "delivered", "expect_state", "flags", "in_reply_to", "record_type",
+                    "schema_version", "sha256", "task"]
+REPLY_STATE_RE = re.compile("v1;letter=[0-9a-f]{64};replies=(?:[0-9a-f]{64}|absent);task=[0-9a-f]{64}")
+OWNER_MSG_RE = re.compile("[0-9]{8}T[0-9]{12}Z-owner-[0-9a-f]{6}")
+AT_RE = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+DECIDED = "已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）"
+STALE_TAIL = " 在预览之后变了：什么也没写，重新预览"
+NOT_IN_INBOX = "不是站主收件箱（inbox/站主 的 new/ 或 cur/）里的信"
+
+
+def b64(text):
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def build_reply(repo, edit=None):
+    """config hub reply 的夹具：T001、T002 两个主任务（T001 的合同还没写出来，T003 没登记），站主收件箱里 REPLY_INBOX 六封，协调人的 cur/
+    里站主早先回 BLOCKED 的一封与内核一封“回” QUESTION 的信，账本记着这两封的投递。edit(ts) 再改 T001。"""
+    import kit_hub as kh  # noqa: PLC0415
+    hub = kh.Hub(repo)
+    hub.ensure()
+    t001 = kh.new_task_state("T001", "doc", "改文档", "a" * 40, True)
+    if edit is not None:
+        edit(t001)
+    hub.save_state({"tasks": {"T001": t001, "T002": kh.new_task_state("T002", "ui", "改界面", "a" * 40, True)}})
+    for msg_id, box, sender, task_id, kind in REPLY_INBOX:
+        head = {"msg-id": msg_id, "from": sender, "to": "站主", "task-id": task_id, "type": kind}
+        text = letter_text(head, ["摘要: 第 %s 封" % msg_id[-2:]], drop=() if task_id else ("task-id",))
+        (hub.inbox("站主", box) / (msg_id + ".md")).write_bytes(text.encode("utf-8"))
+    for msg_id, sender, answered in ((EARLIER, "站主", BLOCKED), (KERNEL_ECHO, "内核", QUESTION)):
+        text = letter_text({"msg-id": msg_id, "from": sender, "to": "womovie-c8", "task-id": "T001", "in-reply-to": answered, "type": "回复"})
+        (hub.inbox("womovie-c8", "cur") / (msg_id + ".md")).write_bytes(text.encode("utf-8"))
+        hub.append_event("letter.delivered", msg_id=msg_id, sender=sender, to="womovie-c8", type="回复", task_id="T001",
+                         sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return hub
+
+
+def carryable_attempt(repo, violations):
+    """t001-doc 的 attempt-001：跑满了时限、候选里有活，越界是 violations（站主随 --rework 2-contract 指名接着改的那种）。"""
+    run = repo / ".agent" / "runs" / "t001-doc" / "attempt-001"
+    run.mkdir(parents=True)
+    (run / "state.json").write_text(json.dumps({"state": "TIMEOUT"}), encoding="utf-8")
+    (run / "candidate.patch").write_text("diff", encoding="utf-8")
+    (run / "scope.json").write_text(json.dumps({"violations": violations}, ensure_ascii=False), encoding="utf-8")
+
+
+class HubReply(RolesRepo):
+    """r3 第 231 轮：config hub reply 替站主回一封站主收件箱里的信。校验与落信同 kit_hub.py send --type 回复（同一份 owner_letter、
+    owner_send）；正文经 --body-b64；--dry-run --json 交预览与令牌、什么也不写；--expect-state 在信箱的状态锁里先重算令牌，不等退出 4；
+    落信之后在 .agent/audit/hub.jsonl 记一条（不记正文）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+        patcher = mock.patch.dict(os.environ, {"CODEKIT_ACTOR": "user-ui"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def reply(self, body, *flags, task="T001", to=QUESTION, repo=None):
+        return run_config(["hub", "reply", "--task", task, "--reply-to", to, "--body-b64", b64(body), *flags], repo or self.repo)
+
+    def delivered(self, body, *flags, **where):
+        """--json 落信：(落下的 msg-id, 整份输出)。"""
+        code, out, err = self.reply(body, *flags, "--json", **where)
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["delivered", "decision", "audit", "notes"])
+        self.assertRegex(payload["delivered"], OWNER_MSG_RE)
+        return payload["delivered"], payload
+
+    def preview(self, body="选 A", *flags, **where):
+        code, out, err = self.reply(body, *flags, "--dry-run", "--json", **where)
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["dry_run", "action", "preview", "needs_yes", "notes", "state"])
+        self.assertEqual(list(payload["preview"]), REPLY_PREVIEW_KEYS)
+        self.assertRegex(payload["state"], REPLY_STATE_RE)
+        return payload
+
+    def state(self, repo=None):
+        return json.loads(((repo or self.repo) / ".agent" / "mailbox" / "ledger" / "state.json").read_text(encoding="utf-8"))
+
+    def edit_state(self, change, repo=None):
+        import kit_hub as kh  # noqa: PLC0415
+        data = self.state(repo)
+        change(data["tasks"])
+        kh.Hub(repo or self.repo).save_state(data)
+
+    def events(self, repo=None):
+        path = (repo or self.repo) / ".agent" / "mailbox" / "ledger" / "events.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def audit_lines(self, repo=None):
+        path = (repo or self.repo) / ".agent" / "audit" / "hub.jsonl"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def letter_of(self, msg_id, repo=None):
+        return ((repo or self.repo) / ".agent" / "mailbox" / "inbox" / "womovie-c8" / "new" / (msg_id + ".md")).read_text(encoding="utf-8")
+
+    def snapshot(self):
+        return sorted((str(path.relative_to(self.repo)), path.read_bytes() if path.is_file() else None)
+                      for path in (self.repo / ".agent").rglob("*"))
+
+    def test_a_reply_lands_in_the_coordinators_inbox_and_is_recorded_like_send(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_reply(self.repo)
+        before = len(self.events())
+        msg, payload = self.delivered("选 A：照合同 v1 的写法")
+        self.assertEqual((payload["decision"], payload["notes"]), (True, []))  # 合同写出来之前答复“提问”：默认记为决定
+        meta, fields, _lines = kh.parse_letter(self.letter_of(msg))
+        self.assertEqual(meta, {"msg-id": msg, "from": "站主", "to": "womovie-c8", "task-id": "T001", "in-reply-to": QUESTION, "type": "回复"})
+        self.assertEqual((fields["摘要"], fields["需协调人决定"]), ("选 A：照合同 v1 的写法", "无"))
+        self.assertEqual([(item["msg"], item["text"]) for item in self.state()["tasks"]["T001"]["decisions"]], [(msg, "选 A：照合同 v1 的写法")])
+        added = self.events()[before:]
+        self.assertEqual([(e["event"], e.get("msg_id") or e.get("msg")) for e in added], [("letter.delivered", msg), ("owner.decision_recorded", msg)])
+        self.assertEqual((added[0]["sender"], added[0]["to"], added[0]["type"], added[0]["task_id"]), ("站主", "womovie-c8", "回复", "T001"))
+        self.assertEqual(added[0]["sha256"], hashlib.sha256(self.letter_of(msg).encode("utf-8")).hexdigest())
+        self.assertFalse((self.repo / ".agent" / "audit" / "management.jsonl").exists())  # 配置写入的审计不动
+        [record] = [json.loads(line) for line in self.audit_lines()]
+        # 审计记生效的决定（算好缺省之后的），各标志照命令行
+        self.assertEqual((record["decision"], record["flags"]["decision"], record["delivered"], record["audit_id"]), (True, False, msg, payload["audit"]))
+
+    def test_the_audit_record_has_who_when_what_and_no_body(self):
+        build_reply(self.repo)
+        body = "Q1 选 A，F4 核实过了（机密：不进审计）"
+        msg, payload = self.delivered(body, "--no-decision")
+        [line] = self.audit_lines()
+        record = json.loads(line)
+        self.assertEqual(list(record), REPLY_AUDIT_KEYS)  # sort_keys 写出，同 management.jsonl
+        self.assertRegex(record.pop("at"), AT_RE)
+        self.assertRegex(record["audit_id"], "aud-[0-9a-f]{32}")
+        self.assertEqual(record.pop("audit_id"), payload["audit"])
+        self.assertEqual(record, {
+            "action": "hub.reply", "actor": "user-ui", "chars": len(body), "decision": False, "delivered": msg, "expect_state": None,
+            "flags": {"carry": None, "decision": False, "facts_checked": False, "no_decision": True, "rework": None}, "in_reply_to": QUESTION,
+            "record_type": "hub-audit", "schema_version": 1, "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(), "task": "T001"})
+        self.assertNotIn("机密", line)
+        self.assertNotIn("Q1", line)
+        # 来源照现有审计：CODEKIT_ACTOR 的自声明，不合规的记 undeclared 并在 stderr 提一句
+        with mock.patch.dict(os.environ, {"CODEKIT_ACTOR": "Robot"}):
+            code, out, err = self.reply("再说一句", "--json", to=BLOCKED)
+        self.assertEqual((code, err), (0, "WARN  CODEKIT_ACTOR='Robot' 不是 user、user-ui 或 agent:<角色>，审计记为 undeclared" + LF))
+        self.assertEqual(json.loads(self.audit_lines()[1])["actor"], "undeclared")
+        with mock.patch.dict(os.environ, {"CODEKIT_ACTOR": ""}):
+            self.assertEqual(self.reply("第三句", to=BLOCKED)[0], 0)
+        self.assertEqual(json.loads(self.audit_lines()[2])["actor"], "undeclared")
+
+    def test_the_text_output_is_what_send_prints(self):
+        build_reply(self.repo)
+        code, out, err = self.reply("选 A")
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertRegex(lines[0], "已投递 " + OWNER_MSG_RE.pattern)
+        self.assertEqual(lines[1:], [DECIDED])
+        code, out, _err = self.reply("知道了", "--no-decision", to=BLOCKED)
+        self.assertEqual((code, len(out.splitlines())), (0, 1))
+
+    def twin(self, name, body, flags, to=QUESTION, edit=None, prepare=None):
+        """同一个夹具摆两份：一份由 config hub reply 回，一份由 kit_hub.py send --type 回复（正文写进文件）回。交回两边的
+        (退出码与 stdout, 新信, state.json, 新加的账本事件)，msg-id 与时刻都换成占位、信的 sha256 先核对再拿掉。"""
+        import kit_hub as kh  # noqa: PLC0415
+        sides = []
+        for side in ("reply", "send"):
+            repo = self.work / name / side
+            repo.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+            build_reply(repo, edit)
+            if prepare is not None:
+                prepare(repo)
+            before = len(self.events(repo))
+            if side == "reply":
+                code, out, err = run_config(["hub", "reply", "--task", "T001", "--reply-to", to, "--body-b64", b64(body), *flags], repo)
+            else:
+                (self.work / name / "reply.md").write_bytes(body.encode("utf-8"))
+                captured = io.StringIO()
+                with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(io.StringIO()):
+                    code = kh.main(["--repo", str(repo), "send", "T001", "--type", "回复", "--reply-to", to,
+                                    "--file", str(self.work / name / "reply.md"), *flags])
+                out, err = captured.getvalue(), ""
+            self.assertEqual((code, err), (0, ""), (side, out))
+            msg = OWNER_MSG_RE.search(out).group(0)
+            letter = self.letter_of(msg, repo)
+            added = self.events(repo)[before:]
+            self.assertEqual(added[0]["sha256"], hashlib.sha256(letter.encode("utf-8")).hexdigest(), side)
+            added[0].pop("sha256")
+
+            def shown(text, msg=msg):
+                return AT_RE.sub("<AT>", text.replace(msg, "<MSG>"))
+            state = (repo / ".agent" / "mailbox" / "ledger" / "state.json").read_text(encoding="utf-8")
+            sides.append((shown(out), shown(letter), shown(state), shown(json.dumps(added, ensure_ascii=False, sort_keys=True))))
+        self.assertEqual(sides[0], sides[1])
+        return sides[0]
+
+    def test_reply_and_send_land_the_same_letter_state_and_events(self):
+        def blocked(ts):
+            ts.update(status="blocked", coordinator_rejections=2)
+            ts["contract"]["version"] = 1
+            ts["exec"]["gate_claim"] = True
+
+        def facts(ts):
+            ts["stages"]["1-plan"]["status"] = "delivered"
+            ts["external_facts"] = {"pending": ["F1 仓库外的接口还在"]}
+
+        out, letter, state, events = self.twin("plain", "选 A", [])
+        self.assertIn(DECIDED, out)
+        self.assertIn('"decisions"', state)
+        out, letter, state, events = self.twin("no-decision", "选 A", ["--no-decision"])
+        self.assertNotIn('"decisions"', state)
+        out, letter, state, events = self.twin("blocked", "恢复吧", ["--decision"], to=BLOCKED, edit=blocked)
+        self.assertIn("exec.gate_claim_answered", events)
+        self.assertIn('"status": "active"', state)
+        out, letter, state, events = self.twin("rework", "合同第 3 条改成照旧", ["--rework", "2-contract"])
+        self.assertIn('"owner_rework"', state)
+        self.assertNotIn(DECIDED, out)  # 带了 --rework：不默认记为决定
+        out, letter, state, events = self.twin("facts", "F1 核实过了", ["--facts-checked"], edit=facts)
+        self.assertIn("external_facts.checked", events)
+        out, letter, state, events = self.twin("carry", "接着 attempt-001 改", ["--rework", "2-contract", "--carry", "attempt-001"],
+                                               prepare=lambda repo: carryable_attempt(repo, [{"path": "src/新文件.ts", "kind": "out_of_scope"}]))
+        self.assertIn("attempt-001 有 1 条越界不在原合同的 Scope 里（src/新文件.ts）", out)
+        self.assertIn('"owner_carry"', state)
+        # 换行照 send 读文件的通用换行：CRLF 与单独的 CR 都换成 LF
+        out, letter, state, events = self.twin("newlines", "第一行" + CR + LF + "第二行" + CR + "第三行", [])
+        self.assertIn("摘要: 第一行" + LF + "  第二行" + LF + "  第三行" + LF, letter)
+
+    def test_dry_run_previews_without_writing_or_locking(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_reply(self.repo)
+        before = self.snapshot()
+        with kh.DirLock(self.mailbox / ".lock"):  # 预览不拿信箱的状态锁（同配置的预览不拿配置锁）
+            payload = self.preview("选 A")
+        self.assertEqual(self.snapshot(), before)  # 不落信、不改状态、不记账本与审计
+        self.assertEqual({key: payload[key] for key in ("dry_run", "action", "needs_yes", "notes")},
+                         {"dry_run": True, "action": "hub.reply", "needs_yes": False, "notes": []})
+        self.assertEqual(payload["preview"], {
+            "from": "站主", "to": "womovie-c8", "task_id": "T001", "in_reply_to": QUESTION, "type": "回复", "decision": True, "rework": None,
+            "carry": None, "facts_checked": False, "chars": 3, "sha256_12": hashlib.sha256("选 A".encode("utf-8")).hexdigest()[:12]})
+        letter = (self.mailbox / "inbox" / "站主" / "new" / (QUESTION + ".md")).read_bytes()
+        self.assertTrue(payload["state"].startswith("v1;letter=%s;replies=absent;task=" % hashlib.sha256(letter).hexdigest()))
+        self.assertEqual(self.preview("选 A")["state"], payload["state"])  # 什么都没变：令牌照旧
+        self.assertNotIn("选 A", json.dumps(payload, ensure_ascii=False))  # 不交正文原文
+        # 站主回过的信：replies 不是 absent；内核那封“回” QUESTION 的信不算
+        self.assertNotIn("replies=absent", self.preview("再说一句", "--no-decision", to=BLOCKED)["state"])
+        carryable_attempt(self.repo, [{"path": "src/a.ts", "kind": "out_of_scope"}])
+        preview = self.preview("接着改", "--rework", "2-contract", "--carry", "attempt-001")
+        self.assertEqual({key: preview["preview"][key] for key in ("decision", "rework", "carry")}, {"decision": False, "rework": "2-contract", "carry": "attempt-001"})
+        self.assertEqual(preview["notes"], ["attempt-001 有 1 条越界不在原合同的 Scope 里（src/a.ts）：派遣时照重写之后的那一版重算，"
+                                            "新版本的 allowed_new_files 或 allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来"])
+
+    def test_the_default_decision_is_computed_like_send(self):
+        build_reply(self.repo)
+        self.assertTrue(self.preview()["preview"]["decision"])  # 合同写出来之前答复“提问”
+        self.assertFalse(self.preview("x", "--no-decision")["preview"]["decision"])
+        self.assertFalse(self.preview("x", "--rework", "1-plan")["preview"]["decision"])  # 带 --rework 不默认记
+        self.assertFalse(self.preview("x", to=BLOCKED)["preview"]["decision"])  # 答复的不是“提问”
+        self.assertTrue(self.preview("x", "--decision", to=BLOCKED)["preview"]["decision"])
+        self.edit_state(lambda tasks: tasks["T001"]["contract"].update(version=1))
+        self.assertFalse(self.preview()["preview"]["decision"])  # 合同写出来之后
+        self.assertTrue(self.preview("x", "--decision")["preview"]["decision"])
+        msg, payload = self.delivered("x")
+        self.assertFalse(payload["decision"])
+        self.assertNotIn("decisions", self.state()["tasks"]["T001"])
+
+    def test_a_matching_expect_state_delivers_and_a_stale_one_exits_4_without_writing(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_reply(self.repo)
+        token = self.preview()["state"]
+        msg, payload = self.delivered("选 A", "--expect-state", token)
+        self.assertEqual(json.loads(self.audit_lines()[0])["expect_state"], token)
+        before = self.snapshot()
+        code, out, err = self.reply("选 A", "--expect-state", token)  # 站主刚回过它：同一个令牌过期了
+        self.assertEqual((code, out, err), (4, "", "ERROR: 站主对 %s 的回信%s" % (QUESTION, STALE_TAIL) + LF))
+        self.assertEqual(self.snapshot(), before)
+        # 收信（从 new 挪到 cur）不算变：令牌照旧
+        token = self.preview("知道了", to=BLOCKED)["state"]
+        kh.Hub(self.repo).take(self.mailbox / "inbox" / "站主" / "new" / (UNREGISTERED + ".md"))
+        os.rename(str(self.mailbox / "inbox" / "站主" / "cur" / (BLOCKED + ".md")), str(self.mailbox / "inbox" / "站主" / "new" / (BLOCKED + ".md")))
+        self.assertEqual(self.reply("知道了", "--expect-state", token, to=BLOCKED)[0], 0)
+
+    def stale(self, change, expected, to=QUESTION):
+        """先预览，再 change，带着预览的令牌执行：退出 4、stdout 空、信箱与审计一个字节不变，报的是 expected 这几项。"""
+        token = self.preview("选 A", to=to)["state"]
+        change()
+        before = self.snapshot()
+        code, out, err = self.reply("选 A", "--expect-state", token, to=to)
+        self.assertEqual((code, out, err), (4, "", "ERROR: %s%s" % ("、".join(expected), STALE_TAIL) + LF))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_each_fact_the_token_covers(self):
+        self.setup_base()
+        task = "主任务 T001 的状态"
+        for change in (lambda tasks: tasks["T001"].update(status="blocked"),
+                       lambda tasks: tasks["T001"]["stages"]["2-contract"].update(status="assigned"),
+                       lambda tasks: tasks["T001"]["stages"]["7-audit-post"].update(status="delivered"),
+                       lambda tasks: tasks["T001"].update(owner_rework={"suffix": "2-contract", "msg": "m", "requested_at": "t", "text": "x"}),
+                       lambda tasks: tasks["T001"].update(owner_carry={"attempt": "attempt-001", "msg": "m", "at": "t"}),
+                       lambda tasks: tasks["T001"]["contract"].update(version=2)):
+            self.stale(lambda change=change: self.edit_state(change), [task])
+            self.edit_state(lambda tasks: tasks.update(T001=json.loads(json.dumps(self.base_t001))))
+        letter = self.mailbox / "inbox" / "站主" / "new" / (QUESTION + ".md")
+        saved = letter.read_bytes()
+        self.stale(letter.unlink, ["被回的信 %s" % QUESTION])
+        letter.write_bytes(saved)
+        self.stale(lambda: self.reply("先回一封", "--no-decision"), ["站主对 %s 的回信" % QUESTION])
+        # 几项一起变：照令牌的次序列出
+        self.stale(lambda: (letter.unlink(), self.edit_state(lambda tasks: tasks["T001"].update(status="stopped"))),
+                   ["被回的信 %s" % QUESTION, task])
+
+    def test_facts_the_token_leaves_out(self):
+        build_reply(self.repo)
+        for change in (lambda tasks: tasks["T001"]["stages"]["1-plan"].update(assigned_at="2026-11-26T09:00:00Z", note="在办"),
+                       lambda tasks: tasks["T001"].update(coordinator_rejections=3, notes=["一条备注"], created_at="2026-11-27T00:00:00Z"),
+                       lambda tasks: tasks["T002"].update(status="blocked"),
+                       lambda tasks: tasks["T001"].update(decisions=[{"msg": "m", "text": "x", "at": "t"}])):
+            token = self.preview()["state"]
+            self.edit_state(change)
+            self.assertEqual(self.preview()["state"], token)
+        token = self.preview()["state"]
+        build_letter = letter_text({"msg-id": "20261126T020000000000Z-kernel-b00001", "from": "内核", "to": "站主", "task-id": "T001", "type": "核验"})
+        (self.mailbox / "inbox" / "站主" / "new" / "20261126T020000000000Z-kernel-b00001.md").write_text(build_letter, encoding="utf-8")
+        self.assertEqual(self.preview()["state"], token)  # 收件箱里来了别的信
+        self.assertEqual(self.reply("选 A", "--expect-state", token)[0], 0)
+
+    def setup_base(self):
+        build_reply(self.repo)
+        self.base_t001 = self.state()["tasks"]["T001"]
+
+    def test_usage_errors_come_in_order_before_the_repository(self):
+        good = b64("选 A")
+        token = "v1;letter=%s;replies=absent;task=%s" % ("0" * 64, "1" * 64)
+        base64_error = "--body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）"
+
+        def argv(*flags, task="T001", body=good):
+            return ["hub", "reply", "--task", task, "--reply-to", QUESTION, "--body-b64", body, *flags]
+
+        cases = [(argv("--dry-run", "--json", "--expect-state", token), "--dry-run 与 --expect-state 不能一起用"),
+                 (argv("--dry-run"), "--dry-run 只输出 JSON：加 --json"),
+                 (argv("--dry-run", task="T01"), "--dry-run 只输出 JSON：加 --json")]  # 组合先于任务号
+        for bad in ("v1;config=" + "0" * 64, token.replace("v1;", "v2;"), token.upper(), token + ";", token.replace("absent", "ABSENT"),
+                    "v1;letter=absent;task=%s;replies=absent" % ("1" * 64), ""):
+            cases.append((argv("--expect-state", bad), "--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state"))
+        for task in ("T01", "t001", "T001-1-plan", "T0000001", "T001 ", "T٠٠١"):
+            cases.append((argv(task=task, body="QQ"), "任务号要是 T 加 3 到 6 位数字：%s" % task))  # 任务号先于正文
+        for body in ("QQ", "QQ=", "Q Q==", "QR==", "Q-==", "QQ==" + LF, "中文", "=QQ=", "QQ==QQ=="):
+            cases.append((argv("--rework", "3j-jev", body=body), base64_error))  # 正文先于 --rework 那几条
+        for raw in (bytes([0xFF, 0xFE]), bytes([0xED, 0xA0, 0x80]), bytes([0xC0, 0xAF]), "好".encode("utf-8")[:2]):
+            cases.append((argv(body=base64.b64encode(raw).decode("ascii")), "--body-b64 解出来不是 UTF-8"))
+        for blank in ("", " " + LF + chr(9), chr(0x3000), CR + LF):
+            cases.append((argv(body=b64(blank)), "正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有"))
+        cases += [(argv(body=b64("长" * 2001)), "信有 2001 字，超过 2000 字：压缩一下，或把细节写进仓库里的文件、在信里给路径"),
+                  (argv(body=b64(LF.join("第 %d 行" % n for n in range(36)))), "正文 41 行，超过 40 行：细节放进 report.md"),
+                  (argv("--rework", "3j-jev"), "--rework 只能随“回复”发，写阶段后缀（例如 2-contract；JEV 不用返工）"),
+                  (argv("--rework", "9-nope"), "--rework 只能随“回复”发，写阶段后缀（例如 2-contract；JEV 不用返工）"),
+                  (argv("--carry", "attempt-001"), "--carry 只能随 --rework 2-contract 发，写 attempt 的目录名（例如 attempt-001）"),
+                  (argv("--rework", "3-gate-pre", "--carry", "attempt-001"), "--carry 只能随 --rework 2-contract 发，写 attempt 的目录名（例如 attempt-001）"),
+                  (argv("--rework", "2-contract", "--carry", "attempt-1"), "--carry 只能随 --rework 2-contract 发，写 attempt 的目录名（例如 attempt-001）")]
+        plain = self.work / "plain"
+        plain.mkdir()
+        for args, message in cases:
+            for where in (self.repo, plain):  # 都在找仓库之前：不在 Git 仓库里也照样先报
+                for flags in ([[]] if "--dry-run" in args else [[], ["--json"]]):  # 预览的组合本身就看 --json
+                    self.assertEqual(run_config(args + flags, where), (2, "", "ERROR: %s" % message + LF), (args, where))
+        self.assertEqual(run_config(argv(body=b64("长" * 2000)) + ["--dry-run", "--json"], plain)[:2], (2, ""))  # 2000 字照收，接着才找仓库
+        self.assertIn("ERROR: 不在 Git 仓库里", run_config(argv(body=b64("长" * 2000)) + ["--dry-run", "--json"], plain)[2])
+        # 两种 --decision 同给：argparse 拒（退出 2），也在找仓库之前
+        code, out, err = run_config(argv("--decision", "--no-decision"), plain)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("argument --no-decision: not allowed with argument --decision", err)
+
+    def test_usage_errors_that_need_the_mailbox(self):
+        self.setup_base()
+        before = self.snapshot()
+        for to, message in ((OTHER_TASK, "--reply-to %s 不是 T001 的信：它的 task-id 是 T002" % OTHER_TASK),
+                            (LOOKALIKE, "--reply-to %s 不是 T001 的信：它的 task-id 是 T0011" % LOOKALIKE),
+                            (NO_TASK, "--reply-to %s 不是 T001 的信：它的头部没有 task-id" % NO_TASK),
+                            (EARLIER, "--reply-to %s %s" % (EARLIER, NOT_IN_INBOX)),  # 在协调人的信箱里，不在站主的
+                            ("20261126T019999000000Z-kernel-ffffff", "--reply-to 20261126T019999000000Z-kernel-ffffff %s" % NOT_IN_INBOX),
+                            (QUESTION.upper(), "--reply-to %s %s" % (QUESTION.upper(), NOT_IN_INBOX)),
+                            ("../站主/new/" + QUESTION, "--reply-to ../站主/new/%s %s" % (QUESTION, NOT_IN_INBOX)),
+                            ("", "--reply-to  %s" % NOT_IN_INBOX)):
+            for flags in ([], ["--json"], ["--dry-run", "--json"]):
+                self.assertEqual(self.reply("选 A", *flags, to=to), (2, "", "ERROR: %s" % message + LF), (to, flags))
+        not_pending = "T001 没有待核实的仓库外事实：规划端还没交付，事实在交付时才登记。这次先不带 --facts-checked 回复（核实结果写进正文），交付后内核会再来信"
+        refused = "attempt-001 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（out_of_scope）之外越界 0 条"
+        for flags, where, message in ((["--facts-checked"], {}, not_pending), (["--rework", "2-contract", "--carry", "attempt-001"], {}, refused),
+                                      (["--decision"], {"task": "T003", "to": UNREGISTERED}, "没有登记主任务 T003"),
+                                      (["--rework", "2-contract"], {"task": "T003", "to": UNREGISTERED}, "没有登记主任务 T003")):
+            for more in ([], ["--dry-run", "--json"]):
+                self.assertEqual(self.reply("选 A", *flags, *more, **where), (2, "", "ERROR: %s" % message + LF), (flags, more))
+        self.assertEqual(self.snapshot(), before)  # 拒收的一封也不落、什么都不改
+        self.edit_state(lambda tasks: tasks["T001"]["stages"]["1-plan"].update(status="delivered"))
+        self.assertEqual(self.reply("选 A", "--facts-checked"), (2, "", "ERROR: T001 没有待核实的仓库外事实" + LF))
+        carryable_attempt(self.repo, [{"path": "x", "kind": "forbidden_path"}])
+        self.assertEqual(self.reply("选 A", "--rework", "2-contract", "--carry", "attempt-001"), (2, "", "ERROR: %s" % refused + LF))
+        # 没登记的主任务也照 send 回得了（不记决定、不要返工时）
+        self.assertEqual(self.reply("知道了", task="T003", to=UNREGISTERED)[0], 0)
+
+    def test_without_kit_hub(self):
+        build_reply(self.repo)
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(self.reply("选 A", "--json"),
+                             (1, "", "ERROR: config hub reply 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+        self.assertEqual(self.audit_lines(), [])
 
 
 if __name__ == "__main__":

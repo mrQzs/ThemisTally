@@ -4,19 +4,23 @@
 // 参数是启动器交来的 pyargs（键同 argparse 的 Namespace，⑤j 设计稿第 2 节）；输出走 CommandOut（缺省 PyOut），报错照 Python 抛 HubError，
 // 由入口写“ERROR: …”。deps 只给契约用：用例换掉的内层函数（run_pd、tidy_finished、pid_alive 之类）照记录注入；生产调用方不传。
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { UnicodeDecodeError, readText, writeTextAtomic } from "@themis/base/fsutil";
 import { jsonlLines } from "@themis/base/jsonl";
 import { PyCrash, PyOut, pyFixed, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyPercentD, pyRepr, pyRound, pyStrValue, pySum, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
-import { PyJsonError, type PyDict, type PyKey, type PyValue, dumps, loads } from "@themis/base/pyjson";
-import { PyUnicodeDecodeError, pyReadText } from "@themis/base/pyio";
+import { PyJsonError, type PyDict, type PyKey, type PyValue, dumps, encodeUtf8, loads } from "@themis/base/pyjson";
+import { PyUnicodeDecodeError, pyDecodeUtf8, pyReadText } from "@themis/base/pyio";
 import { purePathRelativePosix, purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints, codePoints, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { compilePy } from "@themis/base/pyregex";
 import { pyEq } from "@themis/base/pyvalue";
-import type { HubMetricsSource } from "@themis/config/roles-commands";
+import { hubLetterIndex, hubNamedLetter, hubOfTask } from "@themis/config/roles-binding";
+import { type HubMetricsSource, type RolesArgs, type RolesEnv, hubTaskArg, printJson } from "@themis/config/roles-commands";
+import { EXIT_STALE, appendHubAudit } from "@themis/config/transaction";
+import { ConfigError } from "@themis/config/validate";
 import { getState } from "@themis/dispatcher/status";
 import { Repo } from "@themis/dispatcher/repo";
 import { bumpContractVersion } from "./accept.ts";
@@ -31,7 +35,7 @@ import { heavyHolder, laneQueue } from "./heavy.ts";
 import { git } from "./kernel.ts";
 import { landingBlockers } from "./land.ts";
 import { letterErrors, stageOf } from "./letters.ts";
-import { DirLock, Hub, dirLockAlive } from "./mailbox.ts";
+import { DirLock, Hub, type HubState, canonicalJson, dirLockAlive, ledgerEvents } from "./mailbox.ts";
 import { budgetUsage } from "./prompt.ts";
 import { quizsResting } from "./quizs.ts";
 import { runnerLock } from "./requeue.ts";
@@ -529,11 +533,35 @@ export async function cmdTaskCleanup(args: CommandArgs, out: CommandOut = new Py
 /** 站主给协调人发信（回复、停止）。stdin 是 --file - 时读的文字（缺省读本进程的标准输入）。 */
 export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), stdin: () => string = readStdin): Promise<number> {
   const hub = new Hub(findRepo(optional(args, "repo")));
+  const body = text(args, "file") !== "-" ? pyReadText(text(args, "file")) : stdin();
+  const sent = await ownerSend(hub, ownerLetter(args, body));
+  printOwnerSent(out, sent.msg as string, sent.decision, sent.carry, sent.deferred);
+  return EXIT_OK;
+}
+
+/** 站主的一封信：命令行的取值与校验过的信头、正文栏目（ownerLetter 交出，ownerSend 落信）。 */
+export interface OwnerLetter {
+  readonly task: string;
+  readonly kind: string;
+  readonly replyTo: string | null;
+  readonly rework: string | null;
+  readonly carry: string | null;
+  readonly factsChecked: boolean;
+  readonly decision: boolean;
+  readonly noDecision: boolean;
+  readonly meta: Map<string, string>;
+  readonly fields: Map<string, PyValue>;
+}
+
+/**
+ * kit_hub.owner_letter（第 231 轮从 cmdSend 抽出，config hub reply 也用）：站主的信落信之前、不看状态的那几条校验（字数、--rework、--carry、
+ * --facts-checked、--decision 的规矩与 letterErrors）。args 的键同 send 的 Namespace（config hub reply 照它搭一份）。
+ */
+export function ownerLetter(args: CommandArgs, body: string): OwnerLetter {
   const task = text(args, "task");
   const kind = text(args, "type");
   const rework = optional(args, "rework");
   const factsChecked = pyTruthy(args["facts_checked"] ?? false);
-  const body = text(args, "file") !== "-" ? pyReadText(text(args, "file")) : stdin();
   const summary = pyStrip(body);
   if (codePoints(summary).length > MAX_OWNER_CHARS) {
     throw new HubError(`信有 ${codePoints(summary).length} 字，超过 ${MAX_OWNER_CHARS} 字：压缩一下，或把细节写进仓库里的文件、在信里给路径`, EXIT_USAGE);
@@ -556,15 +584,41 @@ export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), 
     if (kind !== "回复") throw new HubError("--facts-checked 只能随“回复”发", EXIT_USAGE);
     fields.set("需协调人决定", "站主已核实规划依赖的仓库外事实（结果见摘要）：开工合同端时把核实结果写进 brief");
   }
-  let decision = pyTruthy(args["decision"] ?? false);
+  const decision = pyTruthy(args["decision"] ?? false);
   const noDecision = pyTruthy(args["no_decision"] ?? false);
   if ((decision || noDecision) && kind !== "回复") throw new HubError("--decision、--no-decision 只能随“回复”发", EXIT_USAGE);
   const errors = letterErrors(letter, fields, pySplitlines(fields.get("摘要") as string).length + 5);
   if (errors.length > 0) throw new HubError(errors.join("；"), EXIT_USAGE);
+  return { task, kind, replyTo, rework, carry, factsChecked, decision, noDecision, meta: letter, fields };
+}
+
+/** ownerSend 交回的：落下的 msg-id（预览时 null）、记没记为站主决定、指名的 attempt 与它只差 Scope 的越界。 */
+export interface OwnerSent {
+  readonly msg: string | null;
+  readonly decision: boolean;
+  readonly carry: string | null;
+  readonly deferred: string[];
+}
+
+/**
+ * config hub reply 另给的三样（kit_hub.owner_send 的 dry_run、check、after）：dryRun 是预览（不拿锁，核对完就交回、msg 是 null，什么也不写）；
+ * check 在读出状态之后、别的核对之前（令牌与被回的信）；after 在存完状态、放锁之前（审计）。
+ */
+export interface OwnerSendOptions {
+  readonly dryRun?: boolean;
+  readonly check?: (state: HubState, ts: PyValue) => void;
+  readonly after?: (msg: string, decision: boolean) => void;
+}
+
+/** kit_hub.owner_send（第 231 轮从 cmdSend 抽出）：拿着信箱的状态锁核对主任务、落信、改状态。 */
+export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSendOptions = {}): Promise<OwnerSent> {
+  const { task, kind, replyTo, rework, carry, factsChecked, noDecision, meta: letter, fields } = owner;
+  let decision = owner.decision;
   let deferred: string[] = [];
-  const msg = await withStateLock(hub, async () => {
+  const body = async (): Promise<string | null> => {
     const state = hub.loadState();
     const ts = pyGet(state.tasks(), task) as PyDict | null;
+    options.check?.(state, ts);
     if (decision && ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
     // 第 50 轮：合同写出来之前，站主对“提问”的答复就是规划的决定，默认记下、附进之后的合同
     decision = decision || (!noDecision && ts !== null && kind === "回复" && !rework
@@ -584,6 +638,7 @@ export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), 
       throw new HubError(`${task} 没有待核实的仓库外事实${early
         ? "：规划端还没交付，事实在交付时才登记。这次先不带 --facts-checked 回复（核实结果写进正文），交付后内核会再来信" : ""}`, EXIT_USAGE);
     }
+    if (options.dryRun) return null;
     const delivered = await hub.deliver(letter, fields);
     if (ts !== null && kind === "停止") ts.set("status", "stopped");
     else if (ts !== null && pyEq(getOf(ts, "status"), "blocked")) ts.set("status", "active").set("coordinator_rejections", 0n);
@@ -613,16 +668,185 @@ export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), 
       await hub.appendEvent("exec.gate_claim_answered", [["task", task], ["msg", delivered]]);
     }
     await hub.saveState(state);
+    options.after?.(delivered, decision);
     return delivered;
-  });
+  };
+  const msg = await (options.dryRun ? body() : withStateLock(hub, body));
+  return { msg, decision, carry, deferred };
+}
+
+/** kit_hub.owner_sent：落信之后告诉站主的几行（cmdSend 与 config hub reply 不带 --json 时）。 */
+export function printOwnerSent(out: CommandOut, msg: string, decision: boolean, carry: string | null, deferred: readonly string[]): void {
   out.print(`已投递 ${msg}`);
   if (decision) out.print("已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）");
   if (carry !== null) out.print(`合同重写之后，执行端接着 ${carry} 的候选改（下一次派遣时用掉）`);
   if (deferred.length > 0) {
-    out.print(`${carry} 有 ${deferred.length} 条越界不在原合同的 Scope 里（${deferred.join("、")}）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 `
-      + "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来");
+    out.print(carryNote(carry, deferred));
+  }
+}
+
+/** kit_hub.carry_note：指名的 attempt 里只差 Scope 的越界（第 230 轮）派遣时照重写之后的那一版重算；config hub reply 的预览与 --json 放进 notes。 */
+export function carryNote(carry: string | null, deferred: readonly string[]): string {
+  return `${carry} 有 ${deferred.length} 条越界不在原合同的 Scope 里（${deferred.join("、")}）：派遣时照重写之后的那一版重算，新版本的 allowed_new_files 或 `
+    + "allowed_modified_files 都盖住了才接得上，不然执行端照旧从基准测试重来";
+}
+
+// --- config hub reply（站主回一封站主收件箱里的信，r3 第 231 轮）：kit_roles.cmd_hub_reply 的 TS 一份 ----------------------------------
+
+/** kit_roles.HUB_REPLY_ACTION、HUB_REPLY_STATE_RE（令牌：被回的信、站主回它的信、主任务的状态，各是 sha256 或 absent）、HUB_REPLY_FACTS。 */
+const HUB_REPLY_ACTION = "hub.reply";
+const HUB_REPLY_STATE_RE = /^v1;letter=(?:[0-9a-f]{64}|absent);replies=(?:[0-9a-f]{64}|absent);task=(?:[0-9a-f]{64}|absent)$/u;
+const HUB_REPLY_FACTS: readonly (readonly [string, (msg: string, task: string) => string])[] = [
+  ["letter", (msg) => `被回的信 ${msg}`], ["replies", (msg) => `站主对 ${msg} 的回信`], ["task", (_msg, task) => `主任务 ${task} 的状态`],
+];
+
+const sha256Hex = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
+
+/**
+ * kit_roles.cmd_hub_reply（r3 第 231 轮，界面“回信”的内核一半）：校验与落信是 ownerLetter、ownerSend（send 用的同一份），这里多的是正文从
+ * --body-b64 解码、被回的信要在站主收件箱里且属于 --task、预览与令牌、落信之后的审计。启动器只在这条命令上把它交给 runConfig。
+ */
+export async function hubReply(env: RolesEnv): Promise<number> {
+  const { args, out } = env;
+  replyMode(args);
+  const task = hubTaskArg(String(args.task));
+  const body = replyText(String(args.body_b64));
+  const replyTo = String(args.reply_to);
+  const request: CommandArgs = {
+    task, type: "回复", reply_to: replyTo, rework: args.rework ?? null, carry: args.carry ?? null, facts_checked: args.facts_checked === true,
+    decision: args.decision === true, no_decision: args.no_decision === true,
+  };
+  const seen: { state?: string; audit?: string } = {};
+  let owner: OwnerLetter;
+  let sent: OwnerSent;
+  try {
+    owner = ownerLetter(request, body);
+    const ctx = env.open();
+    const hub = new Hub(ctx.repo.root);
+    const check = (_state: HubState, ts: PyValue): void => {
+      const found = hubNamedLetter(hubLetterIndex(ctx.repo.agentDir, OWNER), `${replyTo}.md`);
+      const token = replyState(hub, ctx.repo.agentDir, ts, found, replyTo);
+      seen.state = token;
+      if (args.expect_state != null && token !== args.expect_state) throw replyStale(token, args.expect_state, task, replyTo);
+      replyTarget(found, replyTo, task);
+    };
+    const after = (msg: string, decision: boolean): void => {
+      const summary = owner.fields.get("摘要") as string;
+      seen.audit = appendHubAudit(ctx, HUB_REPLY_ACTION, [
+        ["task", task], ["in_reply_to", replyTo], ["decision", decision], ["delivered", msg], ["expect_state", args.expect_state ?? null],
+        ["flags", new Map<string, PyValue>([["decision", request["decision"] as boolean], ["no_decision", request["no_decision"] as boolean],
+          ["rework", request["rework"] as PyValue], ["carry", request["carry"] as PyValue], ["facts_checked", request["facts_checked"] as boolean]])],
+        ["chars", BigInt(codePoints(summary).length)], ["sha256", sha256Hex(encodeUtf8(summary))],
+      ]);
+    };
+    sent = await ownerSend(hub, owner, { dryRun: args.dry_run === true, check, after });
+  } catch (error) {
+    if (error instanceof HubError) throw new ConfigError(error.message, error.code);
+    throw error;
+  }
+  const notes = sent.deferred.length > 0 ? [carryNote(sent.carry, sent.deferred)] : [];
+  if (args.dry_run === true) {
+    printJson(out, new Map<string, PyValue>([
+      ["dry_run", true], ["action", HUB_REPLY_ACTION], ["preview", replyPreview(owner, sent.decision)], ["needs_yes", false], ["notes", notes], ["state", seen.state ?? null],
+    ]));
+  } else if (args.json === true) {
+    printJson(out, new Map<string, PyValue>([["delivered", sent.msg], ["decision", sent.decision], ["audit", seen.audit ?? null], ["notes", notes]]));
+  } else {
+    printOwnerSent(out, sent.msg as string, sent.decision, sent.carry, sent.deferred);
   }
   return EXIT_OK;
+}
+
+/** kit_roles._hub_reply_mode：预览与令牌的组合（同 runInWriteMode 的两条），令牌要是预览给的形状。 */
+function replyMode(args: RolesArgs): void {
+  if (args.dry_run === true && args.expect_state != null) throw new ConfigError("--dry-run 与 --expect-state 不能一起用", EXIT_USAGE);
+  if (args.dry_run === true && args.json !== true) throw new ConfigError("--dry-run 只输出 JSON：加 --json", EXIT_USAGE);
+  if (args.expect_state != null && !HUB_REPLY_STATE_RE.test(args.expect_state)) {
+    throw new ConfigError("--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state", EXIT_USAGE);
+  }
+}
+
+/**
+ * kit_roles._hub_reply_text：严格的标准 base64（解出来再编码要逐字还原；Buffer 的解码宽松，靠这一步挡）、strict UTF-8（开头的 BOM 照 Python
+ * 留着）、去掉首尾空白不空；换行照 cmd_send 读文件的通用换行。超过 2000 字由 ownerLetter 报。
+ */
+function replyText(value: string): string {
+  const data = Buffer.from(value, "base64");
+  if (data.toString("base64") !== value) throw new ConfigError("--body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", EXIT_USAGE);
+  let text: string;
+  try {
+    text = pyDecodeUtf8(data);
+  } catch (error) {
+    if (error instanceof PyUnicodeDecodeError) throw new ConfigError("--body-b64 解出来不是 UTF-8", EXIT_USAGE);
+    throw error;
+  }
+  const CR = String.fromCharCode(13);
+  text = text.split(CR + LF).join(LF).split(CR).join(LF);
+  if (!pyStrip(text)) throw new ConfigError("正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有", EXIT_USAGE);
+  return text;
+}
+
+/** kit_roles._hub_reply_state：被回的信的字节、站主回它的信、主任务的状态，各取 sha256（没有的写 absent）。 */
+function replyState(hub: Hub, agentDir: string, ts: PyValue, found: [string, PyDict] | null, msgId: string): string {
+  const letter = found !== null ? sha256Hex(readFileSync(found[0])) : "absent";
+  const replies = replyLetters(hub, agentDir, msgId);
+  const sent = replies.length > 0 ? sha256Hex(encodeUtf8(replies.join(LF))) : "absent";
+  return `v1;letter=${letter};replies=${sent};task=${replyTask(ts)}`;
+}
+
+/** kit_roles._hub_replies：账本里站主发出的信（letter.delivered 的 sender 是站主），在收信人的 new/ 或 cur/ 里、头部 in-reply-to 是 msgId 的那些的 msg-id。 */
+function replyLetters(hub: Hub, agentDir: string, msgId: string): string[] {
+  const indexes = new Map<string, Map<string, [string, boolean]>>();
+  const found: string[] = [];
+  for (const event of ledgerEvents(hub)) {
+    if (!(event instanceof Map) || !pyEq(event.get("event") ?? null, "letter.delivered") || !pyEq(event.get("sender") ?? null, OWNER)) continue;
+    const to = pyStrValue(event.get("to") ?? null);
+    if (!indexes.has(to)) indexes.set(to, hubLetterIndex(agentDir, to));
+    const sent = hubNamedLetter(indexes.get(to) as Map<string, [string, boolean]>, `${pyStrValue(event.get("msg_id") ?? null)}.md`);
+    if (sent !== null && sent[1].get("in_reply_to") === msgId) found.push(sent[1].get("msg_id") as string);
+  }
+  return found;
+}
+
+/** kit_roles._hub_reply_task：主任务的 status、九个阶段各自的 status、待用的 owner_rework 与 owner_carry、合同版本照 canonicalJson 取 sha256；没登记的 absent。 */
+function replyTask(ts: PyValue): string {
+  if (!(ts instanceof Map)) return "absent";
+  const objectOf = (value: PyValue | undefined): PyDict => (value instanceof Map ? (value as PyDict) : new Map());
+  const stages = objectOf(ts.get("stages"));
+  const facts = new Map<string, PyValue>([
+    ["status", ts.get("status") ?? null],
+    ["stages", new Map<string, PyValue>(STAGE_ORDER.map((suffix) => [suffix, objectOf(stages.get(suffix)).get("status") ?? null]))],
+    ["owner_rework", ts.get("owner_rework") ?? null], ["owner_carry", ts.get("owner_carry") ?? null],
+    ["contract_version", objectOf(ts.get("contract")).get("version") ?? null],
+  ]);
+  return sha256Hex(encodeUtf8(canonicalJson(facts)));
+}
+
+/** kit_roles._hub_reply_stale：--expect-state 对不上（退出 4），写明三项里哪几项变了。 */
+function replyStale(token: string, expected: string, task: string, msgId: string): ConfigError {
+  const parts = (value: string): Map<string, string> => new Map(value.split(";").slice(1).map((part) => [part.slice(0, part.indexOf("=")), part.slice(part.indexOf("=") + 1)]));
+  const mine = parts(token);
+  const theirs = parts(expected);
+  const changed = HUB_REPLY_FACTS.filter(([name]) => mine.get(name) !== theirs.get(name)).map(([, label]) => label(msgId, task));
+  return new ConfigError(`${changed.join("、")} 在预览之后变了：什么也没写，重新预览`, EXIT_STALE);
+}
+
+/** kit_roles._hub_reply_target：--reply-to 要是站主收件箱里的一封、它的 task-id 等于 --task 或以它加 - 开头。 */
+function replyTarget(found: [string, PyDict] | null, msgId: string, task: string): void {
+  if (found === null) throw new ConfigError(`--reply-to ${msgId} 不是站主收件箱（inbox/站主 的 new/ 或 cur/）里的信`, EXIT_USAGE);
+  const taskId = found[1].get("task_id");
+  if (typeof taskId !== "string") throw new ConfigError(`--reply-to ${msgId} 不是 ${task} 的信：它的头部没有 task-id`, EXIT_USAGE);
+  if (!hubOfTask(taskId, task)) throw new ConfigError(`--reply-to ${msgId} 不是 ${task} 的信：它的 task-id 是 ${taskId}`, EXIT_USAGE);
+}
+
+/** kit_roles._hub_reply_preview：将要落的信头、生效的决定、几个标志，正文只给字数与 sha256 的前 12 位。 */
+function replyPreview(owner: OwnerLetter, decision: boolean): PyDict {
+  const summary = owner.fields.get("摘要") as string;
+  return new Map<string, PyValue>([
+    ["from", owner.meta.get("from") ?? null], ["to", owner.meta.get("to") ?? null], ["task_id", owner.meta.get("task-id") ?? null],
+    ["in_reply_to", owner.meta.get("in-reply-to") ?? null], ["type", owner.meta.get("type") ?? null], ["decision", decision], ["rework", owner.rework],
+    ["carry", owner.carry], ["facts_checked", owner.factsChecked], ["chars", BigInt(codePoints(summary).length)], ["sha256_12", sha256Hex(encodeUtf8(summary)).slice(0, 12)],
+  ]);
 }
 
 /** 对最近一次 attempt 重新核验（不重跑执行端）。 */

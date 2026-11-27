@@ -11,6 +11,10 @@ __main__，这里的 `import pi_dispatch` 载入的是另一份模块，两边�
 """
 from __future__ import annotations
 
+import argparse
+import base64
+import binascii
+import hashlib
 import json
 import os
 import re
@@ -1605,10 +1609,15 @@ def _hub_task_letters(mailbox: Path, names: Tuple[str, ...], task: Optional[str]
         letter = _hub_letter(path, unread)
         if letter is None:
             continue
-        task_id = letter["task_id"]
-        if task is None or (task_id is not None and (task_id == task or task_id.startswith(task + "-"))):
+        if task is None or _hub_of_task(letter["task_id"], task):
             found.append(letter)
     return found
+
+
+def _hub_of_task(task_id: Optional[str], task: str) -> bool:
+    """头部的 task-id 是这个主任务（T072）或以它加 - 开头（T072-5-exec）：T0721、T07 不算（config hub letters 的 --task、config hub reply
+    的 --reply-to 共用）。"""
+    return task_id is not None and (task_id == task or task_id.startswith(task + "-"))
 
 
 def _hub_letter_files(mailbox: Path, names: Tuple[str, ...]) -> List[Tuple[Path, bool]]:
@@ -1697,13 +1706,183 @@ def _hub_metrics(args: Any) -> int:
     return EXIT_OK
 
 
-def _kit_hub() -> Any:
+def _kit_hub(command: str = "config hub metrics") -> Any:
     """scripts/kit_hub.py（惰性导入：别的 config 命令不加载它）。kit 装进别的仓库时不带它（kit_install 发放的文件里没有）。"""
     try:
         import kit_hub  # noqa: PLC0415
     except ModuleNotFoundError:
-        raise _error("config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有")
+        raise _error("%s 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" % command)
     return kit_hub
+
+
+# --- hub reply（站主回一封站主收件箱里的信，r3 第 231 轮）------------------------------------
+
+HUB_REPLY_ACTION = "hub.reply"
+#: 预览给的令牌：v1;letter=…;replies=…;task=…，每项是 64 位十六进制的 sha256 或 absent（同 kit_config 令牌的写法）。letter 是被回的信的
+#: 字节，replies 是站主回它的信（msg-id 按账本的次序、各占一行），task 是主任务的状态（_hub_reply_task）
+HUB_REPLY_STATE_RE = re.compile("v1;letter=(?:[0-9a-f]{64}|absent);replies=(?:[0-9a-f]{64}|absent);task=(?:[0-9a-f]{64}|absent)")
+#: 令牌的三项在过期提示里怎么说（次序同令牌）
+HUB_REPLY_FACTS = (("letter", "被回的信 %(msg)s"), ("replies", "站主对 %(msg)s 的回信"), ("task", "主任务 %(task)s 的状态"))
+
+
+def cmd_hub_reply(args: Any) -> int:
+    """config hub reply（r3 第 231 轮，界面“回信”的内核一半）：站主回一封站主收件箱里的信。校验与落信是 kit_hub 的 owner_letter、
+    owner_send（kit_hub.py send --type 回复 用的同一份），这里多的是：正文从 --body-b64 解码；--reply-to 要是站主收件箱里 task-id 属于
+    --task 的一封；--dry-run --json 核对完交预览与令牌；--expect-state 在信箱的状态锁里先重算令牌；落信之后记审计。用法错误依次是预览与
+    令牌的组合、任务号、正文、owner_letter 的那几条，都在找仓库之前；被回的信在锁里核（带令牌时先比令牌）。"""
+    return _run(_hub_reply, args)
+
+
+def _hub_reply(args: Any) -> int:
+    _hub_reply_mode(args)
+    task = _hub_task_arg(args.task)
+    text = _hub_reply_text(args.body_b64)
+    kh = _kit_hub("config hub reply")
+    request = argparse.Namespace(task=task, type="回复", reply_to=args.reply_to, rework=args.rework, carry=args.carry,
+                                 facts_checked=args.facts_checked, decision=args.decision, no_decision=args.no_decision)
+    seen: Dict[str, Any] = {}
+    try:
+        meta, fields = kh.owner_letter(request, text)
+        repo = _kc()._repo(args.repo)
+        hub = kh.Hub(repo.root)
+
+        def check(_state: Any, ts: Any) -> None:
+            found = _hub_named_letter(_hub_letter_index(hub.root, kh.OWNER), args.reply_to + ".md")
+            seen["state"] = token = _hub_reply_state(kh, hub, ts, found, args.reply_to)
+            if args.expect_state is not None and token != args.expect_state:
+                raise _hub_reply_stale(token, args.expect_state, task, args.reply_to)
+            _hub_reply_target(found, args.reply_to, task)
+
+        def after(msg: str, decision: bool) -> None:
+            body = fields["摘要"]
+            seen["audit"] = _kc().append_hub_audit(repo, HUB_REPLY_ACTION, {
+                "task": task, "in_reply_to": args.reply_to, "decision": decision, "delivered": msg, "expect_state": args.expect_state,
+                "flags": {"decision": args.decision, "no_decision": args.no_decision, "rework": args.rework, "carry": args.carry,
+                          "facts_checked": args.facts_checked},
+                "chars": len(body), "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()})
+
+        msg, decision, deferred = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after)
+    except kh.HubError as exc:
+        raise _error(str(exc), exc.code)
+    notes = [kh.carry_note(args.carry, deferred)] if deferred else []
+    if args.dry_run:
+        _print_json({"dry_run": True, "action": HUB_REPLY_ACTION, "preview": _hub_reply_preview(meta, fields, request, decision),
+                     "needs_yes": False, "notes": notes, "state": seen["state"]})
+    elif args.json:
+        _print_json({"delivered": msg, "decision": decision, "audit": seen["audit"], "notes": notes})
+    else:
+        kh.owner_sent(msg, decision, args.carry, deferred)
+    return EXIT_OK
+
+
+def _hub_reply_mode(args: Any) -> None:
+    """预览与令牌的组合（同 kit_config.run_in_write_mode 的两条；--json 不预览时交落信的结果），令牌要是预览给的形状。"""
+    if args.dry_run and args.expect_state is not None:
+        raise _error("--dry-run 与 --expect-state 不能一起用", EXIT_USAGE)
+    if args.dry_run and not args.json:
+        raise _error("--dry-run 只输出 JSON：加 --json", EXIT_USAGE)
+    if args.expect_state is not None and not HUB_REPLY_STATE_RE.fullmatch(args.expect_state):
+        raise _error("--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state", EXIT_USAGE)
+
+
+def _hub_reply_text(value: str) -> str:
+    """--body-b64 的正文：严格的标准 base64（解出来再编码要逐字还原：字母表只有 A–Z、a–z、0–9、+、/，= 只在末尾补齐到 4 的倍数），
+    解出来是 UTF-8（strict）、去掉首尾空白不空。换行照 cmd_send 读文件的通用换行：CRLF 与单独的 CR 都换成 LF。超过 2000 字由
+    owner_letter 照 cmd_send 报。"""
+    try:
+        data: Optional[bytes] = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        data = None
+    if data is None or base64.b64encode(data).decode("ascii") != value:
+        raise _error("--body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", EXIT_USAGE)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _error("--body-b64 解出来不是 UTF-8", EXIT_USAGE)
+    text = text.replace(chr(13) + chr(10), chr(10)).replace(chr(13), chr(10))
+    if not text.strip():
+        raise _error("正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有", EXIT_USAGE)
+    return text
+
+
+def _hub_letter_index(mailbox: Path, name: str) -> Dict[str, Tuple[Path, bool]]:
+    """一个收件人 new/ 与 cur/ 里的信：文件名 → (路径, 未读)，规矩同 config hub letters（_hub_letter_files），同名的 new 在 cur 前。"""
+    index: Dict[str, Tuple[Path, bool]] = {}
+    for path, unread in _hub_letter_files(mailbox, (name,)):
+        index.setdefault(path.name, (path, unread))
+    return index
+
+
+def _hub_named_letter(index: Dict[str, Tuple[Path, bool]], file_name: str) -> Optional[Tuple[Path, Dict[str, Any]]]:
+    """index 里这个文件名的信与它解析出的十个键（_hub_letter）；没有、解析不出的 None。"""
+    if file_name not in index:
+        return None
+    path, unread = index[file_name]
+    letter = _hub_letter(path, unread)
+    return None if letter is None else (path, letter)
+
+
+def _hub_reply_state(kh: Any, hub: Any, ts: Any, found: Optional[Tuple[Path, Dict[str, Any]]], msg_id: str) -> str:
+    """预览给、--expect-state 比的令牌：被回的信的字节、站主回它的信、主任务的状态，各取 sha256（没有的写 absent）。"""
+    letter = hashlib.sha256(found[0].read_bytes()).hexdigest() if found is not None else "absent"
+    replies = _hub_replies(kh, hub, msg_id)
+    sent = hashlib.sha256(chr(10).join(replies).encode("utf-8")).hexdigest() if replies else "absent"
+    return "v1;letter=%s;replies=%s;task=%s" % (letter, sent, _hub_reply_task(kh, ts))
+
+
+def _hub_replies(kh: Any, hub: Any, msg_id: str) -> List[str]:
+    """站主回 msg_id 的信：账本里站主发出的信（letter.delivered 的 sender 是站主），在收信人的 new/ 或 cur/ 里、头部 in-reply-to 是 msg_id
+    的那些的 msg-id，按账本的次序。账本不记 in-reply-to，只读站主发出的那几封信本身。"""
+    indexes: Dict[str, Dict[str, Tuple[Path, bool]]] = {}
+    found = []
+    for event in kh.ledger_events(hub):
+        if not (isinstance(event, dict) and event.get("event") == "letter.delivered" and event.get("sender") == kh.OWNER):
+            continue
+        to = str(event.get("to"))
+        if to not in indexes:
+            indexes[to] = _hub_letter_index(hub.root, to)
+        sent = _hub_named_letter(indexes[to], "%s.md" % event.get("msg_id"))
+        if sent is not None and sent[1]["in_reply_to"] == msg_id:
+            found.append(sent[1]["msg_id"])
+    return found
+
+
+def _hub_reply_task(kh: Any, ts: Any) -> str:
+    """令牌的 task 一项：主任务的 status、九个阶段各自的 status、待用的 owner_rework 与 owner_carry、合同版本，照 kit_hub.canonical_json
+    写出来取 sha256；没有登记这个主任务时是 absent。阶段的时刻、备注这类每回合都在变的键不算。"""
+    if not isinstance(ts, dict):
+        return "absent"
+    stages = _object(ts.get("stages"))
+    facts = {"status": ts.get("status"), "stages": {suffix: _object(stages.get(suffix)).get("status") for suffix in kh.STAGE_ORDER},
+             "owner_rework": ts.get("owner_rework"), "owner_carry": ts.get("owner_carry"),
+             "contract_version": _object(ts.get("contract")).get("version")}
+    return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
+
+
+def _hub_reply_stale(token: str, expected: str, task: str, msg_id: str) -> Exception:
+    """--expect-state 对不上（退出 4，本机服务转成 409）：照 kit_config 的过期提示，写明三项里哪几项变了。"""
+    mine, theirs = (dict(part.split("=", 1) for part in value.split(";")[1:]) for value in (token, expected))
+    changed = [label % {"msg": msg_id, "task": task} for name, label in HUB_REPLY_FACTS if mine[name] != theirs[name]]
+    return _error("%s 在预览之后变了：什么也没写，重新预览" % "、".join(changed), _kc().EXIT_STALE)
+
+
+def _hub_reply_target(found: Optional[Tuple[Path, Dict[str, Any]]], msg_id: str, task: str) -> None:
+    """--reply-to 要是站主收件箱里的一封、它的 task-id 等于 --task 或以它加 - 开头（同 config hub letters 按 --task 筛的规则）。"""
+    if found is None:
+        raise _error("--reply-to %s 不是站主收件箱（inbox/站主 的 new/ 或 cur/）里的信" % msg_id, EXIT_USAGE)
+    task_id = found[1]["task_id"]
+    if task_id is None:
+        raise _error("--reply-to %s 不是 %s 的信：它的头部没有 task-id" % (msg_id, task), EXIT_USAGE)
+    if not _hub_of_task(task_id, task):
+        raise _error("--reply-to %s 不是 %s 的信：它的 task-id 是 %s" % (msg_id, task, task_id), EXIT_USAGE)
+
+
+def _hub_reply_preview(meta: Dict[str, str], fields: Dict[str, str], request: Any, decision: bool) -> Dict[str, Any]:
+    """预览：将要落的信头、生效的决定（算好缺省之后的）、几个标志，正文只给字数与 sha256 的前 12 位，不交原文。"""
+    body = fields["摘要"]
+    return {"from": meta["from"], "to": meta["to"], "task_id": meta["task-id"], "in_reply_to": meta["in-reply-to"], "type": meta["type"],
+            "decision": decision, "rework": request.rework, "carry": request.carry, "facts_checked": request.facts_checked,
+            "chars": len(body), "sha256_12": hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]}
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------

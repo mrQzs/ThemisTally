@@ -178,9 +178,11 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
   if (CONFIG_COMMANDS.includes(args.command.join(" "))) {
     try {
-      // config hub metrics（r3 第 228 轮）用 hub 包的回合统计：hub 依赖 config，只能由这里动态导入后交过去；别的 config 命令不加载 hub 的模块
+      // config hub metrics（r3 第 228 轮）用 hub 包的回合统计、config hub reply（第 231 轮）用 hub 包的落信：hub 依赖 config，只能由这里动态导入后
+      // 交过去；别的 config 命令不加载 hub 的模块
       const hubMetrics = args.command.join(" ") === "config hub metrics" ? (await import("@themis/hub/commands")).HUB_METRICS_SOURCE : null;
-      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics);
+      const hubReply = args.command.join(" ") === "config hub reply" ? (await import("@themis/hub/commands")).hubReply : null;
+      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics, hubReply);
     } catch (error) {
       return crash(out, error);
     }

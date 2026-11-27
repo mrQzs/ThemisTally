@@ -139,10 +139,12 @@ export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
 
 /**
  * U4：内核已经有预览（--dry-run）、界面的写路由还没做的写命令。T031 把 config hub set、config hub unset 挪进了
- * OPEN_WRITE_COMMAND_PATHS，这张表现在为空；导出保留，给后续片留位置——内核再加可预览的写命令时照旧会被 W2 拦下来，
- * 要么给它做路由，要么在这里写明等哪一片。write-argv.test.ts 的 W2 核对“开放的加上这里的 = 内核里带 --dry-run 的写命令”。
+ * OPEN_WRITE_COMMAND_PATHS；内核再加可预览的写命令时照旧会被 W2 拦下来，要么给它做路由，要么在这里写明等哪一片。
+ * write-argv.test.ts 的 W2 核对“开放的加上这里的 = 内核里带 --dry-run 的写命令”。
+ * config hub reply（r3 第 231 轮，站主回信）：路由与对话框是 D2a 的下一片；它的令牌是 v1;letter=…;replies=…;task=…，
+ * 不合本文件 STATE_RE 的 config|local 形状，接路由时另核。
  */
-export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = [];
+export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = ["config hub reply"];
 
 /** U4：显式不开放的写命令，每条带一句理由；命令路径都不在 OPEN_WRITE_COMMAND_PATHS 里，也都被内核解析器拒绝。 */
 export const NOT_OPEN_WRITE_COMMANDS: readonly { readonly path: readonly string[]; readonly reason: string }[] = [

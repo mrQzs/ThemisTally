@@ -714,6 +714,8 @@ CONFIG_SAMPLES = [
     ["config", "hub", "unset", "coordinator"], ["config", "hub", "status", "--json"], ["config", "quizs", "providers", "--json"],
     ["config", "quizs", "live"], ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"],
     ["config", "hub", "metrics", "--json"],
+    ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
+     "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "preset", "show", "day"], ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"],
     ["config", "preset", "use", "day", "--expect-state=v1;config=x"], ["config", "preset", "diff", "a", "b"],
     ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],

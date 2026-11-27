@@ -49,6 +49,16 @@ export interface RolesArgs {
   readonly to?: string | null;
   readonly unread?: boolean;
   readonly last?: string | null;
+  /** hub reply 的选项（r3 第 231 轮）：--reply-to、--body-b64（原样字符串）、--decision、--no-decision、--rework、--carry、--facts-checked，加预览与令牌 */
+  readonly reply_to?: string;
+  readonly body_b64?: string;
+  readonly decision?: boolean;
+  readonly no_decision?: boolean;
+  readonly rework?: string | null;
+  readonly carry?: string | null;
+  readonly facts_checked?: boolean;
+  readonly dry_run?: boolean;
+  readonly expect_state?: string | null;
   readonly host?: string | null;
   readonly cadence_seconds?: bigint | number | null;
   readonly name?: string;
@@ -81,6 +91,12 @@ export interface RolesEnv {
   /** 只有 config hub metrics 用到；启动器只在这条命令上交来，别的时候是 null */
   readonly hubMetrics: HubMetricsSource | null;
 }
+
+/**
+ * config hub reply（r3 第 231 轮）：校验与落信是 hub 包的 ownerLetter、ownerSend（kit_hub.py send 用的同一份），config 引不到它们，由启动器交来
+ * @themis/hub 的 hubReply（kit_roles.cmd_hub_reply 的 TS 一份）。
+ */
+export type HubReplyCommand = (env: RolesEnv) => Promise<number>;
 
 const MODE_WORDS = ["manual", "disabled", "interactive_host"];
 
@@ -667,7 +683,7 @@ function hubLettersArgs(args: RolesArgs): { task: string | null; to: string | nu
 }
 
 /** kit_roles._hub_task_arg：--task 照 hub status 挑主任务的键（T 加 3 到 6 位 ASCII 数字、整串匹配）。 */
-function hubTaskArg(value: string): string {
+export function hubTaskArg(value: string): string {
   if (!HUB_TASK_RE.test(value)) throw new ConfigError(`任务号要是 T 加 3 到 6 位数字：${value}`, EXIT_USAGE);
   return value;
 }

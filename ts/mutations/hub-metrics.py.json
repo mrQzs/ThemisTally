@@ -200,8 +200,8 @@
     {
       "name": "P31 kit 里没有 kit_hub.py 时退出 2",
       "file": "scripts/kit_roles.py",
-      "old": "raise _error(\"config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有\")",
-      "new": "raise _error(\"config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有\", EXIT_USAGE)"
+      "old": "raise _error(\"%s 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有\" % command)",
+      "new": "raise _error(\"%s 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有\" % command, EXIT_USAGE)"
     },
     {
       "name": "P32 hub metrics 不认 --json",

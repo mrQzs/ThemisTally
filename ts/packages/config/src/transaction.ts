@@ -135,9 +135,16 @@ function checkState(repo: RepoLike, token: string, resources: readonly string[])
 
 // --- 审计、快照与外部改动 ---------------------------------------------------------------------------
 
-/** 只在配置锁内调用：同一时间只有一个追加者。文件不以换行结尾时先补一个，中断留下的半行单独成行。 */
+/** 只在配置锁内调用：同一时间只有一个追加者。 */
 function appendAudit(repo: RepoLike, record: PyDict): void {
-  const path = auditPath(repo);
+  appendLine(auditPath(repo), record);
+}
+
+/**
+ * kit_config._append_line：审计文件追加一行（management.jsonl 与 r3 第 231 轮的 hub.jsonl 共用），调用方保证同一时间只有一个追加者。文件不以换行
+ * 结尾时先补一个，中断留下的半行单独成行。
+ */
+function appendLine(path: string, record: PyDict): void {
   pathMkdir(dirname(path), true, true); // Path.mkdir(parents=True, exist_ok=True)：Win32，报错照 [WinError N]
   let prefix = "";
   if (existsSync(path) && statSync(path).size) {
@@ -159,6 +166,22 @@ function appendAudit(repo: RepoLike, record: PyDict): void {
   } finally {
     closeSync(fd);
   }
+}
+
+/** kit_config.HUB_AUDIT_NAME（r3 第 231 轮）：站主经 config hub reply 落信的审计，与 management.jsonl 同一个目录、另放一个文件。 */
+const HUB_AUDIT_NAME = "hub.jsonl";
+
+/**
+ * kit_config.append_hub_audit：记一条站主改信箱的审计，交回审计编号（aud- 加 32 位十六进制）。谁记 CODEKIT_ACTOR 的自声明（actor），何时记 UTC
+ * 时刻，其余由 action 与 fields 给；只在信箱的状态锁里调用。
+ */
+export function appendHubAudit(ctx: WriteContext, action: string, fields: readonly [string, PyValue][]): string {
+  const id = `aud-${tokenHex(16)}`;
+  const record = new Map<string, PyValue>([
+    ["record_type", "hub-audit"], ["schema_version", 1n], ["action", action], ["audit_id", id], ["at", utcNow()], ["actor", actor(ctx)], ...fields,
+  ]);
+  appendLine(joinPath(ctx.repo.agentDir, AUDIT_DIR, HUB_AUDIT_NAME), record);
+  return id;
 }
 
 /** 一份内容在审计里的引用；store 为真且是 config、没有疑似凭据时，按内容寻址存进 config-history/。 */

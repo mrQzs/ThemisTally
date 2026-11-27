@@ -81,6 +81,8 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     ["config", "hub", "show", "--json"], ["config", "hub", "set", "contract", "p", "--fallback", "q", "--yes"],
     ["config", "hub", "unset", "audit", "--dry-run", "--json"], ["config", "hub", "status", "--json"],
     ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"], ["config", "hub", "metrics", "--json"],
+    ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
+      "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "quizs", "providers", "--json"], ["config", "quizs", "live"],
     ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"], ["config", "preset", "use", "day", "--expect-state=v1;config=x"],
     ["config", "preset", "diff", "a", "b"], ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],
@@ -136,6 +138,23 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     }
     const { json: _json, ...without } = base;
     expect(schemaErrors("pyargs-v1", without), "缺 json").not.toEqual([]);
+  });
+
+  it("config hub reply（第 231 轮）：task、reply_to、body_b64 是字符串，rework、carry、expect_state 是字符串或 null，四个开关是布尔；缺哪个都不过", () => {
+    const base = {
+      command: ["config", "hub", "reply"], repo: null, task: "T072", reply_to: "m", decision: false, no_decision: false, rework: null, carry: null,
+      facts_checked: false, body_b64: "QQ==", dry_run: true, expect_state: null, json: true, context: { kit_root: "C:/k", lock_wait_seconds: 5 },
+    };
+    expect(schemaErrors("pyargs-v1", base)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...base, rework: "2-contract", carry: "attempt-001", dry_run: false, expect_state: "v1;letter=absent" })).toEqual([]);
+    for (const [key, value] of [["task", null], ["reply_to", null], ["body_b64", null], ["decision", "true"], ["no_decision", null], ["facts_checked", 1],
+      ["dry_run", null], ["json", "true"], ["rework", 2], ["carry", false], ["expect_state", 4], ["to", "站主"]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...base, [key]: value }), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["task", "reply_to", "decision", "no_decision", "rework", "carry", "facts_checked", "body_b64", "dry_run", "expect_state", "json"] as const) {
+      const { [key]: _dropped, ...without } = base;
+      expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
   });
 });
 
