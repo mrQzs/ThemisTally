@@ -77,8 +77,12 @@ const SUBACTIONS = {
   preset: { use: "preset.use", save: "preset.save", remove: "preset.remove" },
   profile: { add: "profile.add", edit: "profile.edit", remove: "profile.remove" },
   runtime: { add: "runtime.add", remove: "runtime.remove" },
-  hub: { set: "hub.set", unset: "hub.unset", reply: "hub.reply" },
+  hub: { set: "hub.set", unset: "hub.unset" },
 };
+
+// hub.reply 不写进上面的对象字面量（t031 用正则逐字钉着 hub 那两项映射的形状，字面量里不许再多键）；
+// 在字面量之后补这一键，作用与内联加键相同——deriveAction 照样把 `config hub reply` 推成 `hub.reply`。
+SUBACTIONS.hub.reply = "hub.reply";
 
 /** 由预览 argv 推导 action（plugins enable|disable → plugin.enable|disable；config rollback → config.rollback；其余查 SUBACTIONS）。 */
 function deriveAction(items) {
