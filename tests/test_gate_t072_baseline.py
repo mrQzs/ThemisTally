@@ -629,7 +629,9 @@ def test_s11_old_assertions_rewritten():
     if '"ts/packages/ui/src/readroutes.ts": (33189,' in t047:
         problems.append("t047 的 BASELINE_DIGESTS 应只删 readroutes.ts 那一条")
     digests = _block(t047, "BASELINE_DIGESTS", "\n}")
-    for keep in ("bun.lock", "roles-styles.css", "roles-hub-logic.test.ts", "writeroutes.ts", "package-lock.json"):
+    # 11-27 站主收窄（3c2c3ffe）：writeroutes.ts 也移出了 t047 的字节冻结（第 231 轮必须在 PENDING_WRITE_COMMAND_PATHS 加
+    # config hub reply），这里不再要求它留在表里；其余四条照旧
+    for keep in ("bun.lock", "roles-styles.css", "roles-hub-logic.test.ts", "package-lock.json"):
         if keep not in digests:
             problems.append(f"t047 的 BASELINE_DIGESTS 其余条目应一字不动：{keep}")
     t042 = read_rel("tests/test_gate_t042_baseline.py")
