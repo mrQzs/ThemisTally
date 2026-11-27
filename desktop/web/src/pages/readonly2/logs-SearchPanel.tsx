@@ -32,9 +32,13 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
   const reqRef = useRef(0);
   const mountedRef = useRef(true);
 
-  // 卸载后不再写状态。
-  useEffect(() => () => {
-    mountedRef.current = false;
+  // 卸载后不再写状态。挂载时要复位：开发版 StrictMode 把挂载效应跑两遍（setup → cleanup → setup），
+  // 只在清理时置 false 的话，检索的回应到了也不写状态（写法同 PageFrame.tsx、useWriteFlow.ts）。
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const onSubmit = (e: FormEvent) => {
