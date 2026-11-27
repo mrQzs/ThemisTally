@@ -20,8 +20,8 @@
 | `src/kernelenv.ts` | 内核子进程的环境：从 `process.env` 按名字排序复制，一律去掉 `TYPESAFE_API_KEY`，设 `CODEKIT_ACTOR=user-ui`，保留 `NoDefaultCurrentDirectoryInExePath` |
 | `src/kernel.ts` | 子进程执行器：`runSupervised`、并发上限 4、FIFO 队列 16、路由时限、手工合成的取消信号、临时目录与输出上限 |
 | `src/kernelenvelope.ts` | 信封七字段的拼装：`messages` 只留 `ERROR`/`WARN` 开头的行、`command` 是显示用 argv（游标与 transcript 打码）、`data` 用 pyjson 写出 |
-| `src/redaction.ts` | 每条路由的脱敏白名单（`/config`、`/profiles`、`/secrets`、`/hub/roles`、`/hub/status`、两份 Quizs 白名单、`/plugins-verify`（plugins verify）白名单）与 `usedByShape`；不合约束的白名单值照样遮成 `<redacted>` |
-| `src/readroutes.ts` | 25 条读路由的表：参数校验、时限、白名单登记、合成 `/secrets` 的编排 |
+| `src/redaction.ts` | 每条路由的脱敏白名单（`/config`、`/profiles`、`/secrets`、`/hub/roles`、`/hub/status`、两份 Quizs 白名单、`/plugins-verify`（plugins verify）白名单、`/hub/metrics`（hub metrics）白名单）与 `usedByShape`；不合约束的白名单值照样遮成 `<redacted>` |
+| `src/readroutes.ts` | 27 条读路由的表：参数校验、时限、白名单登记、合成 `/secrets` 的编排 |
 | `src/watch.ts` | SSE 的输入监视：从 `@themis/contracts/status-inputs.json` 取名单，只 stat 名单上的路径生成指纹，跳过重解析点 |
 | `src/events.ts` | SSE 广播中枢 `EventHub` 与 SSE 路由 `eventRoutes()`：快照与序号、去抖与共享、心跳、连接上限、会话失效断流 |
 | `src/jobs.ts` | 作业表 `JobTable`：43 位随机作业号、容量 100 与淘汰、四种终态、取消 |
@@ -78,6 +78,7 @@ GET /api/v1/hub/status                                    config hub status --js
 GET /api/v1/quizs/providers                               config quizs providers --json                  （60 秒）
 GET /api/v1/quizs/live                                    config quizs live --json                       （150 秒）
 GET /api/v1/plugins-verify[?id=<插件 id>]                  plugins verify [<id>] --json                   （30 秒）
+GET /api/v1/hub/metrics                                  config hub metrics --json                      （30 秒）
 ```
 
 `meta` 与 `/secrets` 的 `data` 由服务合成（分别是 `{version, repo_name}` 与 `{"secrets":[…]}`），其余路由的 `data` 是内核 stdout 的 JSON。`/api/v1/attempts/<task>/<attempt>/file` 给界面的 `next_cursor` 是 43 个字符的随机不透明句柄，内核游标只存在服务内存里（服务退出全部失效）。

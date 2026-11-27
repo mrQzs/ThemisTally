@@ -442,3 +442,79 @@ export const PLUGINS_VERIFY_ALLOW: AllowList = [
   [["not_installed", "*"], allowPreviewText],
   [["problems", "*"], allowPreviewText],
 ];
+
+/**
+ * /hub/metrics 的四个校验器（scripts/kit_hub.py 的 hub_metrics 汇总，r3 第 228 轮；口径见 turn_usage 与
+ * reported_total）。pyjson 把 Python 的 int 解析成 bigint、float 解析成 number（可能是 NaN 与 ±Infinity），所以
+ * 数值校验 bigint 与 number 都接，并拒掉 NaN 与 ±Infinity。
+ */
+
+/** 工人名：只放行字符串、不放行 null（实跑没有 null 工人）。放行集合是七端名册七个名字（kit_hub.ROSTER 的键，同
+ * HUB_LETTERS_ALLOW 里 from/to 的七个）加站主；名册外的短名过 /^[a-z0-9-]{1,32}$/u 且不像凭据（tokenShaped 为假）。 */
+const HUB_METRICS_ROSTER = new Set(["womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet", "exec-step", "jev-judge", "站主"]);
+const HUB_METRICS_AGENT_RE = /^[a-z0-9-]{1,32}$/u;
+export function allowHubMetricsAgent(value: PyValue): boolean {
+  if (typeof value !== "string") return false;
+  return HUB_METRICS_ROSTER.has(value) || (HUB_METRICS_AGENT_RE.test(value) && !tokenShaped(value));
+}
+
+/** 非负整数，不接 null：turns、cost_turns、exec_attempts 在内核里一定是整数（len 或计数）。bigint 与整数的 number
+ * 都接；负数与带小数的 number 不放行。 */
+export function allowHubMetricsCount(value: PyValue): boolean {
+  if (typeof value === "bigint") return value >= 0n;
+  if (typeof value !== "number") return false;
+  return Number.isInteger(value) && value >= 0;
+}
+
+/** 非负有限数，不接 null：seconds 与 exec_seconds 在内核里一定是数（浮点）。bigint 与 number 都接；拒 NaN、拒
+ * ±Infinity、拒负数。 */
+export function allowHubMetricsSeconds(value: PyValue): boolean {
+  if (typeof value === "bigint") return value >= 0n;
+  if (typeof value !== "number") return false;
+  return Number.isFinite(value) && value >= 0;
+}
+
+/** 非负有限数，接 null：cost_usd 在内核里是 reported_total（没人回报花费时是 None），所以接 null；其余照
+ * allowHubMetricsSeconds。 */
+export function allowHubMetricsCost(value: PyValue): boolean {
+  if (value === null) return true;
+  if (typeof value === "bigint") return value >= 0n;
+  if (typeof value !== "number") return false;
+  return Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * /hub/metrics 的白名单（config hub metrics --json 的 {"schema_version", "agents":[…], "tasks":[…], "totals":{…}}，
+ * scripts/kit_hub.py 的 hub_metrics）：25 条路径。schema_version 是 HUB_METRICS_SCHEMA；agents 每项九项、tasks 每项
+ * 七项、totals 八项（没有 deliver_refusals 与 cache_read_tokens）。三项 token 与 deliver_refusals 在内核里是
+ * reported_total（没人回报时是 None），照 allowNonNegativeInt 接 null；cost_usd 接 null 见 allowHubMetricsCost。
+ * task 复用 allowHubLetterTaskId：它放行 null 与带阶段后缀的写法、不放行「?」——「?」只在 session_key 不合
+ * ^(T\d{3,6})-阶段$ 时出现（坏记录或旧记录），出现时白名单把那个叶子换成 <redacted>，那一行的数字照常显示。
+ */
+export const HUB_METRICS_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-metrics.v1")],
+  [["agents", "*", "agent"], allowHubMetricsAgent],
+  [["agents", "*", "turns"], allowHubMetricsCount],
+  [["agents", "*", "seconds"], allowHubMetricsSeconds],
+  [["agents", "*", "cost_usd"], allowHubMetricsCost],
+  [["agents", "*", "cost_turns"], allowHubMetricsCount],
+  [["agents", "*", "deliver_refusals"], allowNonNegativeInt],
+  [["agents", "*", "prompt_tokens"], allowNonNegativeInt],
+  [["agents", "*", "cache_read_tokens"], allowNonNegativeInt],
+  [["agents", "*", "output_tokens"], allowNonNegativeInt],
+  [["tasks", "*", "task"], allowHubLetterTaskId],
+  [["tasks", "*", "turns"], allowHubMetricsCount],
+  [["tasks", "*", "seconds"], allowHubMetricsSeconds],
+  [["tasks", "*", "cost_usd"], allowHubMetricsCost],
+  [["tasks", "*", "cost_turns"], allowHubMetricsCount],
+  [["tasks", "*", "exec_attempts"], allowHubMetricsCount],
+  [["tasks", "*", "exec_seconds"], allowHubMetricsSeconds],
+  [["totals", "turns"], allowHubMetricsCount],
+  [["totals", "seconds"], allowHubMetricsSeconds],
+  [["totals", "cost_usd"], allowHubMetricsCost],
+  [["totals", "cost_turns"], allowHubMetricsCount],
+  [["totals", "prompt_tokens"], allowNonNegativeInt],
+  [["totals", "output_tokens"], allowNonNegativeInt],
+  [["totals", "exec_attempts"], allowHubMetricsCount],
+  [["totals", "exec_seconds"], allowHubMetricsSeconds],
+];
