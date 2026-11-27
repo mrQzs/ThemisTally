@@ -1,0 +1,394 @@
+{
+  "schema_version": 1,
+  "task_id": "t083-desktop-owner-reply",
+  "plan_version": 3,
+  "title": "站主收件箱里回信：提问与阻塞信加 [回信…]（预览、确认号、并发保护）",
+  "repository": "ThemisTally",
+  "base_sha": "1c4a805578daefd3a58b448177c98422da4bb862",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/writeroutes.ts",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/README.md",
+      "ts/packages/ui/test/write-argv.test.ts",
+      "ts/packages/ui/test/redaction.test.ts",
+      "ts/packages/ui/test/fixtures/fake-write-kernel.mjs",
+      "ts/packages/ui/test/hub-reply-real.test.ts",
+      "ts/packages/ui/test/hub-reply-routes.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/test/hub-reply-routes.test.ts",
+      "ts/packages/ui/test/hub-reply-real.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t083_*.py",
+      "tests/test_gate_*.py",
+      "scripts/**",
+      "ts/packages/config/**",
+      "ts/packages/hub/**",
+      "ts/packages/base/**",
+      "ts/packages/contracts/**",
+      "desktop/**",
+      "docs/**",
+      "ts/packages/ui/src/server.ts",
+      "ts/packages/ui/src/routes.ts",
+      "ts/packages/ui/src/localhttp/**",
+      "ts/packages/ui/src/kernelenv.ts",
+      "ts/packages/ui/src/operations.ts",
+      "ts/packages/ui/src/confirmations.ts",
+      "ts/packages/ui/src/kernelenvelope.ts",
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/src/app.ts",
+      "ts/packages/ui/package.json",
+      "ts/vitest.config.ts",
+      "ts/bun.lock"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/hub-reply-routes.test.ts",
+        "packages/ui/test/hub-reply-real.test.ts",
+        "packages/ui/test/write-argv.test.ts",
+        "packages/ui/test/redaction.test.ts",
+        "packages/ui/test/write-config.test.ts",
+        "packages/ui/test/write-routes.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "tsconfig.json"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^$"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 3600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t083_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4860,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`WRITE_ACTIONS` 登记 `hub.reply`（必填 `task`/`reply_to`/`text`，可选 `decision`/`rework`），`carry` 与 `facts_checked` 出现即 400「参数含有未知键」",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "登记表是服务与内核之间唯一的形状约定"
+    },
+    {
+      "id": "D02",
+      "text": "五个键的形状按第一节（主任务号 `^T[0-9]{3,6}$`、信件编号形状、`text` 去空白后 1–2000 码点且 C0 只许 `\\t\\n\\r`、无 DEL、无孤立代理项、`decision` 只认布尔、`rework` 七个阶段），不合格回固定提示、不起子进程",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "形状不对的请求在起子进程之前就被挡住"
+    },
+    {
+      "id": "D03",
+      "text": "`buildWriteArgv(\"hub.reply\", …)` 的 argv 逐项与次序照第二节（`config hub reply --task= --reply-to= --body-b64= [--decision|--no-decision] [--rework=]`），base64 是标准 base64 且解出来逐字等于请求里的正文（含非 ASCII 与非 BMP 的用例），基础 argv 不含那四个开关",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "argv 拼错内核会拒收，而错在「差不多」上最难发现"
+    },
+    {
+      "id": "D04",
+      "text": "`OPEN_WRITE_COMMAND_PATHS` 15 条且与内核的 `--dry-run` 集合逐条相等、`PENDING_WRITE_COMMAND_PATHS` 导出保留且是空数组、`NOT_OPEN_WRITE_COMMANDS` 不动",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "开放的写命令必须真的能预览与比对令牌"
+    },
+    {
+      "id": "D05",
+      "text": "令牌按 action 分开校验（`hub.reply` 认 `v1;letter=…;replies=…;task=…`，其余 14 个 action 照旧认 `v1;config|local=…`），形状不对回 500「内核的预览不合格」、不发号",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "令牌比对是防「预览到执行之间被人改了」的唯一闸门"
+    },
+    {
+      "id": "D06",
+      "text": "执行这一支的 argv 带 `--json` 与 `--expect-state=<state>`（次序照第三节），`--json` 不在基础 argv 里；退出 4 → 409、`exit_code` 是 4、操作记 `stale`",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "界面要拿到 `delivered` 与审计号，操作表要留下 stale 的痕迹"
+    },
+    {
+      "id": "D07",
+      "text": "新写路由 `api.hub.inbox.reply` 存在（POST `/api/v1/hub/inbox/<msg_id>/reply`，路径参数键 `reply_to`，路径参数压正文，不标 `public`，要会话与 CSRF），四种 409 与操作表那条链照旧",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "写路由是既有链上的一条，不是另一条链"
+    },
+    {
+      "id": "D08",
+      "text": "`PREVIEW_ALLOW` 末尾多 8 条 `preview.*`，合格值原样放行、越界值遮成 `<redacted>`，`binding_changes` 那 12 行与其余既有行一行不动、白名单里仍无 `\"state\"`",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "二道脱敏既不遮掉合法预览，也不放过越界值"
+    },
+    {
+      "id": "D09",
+      "text": "真内核端到端：预览 → 确认 → 协调人收件箱多出这封回复（`in-reply-to` 对得上）、`.agent/audit/hub.jsonl`（运行时生成的文件）多一行（有 `chars` 与 `sha256`，`actor` 是 `user-ui`，无正文原文）、预览后改动主任务状态再确认 → 409、`exit_code` 4、收件箱与审计逐字节不变",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "这一片写的是真落信、真改信箱，替身证不了"
+    },
+    {
+      "id": "D10",
+      "text": "既有断言一条不推翻——`write-argv.test.ts` 只改了兼容性第 1 条点名的四处，`redaction.test.ts` 只追加一个 describe，替身只改两处（`const SUBACTIONS = {…};` 之后新加的一行 `SUBACTIONS.hub.reply = \"hub.reply\";`，对象字面量本身一字不动；以及 `stateFor`），其余既有测试文件一个字都没动（不许 skip/only/todo）",
+      "evidence": [
+        "V01",
+        "V03",
+        "R01",
+        "G01",
+        "review"
+      ],
+      "intent": "既有测试是别的片的契约"
+    },
+    {
+      "id": "D11",
+      "text": "README 与行为同步——写路由表多一行、「写操作」另起一条讲 `--json` 与 `--body-b64`，被钉住的「23 条读路由、预览、14 条写路由」与「本片加的 23 条只读数据路由」两句一字不动、全文仍有「14 条写路由」、既有段落一字不动",
+      "evidence": [
+        "V01",
+        "R01",
+        "G01"
+      ],
+      "intent": "README 是这一片对外的说明，不许与实现对不上"
+    },
+    {
+      "id": "D12",
+      "text": "所有修改都在允许集合内（新增的两份文件在 `allowed_new_files`，没有删文件；`tests/test_gate_*`、`scripts/**`、`ts/packages/{base,config,contracts,hub}/**`、`desktop/**`、`ts/packages/ui/src/{server,routes,operations,confirmations,kernelenvelope,readroutes,app}.ts`、`ts/vitest.config.ts`、`ts/packages/ui/package.json`、`ts/bun.lock` 一个都没动，依赖没变）",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "越界改文件会让范围检查直接判负"
+    },
+    {
+      "id": "D13",
+      "text": "没有删除、跳过或弱化既有测试",
+      "evidence": [
+        "review",
+        "V01",
+        "V03"
+      ],
+      "intent": "既有测试是别的片的契约，不能借机削弱"
+    },
+    {
+      "id": "D14",
+      "text": "合同正文与实现逐条对得上（不留悬着未定的地方）：action 名逐字 `hub.reply`、路由名 `api.hub.inbox.reply`、argv 次序、令牌按 action 分开、8 条白名单、README 那两句",
+      "evidence": [
+        "review",
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "下游不用再猜"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 5,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 14400,
+    "cost_budget": null
+  }
+}
