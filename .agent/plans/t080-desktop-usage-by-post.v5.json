@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "task_id": "t080-desktop-usage-by-post",
+  "plan_version": 5,
+  "title": "用量按岗位：日志与用量页的用量页签加七端各岗位与各主任务的回合用量（只读）",
+  "repository": "themis-3.0",
+  "base_sha": "d9b7e16584a02a5c784ebaa5ac0074452e26f441",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/test/routes-auth.test.ts",
+      "ts/packages/ui/test/kernel-runner.test.ts",
+      "ts/packages/ui/test/argv-templates.test.ts",
+      "ts/packages/ui/README.md",
+      "tests/test_gate_t042_baseline.py",
+      "tests/test_gate_t072_baseline.py",
+      "tests/test_gate_t073_baseline.py",
+      "tests/test_gate_t076_baseline.py",
+      "tests/test_gate_t079_baseline.py",
+      "ts/packages/ui/test/hub-metrics-real.test.ts",
+      "ts/packages/ui/test/hub-metrics-routes.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/test/hub-metrics-routes.test.ts",
+      "ts/packages/ui/test/hub-metrics-real.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t080_*.py",
+      "desktop/web/**",
+      "scripts/**",
+      "ts/packages/config/**",
+      "ts/packages/hub/**",
+      "ts/packages/kernel/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/hub-metrics-routes.test.ts",
+        "packages/ui/test/hub-metrics-real.test.ts",
+        "packages/ui/test/routes-auth.test.ts",
+        "packages/ui/test/kernel-runner.test.ts",
+        "packages/ui/test/argv-templates.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^\\s*$"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t080_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 4740,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "服务新增第 27 条读路由 `api.hub.metrics.get`（`GET /api/v1/hub/metrics`）：不收任何参数（带任何查询串——**包括只有一个 `?` 的裸问号**——都回 400、信封消息逐字是 `ERROR: 这条路由不收参数`，且**不起子进程**）、argv 逐字是 `config hub metrics --json`、时限 30 秒、不标 public（没会话 401）；裸 `?` 这一档在仓库里有回归用例钉住（`ts/packages/ui/test/hub-metrics-routes.test.ts`）",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "界面读到的是内核真的那份用量汇总，不是服务自己算的"
+    },
+    {
+      "id": "D02",
+      "text": "`HUB_METRICS_ALLOW` 恰 25 条路径与四个校验器就位：合格值原样通过、越界值（负数、NaN、±Infinity、字符串）与怪名（null 的 agent、像凭据的 agent、task 的「?」）被遮成 `<redacted>`",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "内核输出里混进来的凭据形状与坏值不会原样进界面"
+    },
+    {
+      "id": "D03",
+      "text": "两种真实形态照实通过——claude 式（usage 是 dict 但没有 pi 键 → 三项 token 为 0）与 pi 式（`cost_usd` 为 null、`cost_turns` 为 0）；真内核用例里直接跑 CLI 的结果与经路由的 `data` 一致",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "前端片拿到的夹具与真内核一致，0 与 null 不被当成同一种东西"
+    },
+    {
+      "id": "D04",
+      "text": "读路由条数与三份包内用例一致（27 条：示例表、toBe(27)、toHaveLength(27)、时限数组 27 项且末位 30）",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "路由表、登记表与三份用例不会各说各话"
+    },
+    {
+      "id": "D05",
+      "text": "README 同步（结构表 `src/readroutes.ts` 行写「27 条读路由的表」、`src/redaction.ts` 行补上 hub metrics 白名单、路由表加一行 `GET /api/v1/hub/metrics` → `config hub metrics --json`（30 秒）），「本片加的 23 条只读数据路由」与「23 条读路由、预览、14 条写路由」两句照旧",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "文档与行为一致，历史叙述不被抹掉"
+    },
+    {
+      "id": "D06",
+      "text": "「兼容性」一节点名的旧断言逐处按写死的改法改过（同一输入、新的结果），五份旧门禁（t042、t072、t073、t076、t079）全部改到 27 系；没有整条删测试、没有弱化断言、没有改成「不钉恰好」",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "门禁继续钉住本片要保的行为，而不是被删成绿的"
+    },
+    {
+      "id": "D07",
+      "text": "所有修改都在允许集合内（两个新文件都在 `allowed_new_files`，`tests/test_gate_t080_*.py` 没碰，desktop/web 没碰）",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D08",
+      "text": "没有删除、跳过或弱化既有测试（除了「兼容性」一节逐条写死的改写）",
+      "evidence": [
+        "review"
+      ]
+    },
+    {
+      "id": "D09",
+      "text": "执行报告逐项说明 D01…，列出自检命令与结果；若真内核 `config hub metrics --json` 的实际输出形状与本合同写死的不一致，以真内核为准并在报告里逐字段写明差异",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 6,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 9006,
+    "cost_budget": null
+  }
+}
