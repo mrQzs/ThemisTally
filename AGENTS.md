@@ -77,9 +77,9 @@
   - `validate`、`derive-json`、`status`、`metrics`、`wait`、`doctor`、`sync-adapters`、`mark` 只读，或只写工作区（`mark` 只改 `.agent/runs/` 中的状态），可以在沙箱内运行。
   - `logs`（`list`、`show`、`search`、`usage`）与 `plugins list`、`plugins show`、`plugins verify` 只读；`plugins enable`、`plugins disable` 只写工作区（`.agent/dispatch.config.json` 的 `plugins` 段）。都可以在沙箱内运行。
   - `config` 的角色绑定命令：
-    - `show`、`validate`、`history`、`runtime list`、`profile show`、`role show`、`hub show`、`hub status`、`hub letters`、`preset list`、`preset show`、`preset diff` 只读；
+    - `show`、`validate`、`history`、`runtime list`、`profile show`、`role show`、`hub show`、`hub status`、`hub letters`、`hub metrics`、`preset list`、`preset show`、`preset diff` 只读；
     - `runtime scan`、`runtime probe`、`models`、`doctor`、`quizs providers`、`quizs live` 只运行本机 CLI 的只读探测（`--version`、`--help`、`--list-models`、`auth check --no-refresh`、`quizs providers list`、`quizs live status`），不调用模型；沙箱内列不出模型时改在沙箱外运行；
-    - 写入子命令（`set`、`unset`、`rollback`、`runtime add`、`runtime remove`、`runtime scan --add`、`profile add`、`profile edit`、`profile remove`、`role set`、`hub set`、`hub unset`、`preset save`、`preset use`、`preset remove`）只写 `.agent/` 下的配置、本机文件、历史与审计。
+    - 写入子命令（`set`、`unset`、`rollback`、`runtime add`、`runtime remove`、`runtime scan --add`、`profile add`、`profile edit`、`profile remove`、`role set`、`hub set`、`hub unset`、`hub reply`、`preset save`、`preset use`、`preset remove`）只写 `.agent/` 下的配置、本机文件、历史与审计（`hub reply` 写的是 `.agent/mailbox/` 里的信、状态与账本，以及 `.agent/audit/hub.jsonl`）。
     - 都可以在沙箱内运行。
     - 例外：沙箱内的 `doctor` 可能列不出执行模型；这时它会报“list-models 执行失败”或“pi 没有任何可用模型”，改在沙箱外运行再判断。
   - 在沙箱内运行测试，遇到系统临时目录的权限错误（例如 pytest 的 WinError 5）时，把测试的临时目录放进工作区，或在沙箱外运行：
