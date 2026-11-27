@@ -2947,7 +2947,7 @@ const PAGES = [
 ];
 // '启用…'、'停用…'、'回滚到这一条之后' 由 T022 接上；'取消' 只在写操作的确认框里出现（站主按 T022 规划报告 §10 R9 放行）
 const ALLOWED_BUTTONS = ['刷新', '重新检查', '重试', '检索', '关闭（Esc）', '复制 lock_sha256', '(tab)',
-  '启用…', '停用…', '回滚到这一条之后', '取消', '核对全部', '重新核对'];
+  '启用…', '停用…', '回滚到这一条之后', '取消', '核对全部', '重新核对', '按主任务 2 个'];
 
 function disabledWrites(): HTMLButtonElement[] {
   const all = Array.from(document.querySelectorAll('main button:disabled, [role="dialog"] button:disabled')) as HTMLButtonElement[];

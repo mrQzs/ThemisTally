@@ -4,18 +4,19 @@ import { Tabs } from '../../components';
 import type { UsageData } from '../../api';
 import { SearchPanel, type SearchLogsReader } from './logs-SearchPanel';
 import { UsagePanel } from './logs-UsagePanel';
+import type { HubMetricsReader } from './logs-HubMetrics';
 
 const ITEMS = [
   { id: 'search', label: '检索' },
   { id: 'usage', label: '用量' },
 ] as const;
 
-export function LogsView({ data, searchLogs }: { data: UsageData; searchLogs: SearchLogsReader }) {
+export function LogsView({ data, searchLogs, getHubMetrics }: { data: UsageData; searchLogs: SearchLogsReader; getHubMetrics: HubMetricsReader }) {
   const [tab, setTab] = useState<string>(ITEMS[0].id);
   return (
     <div className="r2-logs" data-page="logs">
       <Tabs items={ITEMS.map((it) => ({ ...it }))} value={tab} onChange={setTab} aria-label="日志与用量">
-        {tab === 'search' ? <SearchPanel usage={data} searchLogs={searchLogs} /> : <UsagePanel usage={data} />}
+        {tab === 'search' ? <SearchPanel usage={data} searchLogs={searchLogs} /> : <UsagePanel usage={data} getHubMetrics={getHubMetrics} />}
       </Tabs>
     </div>
   );

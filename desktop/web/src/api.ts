@@ -48,6 +48,7 @@ import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history
 import { PLUGIN_SHOWS, type PluginShowData } from './mock/readonly2-plugin-show';
 import { HUB_ROLES_POSTS } from './mock/hub-roles';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
+import { EMPTY_HUB_METRICS, HUB_METRICS_DATA } from './mock/hub-metrics';
 import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
 import { EMPTY_HUB_INBOX, HUB_INBOX_DATA, HUB_INBOX_UNREAD } from './mock/hub-inbox';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
@@ -274,6 +275,51 @@ export interface HubStatusData {
   schema_version: string;
   tasks: HubStatusTask[];
   unread: Record<string, number>;
+}
+
+// 七端各岗位一个岗位的用量（GET /api/v1/hub/metrics 的 data.agents[]）：字段只用 HUB_METRICS_ALLOW 登记的九项。
+// cost_usd、deliver_refusals 与三项 token 内核会给 null（没有回报），越界的枚举值服务遮成 <redacted>，所以都按可空收。
+export interface HubMetricsAgent {
+  agent: string;
+  turns: number;
+  seconds: number;
+  cost_usd: number | null;
+  cost_turns: number;
+  deliver_refusals: number | null;
+  prompt_tokens: number | null;
+  cache_read_tokens: number | null;
+  output_tokens: number | null;
+}
+
+// 七端各岗位一个主任务的用量（data.tasks[]）：内核 _hub_metrics_task 交出的七项。
+export interface HubMetricsTask {
+  task: string;
+  turns: number;
+  seconds: number;
+  cost_usd: number | null;
+  cost_turns: number;
+  exec_attempts: number;
+  exec_seconds: number;
+}
+
+// 七端各岗位的合计（data.totals）：八项，没有 deliver_refusals 与 cache_read_tokens；两项 token 可空。
+export interface HubMetricsTotals {
+  turns: number;
+  seconds: number;
+  cost_usd: number | null;
+  cost_turns: number;
+  prompt_tokens: number | null;
+  output_tokens: number | null;
+  exec_attempts: number;
+  exec_seconds: number;
+}
+
+// 七端各岗位整份数据（data）：schema_version、各岗位用量、各主任务用量与合计。
+export interface HubMetricsData {
+  schema_version: string;
+  agents: HubMetricsAgent[];
+  tasks: HubMetricsTask[];
+  totals: HubMetricsTotals;
 }
 
 // 七端与信箱一封信（GET /api/v1/hub/letters/<T> 的 data.letters[]）：内核 _hub_letter 交出的十个键。at、from、to、
@@ -766,6 +812,16 @@ export function getHubStatus(): Promise<Envelope<HubStatusData>> {
   if (client) return client.get<HubStatusData>('/api/v1/hub/status', undefined, 30);
   return read(['config', 'hub', 'status', '--json'], (mode) =>
     okEnvelope(['config', 'hub', 'status', '--json'], mode === 'empty' ? clone(EMPTY_HUB_STATUS) : clone(HUB_STATUS_DATA)),
+  );
+}
+
+// 七端各岗位用量：真实模式 GET /api/v1/hub/metrics（30 秒，不收参数），服务的信封原样透传、失败不回落桩；
+// 桩模式走 read()（?mock= 的 loading/error 先于情景），empty 时给空样例（一个工人都没有、合计回合为 0）。
+export function getHubMetrics(): Promise<Envelope<HubMetricsData>> {
+  const client = liveClient();
+  if (client) return client.get<HubMetricsData>('/api/v1/hub/metrics', undefined, 30);
+  return read(['config', 'hub', 'metrics', '--json'], (mode) =>
+    okEnvelope(['config', 'hub', 'metrics', '--json'], mode === 'empty' ? clone(EMPTY_HUB_METRICS) : clone(HUB_METRICS_DATA)),
   );
 }
 

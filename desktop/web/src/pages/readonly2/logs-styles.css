@@ -219,3 +219,33 @@
   color: var(--tt-link);
   font: var(--tt-text-sm-medium);
 }
+
+/* 七端各岗位一节（合同步骤 5、13）：合计行单独一行，「按主任务」按钮与两张表之间留 space-2；出错块同检索的出错块。 */
+.r2-usage__posts-total {
+  margin: 0 0 var(--tt-space-2);
+  font: var(--tt-text-sm);
+}
+.r2-usage__posts-toggle {
+  margin: var(--tt-space-2) 0 0;
+}
+.r2-usage__posts-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+}
+.r2-usage__posts-error-msg {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  background: var(--tt-surface-2);
+  border-radius: var(--tt-radius-md);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/* 两张七端表同按 attempt 表的最小宽（画布 Logs :182）。 */
+.r2-usage__posts .tt-table,
+.r2-usage__posts-tasks .tt-table {
+  min-width: 900px; /* Logs :182 */
+}

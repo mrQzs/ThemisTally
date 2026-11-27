@@ -6,6 +6,7 @@ import type { UsageData } from '../../api';
 import { InfoNote } from './common-InfoNote';
 import { hrefWithMock } from './common-format';
 import { numberText, sharePercent, shareText, usageStatusTone, type UsageAttempt, type UsageLike } from './logs-logic';
+import { HubMetricsSection, type HubMetricsReader } from './logs-HubMetrics';
 import './logs-styles.css';
 
 const FOUR_KEYS: readonly { key: 'input' | 'output' | 'cacheRead' | 'cacheWrite'; label: string }[] = [
@@ -115,7 +116,7 @@ function modelRows(usage: UsageLike): ModelRow[] {
   });
 }
 
-export function UsagePanel({ usage }: { usage: UsageData }) {
+export function UsagePanel({ usage, getHubMetrics }: { usage: UsageData; getHubMetrics: HubMetricsReader }) {
   const attemptsId = useId();
   const modelsId = useId();
   const like = usage as UsageLike;
@@ -198,6 +199,7 @@ export function UsagePanel({ usage }: { usage: UsageData }) {
           />
         )}
       </section>
+      <HubMetricsSection reader={getHubMetrics} />
     </div>
   );
 }

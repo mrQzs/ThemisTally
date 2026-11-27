@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LogsView } from '../src/pages/readonly2/logs-LogsView';
 import type { UsageData } from '../src/api';
 import type { SearchData } from '../src/mock/readonly2-search';
+import { HUB_METRICS_DATA } from '../src/mock/hub-metrics';
 
 afterEach(cleanup);
 
@@ -60,7 +61,7 @@ async function submit() {
   await settle();
 }
 async function mountLogs(usage: UsageData = USAGE, reader: (...a: unknown[]) => Promise<unknown> = vi.fn()) {
-  const out = render(<LogsView data={usage} searchLogs={reader as never} />);
+  const out = render(<LogsView data={usage} searchLogs={reader as never} getHubMetrics={vi.fn(() => Promise.resolve(ok(HUB_METRICS_DATA))) as never} />);
   await settle();
   return { ...out, reader };
 }
