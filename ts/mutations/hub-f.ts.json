@@ -33,8 +33,8 @@
     {
       "name": "P04 apply_candidate 不打补丁",
       "file": "ts/packages/hub/src/gatepost.ts",
-      "old": "    if (existsSync(patch) && statSync(patch).size) git([\"apply\", \"--whitespace=nowarn\", patch], workspace);\n",
-      "new": ""
+      "old": "if (existsSync(patch) && statSync(patch).size) git([\"apply\", \"--whitespace=nowarn\", patch], workspace);",
+      "new": "if (false) git([\"apply\", \"--whitespace=nowarn\", patch], workspace);"
     },
     {
       "name": "P05 apply_candidate 打过了也再打",

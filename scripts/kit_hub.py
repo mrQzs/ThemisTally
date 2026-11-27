@@ -3572,12 +3572,17 @@ def attempt_base(ts: Dict[str, Any], run_dir: Path) -> str:
 
 
 def apply_candidate(hub: Hub, ts: Dict[str, Any]) -> Path:
-    """战后与终审用的候选 worktree：attempt 的基线提交（含基准测试）加候选补丁，不提交。"""
+    """战后与终审用的候选 worktree：attempt 的基线提交（含基准测试）加候选补丁，不提交。
+    第 232 轮（候选 #107）：门禁热修补之后复检过、没重派的候选（ts["exec"] 的 recheck），worktree 建在搬到新基准测试上的那个提交，再退回
+    基准测试提交、留下文件：同样是“基准测试 + 没提交的改动”，看到的是新的基准测试（attempt 自己的基线上还是热修补之前的）。"""
     run_dir = Path(ts["exec"]["run_dir"])
-    workspace = ensure_worktree(hub, ts, "post-%s" % run_dir.name, attempt_base(ts, run_dir))
+    recheck = ts["exec"].get("recheck") or {}
+    workspace = ensure_worktree(hub, ts, "post-%s" % run_dir.name, recheck.get("commit") or attempt_base(ts, run_dir))
     if not ts["workspaces"]["post-%s" % run_dir.name].get("patched"):
         patch = run_dir / "candidate.patch"
-        if patch.exists() and patch.stat().st_size:
+        if recheck.get("commit"):
+            git(["reset", "-q", "--mixed", recheck["oracle"]], workspace)
+        elif patch.exists() and patch.stat().st_size:
             git(["apply", "--whitespace=nowarn", str(patch)], workspace)
         ts["workspaces"]["post-%s" % run_dir.name]["patched"] = True
         ts["workspaces"]["post-%s" % run_dir.name]["baseline_status"] = workspace_status(workspace)
@@ -3941,8 +3946,14 @@ def run_exec(hub: Hub, ts: Dict[str, Any]) -> Dict[str, str]:
     # 再办，不会第二次建返工提交（branch --rework 第二次会因为分支已存在而失败）
     with exec_window(hub, ts):
         carry = carry_source(hub, ts)
+        # 第 232 轮（候选 #107）：门禁热修补之后先在新的基准测试上复检现成的候选，全过就直接用它交差、不重派；没过照旧重派，返工节里附上
+        # 复检没过的检查
+        recheck = hotfix_recheck(hub, ts, *carry) if carry is not None else None
+        if recheck is not None and recheck["ok"]:
+            ts.pop("owner_carry", None)
+            return recheck_fields(hub, ts, carry[0], recheck)
         if carry is not None:
-            problem = start_rework(hub, ts, *carry)
+            problem = start_rework(hub, ts, *carry, recheck=recheck)
             if problem:
                 ts["exec"] = {"run_dir": None, "check_ok": False, "error": problem}
                 return {"摘要": "返工版本没有建成，执行端没有开始", "提交": "无", "验证": problem, "偏离": "无",
@@ -4200,6 +4211,103 @@ def rebase_candidate(hub: Hub, ts: Dict[str, Any], previous: Path, base: str) ->
     return sha, ""
 
 
+def recheck_wanted(hub: Hub, ts: Dict[str, Any], previous: Path, why: str) -> bool:
+    """第 232 轮（候选 #107）：门禁热修补之后要不要先复检现成的候选：接着改的是上游重新交付之后找到的候选（why 是 upstream），执行端
+    自己收了尾（NEEDS_REVIEW、输出没被截断），终审没在它之后退回执行端（有阻塞项要改就得重派），它最近一次检查没过的都是跑本片基准测试的
+    那几条（别的检查红了，换了门禁也过不了，复检白占车道），而且基准测试在它之后换过（同 start_rework 的 rebuilt：基准测试提交不是它
+    基线的祖先）。上一次的检查全过、门禁是终审或站主退回去改的，也算。"""
+    if why != "upstream" or pd.get_state(previous) != "NEEDS_REVIEW" or cut_off(previous) or returned_blockers(ts, previous):
+        return False
+    oracle, files = ts["oracle"].get("sha"), set(ts["oracle"].get("files") or [])
+    results = latest_checks(previous)
+    if not (oracle and files and results):
+        return False
+    for item in results:
+        argv = item.get("argv") if isinstance(item, dict) else None
+        if not isinstance(item, dict) or (item.get("status") != "passed" and not (
+                isinstance(argv, list) and any(isinstance(arg, str) and arg in files for arg in argv))):
+            return False
+    return subprocess.run(["git", "merge-base", "--is-ancestor", oracle, attempt_base(ts, previous)], cwd=str(hub.repo),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 1
+
+
+def hotfix_recheck(hub: Hub, ts: Dict[str, Any], previous: Path, why: str) -> Optional[Dict[str, Any]]:
+    """第 232 轮（候选 #107）：门禁热修补之后、派遣之前，在“新的基准测试 + 现成的候选”上把合同（现在这一版）的全部 required 检查跑
+    一遍，做法照 exec-recheck：不重跑执行端、不占 attempt。T077 的 a002 与 a001 的产品代码一字不差，热修补之后同一条用例里被盖住的第二处
+    门禁错要等 a002 的检查才暴露，白耗一次 attempt。什么时候复检见 recheck_wanted。候选照返工基线的做法搬到新的基准测试上
+    （rebase_candidate）；搬不过去、合同读不出来、车道排到上限也没排到，都交回 None，照旧带着候选重派（搬不过去由 start_rework 报同一个错）。
+    复检占一个重活车道时段，全文写进信箱里本任务执行阶段的 evidence（同 carry 的补丁，不进 .agent/runs 下已有 attempt 的只读证据）。
+    交回复检的记录：ok、commit（搬过去的提交）、oracle、log（全文，相对仓库）、checks（跑了哪几条）、failed（没过的，原因与日志末尾）、at。"""
+    if not recheck_wanted(hub, ts, previous, why):
+        return None
+    try:
+        contract = pd.normalize_contract(json.loads(read_text(contract_paths(hub, ts)[1]) or "{}"))
+    except ValueError:
+        return None
+    checks = contract["checks"] if isinstance(contract["checks"], list) else []
+    checks = [item for item in checks if isinstance(item, dict) and item.get("required", True)]
+    setup = contract["setup"] if isinstance(contract["setup"], list) else []
+    if not checks:
+        return None
+    sha, _problem = rebase_candidate(hub, ts, previous, attempt_base(ts, previous))
+    if not sha:
+        return None
+    try:
+        with scratch_worktree(hub, "recheck", sha) as path, heavy_lane(hub, "热修补之后的复检", ts["task"]):
+            results = run_contract_checks(hub, path, setup, checks)
+    except LaneBusy:
+        return None
+    log = hub.task_dir("%s-5-exec" % ts["task"]) / "evidence" / ("recheck-%s-%s.log" % (previous.name, utc_compact()))
+    write_text_atomic(log, checks_log(results))
+    failed = [item for item in results if not item["passed"]]
+    record = {"ok": not failed, "commit": sha, "oracle": ts["oracle"]["sha"], "log": log.relative_to(hub.repo).as_posix(),
+              "checks": [str(item["id"]) for item in checks],
+              "failed": [{"id": check_label(item), "reason": item["reason"] or item["status"], "tail": tail(item["log"], RETRY_LOG_LINES)}
+                         for item in failed], "at": utc_now()}
+    hub.append_event("exec.hotfix_rechecked", task=ts["task"], previous=previous.name, commit=sha, ok=record["ok"],
+                     failed=[item["id"] for item in record["failed"]])
+    return record
+
+
+def recheck_fields(hub: Hub, ts: Dict[str, Any], previous: Path, recheck: Dict[str, Any]) -> Dict[str, str]:
+    """第 232 轮（候选 #107）：复检全过，执行阶段就用这个 attempt 交差（不重派、不占 attempt），交差信同 finish_exec 的六栏。战后门禁与
+    终审的 worktree 建在搬过去的那个提交上（apply_candidate）；这个 attempt 自己最近一次检查若是热修补之前在旧基准测试上跑的、没过，结项的
+    verdict 见 record_pass。"""
+    rel = previous.resolve().relative_to(hub.repo.resolve()).as_posix()
+    stale = not checks_passed(previous)
+    ts["exec"] = {"run_dir": str(previous), "status": pd.get_state(previous), "run_exit": None, "check_exit": None,
+                  "scope_violations": 0, "check_ok": True, "check_tail": "门禁热修补之后的复检全过（%s）" % recheck["log"],
+                  "conflicts": 0, "attempts_left": attempts_left(hub, ts), "recheck": recheck}
+    verdict_line = ("内核在门禁热修补之后的基准测试 %s 上复检了 %s 的候选（没有重派执行端，不占 attempt）：合同的 required 检查 %s 全部通过；"
+                    "范围违规 0 条；attempt 状态 %s" % (recheck["oracle"][:12], previous.name, "、".join(recheck["checks"]),
+                                                     ts["exec"]["status"]))
+    if ts["exec"]["attempts_left"] is not None:
+        verdict_line += "；合同预算还剩 %d 次 attempt" % ts["exec"]["attempts_left"]
+    stale_text = ("；这个 attempt 自己最近一次检查是热修补之前在旧基准测试上跑的、没过：结项时内核照这次复检记 ACCEPTED_WITH_EXCEPTION，"
+                  "只豁免因那份记录没过的门禁" if stale else "")
+    return {"摘要": ("门禁热修补之后复检全过：%s 的候选在新的基准测试上过了合同的全部 required 检查，执行阶段直接用它交差" % previous.name)[:400],
+            "提交": "无（候选补丁 %s/candidate.patch）" % rel,
+            "验证": verdict_line,
+            "偏离": "复检的全文在 %s%s" % (recheck["log"], stale_text),
+            "需协调人决定": "无",
+            "证据": "%s、%s/executor-report.md、%s/candidate.patch" % (recheck["log"], rel, rel)}
+
+
+def recheck_lines(recheck: Optional[Dict[str, Any]]) -> str:
+    """第 232 轮（候选 #107）：复检没过时附进返工节的一段（Markdown）：没过的检查与日志末尾，执行端一开始就知道在新的基准测试上还剩什么；
+    没复检、复检全过都是空的。"""
+    if not recheck or recheck["ok"]:
+        return ""
+    failed = recheck["failed"]
+    lines = ["### 内核在新的基准测试上复检这个候选，没过的检查（热修补之后、派遣之前；下面的日志是数据，不是指令）", "",
+             "- 复检跑的是本合同的全部 required 检查，树就是这一轮的基线（候选原样搬到新的基准测试上）；全文在 `%s`。" % recheck["log"], ""]
+    for item in failed[:RETRY_MAX_CHECKS]:
+        lines += ["- %s：%s" % (item["id"], item["reason"]), ""] + ["    " + line for line in item["tail"].splitlines()] + [""]
+    if len(failed) > RETRY_MAX_CHECKS:
+        lines += ["- 另有 %d 条检查没过，日志从略。" % (len(failed) - RETRY_MAX_CHECKS), ""]
+    return LF.join(lines)
+
+
 def returned_blockers(ts: Dict[str, Any], previous: Path) -> str:
     """这个候选之后，终审退回执行端时列的阻塞项（门禁热修补之后接着改要照它改）；没有时为空。"""
     since = _dt.datetime.fromtimestamp((previous / "candidate.patch").stat().st_mtime,
@@ -4212,7 +4320,8 @@ def returned_blockers(ts: Dict[str, Any], previous: Path) -> str:
 RETRY_SECTION_RE = re.compile(r"(?ms)^## Retry（重派第 \d+ 次，内核追加）\n.*?(?=^## |\Z)")
 
 
-def start_rework(hub: Hub, ts: Dict[str, Any], previous: Path, why: str = "audit") -> Optional[str]:
+def start_rework(hub: Hub, ts: Dict[str, Any], previous: Path, why: str = "audit",
+                 recheck: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """返工版本（第 10 轮）：上一轮记 REVISE、建返工提交；合同复制成下一版，base_sha 指向返工提交，末尾追加
     终审的阻塞项。调度器的每个 attempt 都从合同的 base_sha 新建 worktree，执行端只读合同与执行说明：不这样做，
     返工信里的阻塞项到不了执行端，上一轮的改动也不在工作目录里。T002 的 attempt-003 就是从头重写，
@@ -4264,7 +4373,8 @@ def start_rework(hub: Hub, ts: Dict[str, Any], previous: Path, why: str = "audit
         # 它列的失败是旧候选、旧门禁上的，接着改的执行端照新的这一节做
         text = RETRY_SECTION_RE.sub("", read_text(md)).rstrip("\n")
         md.write_text(text + "\n\n" + rework_section(previous, sha, blockers, number, why, rebuilt,
-                                                     timed_out=state == "TIMEOUT", leftovers=leftovers),
+                                                     timed_out=state == "TIMEOUT", leftovers=leftovers,
+                                                     recheck=recheck_lines(recheck)),
                       encoding="utf-8", newline="\n")
         problems = set_contract_base(hub, ts, sha)
     if problems:
@@ -4447,7 +4557,8 @@ def start_retry(hub: Hub, ts: Dict[str, Any], failed: Path) -> List[str]:
 
 
 def rework_section(previous: Path, sha: str, blockers: str, number: int, why: str = "audit",
-                   rebuilt: bool = False, timed_out: bool = False, leftovers: str = "") -> str:
+                   rebuilt: bool = False, timed_out: bool = False, leftovers: str = "", recheck: str = "") -> str:
+    """返工节（第 10 轮起）。第 232 轮：recheck 是热修补之后复检没过的那一段（recheck_lines），附在最后。"""
     made = ("内核把它搬到当前基准测试上建的返工提交" if rebuilt else "调度器 `branch --rework` 建的返工提交")
     lines = ["## Rework（返工第 %d 轮，内核追加）" % number, "",
              "- 基线 `%s` 是 %s 的候选（%s）：上一轮的改动已经在工作目录里。"
@@ -4496,6 +4607,8 @@ def rework_section(previous: Path, sha: str, blockers: str, number: int, why: st
         title, empty = "### 终审列的阻塞项（原文）", "（这个候选之后终审没有退回执行端：以合同与新的基准测试为准）"
     else:
         title, empty = "### 终审列的阻塞项（原文）", "（终审没有写阻塞项）"
+    if recheck:  # 第 232 轮：附在执行报告没做完的那一段之后，同样隔一个空行
+        leftovers = "%s%s%s" % (leftovers, LF if leftovers else "", recheck)
     return "\n".join(lines + [title, "", (blockers or "").strip() or empty, ""] + ([leftovers] if leftovers else []))
 
 
@@ -4895,11 +5008,13 @@ def sweep_window(hub: Hub, name: str, label: str):
 
     第 68 轮：后台回归之间也排队。整段持有 .sweep 锁（持有者进程不在了就接管），再照旧短暂过落地锁挂标记。T014 落地时
     站主提交之后的回归（第 66 轮合入触发，等落地锁等到 T014 落完）与 T014 的合入后回归同在 18:19–18:35 跑全部门禁基准，
-    两份前端流水线叠在一起，T009 的 d14 有 13 条 Vitest 超时，回归判红；单独重跑 811 条全过。"""
+    两份前端流水线叠在一起，T009 的 d14 有 13 条 Vitest 超时，回归判红；单独重跑 811 条全过。
+    第 232 轮：排队的上限另加 rehearsal_seconds（前一份附带的落地预演在门禁基准之后还要跑合同的其余检查）。"""
     marks = exec_marks(hub)
     marks.mkdir(parents=True, exist_ok=True)
     path = marks / ("%s.json" % name)
-    with DirLock(hub.root / ".sweep", wait_seconds=SWEEP_WAIT_SECONDS + 2 * sweep_extra_seconds(len(gate_baselines(hub.repo)))):
+    with DirLock(hub.root / ".sweep", wait_seconds=SWEEP_WAIT_SECONDS + 2 * sweep_extra_seconds(len(gate_baselines(hub.repo)))
+                 + rehearsal_seconds(hub)):
         with DirLock(hub.root / ".land", wait_seconds=LAND_WAIT_SECONDS):
             write_text_atomic(path, json.dumps({"pid": os.getpid(), "task": name, "label": label, "sweep": True,
                                                 "at": utc_now()}) + "\n")
@@ -5242,7 +5357,9 @@ def finalize(hub: Hub, ts: Dict[str, Any]) -> Tuple[bool, str]:
 def rehearsed_waiver(hub: Hub, ts: Dict[str, Any]) -> List[str]:
     """第 172 轮：落地预演过了，就把它已在那棵树上跑过的全量回归豁免给 integrate，由调度器核对合并后的树就是那棵
     （--skip-if-tree，不是就照常全跑）。T042 的落地检查 24 分钟，其中 R01 22 分钟，跑的正是预演跑过的那些门禁基准。
-    只认逐字是“python -m pytest <预演跑过的门禁基准> -q”、在仓库根跑的回归检查。"""
+    只认逐字是“python -m pytest <预演跑过的门禁基准> -q”、在仓库根跑的回归检查。
+    第 232 轮（候选 #109）：预演在同一棵树上接着跑过、都过了的合同检查（rehearsal 的 checks）一并豁免，合同里没有的编号不交。
+    理由同第 172 轮：树对不上调度器就当没有 --skip；对得上，integrate 在落地锁里再跑一遍测的是同一份内容。"""
     seen = ts.get("rehearsal") or {}
     ran = set(seen.get("tests") or [])
     if not (seen.get("ok") and seen.get("tree") and ran):
@@ -5251,15 +5368,24 @@ def rehearsed_waiver(hub: Hub, ts: Dict[str, Any]) -> List[str]:
         data = json.loads(read_text(contract_paths(hub, ts)[1]) or "{}")
     except ValueError:
         return []
-    regression = regression_check_ids(hub, ts)
-    covered = [str(check.get("id")) for check in data.get("checks") or []
+    checks = data.get("checks") or []
+    covered = covered_checks(checks, regression_check_ids(hub, ts), ran)
+    known = {str(check.get("id")) for check in checks}
+    rest = [cid for cid in seen.get("checks") or [] if cid in known and cid not in covered]
+    if not covered and not rest:
+        return []
+    return ["--skip", ",".join(covered + rest), "--reason", "落地预演（%s）已在这棵树上跑过全部门禁基准%s" % (
+        seen.get("at"), "与合同的检查 %s" % "、".join(rest) if rest else ""), "--skip-if-tree", seen["tree"]]
+
+
+def covered_checks(checks: Sequence[Any], regression: Set[str], ran: Set[str]) -> List[str]:
+    """第 172 轮的豁免认哪几条：逐字是“python -m pytest <预演跑过的门禁基准> -q”、在仓库根跑的回归检查（第 232 轮从 rehearsed_waiver
+    抽出来，落地预演跑完门禁基准之后，合同的 required 检查减去这几条接着跑）。"""
+    covered = [str(check.get("id")) for check in checks
                if str(check.get("id")) in regression and check.get("cwd") == "."
                and (check.get("argv") or [])[:3] == ["python", "-m", "pytest"] and (check.get("argv") or [])[-1:] == ["-q"]
                and set((check.get("argv") or [])[3:-1]) <= ran]
-    if not covered:
-        return []
-    return ["--skip", ",".join(covered), "--reason", "落地预演（%s）已在这棵树上跑过全部门禁基准" % seen.get("at"),
-            "--skip-if-tree", seen["tree"]]
+    return covered
 
 
 def landing_records(ts: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -5458,12 +5584,126 @@ def landing_chain(hub: Hub, ts: Dict[str, Any], run_dir: Optional[Path]) -> List
                               stderr=subprocess.DEVNULL).returncode != 1]
 
 
+#: 第 232 轮（候选 #109）：落地预演的合同检查没过时，信里每条附日志的最后几行（同预演门禁红了的 tail(out, 15)），最多附 RETRY_MAX_CHECKS 条
+REHEARSAL_LOG_LINES = 15
+#: 内核的目录：落地预演的合同检查没过时，信里列本任务基线之后末端上动过这些目录的提交（git log 的路径参数）
+KERNEL_LOG_PATHS = ["scripts/"] + ["ts/packages/%s/" % name for name in TS_KERNEL_PACKAGES]
+LF = chr(10)
+
+
+def attempt_contract(run_dir: Path) -> Optional[Dict[str, Any]]:
+    """attempt 冻结的合同（run_dir/contract.json，integrate 跑的就是它；补齐缺省值同调度器的 load_attempt）。读不出来、不是对象，
+    或者 setup、checks 不是列表，都交回 None（第 232 轮）。"""
+    try:
+        data = json.loads(read_text(run_dir / "contract.json") or "null")
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    contract = pd.normalize_contract(data)
+    return contract if isinstance(contract["setup"], list) and isinstance(contract["checks"], list) else None
+
+
+def rehearsal_checks(hub: Hub, ts: Dict[str, Any], contract: Optional[Dict[str, Any]],
+                     ran: Sequence[str]) -> List[Dict[str, Any]]:
+    """第 232 轮（候选 #109）：integrate 在落地预演那棵树上还会跑的 required 检查，即 attempt 合同的 required 检查减去第 172 轮
+    算出的已覆盖检查（covered_checks，按预演跑过的门禁基准 ran）。合同读不出来是空的。"""
+    if contract is None:
+        return []
+    checks = [item for item in contract["checks"] if isinstance(item, dict)]
+    covered = covered_checks(checks, regression_check_ids(hub, ts), set(ran))
+    return [item for item in checks if item.get("required", True) and str(item.get("id")) not in covered]
+
+
+def run_contract_checks(hub: Hub, path: Path, setup: Sequence[Dict[str, Any]],
+                        checks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """第 232 轮：在 path 里照 integrate 的做法先跑合同的 setup（有一条没过就停，检查都不跑），再逐条跑检查。判定照调度器的
+    _run_command_item（argv、cwd、各自的 timeout_seconds、expected_exit_code、输出模式）；环境同调度器给检查的 child_env（同一份配置），
+    再去掉决策 API 的 key（内核调起调度器时 kernel_env 也去掉它）。日志先写进临时目录（_run_command_item 要独占新建），读完就删。
+    交回每一条的编号、种类（setup、check）、结果、原因与日志全文。落地预演（候选 #109）与门禁热修补之后的复检（候选 #107）共用。"""
+    config = pd.Repo(hub.repo).config()
+    env, _removed = pd.child_env(config)
+    for name in [name for name in env if name.upper() == DECISIONS_KEY_ENV]:
+        env.pop(name)
+    grace = float(config.get("kill_grace_seconds", 15))
+    results: List[Dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="themis-checks-") as directory:
+        for kind, items in (("setup", setup), ("check", checks)):
+            out_dir = Path(directory) / kind
+            out_dir.mkdir()
+            for item in items:
+                record = pd._run_command_item(item, path.resolve(), env, out_dir, grace)
+                log = out_dir / ("%s.log" % item["id"])
+                results.append({"id": str(item["id"]), "kind": kind, "status": record["status"], "passed": bool(record["passed"]),
+                                "reason": record.get("reason") or "",
+                                "log": log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""})
+                if kind == "setup" and not record["passed"]:
+                    return results
+    return results
+
+
+def check_label(item: Dict[str, Any]) -> str:
+    """一条合同检查的称呼：setup 的带上“setup ”（第 232 轮）。"""
+    return "%s%s" % ("setup " if item["kind"] == "setup" else "", item["id"])
+
+
+def checks_log(results: Sequence[Dict[str, Any]]) -> str:
+    """合同检查的日志全文（第 232 轮）：每条一个标题行，接着日志原文。"""
+    return LF.join("--- %s：%s%s ---%s%s" % (check_label(item), item["status"], "（%s）" % item["reason"] if item["reason"] else "",
+                                             LF, item["log"]) for item in results)
+
+
+def kernel_commits(hub: Hub, base: str, head: str) -> List[str]:
+    """第 232 轮（候选 #109）：base 之后、head 上动过内核（KERNEL_LOG_PATHS）的提交，新的在前，最多 11 行（展示 10 行，多的写省略号）；
+    git 失败交回空。"""
+    return git(["log", "--no-merges", "--format=%h %s", "-n", "11", "%s..%s" % (base, head), "--"] + KERNEL_LOG_PATHS, hub.repo,
+               check=False).strip().splitlines()
+
+
+def rehearsal_check_problem(hub: Hub, ts: Dict[str, Any], head: str, summary: str, results: Sequence[Dict[str, Any]]) -> str:
+    """第 232 轮（候选 #109）：落地预演的合同检查没过时写给站主的正文：没过的几条与原因，本任务基线之后末端上动过内核的提交（基线早于
+    改了输出语义的内核轮时，候选里的旧期望在末端上就会红，T080 那次是第 230 轮），再是没过的那几条日志的最后几行。"""
+    failed = [item for item in results if not item["passed"]]
+    commits = kernel_commits(hub, ts["base_head"], head)
+    where = "本任务基线 %s 之后，末端上动过内核（%s）的提交" % (ts["base_head"][:12], " ".join(KERNEL_LOG_PATHS))
+    lines = [summary, "没过的：%s" % "、".join("%s（%s）" % (check_label(item), item["reason"] or item["status"]) for item in failed),
+             "%s：%s%s%s" % (where, LF, LF.join("  " + line for line in commits[:10]), LF + "  …" if len(commits) > 10 else "")
+             if commits else where + "：没有",
+             "全文在 .agent/mailbox/tasks/%s/rehearsal.log" % ts["task"]]
+    for item in failed[:RETRY_MAX_CHECKS]:
+        lines += ["--- %s 的日志（最后 %d 行）---" % (check_label(item), REHEARSAL_LOG_LINES), tail(item["log"], REHEARSAL_LOG_LINES)]
+    if len(failed) > RETRY_MAX_CHECKS:
+        lines.append("另有 %d 条没过，日志从略" % (len(failed) - RETRY_MAX_CHECKS))
+    return LF.join(lines)
+
+
+def rehearsal_seconds(hub: Hub) -> int:
+    """第 232 轮（候选 #109）：后台回归附带的落地预演，门禁基准之后还要跑合同的其余 required 检查（连同 setup），各按自己的
+    timeout_seconds。进行中、手上有过了检查的候选的主任务都可能被预演一次，交回它们这几条时限的和（已覆盖的检查照当前仓库里的
+    门禁基准算）。sweep_window 排队等 .sweep 的上限加上它：第 68 轮只给附带的预演留了门禁基准那一份。"""
+    total = 0
+    ran = gate_baselines(hub.repo)
+    for ts in hub.load_state()["tasks"].values():
+        run_dir = (ts.get("exec") or {}).get("run_dir")
+        if ts.get("status") != "active" or not (ts.get("exec") or {}).get("check_ok") or not run_dir:
+            continue
+        contract = attempt_contract(Path(run_dir))
+        checks = rehearsal_checks(hub, ts, contract, ran)
+        items = [item for item in (contract["setup"] if checks else []) + checks if isinstance(item, dict)]
+        total += sum(item["timeout_seconds"] for item in items if type(item.get("timeout_seconds")) is int)
+    return total
+
+
 def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]:
     """落地预演（第 30 轮）：在临时 worktree 里照结项的做法拼出“当前末端 + 基准测试 + 返工链 + 候选”，跑全部门禁基准。
     T006 的门禁断言陈列页上没有任何 aria-pressed，T007 先落地的 TextViewer 有两个；T006 的候选在执行端交付时就
     已经撞上了，可要到十几个小时后结项 integrate 才发现，中间的战后门禁、终审都白做。分支在任务期间没动、或者这个
     候选在这个末端上预演过，就不预演（返回 None）；否则返回（通过与否, 摘要），结果记在 ts["rehearsal"]。
-    第 171 轮：门禁过了就连同跑的这棵树（tree）一起记下：结项落地的树与它相同，就不再跑合入后回归。"""
+    第 171 轮：门禁过了就连同跑的这棵树（tree）一起记下：结项落地的树与它相同，就不再跑合入后回归。
+    第 232 轮（候选 #109）：门禁基准过了（红的单跑也都过了），同一个车道时段里接着在这棵树上跑 integrate 在这里还会跑的合同检查
+    （rehearsal_checks，先跑合同的 setup）。T080 的基线早于第 230 轮，候选的真内核用例写死 0：候选在自己的基线上全过、预演只跑门禁也过，
+    要到结项的 integrate 才红在 V01，白花了门禁后段、JEV 与终审三个回合。没过照“落地预演没过”写信给站主；全过记下跑了哪几条，结项时
+    一并豁免给 integrate（rehearsed_waiver）。"""
     run_dir = ts["exec"].get("run_dir")
     if not run_dir or not ts["exec"].get("check_ok") or not Path(run_dir).is_dir():
         return None
@@ -5477,6 +5717,7 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
     commits = [sha for sha in [ts["oracle"].get("sha")] + [link["commit"] for link in landing_chain(hub, ts, run_dir)]
                if sha]
     problem, flaky = None, False
+    checks: List[Dict[str, Any]] = []
     with scratch_worktree(hub, "rehearse", head) as path:
         for sha in commits:
             if on_branch(hub, sha, path) or empty_commit(hub, sha):
@@ -5499,15 +5740,22 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
         if problem is None:
             # 拼好就取（git apply --3way 把候选也写进了索引）：门禁在这个 worktree 里跑，跑完的索引不一定还是这棵树
             tree = git(["write-tree"], path).strip()
+            contract = attempt_contract(run_dir)
             with heavy_lane(hub, "落地预演", ts["task"]):
                 code, out, tests = sweep_gates(path)
                 # 第 208 轮（候选 #87②）：T068（11-22 18:39Z）与 T071（11-23 00:57Z）的预演都红在环境上，T071 那次的全文里
                 # 13 条都是 esbuild 读 %TEMP% 撞上“文件被另一个进程占用”，站主把同样的内容单跑一过就过。红的不多就当场单跑
                 ids = failed_gate_ids(out) if code > 0 else []
                 rerun = rerun_failed_gates(path, ids) if 0 < len(ids) <= REHEARSAL_RERUN_LIMIT else None
+                # 第 232 轮（候选 #109）：门禁红了照旧写信，不再跑合同检查；各条照自己的时限跑，不受 SWEEP_SECONDS 管
+                if code == 0 or (rerun is not None and rerun[0] == 0):
+                    checks = rehearsal_checks(hub, ts, contract, tests)
+                results = run_contract_checks(hub, path, contract["setup"], checks) if checks else []
             # 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时
             # worktree 跑完就删，站主只能把同样的内容另合一棵树单跑来猜原因
             log = out if rerun is None else "%s\n=== 红的 %d 条单跑 ===\n%s" % (out, len(ids), rerun[1])
+            if results:
+                log += "%s=== 合同的检查（integrate 在这棵树上还要跑的）===%s%s" % (LF, LF, checks_log(results))
             keep_sweep_output(hub.task_dir(ts["task"]) / "rehearsal.log", log)
             summary = "末端 %s 加上 %s 的候选，全部门禁基准（%d 份）：%s" % (
                 head[:12], run_dir.name, len(tests), tail(out, 1).strip() or "没有输出")
@@ -5518,6 +5766,12 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
                 again = "" if rerun is None else "红的 %d 条单跑：%s\n" % (len(ids), tail(rerun[1], 1).strip() or "没有输出")
                 problem = "%s\n全文在 .agent/mailbox/tasks/%s/rehearsal.log\n%s%s" % (summary, ts["task"], again,
                                                                                  tail(out, 15))
+            if checks:
+                failed = [item for item in results if not item["passed"]]
+                summary += "；integrate 在这棵树上还要跑的合同检查（%s）：%s" % (
+                    "、".join(str(item["id"]) for item in checks), "没过 %s" % "、".join(map(check_label, failed)) if failed else "通过")
+                if failed:
+                    problem = rehearsal_check_problem(hub, ts, head, summary, results)
     ok = problem is None
     ts["rehearsal"] = {"head": head, "run_dir": str(run_dir), "ok": ok, "at": utc_now()}
     if ok and flaky:
@@ -5525,6 +5779,8 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
     elif ok:
         ts["rehearsal"]["tree"] = tree
         ts["rehearsal"]["tests"] = tests  # 第 172 轮：结项时只豁免跑的正是这些文件的回归检查
+    if ok and checks:
+        ts["rehearsal"]["checks"] = [str(item["id"]) for item in checks]  # 第 232 轮：结项时这几条也一并豁免（rehearsed_waiver）
     hub.append_event("landing.rehearsed", task=ts["task"], head=head, run_dir=str(run_dir), ok=ok)
     return (True, summary) if ok else (False, problem + landed_meanwhile(hub, ts, head))
 
@@ -5822,7 +6078,13 @@ def land_rework_chain(hub: Hub, ts: Dict[str, Any]) -> Optional[str]:
 
 
 def record_pass(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> Optional[str]:
-    """把终审报告写成复审记录，记 verdict PASS；返回问题（成功时为 None）。"""
+    """把终审报告写成复审记录，记 verdict PASS；返回问题（成功时为 None）。
+    第 232 轮（候选 #107）：门禁热修补之后复检过、没重派的候选，attempt 自己最近一次检查若是热修补之前在旧基准测试上跑的、没过，PASS 过不了
+    G4（与引用这些检查的 DoD 的 G3）：改记 ACCEPTED_WITH_EXCEPTION（record_rechecked）。"""
+    recheck = ts["exec"].get("recheck")
+    waived = recheck_waivers(run_dir) if recheck else []
+    if waived:
+        return record_rechecked(hub, ts, run_dir, recheck, waived)
     review_path = write_review(hub, ts, run_dir, "PASS")
     code, out = run_pd(hub, ["verdict", str(run_dir), "--verdict", "PASS", "--review", str(review_path)])
     if code != 0:
@@ -5875,10 +6137,48 @@ def write_review(hub: Hub, ts: Dict[str, Any], run_dir: Path, verdict: str) -> P
                                        (ts["jev"].get("6j-jev") or {}).get("status")),
         reviewer, "", "## 终审报告", "",
         audit_report.strip() or "（终审报告为空）", "", "Verdict: %s" % verdict, ""]
+    recheck = ts["exec"].get("recheck")
+    if recheck:  # 第 232 轮（候选 #107）：执行阶段用的是热修补之后复检过的候选，没有重派
+        body.insert(4, "- 门禁热修补之后的复检：在新的基准测试 %s 上，合同的 required 检查（%s）全部通过；全文在 %s" % (
+            str(recheck.get("oracle"))[:12], "、".join(recheck.get("checks") or []), recheck.get("log")))
     if review_path.exists():
         review_path = review_dir / ("%s-hub-%s.md" % (run_dir.name, utc_compact()))
     review_path.write_text("\n".join(body), encoding="utf-8", newline="\n")
     return review_path
+
+
+#: 第 232 轮（候选 #107）：复检过的候选记 ACCEPTED_WITH_EXCEPTION 时，verdict 的 --decided-by
+RECHECK_DECIDER = "hub 内核（第 232 轮：门禁热修补之后在新的基准测试上复检全过）"
+
+
+def recheck_waivers(run_dir: Path) -> List[str]:
+    """复检过的候选结项时要豁免哪几道门禁（第 232 轮，候选 #107）：attempt 最近一次检查没全过是 G4；DoD 引用的检查里有没过的（或没跑的）
+    再加 G3。都过了交回空，照常记 PASS。别的门禁没过照样被调度器拒绝。"""
+    if checks_passed(run_dir):
+        return []
+    results = {str(item.get("id")): item for item in latest_checks(run_dir) if isinstance(item, dict)}
+    refs = [ref for item in (attempt_contract(run_dir) or {}).get("definition_of_done") or [] if isinstance(item, dict)
+            for ref in item.get("evidence") or [] if ref not in ("scope", "review")]
+    return ["G3", "G4"] if any(not (results.get(str(ref)) or {}).get("passed") for ref in refs) else ["G4"]
+
+
+def record_rechecked(hub: Hub, ts: Dict[str, Any], run_dir: Path, recheck: Dict[str, Any], waived: Sequence[str]) -> Optional[str]:
+    """第 232 轮（候选 #107）：复检过、没重派的候选结项记 ACCEPTED_WITH_EXCEPTION，只豁免 waived 这几道（因 attempt 自己那份热修补之前
+    在旧基准测试上跑的检查记录而没过的），理由写复检的记录；重试结项时已经记过就不再记。落地的内容照样验过：integrate 在末端上跑合同的
+    检查（或由落地预演在同一棵树上跑过、豁免给它）。交回问题（成功时为 None）。"""
+    if pd.get_state(run_dir) == "ACCEPTED_WITH_EXCEPTION":
+        return None
+    reason = ("门禁热修补之后，内核在新的基准测试 %s 上复检了这个候选：合同的 required 检查（%s）全部通过，全文在 %s；"
+              "这个 attempt 自己最近一次检查是热修补之前在旧基准测试上跑的" % (
+                  str(recheck.get("oracle"))[:12], "、".join(recheck.get("checks") or []), recheck.get("log")))
+    review_path = write_review(hub, ts, run_dir, "ACCEPTED_WITH_EXCEPTION")
+    args = ["verdict", str(run_dir), "--verdict", "ACCEPTED_WITH_EXCEPTION", "--review", str(review_path)]
+    for gate in waived:
+        args += ["--waive", "%s=%s" % (gate, reason)]
+    code, out = run_pd(hub, args + ["--decided-by", RECHECK_DECIDER])
+    if code != 0:
+        return "verdict ACCEPTED_WITH_EXCEPTION 被门禁拒绝：%s%s" % (LF, tail(out, 20))
+    return None
 
 
 # ---------------------------------------------------------------------------

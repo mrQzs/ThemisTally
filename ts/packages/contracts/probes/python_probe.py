@@ -1594,6 +1594,16 @@ def op_hub_contract(request):
             value = kit_hub.landing_records(*args)
         elif fn == "rehearsed_waiver":  # 第 172 轮
             value = kit_hub.rehearsed_waiver(kit_hub.Hub(Path(args[0])), *args[1:])
+        elif fn == "rehearsal_seconds":  # 第 232 轮
+            value = kit_hub.rehearsal_seconds(kit_hub.Hub(Path(args[0])))
+        elif fn == "recheck_wanted":  # 第 232 轮：第三个参数是 attempt 目录
+            value = kit_hub.recheck_wanted(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]), args[3])
+        elif fn == "recheck_waivers":
+            value = kit_hub.recheck_waivers(Path(args[0]))
+        elif fn == "recheck_lines":  # 纯函数：参数是复检的记录或 None
+            value = kit_hub.recheck_lines(*args)
+        elif fn == "run_contract_checks":  # 第 232 轮：真跑合同的 setup 与检查（hub-sweep-scenes 三边比交回的逐条结果）
+            value = kit_hub.run_contract_checks(kit_hub.Hub(Path(args[0])), Path(args[1]), args[2], args[3])
         elif fn == "landed_meanwhile":
             value = kit_hub.landed_meanwhile(kit_hub.Hub(Path(args[0])), *args[1:])
         elif fn == "read_owner_sweep":  # ⑤h2
@@ -1868,11 +1878,13 @@ FLOW_INNER = ("run_pd", "contract_requirements", "budget_problems", "revalidate_
 #: ⑤f：用例没换、也照记录注入的（themistally-15 定的，⑤f 设计稿第 3、10 节）：白盒测试那一次 run_supervised 只在 accept_gate_post 里录，
 #: mkdtemp 在建 worktree 的两个函数里录
 FLOW_ALWAYS = {"accept_gate_post": ("run_supervised",), "apply_candidate": ("mkdtemp",), "ensure_worktree": ("mkdtemp",),
-               "run_exec": ("mkdtemp",),  # ⑤g2：rebase_candidate 的临时 worktree
+               # ⑤g2：rebase_candidate 的临时 worktree；第 232 轮：热修补之后的复检照合同跑检查，同门禁基准照记录注入（真跑在手写场景）
+               "run_exec": ("mkdtemp", "run_contract_checks"), "hotfix_recheck": ("mkdtemp", "run_contract_checks"),
                "landing_blockers": ("pid_alive",),  # ⑤h1：执行标记记的是采样进程的 pid，重放时它已经不在
-               # ⑤h2：门禁基准不在重放里真跑（真跑放在手写场景），临时 worktree 照记录建
-               "regression_sweep": ("sweep_gates", "mkdtemp"), "rehearse_landing": ("sweep_gates", "mkdtemp", "rerun_failed_gates"),
-               "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates")}  # 第 208 轮：单跑同门禁基准，照记录注入
+               # ⑤h2：门禁基准不在重放里真跑（真跑放在手写场景），临时 worktree 照记录建；第 232 轮：预演接着跑的合同检查同样照记录注入
+               "regression_sweep": ("sweep_gates", "mkdtemp"),
+               "rehearse_landing": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks"),
+               "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks")}  # 第 208 轮：单跑同门禁基准，照记录注入
 #: ⑤h2：没有 ts 参数的流程函数（重放与比较时 ts 记成 None）
 FLOW_NO_TS = ("owner_sweep", "mark_owner_moved", "ts_install_if_stale")
 #: ⑤h2：内层名与它换掉的属性名不同的（ts_install_if_stale 的 runner：重放时 runner 为 None，走 pd.run_supervised）
@@ -1888,7 +1900,8 @@ FLOW_TS_INNER = ("contract_requirements", "budget_problems", "revalidate_contrac
                  "rehearse_landing")
 #: 重放时要转成 Path 的参数（按位置）
 FLOW_PATH_ARGS = {"accept_gate_pre": (2,), "seed_whitebox": (2,), "accept_gate_post": (2,), "run_mutations": (2, 3), "finish_exec": (2,),
-                  "write_review": (2,), "start_rework": (2,), "rebase_candidate": (2,), "start_retry": (2,), "final_audit_turn": (2,), "record_pass": (2,)}
+                  "write_review": (2,), "start_rework": (2,), "rebase_candidate": (2,), "start_retry": (2,), "final_audit_turn": (2,), "record_pass": (2,),
+                  "hotfix_recheck": (2,)}  # 第 232 轮
 #: ⑤e2b：最外层调用期间的提交作者与日期（采样与三边重放一样），门禁基准测试的提交 SHA 才钉得住
 FLOW_GIT_ENV = {"GIT_AUTHOR_NAME": "themis-contract", "GIT_AUTHOR_EMAIL": "contract@example.invalid",
                 "GIT_COMMITTER_NAME": "themis-contract", "GIT_COMMITTER_EMAIL": "contract@example.invalid",
@@ -1900,7 +1913,8 @@ FLOW_I_FUNCTIONS = ("land", "release_dependents", "requeue_interrupted", "requeu
 FLOW_INNER_I = ("role_prompt", "ensure_worktree", "apply_candidate", "seed_whitebox", "run_exec", "run_jev", "finalize", "tidy_finished",
                 "regression_sweep", "Engine.verify_delivery", "Engine.auto_jev",
                 "release_held")  # ⑤i2：4778 的 hold_until_called 换掉它，step 每一步先调
-FLOW_ALWAYS_I = ("mkdtemp", "run_supervised", "sweep_gates", "pid_alive", "rerun_failed_gates")  # 第 208 轮加单跑
+FLOW_ALWAYS_I = ("mkdtemp", "run_supervised", "sweep_gates", "pid_alive", "rerun_failed_gates",  # 第 208 轮加单跑
+                 "run_contract_checks")  # 第 232 轮：落地预演与热修补之后的复检照合同跑的检查
 #: ⑤j1：站主命令。参数只有一个 Namespace，记成仓库与 Namespace 的各键（去掉 func）；调用期间另记读到的标准输入与写出的 stdout、stderr。
 #: 照 ⑤i 的流程函数记（钉时刻、注入用例换掉的内层函数与 FLOW_ALWAYS_I）
 FLOW_J1 = ("cmd_init", "cmd_task_new", "cmd_task_close", "cmd_task_rebase", "cmd_task_after", "cmd_task_unstick", "cmd_task_budget", "cmd_task_cap",
@@ -2436,6 +2450,9 @@ def _flow_inner_call(name, args, kwargs):
         return {"fn": name, "path": str(args[0])}
     if name == "rerun_failed_gates":  # 第 208 轮：比目录与单跑的用例
         return {"fn": name, "path": str(args[0]), "ids": list(args[1])}
+    if name == "run_contract_checks":  # 第 232 轮：比目录与 setup、检查的编号（各条怎么跑在 hub-sweep-scenes 里三边真跑）
+        return {"fn": name, "path": str(args[1]), "setup": [str(item.get("id")) for item in args[2]],
+                "checks": [str(item.get("id")) for item in args[3]]}
     if name == "find_bun":
         return {"fn": name, "env": _env_check(args[0] if args else kwargs.get("env"), kit_hub.kernel_env())}
     if name == "read_kernel_impl":  # 内核目录下的选择文件，不带参数

@@ -22,16 +22,16 @@ import {
   expectedMissedEverywhere, gateSpec, mutantTimeout, mutationProblems, runMutations, seedWhitebox, unchangedMismatches, unmutatedProblems,
 } from "@themis/hub/gatepost";
 import {
-  EXEC_LAND_WAIT_SECONDS, type ExecDeps, LandBusy, REAL_EXEC_DEPS, askSession, dispatchAttempt, ensureReworkScope, finalAuditTurn, finishExec, rebaseCandidate,
-  reworkAddedFiles, runExec, runJev, startRework, startRetry, writeReview,
+  EXEC_LAND_WAIT_SECONDS, type ExecDeps, LandBusy, REAL_EXEC_DEPS, askSession, dispatchAttempt, ensureReworkScope, finalAuditTurn, finishExec, hotfixRecheck,
+  rebaseCandidate, recheckLines, recheckWanted, reworkAddedFiles, runContractChecks, runExec, runJev, startRework, startRetry, writeReview,
 } from "@themis/hub/runexec";
 import {
   type LandDeps, REAL_LAND_DEPS, commitRecords, finalize, landOracle, landReworkChain, landedMeanwhile, landingBlockers, landingChain, landingRecords, onBranch,
-  recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
+  recheckWaivers, recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
 } from "@themis/hub/land";
 import {
   LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, dirtyLandingPaths, gateBaselines, markOwnerMoved, ownerSweep, readOwnerSweep,
-  regressionSweep, rehearsalLetter, rehearseLanding, sweepGates, tsInstallIfStale, warnDirtyLanding,
+  regressionSweep, rehearsalLetter, rehearsalSeconds, rehearseLanding, sweepGates, tsInstallIfStale, warnDirtyLanding,
 } from "@themis/hub/sweep";
 import { Engine, type EngineDeps, type StateLike, land, releaseDependents, resumedSession } from "@themis/hub/engine";
 import { HEAVY_WAIT_SECONDS, LAND_TRY_SECONDS, type LaneDeps, REAL_LANE_DEPS } from "@themis/hub/heavy";
@@ -802,6 +802,21 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
       case "rehearsed_waiver": // 第 172 轮
         value = rehearsedWaiver(new Hub(textOf(a)), dictOf(b));
         break;
+      case "rehearsal_seconds": // 第 232 轮：秒数照 Python 记成 int
+        value = BigInt(rehearsalSeconds(new Hub(textOf(a))));
+        break;
+      case "recheck_wanted": // 第 232 轮：第三个参数是 attempt 目录
+        value = recheckWanted(new Hub(textOf(a)), dictOf(b), textOf(args[2]), args[3] as PyValue);
+        break;
+      case "recheck_waivers":
+        value = recheckWaivers(textOf(a));
+        break;
+      case "recheck_lines": // 第 232 轮：纯函数，参数是复检的记录或 None
+        value = recheckLines(a as PyValue);
+        break;
+      case "run_contract_checks": // 第 232 轮：真跑合同的 setup 与检查（hub-sweep-scenes 三边比交回的逐条结果）
+        value = await runContractChecks(new Hub(textOf(a)), textOf(b), args[2] as PyValue[], args[3] as PyValue[]);
+        break;
       case "landed_meanwhile":
         value = landedMeanwhile(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
         break;
@@ -954,6 +969,10 @@ function innerCall(name: string, args: readonly unknown[], toTagged: (value: PyV
   if (name === "pid_alive") return { fn: name, pid: args[0] };
   if (name === "sweep_gates") return { fn: name, path: args[0] }; // ⑤h2
   if (name === "rerun_failed_gates") return { fn: name, path: args[0], ids: [...(args[1] as readonly string[])] }; // 第 208 轮：比目录与单跑的用例
+  if (name === "run_contract_checks") { // 第 232 轮：比目录与 setup、检查的编号，同 python_probe.py
+    const ids = (items: unknown): string[] => (items as readonly PyValue[]).map((item) => pyStrValue(pyGet(item, "id")));
+    return { fn: name, path: args[1], setup: ids(args[2]), checks: ids(args[3]) };
+  }
   if (name === "find_bun") return { fn: name, env: envCheck([...(args[0] as Map<string, string>)], kernelEnv()) };
   if (name === "read_kernel_impl") return { fn: name, args: 0 };
   if (name === "ts_install_if_stale") return { fn: name, repo: (args[0] as Hub).repo };
@@ -1640,6 +1659,7 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
     loadLockedBatteries: replaced.has("load_locked_batteries") ? inject("load_locked_batteries") : REAL_EXEC_DEPS.loadLockedBatteries,
     ask: replaced.has("Session") ? inject("ask") : jevAsk(request["jev"] as { endpoint: string; key: string } | undefined),
     landWaitSeconds: typeof request["land_wait"] === "number" ? request["land_wait"] : EXEC_LAND_WAIT_SECONDS,
+    runContractChecks: replaced.has("run_contract_checks") ? inject("run_contract_checks") : REAL_EXEC_DEPS.runContractChecks, // 第 232 轮
   };
   const landDeps: LandDeps = { // ⑤h1：调度器的 _running_attempts 换掉时照记录注入
     ...deps, runningAttempts: replaced.has("_running_attempts") ? injectSync("_running_attempts") : REAL_LAND_DEPS.runningAttempts,
@@ -1716,6 +1736,8 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
           return runMutations(hub, ts, textOf(args[2]), textOf(args[3]), args[4] as PyValue, gateDeps);
         case "run_exec": // ⑤g2
           return runExec(hub, ts, execDeps);
+        case "hotfix_recheck": // 第 232 轮：第三个参数是 attempt 目录
+          return hotfixRecheck(hub, ts, textOf(args[2]), args[3] as PyValue, execDeps);
         case "finish_exec":
           return finishExec(hub, ts, textOf(args[2]), args[3] as bigint | null, execDeps);
         case "write_review":

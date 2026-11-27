@@ -25,16 +25,16 @@ import { TS_STAMP, readKernelImpl } from "@themis/dispatcher/kernel-impl";
 import { depsDigest } from "../../../tools/stamp-install.mjs";
 import { COORDINATOR, KERNEL, OWNER } from "./constants.ts";
 import { tail } from "./contract.ts";
-import { emptyCommit, pySliceHead } from "./exec.ts";
+import { RETRY_MAX_CHECKS, emptyCommit, pySliceHead } from "./exec.ts";
 import { HubError } from "./errors.ts";
 import { attemptBase } from "./gatepost.ts";
-import { withHeavyLane } from "./heavy.ts";
+import { regressionCheckIds, withHeavyLane } from "./heavy.ts";
 import { git, hubImpl } from "./kernel.ts";
-import { landedMeanwhile, landingChain, onBranch } from "./land.ts";
+import { coveredChecks, landedMeanwhile, landingChain, onBranch } from "./land.ts";
 import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { REGRESSION_SECONDS_PER_GATE } from "./prompt.ts";
 import { KERNEL_IMPL_PATH, kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
-import { type ExecDeps, REAL_EXEC_DEPS, execMarks, runMerged, scratchWorktree } from "./runexec.ts";
+import { type ExecDeps, REAL_EXEC_DEPS, attemptContract, checkLabel, checksLog, execMarks, runMerged, scratchWorktree } from "./runexec.ts";
 
 const LF = String.fromCharCode(10);
 const NUL = String.fromCharCode(0);
@@ -123,6 +123,8 @@ export async function withSweepWindow<T>(hub: Hub, name: string, label: string, 
   const marks = execMarks(hub);
   pathMkdir(marks, true, true);
   const path = purePathStr(marks, `${name}.json`);
+  // 第 232 轮：排队的上限另加 rehearsalSeconds（前一份附带的落地预演在门禁基准之后还要跑合同的其余检查）；下一行照旧（几份变异清单锚在它上面）
+  deps = { ...deps, sweepWaitSeconds: deps.sweepWaitSeconds + rehearsalSeconds(hub) };
   const sweep = new DirLock(purePathStr(hub.root, ".sweep"), deps.sweepWaitSeconds + 2 * sweepExtraSeconds(gateBaselines(hub.repo).length)).acquire();
   try {
     const land = new DirLock(purePathStr(hub.root, ".land"), deps.landLockWaitSeconds).acquire();
@@ -226,10 +228,75 @@ export async function regressionSweep(hub: Hub, ts: PyDict, deps: SweepDeps = RE
   return [code === 0, code === 0 ? summary : `${summary}${LF}${tail(out, 15n)}`];
 }
 
+/** 第 232 轮（候选 #109）：落地预演的合同检查没过时，信里每条附日志的最后几行（同预演门禁红了的 tail(out, 15)），最多附 RETRY_MAX_CHECKS 条。 */
+export const REHEARSAL_LOG_LINES = 15;
+/** 内核的目录（kit_hub 的 KERNEL_LOG_PATHS：scripts/ 加 TS_KERNEL_PACKAGES 五个包）：信里列本任务基线之后末端上动过这些目录的提交。 */
+export const KERNEL_LOG_PATHS = ["scripts/", "ts/packages/base/", "ts/packages/config/", "ts/packages/dispatcher/", "ts/packages/hub/", "ts/packages/cli/"];
+
+/**
+ * kit_hub.rehearsal_checks（第 232 轮，候选 #109）：integrate 在落地预演那棵树上还会跑的 required 检查，即 attempt 合同的 required 检查减去第 172 轮
+ * 算出的已覆盖检查（coveredChecks，按预演跑过的门禁基准 ran）。合同读不出来是空的。
+ */
+export function rehearsalChecks(hub: Hub, ts: PyDict, contract: PyDict | null, ran: readonly string[]): PyDict[] {
+  if (contract === null) return [];
+  const checks = (contract.get("checks") as PyValue[]).filter((item): item is PyDict => item instanceof Map);
+  const covered = coveredChecks(checks, regressionCheckIds(hub, ts), new Set(ran));
+  return checks.filter((item) => pyTruthy(pyGet(item, "required", true)) && !covered.includes(pyStrValue(pyGet(item, "id"))));
+}
+
+/** kit_hub.kernel_commits（第 232 轮）：base 之后、tip 上动过内核（KERNEL_LOG_PATHS）的提交，新的在前，最多 11 行；git 失败交回空。 */
+export function kernelCommits(hub: Hub, base: string, tip: string): string[] {
+  return pySplitlines(pyStrip(git(["log", "--no-merges", "--format=%h %s", "-n", "11", `${base}..${tip}`, "--", ...KERNEL_LOG_PATHS], hub.repo, false)));
+}
+
+/**
+ * kit_hub.rehearsal_check_problem（第 232 轮，候选 #109）：落地预演的合同检查没过时写给站主的正文：没过的几条与原因，本任务基线之后末端上动过
+ * 内核的提交，再是没过的那几条日志的最后几行。
+ */
+export function rehearsalCheckProblem(hub: Hub, ts: PyDict, tip: string, summary: string, results: readonly PyDict[]): string {
+  const failed = results.filter((item) => !pyTruthy(pyItem(item, "passed")));
+  const base = pyItem(ts, "base_head");
+  const commits = kernelCommits(hub, pyStrValue(base), tip);
+  const where = `本任务基线 ${short(base)} 之后，末端上动过内核（${KERNEL_LOG_PATHS.join(" ")}）的提交`;
+  const lines = [summary, `没过的：${failed.map((item) => `${checkLabel(item)}（${pyStrValue(or(pyItem(item, "reason"), pyItem(item, "status")))}）`).join("、")}`,
+    commits.length ? `${where}：${LF}${commits.slice(0, 10).map((line) => `  ${line}`).join(LF)}${commits.length > 10 ? `${LF}  …` : ""}` : `${where}：没有`,
+    `全文在 .agent/mailbox/tasks/${pyStrValue(pyItem(ts, "task"))}/rehearsal.log`];
+  for (const item of failed.slice(0, RETRY_MAX_CHECKS)) {
+    lines.push(`--- ${checkLabel(item)} 的日志（最后 ${REHEARSAL_LOG_LINES} 行）---`, tail(pyStrValue(pyItem(item, "log")), BigInt(REHEARSAL_LOG_LINES)));
+  }
+  if (failed.length > RETRY_MAX_CHECKS) lines.push(`另有 ${failed.length - RETRY_MAX_CHECKS} 条没过，日志从略`);
+  return lines.join(LF);
+}
+
+/**
+ * kit_hub.rehearsal_seconds（第 232 轮，候选 #109）：后台回归附带的落地预演，门禁基准之后还要跑合同的其余 required 检查（连同 setup），各按自己的
+ * timeout_seconds。进行中、手上有过了检查的候选的主任务都可能被预演一次，交回它们这几条时限的和（已覆盖的检查照当前仓库里的门禁基准算）。
+ * withSweepWindow 排队等 .sweep 的上限加上它。
+ */
+export function rehearsalSeconds(hub: Hub): number {
+  let total = 0n;
+  const ran = gateBaselines(hub.repo);
+  for (const ts of hub.loadState().tasks().values()) {
+    const exec = or(pyGet(ts, "exec"), new Map());
+    const runDir = pyGet(exec, "run_dir");
+    if (pyGet(ts, "status") !== "active" || !pyTruthy(pyGet(exec, "check_ok")) || !pyTruthy(runDir)) continue;
+    const contract = attemptContract(pathArg(runDir));
+    const checks = rehearsalChecks(hub, ts as PyDict, contract, ran);
+    const items = [...(checks.length ? (contract?.get("setup") as PyValue[]) : []), ...checks].filter((item) => item instanceof Map);
+    for (const item of items) {
+      const seconds = pyGet(item, "timeout_seconds");
+      if (typeof seconds === "bigint") total += seconds;
+    }
+  }
+  return Number(total);
+}
+
 /**
  * 落地预演（第 30 轮）：在临时 worktree 里照结项的做法拼出“当前末端 + 基准测试 + 返工链 + 候选”，跑全部门禁基准。分支在任务期间没动、
  * 或者这个候选在这个末端上预演过，就不预演（交回 None）；否则交回（通过与否, 摘要），结果记在 ts["rehearsal"]。
  * 第 171 轮：门禁过了就连同跑的这棵树（tree）一起记下：结项落地的树与它相同，就不再跑合入后回归。
+ * 第 232 轮（候选 #109）：门禁基准过了（红的单跑也都过了），同一个车道时段里接着在这棵树上跑 integrate 在这里还会跑的合同检查（rehearsalChecks，
+ * 先跑合同的 setup，各条照自己的时限）。没过照“落地预演没过”写信给站主；全过记下跑了哪几条，结项时一并豁免给 integrate（rehearsedWaiver）。
  */
 export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = REAL_SWEEP_DEPS): Promise<[boolean, string] | null> {
   const given = pyGet(pyItem(ts, "exec"), "run_dir");
@@ -248,6 +315,7 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
   let ranTests: string[] = [];
   let flaky = false;
   let rerunCount = 0;
+  let ranChecks: string[] = []; // 第 232 轮：门禁基准之后接着跑过的合同检查
   await scratchWorktree(hub, "rehearse", tip, async (path) => {
     for (const sha of commits) {
       if (onBranch(hub, sha, path) || emptyCommit(hub, sha as string)) continue;
@@ -266,18 +334,23 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
     if (problem === null) {
       // 拼好就取（git apply --3way 把候选也写进了索引）：门禁在这个 worktree 里跑，跑完的索引不一定还是这棵树
       tree = pyStrip(git(["write-tree"], path));
-      const [code, out, tests, ids, rerun] = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => {
+      const contract = attemptContract(runDir);
+      const [code, out, tests, ids, rerun, checks, results] = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => {
         const [gateCode, gateOut, gateTests] = await deps.sweepGates(path, deps.sweepSeconds);
         // 第 208 轮（候选 #87②）：T068 与 T071 的预演都红在环境上（T071 那次 13 条都是 esbuild 读 %TEMP% 撞上占用），红的不多就当场单跑
         const failed = gateCode > 0 ? failedGateIds(gateOut) : [];
         const again = failed.length > 0 && failed.length <= REHEARSAL_RERUN_LIMIT ? await deps.rerunGates(path, failed, deps.sweepSeconds) : null;
-        return [gateCode, gateOut, gateTests, failed, again] as const;
+        // 第 232 轮（候选 #109）：门禁红了照旧写信，不再跑合同检查；各条照自己的时限跑，不受 sweepSeconds 管
+        const picked = gateCode === 0 || (again !== null && again[0] === 0) ? rehearsalChecks(hub, ts, contract, gateTests) : [];
+        const checked = picked.length ? await deps.runContractChecks(hub, path, (contract as PyDict).get("setup") as PyValue[], picked) : [];
+        return [gateCode, gateOut, gateTests, failed, again, picked, checked] as const;
       }, deps);
       ranTests = tests;
       // 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时 worktree 跑完就删
       const task = pyStrValue(pyItem(ts, "task"));
       const log = rerun === null ? out : `${out}${LF}=== 红的 ${ids.length} 条单跑 ===${LF}${rerun[1]}`;
-      keepSweepOutput(purePathStr(hub.taskDir(task), "rehearsal.log"), log);
+      keepSweepOutput(purePathStr(hub.taskDir(task), "rehearsal.log"),
+        results.length ? `${log}${LF}=== 合同的检查（integrate 在这棵树上还要跑的）===${LF}${checksLog(results)}` : log);
       summary =`末端 ${short(tip)} 加上 ${purePathName(runDir)} 的候选，全部门禁基准（${tests.length} 份）：${pyStrip(tail(out, 1n)) || "没有输出"}`;
       flaky = rerun !== null && rerun[0] === 0;
       rerunCount = ids.length;
@@ -286,6 +359,13 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
       } else if (code !== 0) {
         const again = rerun === null ? "" : `红的 ${ids.length} 条单跑：${pyStrip(tail(rerun[1], 1n)) || "没有输出"}${LF}`;
         problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${again}${tail(out, 15n)}`;
+      }
+      if (checks.length) {
+        const red = results.filter((item) => !pyTruthy(pyItem(item, "passed")));
+        summary += `；integrate 在这棵树上还要跑的合同检查（${checks.map((item) => pyStrValue(pyItem(item, "id"))).join("、")}）：`
+          + (red.length ? `没过 ${red.map(checkLabel).join("、")}` : "通过");
+        if (red.length) problem = rehearsalCheckProblem(hub, ts, tip, summary, results);
+        ranChecks = checks.map((item) => pyStrValue(pyItem(item, "id")));
       }
     }
   }, deps);
@@ -297,6 +377,7 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
     record.set("tree", tree);
     record.set("tests", [...ranTests]); // 第 172 轮：结项时只豁免跑的正是这些文件的回归检查
   }
+  if (ok && ranChecks.length) record.set("checks", [...ranChecks]); // 第 232 轮：结项时这几条也一并豁免（rehearsedWaiver）
   ts.set("rehearsal", record);
   await hub.appendEvent("landing.rehearsed", [["task", pyItem(ts, "task")], ["head", tip], ["run_dir", runDir], ["ok", ok]]);
   return ok ? [true, summary] : [false, `${problem as string | null}${landedMeanwhile(hub, ts, tip)}`];

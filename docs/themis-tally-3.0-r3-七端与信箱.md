@@ -4103,6 +4103,50 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - 令牌不盖 external_facts.pending 与 exec.gate_claim：预览之后别处先核了事实，带令牌执行时报的是“没有待核实的仓库外事实”（退出 2），不是退出 4。
   - D2b（停止、改 attempt 上限）与 D2c 照设计稿另做。
 
+### 第 232 轮：落地预演在门禁基准之后接着跑合同的其余 required 检查（候选 #109）；门禁热修补之后先在新的基准测试上复检现成的候选，全过就不重派（候选 #107）
+
+- **起因**：
+  - #109：T080 的基线 0614084c 早于第 230 轮（claude 键名换算成真实 token），候选的真内核用例写死 0。候选在自己的基线上全过，落地预演只跑门禁基准也过，要到结项的 integrate（在末端上跑合同的 V 检查）才红在 V01（expected 4242 to be +0），白花门禁后段、JEV 与终审三个回合；站主 11-27 06:3xZ 手工拼“末端 + 候选”跑 V01 才提前抓到。
+  - #107：执行端交差、检查红在门禁写错上时，站主或门禁端热修补门禁，下一次派遣带着上一个候选重派一个新 attempt，花一次 attempt 和执行端的整段时长；门禁端只在基线与自己的模拟候选上自检。T077 的 a002 与 a001 的产品代码一字不差，第一处错修好之后，同一条用例里被盖住的第二处错要等 a002 的检查才暴露，attempt 预算 3 次只剩最后一次。
+- **改法**（Python 与 TS 两份，Python、Node、Bun 逐字相同）：
+  - #109，kit_hub 的 rehearse_landing（TS 的 rehearseLanding）：
+    - 跑哪些：门禁基准过了（或红的不多、在同一棵树上单跑全部通过），同一个车道时段里接着在这棵拼好的树上跑“integrate 在这棵树上还会跑的 required 检查”（rehearsal_checks）：attempt 冻结的 contract.json（integrate 跑的就是它，补缺省值同调度器的 load_attempt）的 required 检查，减去第 172 轮豁免认的回归检查（从 rehearsed_waiver 抽出的 covered_checks，按预演跑过的门禁基准算）。门禁红了照旧写信，不再跑。合同读不出来就不跑（旧的 attempt 目录、手搭的样本）。
+    - 怎么跑：新函数 run_contract_checks（TS 的 runContractChecks）照 integrate 的做法先跑合同的 setup，有一条没过就停、检查都不跑；每条用调度器现成的 _run_command_item（TS 的 runCommandItem）：argv、cwd、各自的 timeout_seconds、expected_exit_code、output_must_match 与 output_must_not_match 的语义都照它；环境同调度器给检查的 child_env（仓库的 dispatch 配置），再去掉决策 API 的 key（内核调起调度器时 kernel_env 也去掉它）；日志先写进临时目录（_run_command_item 要独占新建），读完就删。
+    - 没过：走同一条“落地预演没过”的信（rehearsal_letter，执行端交付时与后台预演都是）。摘要一行末尾加“；integrate 在这棵树上还要跑的合同检查（…）：没过 …”；验证一栏（照旧截 1500 字）依次是：没过的几条与原因（setup 的带“setup ”）；本任务基线之后末端上动过内核的提交（`git log --no-merges --format=%h %s -n 11 <base>..<末端> -- <KERNEL_LOG_PATHS>`：scripts/ 与 ts/packages/ 下 TS_KERNEL_PACKAGES 的五个包 base、config、dispatcher、hub、cli，展示 10 条、多的写“…”，没有写“没有”）；全文的位置；没过的那几条日志的最后 15 行（REHEARSAL_LOG_LINES，同预演门禁红了的 tail(out, 15)），最多 3 条（RETRY_MAX_CHECKS），多的写“另有 N 条没过，日志从略”。内核提交排在日志前面：1500 字截掉的是日志，协调人那封交差信里 600 字的预览也看得到。rehearsal.log 末尾另加“=== 合同的检查（integrate 在这棵树上还要跑的）===”一段，每条一个标题行加日志全文。
+    - 全过：摘要末尾加“：通过”，rehearsal 记下 checks（跑了哪几条）。
+    - 给 integrate 的豁免（rehearsed_waiver）：连同 checks 一起豁免（合同里没有的编号不交），--reason 末尾加“与合同的检查 …”，--skip-if-tree 照旧。理由：合并后的树就是预演跑过的那棵（第 172 轮已由调度器核对，对不上就当没有 --skip、照常全跑），integrate 在落地锁里把同一份内容再跑一遍只是延长锁、给一过性的红多一次机会；integrate 照旧建验证副本、跑 setup 与漂移核对。预演只因门禁一过性的红单跑才过（rerun）时照旧不记树，不豁免。
+    - 时长：合同检查各照自己的 timeout_seconds，不受 SWEEP_SECONDS 管，不会把预演掐断；sweep_window 排队等 .sweep 的上限（SWEEP_WAIT_SECONDS 加门禁基准多出来的两倍）另加 rehearsal_seconds：进行中、手上有过了检查的候选的主任务都可能在前一份后台回归里被预演，加上它们这几条（连同 setup）的时限之和（已覆盖的照当前仓库里的门禁基准算）。重活车道的排队上限 HEAVY_WAIT_SECONDS（4 小时）不动：它本来就留了前面排着几份全量检查的余量，排不到是 LaneBusy（检查照“没跑成”处理），不像 .sweep 等超时把 HubError 抛进 runner。
+    - 后台预演（站主提交之后的 owner_sweep、别的主任务落地之后的 after_land）走同一个 rehearse_landing，同样跑。
+  - #107，kit_hub 的 run_exec（TS 的 runExec）：门禁热修补交付之后、派遣之前，先在“新的基准测试 + 现成的候选”上把合同（现在这一版）的全部 required 检查跑一遍（hotfix_recheck），做法照 exec-recheck：不重跑执行端、不占 attempt。
+    - 什么时候复检（recheck_wanted）：接着改的候选是上游重新交付之后找到的（carry 的原因是 upstream），执行端自己收了尾（NEEDS_REVIEW、输出没被截断），终审没在它之后退回执行端（有阻塞项要改就得重派），它最近一次检查没过的都是跑本片基准测试的那几条（argv 里有 oracle 的文件；上一次全过、门禁是终审或站主退回去改的也算），而且基准测试在它之后换过（同 start_rework 的 rebuilt：基准测试提交不是它基线的祖先）。别的检查也红了的，换了门禁也过不了，复检白占车道，照旧重派。
+    - 树：照返工基线的做法用 rebase_candidate 把候选搬到新的基准测试上（分叉点到候选树的改动，含之前的返工链，基准测试文件除外）。搬不过去不复检，照旧走 start_rework，由它报同一个错（“候选放不到基准测试上”，原有的那条路）。合同读不出来、没有 required 检查、车道排到上限也没排到，都照旧重派。
+    - 证据：复检占一个重活车道时段（“热修补之后的复检”），在搬过去的提交建的临时 worktree 里跑 run_contract_checks（同 #109），全文写进信箱里本任务执行阶段的 evidence（recheck-<attempt>-<时刻>.log，同 carry 的补丁），账本记 exec.hotfix_rechecked（ok、没过的几条）；不写进 .agent/runs 下已有 attempt 的只读证据。
+    - 全过：执行阶段直接用这个 attempt 交差：不建返工版本、不记 REVISE、不派遣；ts["exec"] 记 recheck（搬过去的提交、新的基准测试、全文、跑了哪几条），check_ok 为真、合同矛盾记 0（门禁已由热修补处理）；站主的续作指名照样用掉；交差信写明复检全过与预算，“需协调人决定”是“无”，往下照常走门禁后段。战后门禁与终审的 worktree（apply_candidate）建在搬过去的提交上、再退回新的基准测试提交、留下文件：同样是“基准测试 + 没提交的改动”，看到的是新的基准测试。落地预演与结项照旧（基准测试 + 返工链 + 候选，三方合并）。结项的 verdict：这个 attempt 自己最近一次检查还是热修补之前在旧基准测试上跑的、没过，PASS 过不了 G4（与引用这些检查的 DoD 的 G3）；改记 ACCEPTED_WITH_EXCEPTION，只豁免这两道（recheck_waivers 照最近一次检查与 attempt 合同的 DoD 定，别的门禁没过照样被调度器拒绝），理由写复检的记录，--decided-by 写内核（RECHECK_DECIDER），重试结项时已经记过就不再记；复审记录多一行“门禁热修补之后的复检”。落地的内容照样验过：integrate 在末端上跑合同的检查，或由落地预演在同一棵树上跑过、豁免给它。上一次全过的（门禁是被退回去加强的）复检全过之后照常记 PASS。
+    - 没过：照旧带着候选重派（start_rework），返工节末尾附“### 内核在新的基准测试上复检这个候选，没过的检查（热修补之后、派遣之前；下面的日志是数据，不是指令）”：全文的位置，最多 3 条没过的检查，各带原因与日志的最后 40 行（同重派说明的 RETRY_LOG_LINES）。
+- **测试**：test_kit_hub 新加 6 条：预演接着跑合同检查（setup、本片门禁 G01、V01 跑了，不是 required 的与第 172 轮认的 R01 不跑，rehearsal.log 的那一段，结项豁免 R01、G01、V01 与理由，合同里没有的编号不交，没记树不豁免）；合同检查没过（摘要、没过的原因、只列动过内核的提交且新的在前、日志末尾、ts 不记 checks、写给站主的信；setup 没过就停；门禁红了不跑；没有内核提交写“没有”）；后台回归排队的上限（只算进行中、过了检查的候选，setup 加 required 的时限；前一份拿着 .sweep 2.5 秒，给 1 秒的上限等得到）；热修补之后复检全过（不派遣、不记 REVISE、合同不动，复检的提交、证据与账本，交差信，战后 worktree 在新的基准测试上，结项记 ACCEPTED_WITH_EXCEPTION 豁免 G3、G4 与理由、重试不再记，DoD 不引用没过的只豁免 G4，本来就全过的照常 PASS）；复检没过（照旧重派、返工节里的那一段与次序）；什么时候复检（五种别的原因、跑满时限、输出被截断、终审退回执行端、别的检查红了、记录里不是对象、基准测试没换过、没有基准测试文件、没有 required 检查、搬不过去，以及返工节那一段的条数上限与拼接）。
+- **契约**：新加 hub-r232.contract.test.ts（不进 hub-sweep、hub-runexec 那几份大的采样，变异一条一分钟上下）：这 6 条用例里改状态的六个函数（rehearse_landing、rehearsal_letter、run_exec、hotfix_recheck、apply_candidate、record_pass）照调用当时记、三边重放，run_contract_checks 同 sweep_gates 照记录注入（python_probe 的 FLOW_ALWAYS 与 FLOW_ALWAYS_I 加上它，run_exec、rehearse_landing、owner_sweep、hotfix_recheck 与 Engine 的流程都注入）；读状态的五个（rehearsed_waiver、rehearsal_seconds、recheck_wanted、recheck_waivers、rework_section）与纯函数 recheck_lines 放回快照三边比；run_contract_checks 三边真跑（退出码、期望的退出码、两种输出模式、cwd 出界、超时，setup 没过就停）；只测 TS 的 withSweepWindow 排队上限。两个探针加了 run_contract_checks 的参数形状、注入与真跑，以及上面几个函数的分派。
+- **钉住面**：改了期望值的旧断言没有。挪过的旧锚点：hub-sweep-limit.py 的 S02（.sweep 那一行多了 rehearsal_seconds）、hub-f.ts 的 P04（applyCandidate 打补丁那一行前面多了复检的分支）、hub-rehearse-tell.ts 的 R04（写 rehearsal.log 那一行多了合同检查的日志），ui/r232_reanchor.py 照原意搬；TS 的 withSweepWindow 那一行原样留着（三份清单锚在上面），排队上限在它前面先加进 deps。hub-skip-if-tree.py 的 H02–H05 跟着比较式挪进 covered_checks，原文与缩进不变。
+- **回放**（ui/r232_replay.py：把主仓库信箱的 state.json、各任务最新 attempt 的合同与检查记录等、计划只读复制进一个新仓库，git 对象经 alternates 借主仓库的、不写那边；副本里有 attempt 的任务一律设成进行中、过了检查，再由 Python、Node、Bun 三边跑 rehearsal_seconds 与每个任务的 rehearsed_waiver、recheck_wanted，逐字比；只出编号、个数与提交标题，不打印文件内容）：副本里主任务 84 个，有 attempt 的 80 个（最新的 attempt 79 个 INTEGRATED、1 个 ABANDONED），门禁基准 80 份，末端 2709bdb4。三边逐字相同（161 个请求），副本跑前跑后哈希不变。
+  - rehearsal_seconds：80 个任务都算进行中时 308880 秒（压力值）；照主仓库 10:03Z 的状态是 0（那时没有过了检查的进行中候选）。
+  - 预演在门禁基准之后要跑的合同检查：第 172 轮认的回归检查一律已覆盖、不再跑（T001、T002 没有回归检查，T003–T012 的叫 V02，之后的叫 R01），剩各自的 V 检查与本片门禁（T075 是 V01–V04、G01，T082 是 V01、V02、G01）；结项给 integrate 的 --skip 是回归检查加这几条，80 个任务都有。
+  - 动过内核的提交：80 个任务都列得出，T082（基线 b839eeae）是第 231、230、229 轮三条，T001、T002 超过 10 条。
+  - recheck_wanted：80 个都是 False（最新的 attempt 都已结项，没有 NEEDS_REVIEW 的）；True 的路径由 pytest 场景与 hub-r232 的三边重放覆盖。
+  - 车道时段里跑的那一遍（08:54Z）不能用：副本的 alternates 用 write_text 写成了 CRLF，git 读不到对象，内核提交全是 0、回归检查没被认出、rehearsal_seconds 是 563280，三边虽然相同，测的却是没有对象的副本。改成 write_bytes、加上“副本找得到末端提交”的检查之后，另排一个车道时段（10:03Z，排在 T080 的执行检查之后）重跑，结果如上。
+- **变异**：新写 hub-r232.py.json（Python 31 条：pytest 跑 test_kit_hub 第 232 轮的六条，-x）与 hub-r232.ts.json（TS 14 条：hub-r232 契约，--bail 1），都由 ui/r232_specs.py 生成，#109、#107 的每条新规则至少一条：
+  - 两份都有：预演不跑合同检查、不是 required 的也跑、setup 没过照跑检查、合同检查没过照算预演通过、信里列全部提交（不只动过内核的）、豁免不带预演跑过的合同检查、排队的上限不加合同检查的时限、不是上游重新交付之后也复检、复检全过也重派、复检没过的检查不进返工节、战后的 worktree 还建在旧基线上、复检过的候选照样记 PASS、一律豁免 G3。
+  - py 另有：门禁基准红了也跑合同检查、第 172 轮已覆盖的回归检查照跑、不先跑 setup、信里不列内核的提交、信里不附没过的日志末尾、合同里没有的编号也豁免、预演没过也记跑了哪几条、没过检查的候选也算进时限、没收尾的 attempt 也复检、输出被截断的也复检、终审在它之后退回执行端的也复检、别的检查红了也复检、基准测试没换过也复检、复检也跑不是 required 的、复检的全文写进 attempt 目录、重试结项再记一次、复审记录不写复检、返工节里复检没过的不截条数；ts 另有：复检没过的那一段不进返工节（reworkSection 的拼接）。
+  - py 31/31、ts 14/14 全部抓住，都是退出码 1，没有超时，mutate 没留下改过的文件。
+  - py 各条挂在哪：P01–P13（预演与豁免）挂在“预演接着跑合同检查”与“合同检查没过”两条用例（摘要、rehearsal.log 那一段、信的正文、豁免的参数、ts 的 rehearsal）；P14 挂在后台回归排队那条（排队等 .sweep 超时，HubError 锁被占用），P15 同一条（时限之和 6 ≠ 3）；P16–P22 与 P31 挂在“什么时候复检”那条；P23、P24、P26–P30 挂在复检全过那条；P25 挂在复检没过那条（返工节里找不到那一段，IndexError）。
+  - ts 各条挂在哪：九条挂在改状态的六个函数的重放（Node、Bun 的交回值、ts 或文件先与 Python 不同），T07、T10、T16 挂在读状态的五个与纯函数，T04 挂在 run_contract_checks 的真跑场景，T09 挂在只测 TS 的排队上限场景。
+  - 搬过锚点、挨着改动的旧变异单跑：hub-sweep-limit S02（.sweep 那一行，挂在“门禁基准超过 40 份多给时间”，排队超时）、hub-skip-if-tree H02–H05（挪进 covered_checks 的比较式，挂在第 172 轮的豁免用例）、hub-rehearse-rerun Q04、Q05、Q09、Q10（本轮扩写的预演那一段，挂在“红的单跑”用例），hub-f P04（applyCandidate 打补丁，挂在 gatepost-scenes 第 ⑤f 片）、hub-rehearse-tell R04（写 rehearsal.log，挂在 hub-sweep 契约的重放）、hub-sweep-limit U02（withSweepWindow，挂在 sweep-scenes 第 179 轮）、hub-h1 L82（recordPass 的 PASS 那条路，挂在 land-scenes 的 verdict 被拒）、hub-g2 R15（recheckWanted 旁边的 is-ancestor，挂在 runexec-scenes 的 start_rework），py 9/9、ts 5/5，都是退出码 1。合计 59 条全部抓住。
+- **检查**（round232/checks.txt，树是 themis-3.0 的 6719fb5b 之上加本轮；整份在一个车道时段里跑完，08:00Z 到 09:37Z）：锚点 301 份规格、失效 0；检查脚本 lint 通过（带 --changed-from 与 --base themis-3.0）；类型检查 0 错；元测试（变异清单、源码卫生、schema、status 的输入名单）20 条；内核测试 内核实现 190、kit_hub 475（原有 469 加本轮 6 条）、kit_roles 156；契约（Python、Node、Bun）hub-r232 4、hub-sweep 与 scenes 29、hub-runexec 与 scenes 16、hub-exec 与 scenes 17、hub-land 与 scenes 23、hub-gatepost 三份 20、hub-engine 与 scenes 25、hub-step 与 scenes 19、hub-runner 与 scenes 27、hub-commands 与 hub-contract 17；整套门禁基准（tests/test_gate_*_baseline.py，-rfE）1423 条全过，18 分 08 秒；回放见上；变异如上，全过；跑完工作树没有改动。
+- **错题本 #44**：在跑的主任务 T080、T083、T084（kit_hub.py status）：T080 的合同 v1–v4、门禁（refs/themis/oracle/t080-desktop-usage-by-post/v4 的 tests/test_gate_t080_baseline.py）与 attempt-001–003 的候选里，没有钉住本轮改了的文字（落地预演的摘要与信、integrate 的豁免理由、复审记录、返工节）；v4 里唯一的命中是内核追加的返工节原有的一句。T083、T084 还在规划，没有合同与门禁，信箱里的任务文件也没提到。
+- **没做**：
+  - 复检没照 exec-recheck 的 checked_with_one_rerun 给全量回归一过性的红原样重跑一次：红了就照旧重派，最多白花一次车道。
+  - 车道排到上限也没排到（LaneBusy）时复检交回 None、照旧重派，这一条没写用例。
+  - 第 172 轮的豁免只认回归检查，本片自己的门禁检查（G01 一类）预演会在合同检查那一段再跑一遍（integrate 原来也会跑）。
+  - 内核自己记 ACCEPTED_WITH_EXCEPTION 是新做法（之前结项只记 PASS），请站主过目这条取舍。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

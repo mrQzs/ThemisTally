@@ -1,0 +1,99 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r232.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS 预演不跑合同检查",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "const picked = gateCode === 0 || (again !== null && again[0] === 0) ? rehearsalChecks(hub, ts, contract, gateTests) : [];",
+      "new": "const picked: PyDict[] = [];"
+    },
+    {
+      "name": "T03 TS 不是 required 的也跑",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "return checks.filter((item) => pyTruthy(pyGet(item, \"required\", true)) && !covered.includes(pyStrValue(pyGet(item, \"id\"))));",
+      "new": "return checks.filter((item) => !covered.includes(pyStrValue(pyGet(item, \"id\"))));"
+    },
+    {
+      "name": "T04 TS setup 没过照跑检查",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "if (kind === \"setup\" && !pyTruthy(pyItem(record, \"passed\"))) return results;",
+      "new": "if (false) return results;"
+    },
+    {
+      "name": "T05 TS 合同检查没过照算预演通过",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "if (red.length) problem = rehearsalCheckProblem(hub, ts, tip, summary, results);",
+      "new": "if (false) problem = rehearsalCheckProblem(hub, ts, tip, summary, results);"
+    },
+    {
+      "name": "T06 TS 信里列全部提交，不只动过内核的",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "`${base}..${tip}`, \"--\", ...KERNEL_LOG_PATHS], hub.repo, false)));",
+      "new": "`${base}..${tip}`], hub.repo, false)));"
+    },
+    {
+      "name": "T07 TS 豁免不带预演跑过的合同检查",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "const rest = pyIter(or(pyGet(seen, \"checks\"), [])).filter((id): id is string => typeof id === \"string\" && known.has(id) && !covered.includes(id));",
+      "new": "const rest: string[] = [];"
+    },
+    {
+      "name": "T09 TS 排队的上限不加合同检查的时限",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "deps = { ...deps, sweepWaitSeconds: deps.sweepWaitSeconds + rehearsalSeconds(hub) };",
+      "new": "deps = { ...deps, sweepWaitSeconds: deps.sweepWaitSeconds };"
+    },
+    {
+      "name": "T10 TS 不是上游重新交付之后也复检",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "if (why !== \"upstream\" || getState(previous) !== \"NEEDS_REVIEW\" || cutOff(previous) || pyTruthy(returnedBlockers(ts, previous))) return false;",
+      "new": "if (getState(previous) !== \"NEEDS_REVIEW\" || cutOff(previous) || pyTruthy(returnedBlockers(ts, previous))) return false;"
+    },
+    {
+      "name": "T12 TS 复检全过也重派",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "if (carry !== null && recheck !== null && pyTruthy(recheck.get(\"ok\"))) {",
+      "new": "if (false) {"
+    },
+    {
+      "name": "T13 TS 复检没过的检查不进返工节",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "leftovers, recheckLines(recheck))}`, false);",
+      "new": "leftovers, \"\")}`, false);"
+    },
+    {
+      "name": "T14 TS 战后的 worktree 还建在旧基线上",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "const workspace = await ensureWorktree(hub, ts, key, pyTruthy(commit) ? commit : attemptBase(ts, runDir), deps);",
+      "new": "const workspace = await ensureWorktree(hub, ts, key, attemptBase(ts, runDir), deps);"
+    },
+    {
+      "name": "T15 TS 复检过的候选照样记 PASS",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "if (waived.length) return recordRechecked(hub, ts, runDir, recheck, waived, deps);",
+      "new": "if (false) return recordRechecked(hub, ts, runDir, recheck, waived, deps);"
+    },
+    {
+      "name": "T16 TS 一律豁免 G3",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "return refs.some((ref) => !pyTruthy(pyGet(results.get(pyStrValue(ref)) ?? new Map(), \"passed\"))) ? [\"G3\", \"G4\"] : [\"G4\"];",
+      "new": "return [\"G3\", \"G4\"];"
+    },
+    {
+      "name": "T17 TS 复检没过的那一段不进返工节",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "const rest = pyTruthy(recheck) ? `${pyStrValue(leftovers)}${pyTruthy(leftovers) ? LF : \"\"}${pyStrValue(recheck)}` : leftovers;",
+      "new": "const rest = leftovers;"
+    }
+  ]
+}

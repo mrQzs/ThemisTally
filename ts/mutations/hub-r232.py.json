@@ -1,0 +1,206 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "contracts_other_checks_and_waives or contract_check_fails_tells_the_owner or wait_for_the_rehearsal_checks or rechecks_the_carried_candidate or recheck_that_fails_redispatches or recheck_runs_only_when"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 预演不跑合同检查",
+      "file": "scripts/kit_hub.py",
+      "old": "                if code == 0 or (rerun is not None and rerun[0] == 0):",
+      "new": "                if False:"
+    },
+    {
+      "name": "P02 门禁基准红了也跑合同检查",
+      "file": "scripts/kit_hub.py",
+      "old": "                if code == 0 or (rerun is not None and rerun[0] == 0):",
+      "new": "                if True:"
+    },
+    {
+      "name": "P03 不是 required 的也跑",
+      "file": "scripts/kit_hub.py",
+      "old": "    return [item for item in checks if item.get(\"required\", True) and str(item.get(\"id\")) not in covered]",
+      "new": "    return [item for item in checks if str(item.get(\"id\")) not in covered]"
+    },
+    {
+      "name": "P04 第 172 轮已覆盖的回归检查照跑",
+      "file": "scripts/kit_hub.py",
+      "old": "    return [item for item in checks if item.get(\"required\", True) and str(item.get(\"id\")) not in covered]",
+      "new": "    return [item for item in checks if item.get(\"required\", True)]"
+    },
+    {
+      "name": "P05 不先跑 setup",
+      "file": "scripts/kit_hub.py",
+      "old": "                results = run_contract_checks(hub, path, contract[\"setup\"], checks) if checks else []",
+      "new": "                results = run_contract_checks(hub, path, [], checks) if checks else []"
+    },
+    {
+      "name": "P06 setup 没过照跑检查",
+      "file": "scripts/kit_hub.py",
+      "old": "                if kind == \"setup\" and not record[\"passed\"]:",
+      "new": "                if False:"
+    },
+    {
+      "name": "P07 合同检查没过照算预演通过",
+      "file": "scripts/kit_hub.py",
+      "old": "                    problem = rehearsal_check_problem(hub, ts, head, summary, results)",
+      "new": "                    problem = None"
+    },
+    {
+      "name": "P08 信里列全部提交，不只动过内核的",
+      "file": "scripts/kit_hub.py",
+      "old": "\"%s..%s\" % (base, head), \"--\"] + KERNEL_LOG_PATHS, hub.repo,",
+      "new": "\"%s..%s\" % (base, head)], hub.repo,"
+    },
+    {
+      "name": "P09 信里不列内核的提交",
+      "file": "scripts/kit_hub.py",
+      "old": "    commits = kernel_commits(hub, ts[\"base_head\"], head)",
+      "new": "    commits = []"
+    },
+    {
+      "name": "P10 信里不附没过的日志末尾",
+      "file": "scripts/kit_hub.py",
+      "old": "        lines += [\"--- %s 的日志（最后 %d 行）---\" % (check_label(item), REHEARSAL_LOG_LINES), tail(item[\"log\"], REHEARSAL_LOG_LINES)]",
+      "new": "        lines += []"
+    },
+    {
+      "name": "P11 豁免不带预演跑过的合同检查",
+      "file": "scripts/kit_hub.py",
+      "old": "    rest = [cid for cid in seen.get(\"checks\") or [] if cid in known and cid not in covered]",
+      "new": "    rest = []"
+    },
+    {
+      "name": "P12 合同里没有的编号也豁免",
+      "file": "scripts/kit_hub.py",
+      "old": "    rest = [cid for cid in seen.get(\"checks\") or [] if cid in known and cid not in covered]",
+      "new": "    rest = [cid for cid in seen.get(\"checks\") or [] if cid not in covered]"
+    },
+    {
+      "name": "P13 预演没过也记跑了哪几条",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ok and checks:",
+      "new": "    if checks:"
+    },
+    {
+      "name": "P14 排队的上限不加合同检查的时限",
+      "file": "scripts/kit_hub.py",
+      "old": "                 + rehearsal_seconds(hub)):",
+      "new": "                 ):"
+    },
+    {
+      "name": "P15 没过检查的候选也算进时限",
+      "file": "scripts/kit_hub.py",
+      "old": "        if ts.get(\"status\") != \"active\" or not (ts.get(\"exec\") or {}).get(\"check_ok\") or not run_dir:",
+      "new": "        if ts.get(\"status\") != \"active\" or not run_dir:"
+    },
+    {
+      "name": "P16 不是上游重新交付之后也复检",
+      "file": "scripts/kit_hub.py",
+      "old": "    if why != \"upstream\" or pd.get_state(previous) != \"NEEDS_REVIEW\" or cut_off(previous) or returned_blockers(ts, previous):",
+      "new": "    if pd.get_state(previous) != \"NEEDS_REVIEW\" or cut_off(previous) or returned_blockers(ts, previous):"
+    },
+    {
+      "name": "P17 没收尾的 attempt 也复检",
+      "file": "scripts/kit_hub.py",
+      "old": "    if why != \"upstream\" or pd.get_state(previous) != \"NEEDS_REVIEW\" or cut_off(previous) or returned_blockers(ts, previous):",
+      "new": "    if why != \"upstream\" or cut_off(previous) or returned_blockers(ts, previous):"
+    },
+    {
+      "name": "P18 输出被截断的也复检",
+      "file": "scripts/kit_hub.py",
+      "old": "    if why != \"upstream\" or pd.get_state(previous) != \"NEEDS_REVIEW\" or cut_off(previous) or returned_blockers(ts, previous):",
+      "new": "    if why != \"upstream\" or pd.get_state(previous) != \"NEEDS_REVIEW\" or returned_blockers(ts, previous):"
+    },
+    {
+      "name": "P19 终审在它之后退回执行端的也复检",
+      "file": "scripts/kit_hub.py",
+      "old": "    if why != \"upstream\" or pd.get_state(previous) != \"NEEDS_REVIEW\" or cut_off(previous) or returned_blockers(ts, previous):",
+      "new": "    if why != \"upstream\" or pd.get_state(previous) != \"NEEDS_REVIEW\" or cut_off(previous):"
+    },
+    {
+      "name": "P20 别的检查红了也复检",
+      "file": "scripts/kit_hub.py",
+      "old": "        if not isinstance(item, dict) or (item.get(\"status\") != \"passed\" and not (",
+      "new": "        if not isinstance(item, dict) or (False and not ("
+    },
+    {
+      "name": "P21 基准测试没换过也复检",
+      "file": "scripts/kit_hub.py",
+      "old": "    return subprocess.run([\"git\", \"merge-base\", \"--is-ancestor\", oracle, attempt_base(ts, previous)], cwd=str(hub.repo),",
+      "new": "    return True or subprocess.run([\"git\", \"merge-base\", \"--is-ancestor\", oracle, attempt_base(ts, previous)], cwd=str(hub.repo),"
+    },
+    {
+      "name": "P22 复检也跑不是 required 的",
+      "file": "scripts/kit_hub.py",
+      "old": "    checks = [item for item in checks if isinstance(item, dict) and item.get(\"required\", True)]",
+      "new": "    checks = [item for item in checks if isinstance(item, dict)]"
+    },
+    {
+      "name": "P23 复检的全文写进 attempt 目录",
+      "file": "scripts/kit_hub.py",
+      "old": "    log = hub.task_dir(\"%s-5-exec\" % ts[\"task\"]) / \"evidence\" / (\"recheck-%s-%s.log\" % (previous.name, utc_compact()))",
+      "new": "    log = previous / (\"recheck-%s-%s.log\" % (previous.name, utc_compact()))"
+    },
+    {
+      "name": "P24 复检全过也重派",
+      "file": "scripts/kit_hub.py",
+      "old": "        if recheck is not None and recheck[\"ok\"]:",
+      "new": "        if False:"
+    },
+    {
+      "name": "P25 复检没过的检查不进返工节",
+      "file": "scripts/kit_hub.py",
+      "old": "                                                     recheck=recheck_lines(recheck)),",
+      "new": "                                                     recheck=\"\"),"
+    },
+    {
+      "name": "P26 战后的 worktree 还建在旧基线上",
+      "file": "scripts/kit_hub.py",
+      "old": "    workspace = ensure_worktree(hub, ts, \"post-%s\" % run_dir.name, recheck.get(\"commit\") or attempt_base(ts, run_dir))",
+      "new": "    workspace = ensure_worktree(hub, ts, \"post-%s\" % run_dir.name, attempt_base(ts, run_dir))"
+    },
+    {
+      "name": "P27 复检过的候选照样记 PASS",
+      "file": "scripts/kit_hub.py",
+      "old": "        return record_rechecked(hub, ts, run_dir, recheck, waived)",
+      "new": "        pass"
+    },
+    {
+      "name": "P28 一律豁免 G3",
+      "file": "scripts/kit_hub.py",
+      "old": "    return [\"G3\", \"G4\"] if any(not (results.get(str(ref)) or {}).get(\"passed\") for ref in refs) else [\"G4\"]",
+      "new": "    return [\"G3\", \"G4\"]"
+    },
+    {
+      "name": "P29 重试结项再记一次",
+      "file": "scripts/kit_hub.py",
+      "old": "    if pd.get_state(run_dir) == \"ACCEPTED_WITH_EXCEPTION\":",
+      "new": "    if False:"
+    },
+    {
+      "name": "P30 复审记录不写复检",
+      "file": "scripts/kit_hub.py",
+      "old": "    if recheck:  # 第 232 轮（候选 #107）：执行阶段用的是热修补之后复检过的候选，没有重派",
+      "new": "    if False:"
+    },
+    {
+      "name": "P31 返工节里复检没过的不截条数",
+      "file": "scripts/kit_hub.py",
+      "old": "    for item in failed[:RETRY_MAX_CHECKS]:\n        lines += [\"- %s：%s\" % (item[\"id\"], item[\"reason\"]), \"\"] + [\"    \" + line for line in item[\"tail\"].splitlines()] + [\"\"]",
+      "new": "    for item in failed:\n        lines += [\"- %s：%s\" % (item[\"id\"], item[\"reason\"]), \"\"] + [\"    \" + line for line in item[\"tail\"].splitlines()] + [\"\"]"
+    }
+  ]
+}

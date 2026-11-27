@@ -403,9 +403,12 @@ export function reportLeftovers(runDir: string): string {
   return [...lines, ""].join(LF);
 }
 
-/** 返工版本追加到合同末尾的一节：基线、上一轮怎么停的、阻塞项（或没过的检查）与上一轮报告里没做完的。 */
+/**
+ * 返工版本追加到合同末尾的一节：基线、上一轮怎么停的、阻塞项（或没过的检查）与上一轮报告里没做完的。第 232 轮：recheck 是热修补之后复检
+ * 没过的那一段（recheckLines），附在最后。
+ */
 export function reworkSection(previous: string, sha: PyValue, blockers: PyValue, number: PyValue, why: PyValue = "audit", rebuilt: PyValue = false,
-  timedOut: PyValue = false, leftovers: PyValue = ""): string {
+  timedOut: PyValue = false, leftovers: PyValue = "", recheck: PyValue = ""): string {
   const made = pyTruthy(rebuilt) ? "内核把它搬到当前基准测试上建的返工提交" : `调度器 ${BT}branch --rework${BT} 建的返工提交`;
   const lines: PyValue[] = [`## Rework（返工第 ${pyPercentD(number)} 轮，内核追加）`, "",
     `- 基线 ${BT}${pyStrValue(sha)}${BT} 是 ${purePathName(previous)} 的候选（${made}）：上一轮的改动已经在工作目录里。在它上面改，不要从头重写，也不要回退上一轮已经做对的地方。`];
@@ -452,9 +455,11 @@ export function reworkSection(previous: string, sha: PyValue, blockers: PyValue,
   } else {
     [title, empty] = ["### 终审列的阻塞项（原文）", "（终审没有写阻塞项）"];
   }
+  // 第 232 轮：附在执行报告没做完的那一段之后，同样隔一个空行
+  const rest = pyTruthy(recheck) ? `${pyStrValue(leftovers)}${pyTruthy(leftovers) ? LF : ""}${pyStrValue(recheck)}` : leftovers;
   const given = or(blockers, "");
   if (typeof given !== "string") throw new PyCrash("AttributeError", `'${pyTypeName(given)}' object has no attribute 'strip'`);
-  return pyJoinStrings(LF, [...lines, title, "", pyStrip(given) || empty, "", ...(pyTruthy(leftovers) ? [leftovers] : [])]);
+  return pyJoinStrings(LF, [...lines, title, "", pyStrip(given) || empty, "", ...(pyTruthy(rest) ? [rest] : [])]);
 }
 
 /** 执行报告里“门禁测试有错”的说法（第 51 轮；第 167 轮补上“门禁文件自身缺陷”与“需要、请、由门禁端修、补、确认”，前面是“无”“不”的不算）。 */

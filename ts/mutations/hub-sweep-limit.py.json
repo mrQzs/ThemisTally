@@ -23,8 +23,8 @@
     {
       "name": "S02 排队的上限不多给",
       "file": "scripts/kit_hub.py",
-      "old": "wait_seconds=SWEEP_WAIT_SECONDS + 2 * sweep_extra_seconds(len(gate_baselines(hub.repo)))):",
-      "new": "wait_seconds=SWEEP_WAIT_SECONDS):"
+      "old": "wait_seconds=SWEEP_WAIT_SECONDS + 2 * sweep_extra_seconds(len(gate_baselines(hub.repo)))",
+      "new": "wait_seconds=SWEEP_WAIT_SECONDS"
     },
     {
       "name": "S03 份数从零起算",

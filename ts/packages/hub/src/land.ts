@@ -6,7 +6,7 @@ import { statSync } from "node:fs";
 import { utcNow } from "@themis/base/clock";
 import { readText } from "@themis/base/fsutil";
 import { pyCaught } from "@themis/base/pyexc";
-import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyPlus, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyJoin, pyPlus, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { pyDecodeUtf8Replace } from "@themis/base/pyio";
 import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
 import { abspath, normcase, osPathJoin, purePathName, purePathParent, purePathStr, pyExists, pyResolve } from "@themis/base/pypath";
@@ -23,12 +23,12 @@ import { comparePaths, pyDictOf } from "./audit.ts";
 import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { removeInputs } from "./inputs.ts";
-import { ATTEMPT_IN_FLIGHT, emptyCommit, pySliceHead } from "./exec.ts";
+import { ATTEMPT_IN_FLIGHT, checksPassed, emptyCommit, latestChecks, pySliceHead } from "./exec.ts";
 import { attemptBase } from "./gatepost.ts";
 import { checksSeconds, regressionCheckIds, regressionFloors } from "./heavy.ts";
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
-import { argText, execMarks, runGit, runMerged, writeReview } from "./runexec.ts";
+import { argText, attemptContract, execMarks, runGit, runMerged, writeReview } from "./runexec.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -177,7 +177,8 @@ export async function finalize(hub: Hub, ts: PyDict, deps: LandDeps = REAL_LAND_
 /**
  * 第 172 轮：落地预演过了，就把它已在那棵树上跑过的全量回归豁免给 integrate，由调度器核对合并后的树就是那棵（--skip-if-tree，
  * 不是就照常全跑）。T042 的落地检查 24 分钟，其中 R01 22 分钟，跑的正是预演跑过的那些门禁基准。只认逐字是
- * “python -m pytest <预演跑过的门禁基准> -q”、在仓库根跑的回归检查。
+ * “python -m pytest <预演跑过的门禁基准> -q”、在仓库根跑的回归检查。第 232 轮（候选 #109）：预演在同一棵树上接着跑过、都过了的合同检查
+ * （rehearsal 的 checks）一并豁免，合同里没有的编号不交。
  */
 export function rehearsedWaiver(hub: Hub, ts: PyDict): string[] {
   const seen = or(pyGet(ts, "rehearsal"), new Map());
@@ -190,9 +191,22 @@ export function rehearsedWaiver(hub: Hub, ts: PyDict): string[] {
     if (!pyCaught(error, ["ValueError"])) throw error;
     return [];
   }
-  const regression = regressionCheckIds(hub, ts);
+  const checks = pyIter(or(pyGet(data, "checks"), []));
+  const covered = coveredChecks(checks, regressionCheckIds(hub, ts), ran);
+  const known = new Set(checks.map((check) => pyStrValue(pyGet(check, "id"))));
+  const rest = pyIter(or(pyGet(seen, "checks"), [])).filter((id): id is string => typeof id === "string" && known.has(id) && !covered.includes(id));
+  if (!covered.length && !rest.length) return [];
+  return ["--skip", [...covered, ...rest].join(","), "--reason", `落地预演（${pyStrValue(pyGet(seen, "at"))}）已在这棵树上跑过全部门禁基准${rest.length ? `与合同的检查 ${rest.join("、")}` : ""}`,
+    "--skip-if-tree", pyStrValue(pyItem(seen, "tree"))];
+}
+
+/**
+ * kit_hub.covered_checks：第 172 轮的豁免认哪几条，逐字是“python -m pytest <预演跑过的门禁基准> -q”、在仓库根跑的回归检查（第 232 轮从
+ * rehearsedWaiver 抽出来，落地预演跑完门禁基准之后，合同的 required 检查减去这几条接着跑）。
+ */
+export function coveredChecks(checks: readonly PyValue[], regression: Set<string>, ran: Set<PyValue>): string[] {
   const covered: string[] = [];
-  for (const check of pyIter(or(pyGet(data, "checks"), []))) {
+  for (const check of checks) {
     const id = pyStrValue(pyGet(check, "id"));
     const argv = pyIter(or(pyGet(check, "argv"), []));
     const pytest = argv.length >= 3 && argv[0] === "python" && argv[1] === "-m" && argv[2] === "pytest";
@@ -200,9 +214,7 @@ export function rehearsedWaiver(hub: Hub, ts: PyDict): string[] {
       covered.push(id);
     }
   }
-  if (!covered.length) return [];
-  return ["--skip", covered.join(","), "--reason", `落地预演（${pyStrValue(pyGet(seen, "at"))}）已在这棵树上跑过全部门禁基准`,
-    "--skip-if-tree", pyStrValue(pyItem(seen, "tree"))];
+  return covered;
 }
 
 /** 结项前要带上分支的提交的记录：门禁的基准测试，以及返工链上的每一轮。 */
@@ -367,11 +379,51 @@ export async function landReworkChain(hub: Hub, ts: PyDict): Promise<string | nu
   return null;
 }
 
-/** 把终审报告写成复审记录，记 verdict PASS；返回问题（成功时为 None）。 */
+/**
+ * 把终审报告写成复审记录，记 verdict PASS；返回问题（成功时为 None）。第 232 轮（候选 #107）：门禁热修补之后复检过、没重派的候选，attempt 自己
+ * 最近一次检查若是热修补之前在旧基准测试上跑的、没过，PASS 过不了 G4（与引用这些检查的 DoD 的 G3）：改记 ACCEPTED_WITH_EXCEPTION（recordRechecked）。
+ */
 export async function recordPass(hub: Hub, ts: PyDict, runDir: string, deps: LandDeps = REAL_LAND_DEPS): Promise<string | null> {
+  const recheck = pyGet(pyItem(ts, "exec"), "recheck");
+  const waived = pyTruthy(recheck) ? recheckWaivers(runDir) : [];
+  if (waived.length) return recordRechecked(hub, ts, runDir, recheck, waived, deps);
   const reviewPath = writeReview(hub, ts, runDir, "PASS");
   const [code, out] = await deps.runPd(hub, ["verdict", runDir, "--verdict", "PASS", "--review", reviewPath]);
   if (code !== 0) return `verdict PASS 被门禁拒绝：${LF}${tail(out, 20n)}`;
+  return null;
+}
+
+/** 第 232 轮（候选 #107）：复检过的候选记 ACCEPTED_WITH_EXCEPTION 时，verdict 的 --decided-by。 */
+export const RECHECK_DECIDER = "hub 内核（第 232 轮：门禁热修补之后在新的基准测试上复检全过）";
+
+/**
+ * kit_hub.recheck_waivers：复检过的候选结项时要豁免哪几道门禁（第 232 轮，候选 #107）。attempt 最近一次检查没全过是 G4；DoD 引用的检查里有没过的
+ * （或没跑的）再加 G3。都过了交回空，照常记 PASS。
+ */
+export function recheckWaivers(runDir: string): string[] {
+  if (checksPassed(runDir)) return [];
+  const results = new Map<string, PyValue>();
+  for (const item of pyIter(latestChecks(runDir))) if (item instanceof Map) results.set(pyStrValue(pyGet(item, "id")), item);
+  const contract = attemptContract(runDir);
+  const dod = pyIter(or(contract === null ? null : pyGet(contract, "definition_of_done"), []));
+  const refs = dod.filter((item) => item instanceof Map).flatMap((item) => pyIter(or(pyGet(item, "evidence"), []))).filter((ref) => ref !== "scope" && ref !== "review");
+  return refs.some((ref) => !pyTruthy(pyGet(results.get(pyStrValue(ref)) ?? new Map(), "passed"))) ? ["G3", "G4"] : ["G4"];
+}
+
+/**
+ * kit_hub.record_rechecked（第 232 轮，候选 #107）：复检过、没重派的候选结项记 ACCEPTED_WITH_EXCEPTION，只豁免 waived 这几道，理由写复检的记录；重试结项
+ * 时已经记过就不再记。落地的内容照样验过：integrate 在末端上跑合同的检查（或由落地预演在同一棵树上跑过、豁免给它）。交回问题（成功时为 None）。
+ */
+async function recordRechecked(hub: Hub, ts: PyDict, runDir: string, recheck: PyValue, waived: readonly string[], deps: LandDeps): Promise<string | null> {
+  if (getState(runDir) === "ACCEPTED_WITH_EXCEPTION") return null;
+  const reason = `门禁热修补之后，内核在新的基准测试 ${codePoints(pyStrValue(pyGet(recheck, "oracle"))).slice(0, 12).join("")} 上复检了这个候选：`
+    + `合同的 required 检查（${pyJoin("、", or(pyGet(recheck, "checks"), []))}）全部通过，全文在 ${pyStrValue(pyGet(recheck, "log"))}；`
+    + "这个 attempt 自己最近一次检查是热修补之前在旧基准测试上跑的";
+  const reviewPath = writeReview(hub, ts, runDir, "ACCEPTED_WITH_EXCEPTION");
+  const args = ["verdict", runDir, "--verdict", "ACCEPTED_WITH_EXCEPTION", "--review", reviewPath];
+  for (const gate of waived) args.push("--waive", `${gate}=${reason}`);
+  const [code, said] = await deps.runPd(hub, [...args, "--decided-by", RECHECK_DECIDER]);
+  if (code !== 0) return `verdict ACCEPTED_WITH_EXCEPTION 被门禁拒绝：${LF}${tail(said, 20n)}`;
   return null;
 }
 

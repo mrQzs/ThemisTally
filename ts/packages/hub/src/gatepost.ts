@@ -106,15 +106,21 @@ export function attemptBase(ts: PyDict, runDir: string): PyValue {
   return pyTruthy(base) ? base : pyItem(pyItem(ts, "oracle"), "sha");
 }
 
-/** 战后与终审用的候选 worktree：attempt 的基线提交（含基准测试）加候选补丁，不提交。 */
+/**
+ * 战后与终审用的候选 worktree：attempt 的基线提交（含基准测试）加候选补丁，不提交。第 232 轮（候选 #107）：门禁热修补之后复检过、没重派的
+ * 候选（ts["exec"] 的 recheck），worktree 建在搬到新基准测试上的那个提交，再退回基准测试提交、留下文件：同样是“基准测试 + 没提交的改动”。
+ */
 export async function applyCandidate(hub: Hub, ts: PyDict, deps: GatePostDeps = REAL_GATE_POST_DEPS): Promise<string> {
   const runDir = runDirOf(ts);
   const key = `post-${purePathName(runDir)}`;
-  const workspace = await ensureWorktree(hub, ts, key, attemptBase(ts, runDir), deps);
+  const recheck = or(pyGet(pyItem(ts, "exec"), "recheck"), new Map());
+  const commit = pyGet(recheck, "commit");
+  const workspace = await ensureWorktree(hub, ts, key, pyTruthy(commit) ? commit : attemptBase(ts, runDir), deps);
   const record = dict(pyItem(pyItem(ts, "workspaces"), key));
   if (!pyTruthy(pyGet(record, "patched"))) {
     const patch = purePathStr(runDir, "candidate.patch");
-    if (existsSync(patch) && statSync(patch).size) git(["apply", "--whitespace=nowarn", patch], workspace);
+    if (pyTruthy(commit)) git(["reset", "-q", "--mixed", pyStrValue(pyItem(recheck, "oracle"))], workspace);
+    else if (existsSync(patch) && statSync(patch).size) git(["apply", "--whitespace=nowarn", patch], workspace);
     record.set("patched", true);
     record.set("baseline_status", workspaceStatus(workspace));
   }
