@@ -296,6 +296,11 @@ export const QUIZS_LIVE_ALLOW: AllowList = [
  * resources.*.changed_keys.*、notes.*、warnings.*、running_attempts.*、running_turns.*（改到的岗位此刻在跑的回合，r3 第 163 轮）。
  * T083 片一在末尾追加 8 条 preview.*（站主回信的预览对象，config hub reply：from/to/type 三个枚举、task_id、
  * in_reply_to、rework、carry 与 sha256_12；decision/facts_checked/chars 不登记，布尔与整数照 redactJson 的默认口径放行）。
+ * T086 片一（r3 第 234 轮，D2b）把 type 的枚举补上「停止」（config hub stop 的信型，同一路径命中的规则要全部通过，
+ * 所以只加取值、不加第二条 preview.type），并在末尾再追加 4 条 config hub budget 的数值叶子：version 与两个上限
+ * （max_attempts_total、max_wall_seconds_total）都是「现在，追加之后」两元数组，路径末段写 * 逐元素校验
+ * （base 的 redactJsonAllowing：数组节点本身不校验，每个元素单独过 allowNonNegativeInt，不合格那一个换成 <redacted>）；
+ * attempts_used 是单项。preview.chars / decision / facts_checked 仍不登记。
  * 白名单不为任何凭据值开口子；unreadable 不进
  * 白名单（内核的报错文字，照 messages 逐项过 redactSecrets）。放行的值原样保留，该遮的位置（凭据形状、敏感键下的值）
  * 一律变成 <redacted>。
@@ -347,12 +352,16 @@ export const PREVIEW_ALLOW: AllowList = [
   [["running_turns", "*"], allowPreviewText],
   [["preview", "from"], allowEnum("站主")],
   [["preview", "to"], allowEnum("womovie-c8")],
-  [["preview", "type"], allowEnum("回复")],
+  [["preview", "type"], allowEnum("回复", "停止")],
   [["preview", "task_id"], allowHubLetterTaskId],
   [["preview", "in_reply_to"], allowHubLetterMsgId],
   [["preview", "rework"], allowEnum(null, "1-plan", "2-contract", "3-gate-pre", "4-audit-pre", "5-exec", "6-gate-post", "7-audit-post")],
   [["preview", "carry"], allowEnum(null)],
   [["preview", "sha256_12"], allowSha256_12],
+  [["preview", "version", "*"], allowNonNegativeInt],
+  [["preview", "attempts_used"], allowNonNegativeInt],
+  [["preview", "max_attempts_total", "*"], allowNonNegativeInt],
+  [["preview", "max_wall_seconds_total", "*"], allowNonNegativeInt],
 ];
 
 /**

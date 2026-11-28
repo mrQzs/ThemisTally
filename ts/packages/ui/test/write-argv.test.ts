@@ -75,9 +75,9 @@ describe("W1：七条基础 argv 过内核真正的解析器（dry_run/json/expe
     }
   });
 
-  it("config 组加 --yes 解析出 yes 为真；plugins 组与 config hub reply 没有 --yes", () => {
+  it("config 组加 --yes 解析出 yes 为真；plugins 组与 config hub reply/stop/budget 没有 --yes", () => {
     for (const [name, base] of Object.entries(WRITE_ARGV)) {
-      if (base[0] === "plugins" || name === "hub.reply") {
+      if (base[0] === "plugins" || name === "hub.reply" || name === "hub.stop" || name === "hub.budget") {
         expect(() => parse([...base, "--yes"]), `${name} 不该接受 --yes`).toThrow();
       } else {
         expect(parse([...base, "--yes"]).yes, `${name} 应解析出 yes`).toBe(true);
@@ -86,14 +86,14 @@ describe("W1：七条基础 argv 过内核真正的解析器（dry_run/json/expe
   });
 });
 
-describe("W2：开放集合 = 内核 --dry-run 集合 = 15 条；不开放名单被拒且不相交", () => {
-  it("OPEN_WRITE_COMMAND_PATHS 恰好 15 条，与内核 --dry-run 集合逐条相等", () => {
-    // config hub set、config hub unset 由 T031、config hub reply 由 T083 片一挪进开放集合，PENDING_WRITE_COMMAND_PATHS 现在是空数组（导出保留给后续片）。
+describe("W2：开放集合 = 内核 --dry-run 集合 = 17 条；不开放名单被拒且不相交", () => {
+  it("OPEN_WRITE_COMMAND_PATHS 恰好 17 条，与内核 --dry-run 集合逐条相等", () => {
+    // config hub set、config hub unset 由 T031、config hub reply 由 T083 片一挪进开放集合，config hub stop、config hub budget 已挪进开放集合（r3 第 234 轮，D2b），PENDING_WRITE_COMMAND_PATHS 现在是空数组（导出保留给后续片）。
     // 两张表合起来仍要与内核的集合逐条相等、互不相交：内核再加可预览的写命令时照旧会被拦下来。
     const open = [...OPEN_WRITE_COMMAND_PATHS].sort();
     const known = [...OPEN_WRITE_COMMAND_PATHS, ...PENDING_WRITE_COMMAND_PATHS].sort();
     const seen = dryRunCommands().map((path) => path.join(" ")).sort();
-    expect(open).toHaveLength(15);
+    expect(open).toHaveLength(17);
     expect(new Set(known).size, "开放的与还没做路由的不相交").toBe(known.length);
     expect(seen).toEqual(known);
   });
@@ -132,6 +132,8 @@ describe("W3：七条基础 argv 不含 --dry-run/--json/--expect-state/--yes", 
       "hub.set": { post: "coordinator", profile: "demo-profile", fallback: "demo-fallback" },
       "hub.unset": { post: "coordinator" },
       "hub.reply": { task: "T083", reply_to: "20261127T120000000000Z-planner-opus-abcdef", text: "demo reply body" },
+      "hub.stop": { task: "T086", text: "demo stop body" },
+      "hub.budget": { task: "T086", attempts: 5, reason: "demo budget reason" },
     };
     for (const [action, args] of Object.entries(examples)) {
       const argv = buildWriteArgv(action, args);
@@ -165,7 +167,7 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
       bad(name, {}, "action 不合法");
     }
     expect(Object.keys(WRITE_ACTIONS).sort()).toEqual([
-      "config.rollback", "hub.reply", "hub.set", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
+      "config.rollback", "hub.budget", "hub.reply", "hub.set", "hub.stop", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
       "profile.add", "profile.edit", "profile.remove", "role.set", "runtime.add", "runtime.remove",
     ]);
   });
@@ -356,5 +358,58 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
     const encoded = buildWriteArgv("hub.reply", { task: "T083", reply_to: replyTo, text: body }).find((p) => p.startsWith("--body-b64="))?.slice("--body-b64=".length) ?? "";
     expect(encoded).toBe("56uZ5Li75Zue5aSN77ya5Y+v5Lul5byA5bel");
     expect(Buffer.from(encoded, "base64").toString("utf8")).toBe(body);
+  });
+
+  it("hub.stop 与 hub.budget 的取值（先合法基线，再只改受测条件）", () => {
+    ok("hub.stop", { task: "T086", text: "demo stop body" });
+    ok("hub.stop", { task: "T123456", text: "x".repeat(2000) });
+    ok("hub.budget", { task: "T086", attempts: 5, reason: "demo budget reason" });
+    ok("hub.budget", { task: "T086", attempts: 1, reason: "  追加理由  " });
+    ok("hub.budget", { task: "T086", attempts: 20, reason: "x".repeat(2000) });
+    // task：主任务号（不是 base 的 TASK_ID_RE）；stop 不带 attempts/reason，budget 不带 text
+    bad("hub.stop", { task: "T-86", text: "x" }, "task 不合法");
+    bad("hub.stop", { task: "t086", text: "x" }, "task 不合法");
+    bad("hub.stop", { task: "T0866666", text: "x" }, "task 不合法");
+    bad("hub.budget", { task: "demo-task", attempts: 5, reason: "x" }, "task 不合法");
+    bad("hub.stop", { task: "T086", text: "x", attempts: 5 }, "参数含有未知键");
+    bad("hub.budget", { task: "T086", attempts: 5, reason: "x", text: "x" }, "参数含有未知键");
+    bad("hub.stop", { text: "x" }, "参数缺少必填键");
+    bad("hub.budget", { task: "T086", attempts: 5 }, "参数缺少必填键");
+    bad("hub.budget", { task: "T086", reason: "x" }, "参数缺少必填键");
+    // attempts：整数、1–20（20 是内核写死的上限）；「大于现在的上限」与「已用加 2」交给内核判
+    for (const value of [0, 21, 1.5, "5", true, null, -1, NaN]) {
+      bad("hub.budget", { task: "T086", attempts: value, reason: "x" }, "attempts 不合法");
+    }
+    // text 与 reason：去首尾空白后 1–2000 码点，C0 只许 \t\n\r，无 DEL、无孤立代理项
+    bad("hub.stop", { task: "T086", text: "   " }, "text 不合法");
+    bad("hub.stop", { task: "T086", text: "x".repeat(2001) }, "text 不合法");
+    bad("hub.stop", { task: "T086", text: "a\u0001b" }, "text 不合法");
+    bad("hub.stop", { task: "T086", text: "a\u007fb" }, "text 不合法");
+    bad("hub.budget", { task: "T086", attempts: 5, reason: "" }, "reason 不合法");
+    bad("hub.budget", { task: "T086", attempts: 5, reason: "x".repeat(2001) }, "reason 不合法");
+    bad("hub.budget", { task: "T086", attempts: 5, reason: "a\u0001b" }, "reason 不合法");
+    bad("hub.budget", { task: "T086", attempts: 5, reason: 5 }, "reason 不合法");
+    ok("hub.stop", { task: "T086", text: "第一行\n第二行" });
+    ok("hub.budget", { task: "T086", attempts: 5, reason: "第一行\r\n第二行" });
+  });
+
+  it("buildWriteArgv 的 hub.stop 与 hub.budget：argv 逐项与次序，两个 base64 解出来逐字等于正文与理由", () => {
+    expect(buildWriteArgv("hub.stop", { task: "T086", text: "demo stop body" })).toEqual([
+      "config", "hub", "stop", "--task=T086", "--body-b64=ZGVtbyBzdG9wIGJvZHk=",
+    ]);
+    expect(buildWriteArgv("hub.budget", { task: "T086", attempts: 5, reason: "demo budget reason" })).toEqual([
+      "config", "hub", "budget", "--task=T086", "--attempts=5", "--reason-b64=ZGVtbyBidWRnZXQgcmVhc29u",
+    ]);
+    expect(buildWriteArgv("hub.budget", { task: "T086", attempts: 20, reason: "x" })).toEqual([
+      "config", "hub", "budget", "--task=T086", "--attempts=20", "--reason-b64=eA==",
+    ]);
+    // base64 是标准 base64 的 UTF-8：解出来逐字等于请求里的正文与理由（含非 ASCII、非 BMP 与 CRLF），不用 base64url
+    const text = "停😀止\r\n第二行";
+    const stopB64 = buildWriteArgv("hub.stop", { task: "T086", text }).find((p) => p.startsWith("--body-b64="))?.slice("--body-b64=".length) ?? "";
+    expect(Buffer.from(stopB64, "base64").toString("utf8")).toBe(text);
+    expect(stopB64).not.toMatch(/[^A-Za-z0-9+/=]/u);
+    const budgetB64 = buildWriteArgv("hub.budget", { task: "T086", attempts: 5, reason: text }).find((p) => p.startsWith("--reason-b64="))?.slice("--reason-b64=".length) ?? "";
+    expect(Buffer.from(budgetB64, "base64").toString("utf8")).toBe(text);
+    expect(budgetB64).not.toMatch(/[^A-Za-z0-9+/=]/u);
   });
 });

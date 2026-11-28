@@ -83,6 +83,10 @@ const SUBACTIONS = {
 // hub.reply 不写进上面的对象字面量（t031 用正则逐字钉着 hub 那两项映射的形状，字面量里不许再多键）；
 // 在字面量之后补这一键，作用与内联加键相同——deriveAction 照样把 `config hub reply` 推成 `hub.reply`。
 SUBACTIONS.hub.reply = "hub.reply";
+// config hub stop 与 config hub budget（T086 片一，r3 第 234 轮）同样写在字面量之后：字面量里不许再多键，
+// 而 deriveAction 要把 `config hub stop` / `config hub budget` 推成 hub.stop / hub.budget（预览的 action 与请求逐字相同）。
+SUBACTIONS.hub.stop = "hub.stop";
+SUBACTIONS.hub.budget = "hub.budget";
 
 /** 由预览 argv 推导 action（plugins enable|disable → plugin.enable|disable；config rollback → config.rollback；其余查 SUBACTIONS）。 */
 function deriveAction(items) {
@@ -97,11 +101,17 @@ function hex64(seed) {
   return createHash("sha256").update(seed).digest("hex");
 }
 
-/** 每个 action 的 state 令牌：runtime add 带 --command 与 runtime remove 给 config+local 两段，hub.reply 给 letter/replies/task 三段，其余只 config 段。 */
+/** 每个 action 的 state 令牌：runtime add 带 --command 与 runtime remove 给 config+local 两段，hub.reply 给 letter/replies/task 三段，hub.stop 只 task 一段，hub.budget 给 task/contract 两段，其余只 config 段。 */
 function stateFor(action, items) {
   const config = hex64(`config:${action}`);
   if (action === "hub.reply") {
     return `v1;letter=${hex64("letter:hub.reply")};replies=${hex64("replies:hub.reply")};task=${hex64("task:hub.reply")}`;
+  }
+  if (action === "hub.stop") {
+    return `v1;task=${hex64("task:hub.stop")}`;
+  }
+  if (action === "hub.budget") {
+    return `v1;task=${hex64("task:hub.budget")};contract=${hex64("contract:hub.budget")}`;
   }
   const twoSegments = action === "runtime.remove" || (action === "runtime.add" && items.some((part) => part.startsWith("--command=")));
   return twoSegments ? `v1;config=${config};local=${hex64(`local:${action}`)}` : `v1;config=${config}`;
@@ -134,14 +144,20 @@ if (argv.includes("--dry-run")) {
   process.exit(number("FAKE_KERNEL_EXIT") ?? 0);
 }
 
-// 读一支：argv 里有 --json 且没有 --dry-run（读路由起的内核子进程）：打一份 JSON 让读路由回 200
-if (argv.includes("--json")) {
+// 读一支：argv 里有 --json 且没有以 --expect-state= 开头的项（读路由起的内核子进程）：打一份 JSON 让读路由回 200。
+// 写命令的执行一支永远带 --expect-state=（T086 片一收窄：它要落到下面的 FAKE_WRITE_PLAN 那一支，busy 档才可达）。
+if (argv.includes("--json") && !argv.some((part) => part.startsWith("--expect-state="))) {
   process.stdout.write("{}\n");
   process.exit(number("FAKE_KERNEL_EXIT") ?? 0);
 }
 
 // 执行一支：按 FAKE_WRITE_PLAN 走
 const plan = process.env["FAKE_WRITE_PLAN"] ?? "ok";
+if (plan === "busy") {
+  // 内核报「执行端或 runner 正在办」：退出 3（EXIT_BLOCKED），stdout 空，stderr 一行原文（hub.stop 与 hub.budget 的 409 就是这一行）
+  process.stderr.write("ERROR: T086 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）\n");
+  process.exit(3);
+}
 if (plan === "stale") {
   // 内核报「在预览之后被改过」：退出码 4（EXIT_STALE），stderr 一行 ERROR
   process.stderr.write("ERROR: 配置在预览之后被改过：什么也没写，重新预览\n");

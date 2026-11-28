@@ -292,3 +292,40 @@ describe("/preview 的白名单：站主回信的 preview.* 八条（T083 片一
     expect(previewOf('{"sha256_12":"ABCDEF012345"}').sha256_12).toBe("<redacted>"); // 只收小写十六进制
   });
 });
+
+describe("/preview 的白名单：停止信的 type 与追加预算的四个数值叶子（T086 片一）", () => {
+  /** 把内核预览 JSON 过 PREVIEW_ALLOW，取出 preview 对象转成普通对象（state 已在别处 dropState，这里测白名单本身）。 */
+  const previewOf = (fields: string): Record<string, unknown> => {
+    const shown = redactJson(loads(`{"dry_run":true,"action":"hub.stop","needs_yes":false,"notes":[],"preview":${fields}}`), PREVIEW_ALLOW) as Map<string, unknown>;
+    return plain(shown.get("preview") as PyValue) as Record<string, unknown>;
+  };
+
+  it("type 放行「停止」与「回复」，枚举之外的遮掉；from/to/task_id/sha256_12 复用既有那几条", () => {
+    expect(previewOf('{"from":"站主","to":"womovie-c8","type":"停止","task_id":"T086","chars":14,"sha256_12":"abcdef012345"}')).toEqual({
+      from: "站主", to: "womovie-c8", type: "停止", task_id: "T086", chars: 14n, sha256_12: "abcdef012345",
+    });
+    expect(previewOf('{"type":"回复"}').type).toBe("回复");
+    expect(previewOf('{"type":"提问"}').type).toBe("<redacted>");
+  });
+
+  it("budget 的四个叶子合格值原样放行；带 * 的三条逐元素遮（坏的是那一个元素，好的那一个原样留着）", () => {
+    expect(previewOf('{"task_id":"T086","version":[2,3],"attempts_used":1,"max_attempts_total":[6,9],"max_wall_seconds_total":[0,60],"chars":5,"sha256_12":"abcdef012345"}')).toEqual({
+      task_id: "T086", version: [2n, 3n], attempts_used: 1n, max_attempts_total: [6n, 9n], max_wall_seconds_total: [0n, 60n], chars: 5n, sha256_12: "abcdef012345",
+    });
+    expect(previewOf('{"version":[null,3]}').version).toEqual([null, 3n]); // 「现在」那一项可能是 null
+    expect(previewOf('{"version":[-1,4]}').version).toEqual(["<redacted>", 4n]);
+    expect(previewOf('{"version":[1.5,2]}').version).toEqual(["<redacted>", 2n]);
+    expect(previewOf('{"version":["3",2]}').version).toEqual(["<redacted>", 2n]);
+    expect(previewOf('{"max_attempts_total":[6,"9"]}').max_attempts_total).toEqual([6n, "<redacted>"]);
+    expect(previewOf('{"max_attempts_total":[-1,3]}').max_attempts_total).toEqual(["<redacted>", 3n]);
+    expect(previewOf('{"max_wall_seconds_total":[0,60]}').max_wall_seconds_total).toEqual([0n, 60n]);
+    expect(previewOf('{"max_wall_seconds_total":[-1,3]}').max_wall_seconds_total).toEqual(["<redacted>", 3n]);
+    expect(previewOf('{"max_wall_seconds_total":[1.5,3]}').max_wall_seconds_total).toEqual(["<redacted>", 3n]);
+    expect(previewOf('{"attempts_used":2}').attempts_used).toBe(2n);
+    expect(previewOf('{"attempts_used":null}').attempts_used).toBeNull();
+    expect(previewOf('{"attempts_used":"2"}').attempts_used).toBe("<redacted>");
+    expect(previewOf('{"attempts_used":-1}').attempts_used).toBe("<redacted>");
+    // decision / facts_checked / chars 不登记：布尔与整数照 redactJson 的默认口径放行
+    expect(previewOf('{"decision":false,"facts_checked":false,"chars":14}')).toEqual({ decision: false, facts_checked: false, chars: 14n });
+  });
+});
