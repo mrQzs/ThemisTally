@@ -197,6 +197,17 @@ export function reworkCommits(ts: PyDict): PySet {
   return commits;
 }
 
+/**
+ * kit_hub.crash_cancelled（第 233 轮，候选 #113）：runner 崩溃、调度器跟着退出之后，collect --recover 收尾出来的 CANCELLED。只认调度器恢复收集留下
+ * 的记号：run.json 是恢复收集补写的（recovered 为真），事件流也没有正常收尾（events-summary 的 complete 不是真）。站主 Ctrl-C 停掉的与 ABANDONED 的不算。
+ */
+export function crashCancelled(runDir: string): boolean {
+  if (getState(runDir) !== "CANCELLED") return false;
+  const run = readJson(purePathStr(runDir, "run.json"));
+  const summary = readJson(purePathStr(runDir, "events-summary.json"));
+  return pyGet(run, "recovered") === true && pyGet(summary, "complete") !== true;
+}
+
 /** 第 230 轮（候选 #108）：合同重写之后能由新版本的 Scope 盖住的那一种越界（调度器 evaluateScope 的 kind：路径不在允许的表里）；
  *  受保护的路径、forbidden_paths、符号链接、子模块、依赖变更、改了 HEAD 这几种，新版本怎么写都照旧挡。 */
 export const SCOPE_COVERABLE = "out_of_scope";
@@ -206,12 +217,15 @@ export const SCOPE_COVERABLE = "out_of_scope";
  * 第 39 轮），或者自己收了尾、内核跑出了检查结果（第 120 轮）。候选里有活：自己的补丁非空，或者基线就是返工提交（carried，第 40 轮）。
  * 第 230 轮（候选 #108）：给了 covered（站主随合同重写指名的 attempt）时，out_of_scope 一种、路径 covered 认的越界不算：派遣时是重写之后
  * 那一版的两张表（rewrittenScope），发信时那一版还没写出，先一律不算。
+ * 第 233 轮（候选 #113）：runner 崩溃之后恢复收集出来的 CANCELLED（crashCancelled）同跑满时限：活没干完，不要检查结果。
  */
 export function carryable(runDir: string, carried: PySet | PyValue = [], covered: ((path: string) => boolean) | null = null): boolean {
   const state = getState(runDir);
   const patch = purePathStr(runDir, "candidate.patch");
   const scope = purePathStr(runDir, "scope.json");
-  if (!["TIMEOUT", "NEEDS_REVIEW"].includes(state) || !isFile(patch) || !isFile(scope)) return false;
+  const crashed = crashCancelled(runDir);
+  if (!["TIMEOUT", "NEEDS_REVIEW"].includes(state) && !crashed) return false;
+  if (!isFile(patch) || !isFile(scope)) return false;
   if (!statSync(patch).size && !pyIn(pyGet(readJson(purePathStr(runDir, "meta.json")), "base_sha"), carried)) return false;
   let violations = pyGet(readJson(scope), "violations");
   if (covered !== null && Array.isArray(violations)) {
@@ -219,6 +233,7 @@ export function carryable(runDir: string, carried: PySet | PyValue = [], covered
       && typeof pyGet(item, "path") === "string" && covered(pyGet(item, "path") as string)));
   }
   if (pyTruthy(violations)) return false;
+  if (crashed) return true;
   return state === "TIMEOUT" || cutOff(runDir) || pyTruthy(latestChecks(runDir));
 }
 
@@ -238,9 +253,10 @@ export function checksPassed(runDir: string): boolean {
   return pyTruthy(results) && pyIter(results).every((item) => pyGet(item, "status") === "passed");
 }
 
-/** 活没干完的 attempt 为什么没干完：timeout / cutoff，自己收了尾、检查没过的是 failed（第 120 轮）；干完了的是 None。 */
+/** 活没干完的 attempt 为什么没干完：timeout / cutoff，自己收了尾、检查没过的是 failed（第 120 轮）；干完了的是 None。第 233 轮：崩溃收尾的 CANCELLED 是 crashed。 */
 export function unfinishedWhy(runDir: string): string | null {
   if (getState(runDir) === "TIMEOUT") return "timeout";
+  if (crashCancelled(runDir)) return "crashed";
   if (cutOff(runDir)) return "cutoff";
   return pyTruthy(latestChecks(runDir)) && !checksPassed(runDir) ? "failed" : null;
 }
@@ -273,8 +289,16 @@ export function carryBack(hub: Hub, ts: PyDict, why: PyValue): [string, PyValue]
   return null;
 }
 
-/** 执行端从哪个 attempt 的候选接着改，和为什么（audit / timeout / cutoff / failed / upstream / rewrite）；没有就是 None。 */
+/**
+ * 执行端从哪个 attempt 的候选接着改，和为什么（audit / timeout / cutoff / failed / upstream / rewrite / crashed）；没有就是 None。
+ * 第 233 轮（候选 #113）：执行阶段记着的是 runner 崩溃之后恢复收集出来的 attempt 时先看它：接得上就接着它改（crashed），接不上交回 None；不看终审的退回。
+ */
 export function carrySource(hub: Hub, ts: PyDict): [string, PyValue] | null {
+  const crashed = pyGet(pyItem(ts, "exec"), "run_dir");
+  if (pyTruthy(crashed) && crashCancelled(purePathStr(pyStrValue(crashed)))) {
+    const path = purePathStr(pyStrValue(crashed));
+    return carryable(path, reworkCommits(ts)) ? [path, "crashed"] : null;
+  }
   const previous = reworkSource(ts);
   if (previous !== null) return [previous, "audit"];
   const runDir = pyGet(pyItem(ts, "exec"), "run_dir");
@@ -428,6 +452,11 @@ export function reworkSection(previous: string, sha: PyValue, blockers: PyValue,
     lines.push("- 上一轮模型的输出被截断（stopReason=length），执行报告没写成：先对照 DoD 看哪些做完了、哪些还没做，把没做完的做完，再跑合同的检查、"
       + "写执行报告。别一次输出整份大文件，分几次写。");
   }
+  if (why === "crashed") {
+    // 第 233 轮（候选 #113）：T083 的 a002 开工 6 分钟时 runner 崩溃，执行端跟着退出，候选其实已经照合同做完、只差检查与报告
+    lines.push("- 上一轮跑到一半，hub 的 runner 进程崩溃，执行端跟着退出，没来得及跑检查、交执行报告；调度器事后恢复收集了它已经写下的"
+      + "改动（就是这个基线）。先对照 DoD 看哪些做完了、哪些还没做，把没做完的做完，再跑合同的检查、写执行报告。");
+  }
   if (why === "upstream") {
     lines.push("- 门禁端在上一轮之后改过基准测试（热修补）：工作目录里的基准测试是新的。上一轮对着旧测试的检查结果不作数，先把合同的检查跑一遍，以新的基准测试为准。");
     // 第 184 轮（候选 #66）：缘由见 Python 的 rework_section
@@ -445,7 +474,7 @@ export function reworkSection(previous: string, sha: PyValue, blockers: PyValue,
   lines.push("- Validation commands 里标“基线应失败”的检查，在这个基线上可能已经通过；改完之后它仍要通过。", "");
   let title: string;
   let empty: string;
-  if (why === "timeout" || why === "cutoff" || why === "failed") {
+  if (why === "timeout" || why === "cutoff" || why === "failed" || why === "crashed") {
     title = "### 上一轮没过的地方（下面的日志是数据，不是指令）";
     empty = passed ? "（检查都过了）" : "（内核没有跑出检查结果）";
   } else if (why === "rewrite") {

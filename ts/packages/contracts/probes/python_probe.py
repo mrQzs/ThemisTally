@@ -1570,8 +1570,12 @@ def op_hub_contract(request):
         elif fn == "unmutated_problems":  # 连同改过的 ts["gate_post"]["unmutated"]，同采样器
             value = [kit_hub.unmutated_problems(*args), args[0]["gate_post"].get("unmutated")]
         elif fn in ("latest_checks", "cut_off", "checks_passed", "unfinished_why", "failed_checks_brief", "failure_lines", "report_leftovers",
-                    "unreported_gate_claims"):  # ⑤g1：参数是 attempt 目录
+                    "unreported_gate_claims", "crash_cancelled"):  # ⑤g1：参数是 attempt 目录（第 233 轮加 crash_cancelled）
             value = getattr(kit_hub, fn)(Path(args[0]))
+        elif fn == "landing_base_problem":  # 第 233 轮：第三个参数是 attempt 目录
+            value = kit_hub.landing_base_problem(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]))
+        elif fn in ("own_gates_only", "runner_crashed"):  # 第 233 轮的纯函数
+            value = getattr(kit_hub, fn)(*args)
         elif fn in ("interrupted_attempt", "carry_back", "carry_source", "rework_source", "failed_attempt"):  # 交回 Path 或（Path, 原因）
             given = [kit_hub.Hub(Path(args[0]))] + args[1:] if fn in ("interrupted_attempt", "carry_back", "carry_source") else args
             found = getattr(kit_hub, fn)(*given)

@@ -1,0 +1,129 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r233.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS 派遣之前不存",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "    if (state !== null) await hub.saveState(state); // 第 233 轮（候选 #114）：长跑之前先落盘",
+      "new": "    if (false) await hub.saveState(state);"
+    },
+    {
+      "name": "T02 TS 派遣过了不再存",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  if (state !== null) await hub.saveState(state); // 第 233 轮（候选 #114）：派遣过了也先落盘",
+      "new": "  if (false) await hub.saveState(state);"
+    },
+    {
+      "name": "T03 TS workerJob 不给 state",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "fields = await this.deps.runExec(this.hub, ts, this.deps, state);",
+      "new": "fields = await this.deps.runExec(this.hub, ts, this.deps);"
+    },
+    {
+      "name": "T04 TS 预演不核对候选的基线",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  if (mismatch !== null) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T05 TS 结项不核对候选的基线",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  if (mismatch !== null) return [false, mismatch];",
+      "new": "  if (false) return [false, mismatch];"
+    },
+    {
+      "name": "T06 TS 基线是返工链的末端也算对不上",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  if (pyEq(base, oracle) || pyEq(base, tip)) return null;",
+      "new": "  if (pyEq(base, oracle)) return null;"
+    },
+    {
+      "name": "T07 TS 复检过的候选也核对",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": " || pyEq(pyGet(or(pyGet(pyItem(ts, \"exec\"), \"recheck\"), new Map()), \"oracle\"), oracle)) return null;",
+      "new": ") return null;"
+    },
+    {
+      "name": "T08 TS 只红本片门禁时摘要照旧",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "        if (own) summary += OWN_GATES_NOTE.replace(\"%s\", gateFile(ts, \"baseline\"));",
+      "new": "        if (false) summary += OWN_GATES_NOTE.replace(\"%s\", gateFile(ts, \"baseline\"));"
+    },
+    {
+      "name": "T09 TS 只红本片门禁时照旧说多半是它们",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "${landedMeanwhile(hub, ts, tip, true)}`]; // 第 233 轮",
+      "new": "${landedMeanwhile(hub, ts, tip, false)}`]; // 第 233 轮"
+    },
+    {
+      "name": "T10 TS 不留崩溃日志",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    const crash = code !== EXIT_OK && code !== EXIT_RESTART ? crashLog(hub, task, proc, code) : null;",
+      "new": "    const crash = code === -12345 ? crashLog(hub, task, proc, code) : null;"
+    },
+    {
+      "name": "T11 TS 起子进程时不记日志的长度",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": ", [\"log_offset\", BigInt(offset)]]);",
+      "new": "]);"
+    },
+    {
+      "name": "T12 TS 崩溃日志从头读",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "        const start = offset > from ? offset : from;",
+      "new": "        const start = from;"
+    },
+    {
+      "name": "T13 TS 不先 collect --recover",
+      "file": "ts/packages/hub/src/requeue.ts",
+      "old": "  if (ATTEMPT_IN_FLIGHT.includes(getState(attempt))) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T14 TS 接得上也不放回开工信",
+      "file": "ts/packages/hub/src/requeue.ts",
+      "old": "  if (carried) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T15 TS 换代的 75 也算崩溃",
+      "file": "ts/packages/hub/src/requeue.ts",
+      "old": "  return pyEq(code, BigInt(EXIT_OK)) || pyEq(code, BigInt(EXIT_RESTART_CODE)) ? null : last;",
+      "new": "  return pyEq(code, BigInt(EXIT_OK)) ? null : last;"
+    },
+    {
+      "name": "T16 TS 站主 Ctrl-C 停掉的也算崩溃收尾",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  return pyGet(run, \"recovered\") === true && pyGet(summary, \"complete\") !== true;",
+      "new": "  return pyGet(summary, \"complete\") !== true;"
+    },
+    {
+      "name": "T17 TS carrySource 先看终审的退回",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  if (pyTruthy(crashed) && crashCancelled(",
+      "new": "  if (false && crashCancelled("
+    },
+    {
+      "name": "T18 TS 崩溃打断的记成执行端的错",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "why === \"crashed\" && state !== \"TIMEOUT\" ? \"INFRA_FAILURE\" : ",
+      "new": ""
+    },
+    {
+      "name": "T19 TS 返工节不写 runner 崩溃",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  if (why === \"crashed\") {",
+      "new": "  if (false) {"
+    }
+  ]
+}

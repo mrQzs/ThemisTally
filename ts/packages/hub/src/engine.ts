@@ -55,7 +55,8 @@ export interface EngineDeps extends SweepDeps, LandDeps, GatePostDeps {
   readonly applyCandidate: (hub: Hub, ts: PyDict, deps: EngineDeps) => Promise<string>;
   readonly seedWhitebox: (hub: Hub, ts: PyDict, workspace: string) => Promise<string | null>;
   readonly rolePrompt: (agent: string) => string;
-  readonly runExec: (hub: Hub, ts: PyDict, deps: EngineDeps) => Promise<PyDict>;
+  /** 第 233 轮：state 是 workerJob 这一步读出的状态（runExec 派遣之前先落盘）；用例换上的替身照记录注入，不看它。 */
+  readonly runExec: (hub: Hub, ts: PyDict, deps: EngineDeps, state?: StateLike | null) => Promise<PyDict>;
   readonly runJev: (hub: Hub, ts: PyDict, suffix: string, deps: EngineDeps) => Promise<PyDict>;
   readonly finalize: (hub: Hub, ts: PyDict, deps: EngineDeps) => Promise<[boolean, string]>;
   readonly tidyFinished: (hub: Hub, ts: PyDict, reason: string, deps: EngineDeps) => Promise<string[]>;
@@ -74,7 +75,7 @@ export const REAL_ENGINE_DEPS: EngineDeps = {
   applyCandidate: (hub, ts, deps) => applyCandidate(hub, ts, deps),
   seedWhitebox: (hub, ts, workspace) => seedWhitebox(hub, ts, workspace),
   rolePrompt: (agent) => rolePrompt(agent),
-  runExec: (hub, ts, deps) => runExec(hub, ts, deps),
+  runExec: (hub, ts, deps, state) => runExec(hub, ts, deps, state ?? null),
   runJev: (hub, ts, suffix, deps) => runJev(hub, ts, suffix, deps),
   finalize: (hub, ts, deps) => finalize(hub, ts, deps),
   tidyFinished: (hub, ts, reason, deps) => tidyFinished(hub, ts, reason, deps),
@@ -479,7 +480,7 @@ export class Engine implements Landing {
     if (adapter === "dispatcher") {
       let fields: PyDict;
       try {
-        fields = await this.deps.runExec(this.hub, ts, this.deps);
+        fields = await this.deps.runExec(this.hub, ts, this.deps, state); // 第 233 轮：派遣之前先落盘要用这一步的 state
       } catch (error) {
         if (!(error instanceof LandBusy)) throw error;
         const until = Math.floor(nowMicros() / 1_000_000) + EXEC_LAND_RETRY_SECONDS;

@@ -30,11 +30,12 @@ import { HubError } from "./errors.ts";
 import { attemptBase } from "./gatepost.ts";
 import { regressionCheckIds, withHeavyLane } from "./heavy.ts";
 import { git, hubImpl } from "./kernel.ts";
-import { coveredChecks, landedMeanwhile, landingChain, onBranch } from "./land.ts";
+import { OWN_GATES_NOTE, coveredChecks, landedMeanwhile, landingBaseProblem, landingChain, onBranch, ownGatesOnly } from "./land.ts";
 import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { REGRESSION_SECONDS_PER_GATE } from "./prompt.ts";
 import { KERNEL_IMPL_PATH, kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
 import { type ExecDeps, REAL_EXEC_DEPS, attemptContract, checkLabel, checksLog, execMarks, runMerged, scratchWorktree } from "./runexec.ts";
+import { gateFile } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
 const NUL = String.fromCharCode(0);
@@ -308,7 +309,15 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
   if (pyEq(tip, baseHead) || pyEq(tip, attempted)) return null;
   const seen = or(pyGet(ts, "rehearsal"), new Map());
   if (pyEq(pyGet(seen, "head"), tip) && pyEq(pyGet(seen, "run_dir"), runDir)) return null;
+  // 第 233 轮（候选 #114）：拼树之前先核对候选的基线对不对得上要拼的链，对不上不拼树、不跑门禁，记没过
+  const mismatch = landingBaseProblem(hub, ts, runDir);
+  if (mismatch !== null) {
+    ts.set("rehearsal", new Map<string, PyValue>([["head", tip], ["run_dir", runDir], ["ok", false], ["at", utcNow()]]));
+    await hub.appendEvent("landing.rehearsed", [["task", pyItem(ts, "task")], ["head", tip], ["run_dir", runDir], ["ok", false]]);
+    return [false, mismatch];
+  }
   const commits = [pyGet(pyItem(ts, "oracle"), "sha"), ...landingChain(hub, ts, runDir).map((link) => pyItem(link, "commit"))].filter(pyTruthy);
+  let own = false; // 第 233 轮（候选 #114）：红的只有本片自己的门禁
   let problem: string | null = null;
   let summary = "";
   let tree = "";
@@ -357,6 +366,8 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
       if (flaky) {
         summary += `；红的 ${ids.length} 条在同一棵树上单跑全部通过：一过性的，多半是环境问题（合入之后照跑回归）`;
       } else if (code !== 0) {
+        own = ownGatesOnly(ts, rerun !== null ? failedGateIds(rerun[1]) : ids);
+        if (own) summary += OWN_GATES_NOTE.replace("%s", gateFile(ts, "baseline")); // 摘要是信里“验证”一栏的头一行：这一句要排在日志前面
         const again = rerun === null ? "" : `红的 ${ids.length} 条单跑：${pyStrip(tail(rerun[1], 1n)) || "没有输出"}${LF}`;
         problem = `${summary}${LF}全文在 .agent/mailbox/tasks/${task}/rehearsal.log${LF}${again}${tail(out, 15n)}`;
       }
@@ -380,6 +391,7 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
   if (ok && ranChecks.length) record.set("checks", [...ranChecks]); // 第 232 轮：结项时这几条也一并豁免（rehearsedWaiver）
   ts.set("rehearsal", record);
   await hub.appendEvent("landing.rehearsed", [["task", pyItem(ts, "task")], ["head", tip], ["run_dir", runDir], ["ok", ok]]);
+  if (own) return [false, `${problem as string | null}${landedMeanwhile(hub, ts, tip, true)}`]; // 第 233 轮（候选 #114）：开头不说“多半是它们合不到一起”
   return ok ? [true, summary] : [false, `${problem as string | null}${landedMeanwhile(hub, ts, tip)}`];
 }
 

@@ -18,7 +18,7 @@ import { comparePaths, stripChars } from "./audit.ts";
 import {
   BUDGET_STOP_ADVICE, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_PITFALLS, HANDOFF_FIELD,
   INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_REPO_VIEW_ROLES, READ_TOOLS, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT, TEMPLATE_READ_TRIES,
-  VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, QUIZS_WORKTREE_ROLES,
+  VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, QUIZS_WORKTREE_ROLES, VITEST_WORKERS_NOTE,
 } from "./constants.ts";
 import { HubError } from "./errors.ts";
 import { KERNEL_ROOT, TEMPLATE_DIR, git, workspaceChanges } from "./kernel.ts";
@@ -544,6 +544,7 @@ function contractParts(hub: Hub, ts: PyDict, parts: PyValue[]): void {
       + code("- R01（必要，基线应通过）：" + code(`python -m pytest ${regression.join(" ")} -q`) + ` · cwd：仓库根 · 超时：${regressionSeconds(regression.length)}s · 期望退出码：0 · 输出须匹配：` + code(`${BS}d+ passed`))
       + "。");
   }
+  parts.push(`- Validation commands：${VITEST_WORKERS_NOTE}。`); // 第 233 轮（候选 #112①）
   parts.push("- Budget 的 max_attempts_total 与 max_wall_seconds_total 是 " + code(task) + " 各版本的累计上限（调度器跨版本累计）："
     + `已用掉 ${pyPercentD(used.attempts_started)} 次、${pyPercentD(used.wall_seconds_used)} 秒。总数要把它们算进去，给这一版至少留 ${MIN_ATTEMPTS_LEFT} 次 attempt 与 ${MIN_ATTEMPTS_LEFT} 倍单次时限。`,
   "- 格式照 .agents/skills/plan-task/contract-template.md 与 contract-guide.md（在工作目录里，先读）。");

@@ -1,0 +1,266 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "saves_the_rework_and_the_contract or leaves_the_tail_of_its_own_output or collected_and_carried_on or cannot_be_carried_fails_the_stage or only_after_a_crash_the_supervisor_saw or checks_the_candidates_base_against or red_only_on_its_own_gate or counts_as_unfinished_and_vitest"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 派遣之前不存",
+      "file": "scripts/kit_hub.py",
+      "old": "        if state is not None:  # 第 233 轮（候选 #114）：长跑之前先落盘",
+      "new": "        if False:"
+    },
+    {
+      "name": "P02 派遣过了不再存",
+      "file": "scripts/kit_hub.py",
+      "old": "    if state is not None:  # 第 233 轮（候选 #114）：派遣过了也先落盘",
+      "new": "    if False:"
+    },
+    {
+      "name": "P03 worker_job 不给 state",
+      "file": "scripts/kit_hub.py",
+      "old": "                fields = run_exec(self.hub, ts, state=state)",
+      "new": "                fields = run_exec(self.hub, ts)"
+    },
+    {
+      "name": "P04 预演不核对候选的基线",
+      "file": "scripts/kit_hub.py",
+      "old": "    if mismatch is not None:\n        ts[\"rehearsal\"] = {\"head\": head, \"run_dir\": str(run_dir), \"ok\": False, \"at\": utc_now()}",
+      "new": "    if False:\n        ts[\"rehearsal\"] = {\"head\": head, \"run_dir\": str(run_dir), \"ok\": False, \"at\": utc_now()}"
+    },
+    {
+      "name": "P05 结项不核对候选的基线",
+      "file": "scripts/kit_hub.py",
+      "old": "    if mismatch is not None:\n        return False, mismatch\n    if pd.get_state(run_dir) != \"PASS\":",
+      "new": "    if False:\n        return False, mismatch\n    if pd.get_state(run_dir) != \"PASS\":"
+    },
+    {
+      "name": "P06 基线是返工链的末端也算对不上",
+      "file": "scripts/kit_hub.py",
+      "old": "    if base in (oracle, tip):",
+      "new": "    if base == oracle:"
+    },
+    {
+      "name": "P07 基线是基准测试也算对不上",
+      "file": "scripts/kit_hub.py",
+      "old": "    if base in (oracle, tip):",
+      "new": "    if base == tip:"
+    },
+    {
+      "name": "P08 复检过的候选也核对",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not (isinstance(base, str) and base and oracle) or (ts[\"exec\"].get(\"recheck\") or {}).get(\"oracle\") == oracle:",
+      "new": "    if not (isinstance(base, str) and base and oracle):"
+    },
+    {
+      "name": "P09 对不上记成预演通过",
+      "file": "scripts/kit_hub.py",
+      "old": "        ts[\"rehearsal\"] = {\"head\": head, \"run_dir\": str(run_dir), \"ok\": False, \"at\": utc_now()}",
+      "new": "        ts[\"rehearsal\"] = {\"head\": head, \"run_dir\": str(run_dir), \"ok\": True, \"at\": utc_now()}"
+    },
+    {
+      "name": "P10 信里不点名返工链的末端",
+      "file": "scripts/kit_hub.py",
+      "old": "    chained = \"返工链上要带上的最后一个提交是 %s\" % tip[:12] if tip else \"返工链上没有要带上的提交\"",
+      "new": "    chained = \"返工链上没有要带上的提交\""
+    },
+    {
+      "name": "P11 只红本片门禁时摘要照旧",
+      "file": "scripts/kit_hub.py",
+      "old": "                if own:  # 摘要是信里",
+      "new": "                if False:  # 摘要是信里"
+    },
+    {
+      "name": "P12 只红本片门禁时不列期间先落地的提交",
+      "file": "scripts/kit_hub.py",
+      "old": "        return False, problem + landed_meanwhile(hub, ts, head, True)",
+      "new": "        return False, problem"
+    },
+    {
+      "name": "P13 有一条是本片门禁就算只红本片",
+      "file": "scripts/kit_hub.py",
+      "old": "    return bool(red) and all(item == own",
+      "new": "    return bool(red) and any(item == own"
+    },
+    {
+      "name": "P14 没有红的也算只红本片",
+      "file": "scripts/kit_hub.py",
+      "old": "    return bool(red) and all(item == own",
+      "new": "    return all(item == own"
+    },
+    {
+      "name": "P15 不留崩溃日志",
+      "file": "scripts/kit_hub.py",
+      "old": "        crash = crash_log(hub, task, proc, code) if code not in (EXIT_OK, EXIT_RESTART) else None",
+      "new": "        crash = None"
+    },
+    {
+      "name": "P16 换代的 75 也留",
+      "file": "scripts/kit_hub.py",
+      "old": "        crash = crash_log(hub, task, proc, code) if code not in (EXIT_OK, EXIT_RESTART) else None",
+      "new": "        crash = crash_log(hub, task, proc, code) if code != EXIT_OK else None"
+    },
+    {
+      "name": "P17 起子进程时不记日志的长度",
+      "file": "scripts/kit_hub.py",
+      "old": "pid=children[task].pid, log_offset=offset)",
+      "new": "pid=children[task].pid)"
+    },
+    {
+      "name": "P18 崩溃日志从头读",
+      "file": "scripts/kit_hub.py",
+      "old": "                handle.seek(min(max(offset, end - CRASH_LOG_BYTES), end))",
+      "new": "                handle.seek(max(0, end - CRASH_LOG_BYTES))"
+    },
+    {
+      "name": "P19 崩溃日志不截行数",
+      "file": "scripts/kit_hub.py",
+      "old": "tail(handle.read().decode(\"utf-8\", \"replace\"), CRASH_LOG_LINES)",
+      "new": "tail(handle.read().decode(\"utf-8\", \"replace\"), 1000)"
+    },
+    {
+      "name": "P20 日志是链接也跟着读",
+      "file": "scripts/kit_hub.py",
+      "old": "        if source.is_symlink():",
+      "new": "        if False:"
+    },
+    {
+      "name": "P21 账本不记崩溃日志的路径",
+      "file": "scripts/kit_hub.py",
+      "old": "**({\"crash_log\": crash} if crash else {}))",
+      "new": "**{})"
+    },
+    {
+      "name": "P22 不看是不是 supervisor 看着崩的",
+      "file": "scripts/kit_hub.py",
+      "old": "    if crashed is None or (pid and pd.pid_alive(int(pid)) is not False) or not attempts:",
+      "new": "    if (pid and pd.pid_alive(int(pid)) is not False) or not attempts:"
+    },
+    {
+      "name": "P23 换代的 75 也算崩溃",
+      "file": "scripts/kit_hub.py",
+      "old": "last.get(\"code\") not in (EXIT_OK, EXIT_RESTART) else None",
+      "new": "last.get(\"code\") != EXIT_OK else None"
+    },
+    {
+      "name": "P24 不先 collect --recover",
+      "file": "scripts/kit_hub.py",
+      "old": "    if pd.get_state(attempt) in ATTEMPT_IN_FLIGHT:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P25 接得上也不放回开工信",
+      "file": "scripts/kit_hub.py",
+      "old": "    if carried:\n        moved = requeue_letters(",
+      "new": "    if False:\n        moved = requeue_letters("
+    },
+    {
+      "name": "P26 接不上也放回开工信",
+      "file": "scripts/kit_hub.py",
+      "old": "    carried = carryable(attempt, rework_commits(ts))",
+      "new": "    carried = True"
+    },
+    {
+      "name": "P27 执行标记的进程还在也收尾",
+      "file": "scripts/kit_hub.py",
+      "old": "    if crashed is None or (pid and pd.pid_alive(int(pid)) is not False) or not attempts:",
+      "new": "    if crashed is None or not attempts:"
+    },
+    {
+      "name": "P28 报过了还每一轮都去收尾",
+      "file": "scripts/kit_hub.py",
+      "old": "    if stage.get(\"stranded_notice\") == names:\n        return False  # 这一批信已经报给站主了",
+      "new": "    if False:\n        return False  # 这一批信已经报给站主了"
+    },
+    {
+      "name": "P29 接不上时下游的结论不作废",
+      "file": "scripts/kit_hub.py",
+      "old": "    invalidate_after(ts, \"5-exec\")\n    fields[\"内核核验\"]",
+      "new": "    pass\n    fields[\"内核核验\"]"
+    },
+    {
+      "name": "P30 接不上的交差信写给站主",
+      "file": "scripts/kit_hub.py",
+      "old": "hub.deliver({\"from\": STAGE_WORKER[\"5-exec\"], \"to\": COORDINATOR,",
+      "new": "hub.deliver({\"from\": STAGE_WORKER[\"5-exec\"], \"to\": OWNER,"
+    },
+    {
+      "name": "P31 站主 Ctrl-C 停掉的也算崩溃收尾",
+      "file": "scripts/kit_hub.py",
+      "old": "    return run.get(\"recovered\") is True and summary.get(\"complete\") is not True",
+      "new": "    return summary.get(\"complete\") is not True"
+    },
+    {
+      "name": "P32 事件流收了尾的也算崩溃收尾",
+      "file": "scripts/kit_hub.py",
+      "old": "    return run.get(\"recovered\") is True and summary.get(\"complete\") is not True",
+      "new": "    return run.get(\"recovered\") is True"
+    },
+    {
+      "name": "P33 carryable 不认崩溃收尾的",
+      "file": "scripts/kit_hub.py",
+      "old": "    if (state not in (\"TIMEOUT\", \"NEEDS_REVIEW\") and not crashed) or",
+      "new": "    if state not in (\"TIMEOUT\", \"NEEDS_REVIEW\") or"
+    },
+    {
+      "name": "P34 崩溃收尾的也要检查结果",
+      "file": "scripts/kit_hub.py",
+      "old": "    if crashed:\n        return True\n    return state == \"TIMEOUT\"",
+      "new": "    return state == \"TIMEOUT\""
+    },
+    {
+      "name": "P35 unfinished_why 不认崩溃收尾的",
+      "file": "scripts/kit_hub.py",
+      "old": "    if crash_cancelled(run_dir):\n        return \"crashed\"\n    if cut_off(run_dir):",
+      "new": "    if cut_off(run_dir):"
+    },
+    {
+      "name": "P36 carry_source 先看终审的退回",
+      "file": "scripts/kit_hub.py",
+      "old": "    if crashed and crash_cancelled(Path(crashed)):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P37 崩溃打断的记成执行端的错",
+      "file": "scripts/kit_hub.py",
+      "old": "else \"INFRA_FAILURE\" if why == \"crashed\" else \"EXECUTION_ERROR\"",
+      "new": "else \"EXECUTION_ERROR\""
+    },
+    {
+      "name": "P38 返工节不写 runner 崩溃",
+      "file": "scripts/kit_hub.py",
+      "old": "    if why == \"crashed\":",
+      "new": "    if False:"
+    },
+    {
+      "name": "P39 返工节的标题不认 crashed",
+      "file": "scripts/kit_hub.py",
+      "old": "    if why in (\"timeout\", \"cutoff\", \"failed\", \"crashed\"):",
+      "new": "    if why in (\"timeout\", \"cutoff\", \"failed\"):"
+    },
+    {
+      "name": "P40 合同端不写 vitest 限并发",
+      "file": "scripts/kit_hub.py",
+      "old": "            parts.append(\"- Validation commands：\" + VITEST_WORKERS_NOTE + \"。\")",
+      "new": "            pass"
+    },
+    {
+      "name": "P41 门禁端的坑里没有 vitest 限并发",
+      "file": "scripts/kit_hub.py",
+      "old": "    VITEST_WORKERS_NOTE + \"（T083 的 V03 不限并发，内核两次基线核验都没跑完）。\",",
+      "new": "    \"\","
+    }
+  ]
+}

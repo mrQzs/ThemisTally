@@ -5,10 +5,12 @@
 // 子进程照 Python 的 Popen：不等它、不转交它的退出码，本进程退出时子进程照常跑（Windows 上不经 child_process，见 popenWindows）。起出来的
 // 对象只用 pid、poll（与 poll 之后的 returncode），同 python_probe.py 的 _ProcReplay：以后要调 kill、wait 先在两边一起加。
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createHash } from "node:crypto";
+import { utcNow } from "@themis/base/clock";
 import { readText, writeTextAtomic } from "@themis/base/fsutil";
+import { pyCaught } from "@themis/base/pyexc";
 import { PyCrash, PyOut, pyGet, pyIntOf, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
 import { purePathStr } from "@themis/base/pypath";
@@ -20,16 +22,18 @@ import { readKernelImpl } from "@themis/dispatcher/kernel-impl";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { type CommandArgs, type CommandOut, configuredParallel, findRepo, lockAlive, pauseMarker } from "./commands.ts";
 import { EXIT_BLOCKED, EXIT_OK, EXIT_USAGE, KERNEL, OWNER } from "./constants.ts";
+import { tail } from "./contract.ts";
 import { deliveryFiles } from "./delivery.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, land, pyErrorNames } from "./engine.ts";
 import { HubError } from "./errors.ts";
 import { HUB_SHA256, KERNEL_ROOT, SCRIPTS_DIR, TEMPLATE_DIR, git, hubImpl } from "./kernel.ts";
 import { landingBlockers } from "./land.ts";
 import { parseLetter, stageOf } from "./letters.ts";
-import { DirLock, Hub, letterMain } from "./mailbox.ts";
+import { DirLock, Hub, ledgerEvents, letterMain } from "./mailbox.ts";
 import { requeueInterrupted, runnerLock, runnerMayIdleExit, supervisorBusy, tasksWithWork } from "./requeue.ts";
 import { KERNEL_IMPL_PATH, kernelPython } from "./runpd.ts";
 import { markOwnerMoved, ownerSweep, readOwnerSweep } from "./sweep.ts";
+import { relativeTo } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
 const NUL = String.fromCharCode(0);
@@ -40,6 +44,9 @@ export const EXIT_RESTART = 75;
 export const TASK_RUNNER_IDLE_SECONDS = 60.0;
 /** 主任务 runner 接连异常退出几次就不再起，写信请站主看。 */
 export const RUNNER_CRASH_LIMIT = 3;
+/** 第 233 轮（候选 #113）：runner 子进程异常退出时，崩溃日志留它写进 runners/<task>.log 的最后多少行、最多从日志末尾读多少字节。 */
+export const CRASH_LOG_LINES = 100;
+export const CRASH_LOG_BYTES = 65536;
 
 /** 起出来的子进程：只用 pid 与 poll（poll 不是 null 之后 returncode 是退出码）。 */
 export interface ChildLike {
@@ -396,6 +403,63 @@ export async function cmdOwnerSweep(args: CommandArgs, out: CommandOut = new PyO
   return EXIT_OK;
 }
 
+/**
+ * kit_hub.runner_log_size（第 233 轮，候选 #113）：起 runner 子进程之前 runners/<task>.log 有多长（记进 runner.child_started 的 log_offset），崩溃日志
+ * 只取这之后、也就是这个子进程自己写的部分。不在、不是普通文件或是链接都是 0。
+ */
+export function runnerLogSize(hub: Hub, task: string): number {
+  const path = runnerLogOf(hub, task);
+  return isFile(path) && !isLink(path) ? statSync(path).size : 0;
+}
+
+/** 信箱下 runners/<task>.log（spawnTaskRunner 把子进程的 stdout、stderr 都接到这里）。 */
+const runnerLogOf = (hub: Hub, task: string): string => purePathStr(hub.root, "runners", task + ".log");
+
+/**
+ * kit_hub.crash_log（第 233 轮，候选 #113）：runner 子进程异常退出（不是 0，也不是换代的 75）时，把它写进 runners/<task>.log 的最后至多 CRASH_LOG_LINES
+ * 行另存成 runners/<task>.crash.log，交回相对仓库的路径（账本只记这个路径）；读写不成交回 null。子进程的 stderr 一直并在 <task>.log 里；只读这个子进程
+ * 起来之后写的部分（账本里它起来时记下的 log_offset，找不到就从头），最多读末尾 CRASH_LOG_BYTES 字节；日志是链接就不跟。日志可能带环境里的东西：只进
+ * 这个文件，不进任何信件正文。
+ */
+export function crashLog(hub: Hub, task: string, proc: ChildLike, code: number): string | null {
+  const source = runnerLogOf(hub, task);
+  const target = purePathStr(hub.root, "runners", task + ".crash.log");
+  let offset = 0n;
+  for (const event of ledgerEvents(hub)) {
+    if (pyGet(event, "event") === "runner.child_started" && pyGet(event, "task") === task) {
+      const value = pyGet(event, "log_offset");
+      offset = typeof value === "bigint" && value >= 0n ? value : 0n;
+    }
+  }
+  const pid = proc.pid === null || proc.pid === undefined ? "None" : String(proc.pid); // 同 Python 的 "%s" % getattr(proc, "pid", None)
+  const header = `${utcNow()} ${task} 的 runner 子进程退出码 ${code}（pid ${pid}），下面是它写进 runners/${task}.log 的最后至多 `
+    + `${CRASH_LOG_LINES} 行（stdout 与 stderr 并在一起）`;
+  try {
+    let body: string;
+    if (isLink(source)) {
+      body = `（runners/${task}.log 是链接，不跟）`;
+    } else {
+      const fd = openSync(source, "r");
+      try {
+        const end = BigInt(fstatSync(fd).size);
+        const from = BigInt(Math.max(0, Number(end) - CRASH_LOG_BYTES));
+        const start = offset > from ? offset : from;
+        const at = start < end ? start : end;
+        const buffer = Buffer.alloc(Number(end - at));
+        if (buffer.length) readSync(fd, buffer, 0, buffer.length, Number(at));
+        body = tail(pyDecodeUtf8Replace(buffer), BigInt(CRASH_LOG_LINES)) || "（这个子进程没有写下输出）";
+      } finally {
+        closeSync(fd);
+      }
+    }
+    writeTextAtomic(target, `${header}${LF}${body}${LF}`);
+  } catch (error) {
+    if (pyCaught(error, ["OSError"])) return null;
+    throw error;
+  }
+  return relativeTo(target, hub.repo);
+}
+
 /** supervisor 的一轮：收拾退出的子进程，按名额起新的。交回（有信的主任务，在跑的 runner 数，这轮起了几个）。 */
 export async function superviseTick(hub: Hub, args: CommandArgs | null, parallel: number, children: Map<string, ChildLike>, failures: Map<string, bigint>,
   out: CommandOut = new PyOut(), deps: RunnerDeps = REAL_RUNNER_DEPS): Promise<[string[], number, number]> {
@@ -403,13 +467,15 @@ export async function superviseTick(hub: Hub, args: CommandArgs | null, parallel
     const code = proc.poll();
     if (code === null) continue;
     children.delete(task);
-    await hub.appendEvent("runner.child_exited", [["task", task], ["code", BigInt(code)]]);
+    // 第 233 轮（候选 #113）：异常退出时把它写进日志的最后若干行另存一份，账本只记路径
+    const crash = code !== EXIT_OK && code !== EXIT_RESTART ? crashLog(hub, task, proc, code) : null;
+    await hub.appendEvent("runner.child_exited", [["task", task], ["code", BigInt(code)], ...(crash ? [["crash_log", crash] as const] : [])]);
     out.print(`${task} 的 runner 退出（${code}）`);
     failures.set(task, code === EXIT_OK || code === EXIT_RESTART ? 0n : (failures.get(task) ?? 0n) + 1n);
     if (failures.get(task) === BigInt(RUNNER_CRASH_LIMIT)) { // 接连崩的 runner 一直重起，只会把同一个错误刷满日志
       await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", task], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
         ["摘要", `${task} 的 runner 接连 ${RUNNER_CRASH_LIMIT} 次异常退出，supervisor 不再起它`], ["提交", "无"], ["验证", `最后一次退出码 ${code}`],
-        ["偏离", "无"], ["需协调人决定", "请站主看日志、修好之后重启 hub（kit_hub.py run）"], ["证据", `.agent/mailbox/runners/${task}.log`],
+        ["偏离", "无"], ["需协调人决定", "请站主看日志、修好之后重启 hub（kit_hub.py run）"], ["证据", `.agent/mailbox/runners/${task}.log${crash ? `、${crash}` : ""}`],
       ]));
     }
   }
@@ -428,11 +494,12 @@ export async function superviseTick(hub: Hub, args: CommandArgs | null, parallel
     if (children.has(task) || adopted.includes(task) || (failures.get(task) ?? 0n) >= BigInt(RUNNER_CRASH_LIMIT)) continue;
     if (pauseRequested(hub, task, deps)) continue; // 站主的命令在等它的锁
     if (live >= parallel || deps.kernelDirty(null)) break; // 满了；或内核有未提交的改动，等落定
+    const offset = runnerLogSize(hub, task); // 第 233 轮（候选 #113）：崩溃日志只取这个子进程自己写的部分
     const child = await deps.spawnTaskRunner(hub, task, args, deps);
     children.set(task, child);
     live += 1;
     spawned += 1;
-    await hub.appendEvent("runner.child_started", [["task", task], ["pid", child.pid === null ? null : BigInt(child.pid)]]);
+    await hub.appendEvent("runner.child_started", [["task", task], ["pid", child.pid === null ? null : BigInt(child.pid)], ["log_offset", BigInt(offset)]]);
     out.print(`起 ${task} 的 runner（pid ${child.pid}）`);
   }
   return [pending.filter((task) => (failures.get(task) ?? 0n) < BigInt(RUNNER_CRASH_LIMIT)), live, spawned];
@@ -632,6 +699,15 @@ function isDirectory(path: string): boolean {
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Path.is_symlink()：不在也是 false。 */
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
   } catch {
     return false;
   }

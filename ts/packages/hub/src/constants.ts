@@ -207,6 +207,9 @@ export const ENGINEERING_ROLES: readonly string[] = ["contract", "gate", "audit"
 export const ENGINEERING_HEADING = "## 通用工程要求（所有代理）";
 /** 合同的总预算给这一版至少留几次 attempt：一次失败之后还能返工给执行端。 */
 export const MIN_ATTEMPTS_LEFT = 2;
+/** 第 233 轮（候选 #112①）：ts 包里跑整套 vitest 的检查要限并发。合同端写 Validation commands 的说明与 GATE_PITFALLS 都用这一句。 */
+export const VITEST_WORKERS_NOTE = "ts 包里跑整套 vitest 的检查，一律带 `--maxWorkers=4 --minWorkers=1`（两个一起给：vitest 2.1.8 只给 max 会 RangeError；"
+  + "默认按核数开 worker，每个再起 Python/Node/Bun 子进程，本机 16 核、提交上限 20 GB 跑不下）";
 /** 门禁测试实际撞过的坑（第 52 轮）：开工时交给门禁端自查。 */
 export const GATE_PITFALLS: readonly string[] = [
   "只用已安装版本里有的 API：先在 node_modules 里查。@testing-library/dom 10.4.0 的 fireEvent 没有 hashChange，要写 fireEvent(window, new HashChangeEvent('hashchange'))（T011）。",
@@ -246,6 +249,8 @@ export const GATE_PITFALLS: readonly string[] = [
   "用例自己先 preventDefault 了（例如在 window 上挂了 capture 监听器），就不能再用 `!e.defaultPrevented` 断言“处理函数没拦”：事件已经被用例拦掉，这个值恒为 false。要断言“没有动作”：回调没调、计数没变、焦点没动（T078 attempt-001 的 G01，探针「四个键共同的拦截条件」）。",
   "用例里手工加进 document 的夹具（appendChild 的假模态框之类）放进 try/finally 移除，或在 afterEach 里统一清掉：testing-library 的 cleanup 只卸载 render 出来的树，中途一条断言抛出就会留下夹具，把后面的用例带红（同一个 T078 探针：残留的空 [role=dialog] 让说明框的两条用例也红了）。",
   "门禁里要和探针打印的条数相等的常量，从探针本身推出来（数它调了几次），不要手数（T078 的 NODE_CHECKS 写 34，探针实际 eq 了 35 次，任何实现都红）。",
+  // 第 233 轮（候选 #112①）：T083 合同的 V03 整套 vitest 不限并发，内核两次基线核验都没跑完
+  `${VITEST_WORKERS_NOTE}（T083 的 V03 不限并发，内核两次基线核验都没跑完）。`,
 ];
 /** 第 38 轮：pi 的模型接口限流时扣信退避（秒），连着限流太多次就照旧按接口报错交给站主。 */
 export const THROTTLE_BACKOFF_SECONDS = 300;

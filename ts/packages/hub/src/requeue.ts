@@ -8,26 +8,34 @@ import { utcNow } from "@themis/base/clock";
 import { readText } from "@themis/base/fsutil";
 import { pyCaught } from "@themis/base/pyexc";
 import { pyRename } from "@themis/base/pyos";
-import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyLenValue, pyPercentD, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
-import { purePathName, purePathStr } from "@themis/base/pypath";
+import { purePathName, purePathStr, pyResolve } from "@themis/base/pypath";
 import { pidAlive } from "@themis/base/process";
 import { cmpCodePoints, codePoints } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
-import { COORDINATOR, EXIT_BLOCKED, KERNEL, OWNER, ROSTER, type RosterSpec, STAGE_WORKER } from "./constants.ts";
+import { getState } from "@themis/dispatcher/status";
+import { COORDINATOR, EXIT_BLOCKED, EXIT_OK, KERNEL, OWNER, ROSTER, type RosterSpec, STAGE_WORKER } from "./constants.ts";
 import { HubError } from "./errors.ts";
-import { interruptedAttempt } from "./exec.ts";
+import { ATTEMPT_IN_FLIGHT, attemptsLeft, attemptsOf, carryable, crashCancelled, interruptedAttempt, reworkCommits } from "./exec.ts";
 import { parseLetter } from "./letters.ts";
 import { DirLock, type Hub, ledgerEvents, letterMain } from "./mailbox.ts";
 import { execMarks } from "./runexec.ts";
-import { stageBusy } from "./taskstate.ts";
+import { runPd } from "./runpd.ts";
+import { invalidateAfter, relativeTo, stageBusy } from "./taskstate.ts";
 
-/** 用例当时换掉、契约照记录注入的：执行标记里的 pid 还活着没有（同 LandDeps.pidAlive）。缺省是真的。 */
+/** 用例当时换掉、契约照记录注入的：执行标记里的 pid 还活着没有（同 LandDeps.pidAlive），第 233 轮另有调度器（collect --recover）。缺省是真的。 */
 export interface RequeueDeps {
   readonly pidAlive: (pid: number) => boolean | null;
+  readonly runPd: (hub: Hub, args: readonly string[], timeout?: number) => Promise<[number, string]>;
 }
 
-export const REAL_REQUEUE_DEPS: RequeueDeps = { pidAlive };
+export const REAL_REQUEUE_DEPS: RequeueDeps = { pidAlive, runPd: (hub, args, timeout) => runPd(hub, args, timeout) };
+
+/** kit_hub.CRASH_COLLECT_SECONDS（第 233 轮，候选 #113）：supervisor 替崩溃的 runner 收尾时 collect --recover 的时限。 */
+export const CRASH_COLLECT_SECONDS = 600;
+/** runner.ts 的 EXIT_RESTART（runner 因内核代码变了而退出，不算崩溃）；这里引不得 runner.ts：它引了本文件。 */
+const EXIT_RESTART_CODE = 75;
 
 /**
  * since（utc_compact）之后开始的这个会话最后一个跑完的回合：输出合格、没违规的交回回合号，否则 null。
@@ -145,7 +153,7 @@ export async function requeueTask(hub: Hub, task: string, deps: RequeueDeps = RE
     const [names, turn] = interruptedLetters(hub, events, agent, stageId, pyStrValue(or(pyGet(stage, "assigned_at"), "")), held);
     if (names.length === 0) continue; // 找不到读掉的信：留给站主的 task unstick
     if (rosterSpec(agent).adapter === "dispatcher") {
-      changed = (await reportStrandedExec(hub, ts, stage, names, deps)) || changed;
+      changed = (await resumeStrandedExec(hub, ts, stage, names, events, deps)) || changed; // 第 233 轮（候选 #113）
       continue;
     }
     const moved = await requeueLetters(hub, ts, events, agent, stageId, names, turn, stageId);
@@ -228,6 +236,97 @@ export async function reportStrandedExec(hub: Hub, ts: PyDict, stage: PyDict, na
     ["需协调人决定", "请站主照“偏离”里写的接上"], ["证据", head(names.map((name) => pyStrValue(name)).join("、"), 600)],
   ]));
   return true;
+}
+
+/**
+ * kit_hub.runner_crashed（第 233 轮，候选 #113）：since（执行阶段开工的时刻）之后，这个主任务最近一次 runner.child_exited 是异常退出（不是 0、也不是
+ * 换代的 75）就交回那一条，否则 null。只有 supervisor 看着子进程退出时才记这条事件：整个 hub 被收掉的不算。
+ */
+export function runnerCrashed(events: readonly PyValue[], task: string, since: string): PyValue {
+  let last: PyValue = null;
+  for (const event of events) {
+    if (pyEq(pyGet(event, "event"), "runner.child_exited") && pyEq(pyGet(event, "task"), task)
+      && cmpCodePoints(pyStrValue(or(pyGet(event, "at"), "")), since) >= 0) last = event;
+  }
+  if (last === null) return null;
+  const code = pyGet(last, "code");
+  return pyEq(code, BigInt(EXIT_OK)) || pyEq(code, BigInt(EXIT_RESTART_CODE)) ? null : last;
+}
+
+/**
+ * kit_hub.resume_stranded_exec（第 233 轮，候选 #113）：执行端读了信、阶段停在 assigned、没人在办，而且是 supervisor 看着 runner 子进程崩溃退出的，执行标记
+ * 里的进程也已经不在：先 collect --recover 收尾还在途的 attempt，再照 exec-recheck 第 27 轮那条路接着办。恢复收集出来的是崩溃收尾的 CANCELLED 时：接得上
+ * （carryable）就把读掉的信放回去，runner 重办这封开工信、接着它改；接不上就照 exec-recheck 核验没过的那条路，阶段标 failed、交差信写给协调人。别的情形
+ * 照旧写信给站主（reportStrandedExec）。交回 ts 有没有变。
+ */
+export async function resumeStrandedExec(hub: Hub, ts: PyDict, stage: PyDict, names: readonly PyValue[], events: readonly PyValue[],
+  deps: RequeueDeps = REAL_REQUEUE_DEPS): Promise<boolean> {
+  const told = pyGet(stage, "stranded_notice");
+  if (pyEq(told, [...names])) return false; // 这一批信已经报给站主了：不再每一轮都去收尾
+  const task = pyItem(ts, "task");
+  const since = pyGet(stage, "assigned_at");
+  const crashed = runnerCrashed(events, pyStrValue(task), pyTruthy(since) ? pyStrValue(since) : "");
+  const mark = purePathStr(execMarks(hub), `${pyStrValue(task)}.json`);
+  const pid = isFile(mark) ? pyGet(loads(readText(mark) || "{}"), "pid") : null;
+  const attempts = attemptsOf(purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts, "contract_task"))));
+  if (crashed === null || (pyTruthy(pid) && deps.pidAlive(Number(pyIntOf(pid))) !== false) || attempts.length === 0) {
+    return reportStrandedExec(hub, ts, stage, names, deps);
+  }
+  const attempt = attempts[attempts.length - 1] as string;
+  if (ATTEMPT_IN_FLIGHT.includes(getState(attempt))) {
+    const [code] = await deps.runPd(hub, ["collect", attempt, "--recover"], CRASH_COLLECT_SECONDS);
+    await hub.appendEvent("exec.crash_collected", [["task", task], ["run_dir", attempt], ["exit", BigInt(code)], ["state", getState(attempt)]]);
+  }
+  if (!crashCancelled(attempt)) return reportStrandedExec(hub, ts, stage, names, deps);
+  const scope = loads(readText(purePathStr(attempt, "scope.json")) || "{}");
+  ts.set("exec", new Map<string, PyValue>([
+    ["run_dir", attempt], ["status", getState(attempt)], ["run_exit", null], ["check_exit", null],
+    ["scope_violations", BigInt(pyLenValue(or(pyGet(scope, "violations"), [])))], ["check_ok", false], ["attempts_left", attemptsLeft(hub, ts)],
+    ["crashed", new Map<string, PyValue>([["code", pyGet(crashed, "code")], ["crash_log", pyGet(crashed, "crash_log")], ["at", utcNow()]])],
+  ]));
+  (pyItem(ts, "contract") as PyDict).set("dispatched", true);
+  const carried = carryable(attempt, reworkCommits(ts));
+  await hub.appendEvent("exec.crash_resumed", [["task", task], ["run_dir", attempt], ["carried", carried]]);
+  const stageId = `${pyStrValue(task)}-5-exec`;
+  if (carried) {
+    const moved = await requeueLetters(hub, ts, events, STAGE_WORKER["5-exec"] as string, stageId, names, null, stageId);
+    if (moved === null) { // 接着改的那一轮又崩了：requeue_letters 不再放回，刚往 notes 里加了一条
+      const last = (pyItem(ts, "notes") as PyValue[]).at(-1) as PyValue;
+      stage.set("status", "failed");
+      stage.set("note", head(pyStrValue(pyItem(last, "text")), 600));
+    } else if (moved.length > 0) {
+      stage.set("resume", new Map<string, PyValue>([["at", utcNow()], ["turn", null], ["letters", moved], ["crashed", purePathName(attempt)]]));
+    }
+    return true;
+  }
+  const fields = crashFields(hub, ts, attempt);
+  stage.set("fields", fields);
+  stage.set("status", "failed").set("note", head(pyStrValue(fields.get("验证") as PyValue), 300));
+  invalidateAfter(ts, "5-exec");
+  fields.set("内核核验", "未通过（短路：只能返工给执行端）");
+  await hub.deliver(letterMeta(STAGE_WORKER["5-exec"] as string, COORDINATOR, stageId, "交付"), fields);
+  return true;
+}
+
+/** kit_hub.crash_fields（第 233 轮，候选 #113）：runner 崩溃之后恢复收集出来、接不上的 attempt，交差信的六栏（同 finishExec；内核没跑 check --fresh）。 */
+function crashFields(hub: Hub, ts: PyDict, attempt: string): Map<string, PyValue> {
+  const rel = relativeTo(pyResolve(attempt), pyResolve(hub.repo));
+  const record = pyItem(ts, "exec");
+  const crashed = pyItem(record, "crashed");
+  let why: string;
+  if (!isFile(purePathStr(attempt, "candidate.patch")) || !isFile(purePathStr(attempt, "scope.json"))) why = "候选没收上来（没有 candidate.patch 或 scope.json）";
+  else if (pyTruthy(pyItem(record, "scope_violations"))) why = `越界 ${pyPercentD(pyItem(record, "scope_violations"))} 条`;
+  else why = "候选是空的";
+  let verdictLine = `内核没有跑 check --fresh（runner 子进程退出码 ${pyStrValue(pyItem(crashed, "code"))}，调度器恢复收集）；范围违规 `
+    + `${pyPercentD(pyItem(record, "scope_violations"))} 条；attempt 状态 ${pyStrValue(pyItem(record, "status"))}`;
+  if (pyItem(record, "attempts_left") !== null) verdictLine += `；合同预算还剩 ${pyPercentD(pyItem(record, "attempts_left"))} 次 attempt`;
+  const crash = pyItem(crashed, "crash_log");
+  return new Map<string, PyValue>([
+    ["摘要", head(`runner 崩溃打断了执行端：${purePathName(attempt)} 已由内核恢复收集（${pyStrValue(pyItem(record, "status"))}），接不上（${why}）`, 400)],
+    ["提交", `无（候选补丁 ${rel}/candidate.patch）`], ["验证", verdictLine], ["偏离", `runner 的崩溃日志：${pyTruthy(crash) ? pyStrValue(crash) : "没有留下"}`],
+    ["需协调人决定", `上一轮的候选接不上（${why}）：照常给 exec-step 发返工，内核从合同的 base_sha 重派、把上一轮怎么停的写进重派说明；预算不够就问站主`],
+    ["证据", `${rel}/summary.md${pyTruthy(crash) ? `、${pyStrValue(crash)}` : ""}`],
+  ]);
 }
 
 /** 还有扣着、没到点的信：supervisor 与串行的 hub 不能因为空闲退出，否则到点没人放回。 */

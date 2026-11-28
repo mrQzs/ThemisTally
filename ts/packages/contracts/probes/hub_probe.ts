@@ -26,8 +26,8 @@ import {
   rebaseCandidate, recheckLines, recheckWanted, reworkAddedFiles, runContractChecks, runExec, runJev, startRework, startRetry, writeReview,
 } from "@themis/hub/runexec";
 import {
-  type LandDeps, REAL_LAND_DEPS, commitRecords, finalize, landOracle, landReworkChain, landedMeanwhile, landingBlockers, landingChain, landingRecords, onBranch,
-  recheckWaivers, recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
+  type LandDeps, REAL_LAND_DEPS, commitRecords, finalize, landOracle, landReworkChain, landedMeanwhile, landingBaseProblem, landingBlockers, landingChain, landingRecords,
+  onBranch, ownGatesOnly, recheckWaivers, recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
 } from "@themis/hub/land";
 import {
   LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, dirtyLandingPaths, gateBaselines, markOwnerMoved, ownerSweep, readOwnerSweep,
@@ -45,7 +45,7 @@ import {
 } from "@themis/hub/runner";
 import { type HubContext, useLauncherContext } from "@themis/hub/cli";
 import {
-  finishedTurn, interruptedLetters, lettersHeld, reportStrandedExec, requeueInterrupted, requeueLetters, requeueTask, runnerLock, runnerMayIdleExit,
+  finishedTurn, interruptedLetters, lettersHeld, reportStrandedExec, requeueInterrupted, requeueLetters, requeueTask, runnerCrashed, runnerLock, runnerMayIdleExit,
   strandedStages, supervisorBusy, tasksWithWork,
 } from "@themis/hub/requeue";
 import { DEFAULT_BASE_URL, type Settings } from "@themis/config/decisions";
@@ -89,8 +89,8 @@ import {
   returnStages, routineMoves, stageBusy, stageStatusTable, upstreamNotes,
 } from "@themis/hub/taskstate";
 import {
-  addModifiedFiles, attemptsLeft, carryBack, carrySource, carryable, checksPassed, cutOff, emptyCommit, failedAttempt, failedChecksBrief, failureLines, gateClaims,
-  interruptedAttempt, jevFlag, latestChecks, reportLeftovers, retrySection, reworkCommits, reworkSection, reworkSource, returnedBlockers, unfinishedWhy,
+  addModifiedFiles, attemptsLeft, carryBack, carrySource, carryable, checksPassed, crashCancelled, cutOff, emptyCommit, failedAttempt, failedChecksBrief, failureLines,
+  gateClaims, interruptedAttempt, jevFlag, latestChecks, reportLeftovers, retrySection, reworkCommits, reworkSection, reworkSource, returnedBlockers, unfinishedWhy,
   unreportedGateClaims,
 } from "@themis/hub/exec";
 import { PySet } from "@themis/base/pyset";
@@ -740,6 +740,18 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
       case "unreported_gate_claims":
         value = unreportedGateClaims(textOf(a));
         break;
+      case "crash_cancelled": // 第 233 轮：参数是 attempt 目录
+        value = crashCancelled(textOf(a));
+        break;
+      case "landing_base_problem": // 第 233 轮：第三个参数是 attempt 目录
+        value = landingBaseProblem(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
+        break;
+      case "own_gates_only": // 第 233 轮的纯函数
+        value = ownGatesOnly(dictOf(a), b as string[]);
+        break;
+      case "runner_crashed":
+        value = runnerCrashed(a as PyValue[], textOf(b), textOf(args[2]));
+        break;
       case "interrupted_attempt": // 交回 Path 或（Path, 原因），同 python_probe.py
         value = interruptedAttempt(new Hub(textOf(a)), dictOf(b));
         break;
@@ -817,8 +829,8 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
       case "run_contract_checks": // 第 232 轮：真跑合同的 setup 与检查（hub-sweep-scenes 三边比交回的逐条结果）
         value = await runContractChecks(new Hub(textOf(a)), textOf(b), args[2] as PyValue[], args[3] as PyValue[]);
         break;
-      case "landed_meanwhile":
-        value = landedMeanwhile(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
+      case "landed_meanwhile": // 第 233 轮：第四个参数是 own_only（采样器照签名补了缺省的 False）
+        value = landedMeanwhile(new Hub(textOf(a)), dictOf(b), textOf(args[2]), args[3] === true);
         break;
       case "landing_chain": // 第三个参数是 Path 或 None
         value = landingChain(new Hub(textOf(a)), dictOf(b), args[2] === null ? null : textOf(args[2]));
@@ -1553,7 +1565,7 @@ function engineDepsOf(gateDeps: GatePostDeps, landDeps: LandDeps, sweepDeps: Swe
     applyCandidate: pick.has("apply_candidate") ? pick.inject("apply_candidate") : (h, t, d) => applyCandidate(h, t, d),
     seedWhitebox: pick.has("seed_whitebox") ? pick.inject("seed_whitebox") : (h, t, w) => seedWhitebox(h, t, w),
     rolePrompt: pick.has("role_prompt") ? pick.injectSync("role_prompt") : (agent) => rolePrompt(agent),
-    runExec: pick.has("run_exec") ? pick.inject("run_exec") : (h, t, d) => runExec(h, t, d),
+    runExec: pick.has("run_exec") ? pick.inject("run_exec") : (h, t, d, s) => runExec(h, t, d, s ?? null), // 第 233 轮：workerJob 给的 state 照传
     runJev: pick.has("run_jev") ? pick.inject("run_jev") : (h, t, suffix, d) => runJev(h, t, suffix, d),
     finalize: pick.has("finalize") ? pick.inject("finalize") : (h, t, d) => finalize(h, t, d),
     tidyFinished: pick.has("tidy_finished") ? pick.inject("tidy_finished") : (h, t, reason, d) => tidyFinished(h, t, reason, d),

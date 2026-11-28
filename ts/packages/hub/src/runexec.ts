@@ -43,7 +43,7 @@ import {
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
 import { LaneBusy, checkMismatches, checkedInLane, checksSeconds, regressionFloors, withHeavyLane } from "./heavy.ts";
 import { TEMPLATE_DIR, git } from "./kernel.ts";
-import { DirLock, type Hub } from "./mailbox.ts";
+import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { relativeTo } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
@@ -140,8 +140,9 @@ const notStarted = (summary: string, problem: string, evidence: PyValue): PyDict
 /**
  * 执行端的一个 attempt：prepare → run（同步等待）→ check --fresh；从执行报告生成交付信的正文。终审退回执行端、上一轮跑满时限、检查没过
  * （越界 0、补丁非空）或门禁热修补之后，先建返工版本（start_rework），执行端从上一轮的候选接着改。
+ * 第 233 轮（候选 #114）：state 是这一步读出的状态（Engine.workerJob 给）：派遣之前先 saveState 一次，prepare 记下派遣过之后再存一次（同 Python）。
  */
-export async function runExec(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_DEPS): Promise<PyDict> {
+export async function runExec(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_DEPS, state: HubState | PyDict | null = null): Promise<PyDict> {
   const left = attemptsLeft(hub, ts);
   if (left !== null && left <= 0n) {
     // 先于任何副作用：返工版本与 REVISE 结论都不该留给一个派不出去的 attempt
@@ -192,14 +193,15 @@ export async function runExec(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_D
       }
     }
     ts.delete("owner_carry"); // 第 190 轮：站主的续作指名只管这一次派遣，接没接上都用掉
-    return dispatchAttempt(hub, ts, deps);
+    if (state !== null) await hub.saveState(state); // 第 233 轮（候选 #114）：长跑之前先落盘
+    return dispatchAttempt(hub, ts, deps, state);
   }, deps);
 }
 
 /** prepare 输出里的 attempt 目录（照 Python 原式编：整式就是第 1 组，数字类认 Unicode 数字）。 */
 const ATTEMPT_PATH = compilePy(`(${BS}.agent[${BS}${BS}/]runs[${BS}${BS}/][a-z0-9-]+[${BS}${BS}/]attempt-${BS}d{3})`);
 
-export async function dispatchAttempt(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_DEPS): Promise<PyDict> {
+export async function dispatchAttempt(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_DEPS, state: HubState | PyDict | null = null): Promise<PyDict> {
   const key = pyItem(pyItem(ts, "contract"), "key");
   const [code, out] = await deps.runPd(hub, ["prepare", key as string], 1800);
   const match = ATTEMPT_PATH.search(out);
@@ -209,6 +211,7 @@ export async function dispatchAttempt(hub: Hub, ts: PyDict, deps: ExecDeps = REA
   }
   const runDir = pyResolve(purePathStr(hub.repo, match.group));
   dict(pyItem(ts, "contract")).set("dispatched", true); // 这个版本派遣过了：之后再改（热修补）就要出新版本
+  if (state !== null) await hub.saveState(state); // 第 233 轮（候选 #114）：派遣过了也先落盘
   let budget = 1800n;
   try {
     const contract = loads(readText(contractPaths(hub, ts)[1]));
@@ -230,7 +233,9 @@ export async function startRework(hub: Hub, ts: PyDict, previous: string, why: P
   const state = getState(previous);
   if (state !== "REVISE") {
     const review = writeReview(hub, ts, previous, "REVISE");
-    const [code, out] = await deps.runPd(hub, ["verdict", previous, "--verdict", "REVISE", "--class", state === "TIMEOUT" ? "TIMEOUT" : "EXECUTION_ERROR", "--review", review]);
+    // 第 233 轮（候选 #113）：runner 崩溃打断的不是执行端的错，记 INFRA_FAILURE
+    const failure = why === "crashed" && state !== "TIMEOUT" ? "INFRA_FAILURE" : state === "TIMEOUT" ? "TIMEOUT" : "EXECUTION_ERROR";
+    const [code, out] = await deps.runPd(hub, ["verdict", previous, "--verdict", "REVISE", "--class", failure, "--review", review]);
     if (code !== 0) return `verdict REVISE 被调度器拒绝：${LF}${tail(out, 15n)}`;
   }
   const base = attemptBase(ts, previous);

@@ -29,6 +29,7 @@ import { checksSeconds, regressionCheckIds, regressionFloors } from "./heavy.ts"
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { argText, attemptContract, execMarks, runGit, runMerged, writeReview } from "./runexec.ts";
+import { gateFile } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -133,9 +134,14 @@ export function landingBlockers(hub: Hub, ts: PyDict, sweeps: PyValue = true, ex
   return found;
 }
 
-/** 结项：把终审报告写成复审记录，verdict PASS，再 integrate（本地分支，ff-only，不推送）。可以重试：attempt 已经是 PASS 就不再记一次结论。 */
+/**
+ * 结项：把终审报告写成复审记录，verdict PASS，再 integrate（本地分支，ff-only，不推送）。可以重试：attempt 已经是 PASS 就不再记一次结论。
+ * 第 233 轮（候选 #114）：拼树之前先核对候选的基线（同落地预演的 landingBaseProblem）：对不上什么都不落地、不记结论，问题交给站主。
+ */
 export async function finalize(hub: Hub, ts: PyDict, deps: LandDeps = REAL_LAND_DEPS): Promise<[boolean, string]> {
   const runDir = pathArg(pyItem(pyItem(ts, "exec"), "run_dir"));
+  const mismatch = landingBaseProblem(hub, ts, runDir);
+  if (mismatch !== null) return [false, mismatch];
   if (getState(runDir) !== "PASS") {
     const problem = await recordPass(hub, ts, runDir, deps);
     if (problem) return [false, problem];
@@ -248,16 +254,18 @@ export async function undoLanding(hub: Hub, ts: PyDict, headBefore: string, reco
 
 /**
  * integrate 的检查在候选上过了、在末端上没过：多半是任务期间先落地的提交与本候选合不到一起（第 29 轮，T007 的 TextViewer 带
- * aria-pressed，T006 门禁查陈列页上任何 aria-pressed）。列出这些提交，站主好找。
+ * aria-pressed，T006 门禁查陈列页上任何 aria-pressed）。列出这些提交，站主好找。第 233 轮（候选 #114）：落地预演只红本片自己的门禁时（ownOnly），
+ * 开头换成 OWN_MEANWHILE_LEAD，照样列出这些提交。
  */
-export function landedMeanwhile(hub: Hub, ts: PyDict, headBefore: string): string {
+export function landedMeanwhile(hub: Hub, ts: PyDict, headBefore: string, ownOnly = false): string {
   if (!pyTruthy(pyGet(pyItem(ts, "exec"), "check_ok"))) return "";
   const range = `${pyStrValue(pyItem(ts, "base_head"))}..${headBefore}`;
   const log = pySplitlines(pyStrip(git(["log", "--no-merges", "--format=%h %s", "-n", "11", range], hub.repo, false)));
   if (!log.length) return "";
   const more = log.length > 10 ? `${LF}  …` : "";
-  return `${LF}本候选在 attempt 的基线上 check 通过过；任务期间分支上先落地了这些提交，没过的检查多半是它们与本候选合不到一起`
-    + `（门禁断言写得太宽，或两边真的冲突）：${LF}${log.slice(0, 10).map((line) => `  ${line}`).join(LF)}${more}`;
+  const lead = ownOnly ? OWN_MEANWHILE_LEAD : "本候选在 attempt 的基线上 check 通过过；任务期间分支上先落地了这些提交，没过的检查多半是它们与本候选合不到一起"
+    + "（门禁断言写得太宽，或两边真的冲突）：";
+  return `${LF}${lead}${LF}${log.slice(0, 10).map((line) => `  ${line}`).join(LF)}${more}`;
 }
 
 /**
@@ -317,6 +325,41 @@ export function landingChain(hub: Hub, ts: PyDict, runDir: string | null): PyVal
   const base = attemptBase(ts, runDir);
   return pyIter(chain).filter((link) => runGit(["merge-base", "--is-ancestor", argText(pyItem(link, "commit")), argText(base)], hub.repo, "ignore").status !== 1);
 }
+
+/**
+ * kit_hub.landing_base_problem（第 233 轮，候选 #114）：落地（预演与结项）要拼的“基准测试 + 返工链 + 候选”对不对得上候选自己的基线：candidate.json 的 base
+ * 要么是基准测试，要么是返工链上要带上的最后一个提交（landingChain）。对不上多半是返工链缺了一环（11-27 T083）。门禁热修补之后复检过、没重派的候选
+ * （ts.exec 的 recheck，第 232 轮）复检记的基准测试就是现在这一个时照常拼。candidate.json 读不出、没有 base 时不核对。交回写给站主的问题，对得上是 null。
+ */
+export function landingBaseProblem(hub: Hub, ts: PyDict, runDir: string): string | null {
+  let candidate: PyValue;
+  try {
+    candidate = loads(readText(purePathStr(runDir, "candidate.json")) || "{}");
+  } catch (error) {
+    if (!pyCaught(error, ["ValueError"])) throw error;
+    return null;
+  }
+  const base = candidate instanceof Map ? pyGet(candidate, "base") : null;
+  const oracle = pyGet(pyItem(ts, "oracle"), "sha");
+  if (!(typeof base === "string" && base && pyTruthy(oracle)) || pyEq(pyGet(or(pyGet(pyItem(ts, "exec"), "recheck"), new Map()), "oracle"), oracle)) return null;
+  const chain = landingChain(hub, ts, runDir);
+  const tip = chain.length ? pyItem(chain[chain.length - 1] as PyValue, "commit") : null;
+  if (pyEq(base, oracle) || pyEq(base, tip)) return null;
+  const chained = pyTruthy(tip) ? `返工链上要带上的最后一个提交是 ${short(tip)}` : "返工链上没有要带上的提交";
+  return `${purePathName(runDir)} 的候选基线 ${short(base)} 对不上要拼的树：基准测试是 ${short(oracle)}，${chained}。多半是返工链缺了一环（派遣时建的返工提交没记进状态，`
+    + "例如 runner 在执行端跑的时候崩溃）：照现在的链拼，落地会漏掉那一环的改动，所以没有拼树、没有跑门禁。"
+    + `请站主照账本里 ${pyStrValue(pyItem(ts, "task"))} 的 exec.rework_based 核对 rework_chain，补齐之后再预演、结项`;
+}
+
+/** kit_hub.own_gates_only（第 233 轮，候选 #114）：落地预演红的是不是只有本片自己的门禁（tests/test_gate_<本片>_baseline.py）。 */
+export function ownGatesOnly(ts: PyDict, red: readonly string[]): boolean {
+  const own = gateFile(ts, "baseline");
+  return red.length > 0 && red.every((item) => item === own || item.startsWith(`${own}::`));
+}
+
+/** 第 233 轮（候选 #114）：预演只红本片自己的门禁时，摘要后面接的一句（%s 是本片门禁的文件），与信末列期间先落地的提交那一段的开头。 */
+export const OWN_GATES_NOTE = "；红的只有本片自己的门禁（%s）：多半是拼树或候选的问题（返工链缺了一环、候选没收全），不是与新落地的提交冲突";
+export const OWN_MEANWHILE_LEAD = "任务期间分支上先落地了这些提交（只有本片门禁的断言写得太宽、撞上了它们，才是它们的事；T006 那次就是）：";
 
 /** 能 ff 就 ff，不能就挑到末端（cherry-pick -x）；挑不上先 --abort，交回 git 的输出（合在一起解码）。 */
 function bringOnto(hub: Hub, sha: string): ["ff" | "cherry-pick", null] | [null, string] {
