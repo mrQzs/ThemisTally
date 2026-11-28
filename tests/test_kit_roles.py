@@ -1513,7 +1513,11 @@ class PreviewAndExpectedState(RolesRepo):
             ("hub", "set"): ["hub", "set", "exec", "exec-low"],
             ("hub", "unset"): ["hub", "unset", "exec"],
             # r3 第 231 轮：站主回信；回的是 build_reply 夹具里 QUESTION 那封，正文是“选 A”的 base64
-            ("hub", "reply"): ["hub", "reply", "--task", "T001", "--reply-to", "20261126T010001000000Z-planner-opus-a00001", "--body-b64", "6YCJIEE="]}
+            ("hub", "reply"): ["hub", "reply", "--task", "T001", "--reply-to", "20261126T010001000000Z-planner-opus-a00001", "--body-b64", "6YCJIEE="],
+            # r3 第 234 轮：站主停止主任务（正文是“停一下”的 base64）、追加 attempt 预算（build_budget 夹具里 T001 的合同 t001-doc.v3，理由是
+            # “内核用掉了一次”的 base64）
+            ("hub", "stop"): ["hub", "stop", "--task", "T002", "--body-b64", "5YGc5LiA5LiL"],
+            ("hub", "budget"): ["hub", "budget", "--task", "T001", "--attempts", "5", "--reason-b64", "5YaF5qC455So5o6J5LqG5LiA5qyh"]}
 
     def setUp(self):
         super().setUp()
@@ -1559,7 +1563,7 @@ class PreviewAndExpectedState(RolesRepo):
         config = json.loads(self.config_file.read_text(encoding="utf-8"))
         config["kill_grace_seconds"] = 30
         self.write(config)
-        build_reply(self.repo)  # hub reply 回的信要在站主收件箱里（r3 第 231 轮）
+        build_budget(self.repo)  # hub reply 回的信要在站主收件箱里（r3 第 231 轮）；hub budget 的 T001 要有合同（第 234 轮）
         for path, argv in sorted(self.ARGV.items()):
             with self.subTest(command=path):
                 before = self.agent_files()
@@ -3563,6 +3567,538 @@ class HubReply(RolesRepo):
         with mock.patch.dict(sys.modules, {"kit_hub": None}):
             self.assertEqual(self.reply("选 A", "--json"),
                              (1, "", "ERROR: config hub reply 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+        self.assertEqual(self.audit_lines(), [])
+
+
+# --- config hub stop、config hub budget（r3 第 234 轮，站主停止主任务、追加 attempt 预算）-------------------------------------------
+
+STOP_PREVIEW_KEYS = ["from", "to", "task_id", "type", "chars", "sha256_12"]
+STOP_AUDIT_KEYS = ["action", "actor", "at", "audit_id", "chars", "delivered", "expect_state", "record_type", "schema_version", "sha256", "task"]
+STOP_STATE_RE = re.compile("v1;task=[0-9a-f]{64}")
+BUDGET_PREVIEW_KEYS = ["task_id", "version", "attempts_used", "max_attempts_total", "max_wall_seconds_total", "chars", "sha256_12"]
+BUDGET_AUDIT_KEYS = ["action", "actor", "at", "attempts", "audit_id", "chars", "contract", "expect_state", "record_type", "schema_version",
+                     "sha256", "task", "validated", "wall_total"]
+BUDGET_STATE_RE = re.compile("v1;task=[0-9a-f]{64};contract=[0-9a-f]{64}")
+BUDGET_LINE_RE = re.compile("(?m)^- (max_[a-z_]+): *([0-9]+)")
+BUDGET_MD = LF.join(["# TASK: t001-doc", "- plan_version: 3", "- base_sha: " + "o" * 40, "", "## Budget", "- max_attempts_total: 3",
+                     "- max_wall_seconds_per_attempt: 7200", "- max_wall_seconds_total: 21600", ""])
+REASON = "内核用掉了一次"
+RAISED = "T001 的预算追加到 5 次（合同 %s）。接着用 send 回复协调人，让它给执行端重发返工"
+EXEC_BUSY = "T001 的执行端正在办：等它交付再追加"
+RUNNER_BUSY = "T001 的 runner 正在办手上这一步（不等它让出锁）：稍后再试"
+
+
+def derive_budget(plans, key):
+    """derive-json 的替身：照 md 的 Budget 行写出合同 JSON（只有 budget 一段）。"""
+    text = (plans / ("%s.md" % key)).read_text(encoding="utf-8")
+    budget = {name: int(value) for name, value in BUDGET_LINE_RE.findall(text)}
+    (plans / ("%s.json" % key)).write_text(json.dumps({"budget": budget}), encoding="utf-8")
+
+
+def build_budget(repo, dispatched=True, attempts=3):
+    """config hub budget 的夹具：build_reply 的信箱；T001 的合同 t001-doc.v3（Budget 三行，JSON 照 md 写出），执行阶段 failed（attempt 预算
+    用完、协调人来问时的样子）；runs 里 attempts 个领取过的 attempt，各用了 6000 秒。"""
+    def contract(ts):
+        ts["contract"] = {"key": "t001-doc.v3", "version": 3, "dispatched": dispatched, "md": ".agent/plans/t001-doc.v3.md"}
+        ts["exec"] = {"run_dir": "r", "check_ok": False, "attempts_left": 0}
+        ts["stages"]["5-exec"]["status"] = "failed"
+    hub = build_reply(repo, contract)
+    plans = repo / ".agent" / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    (plans / "t001-doc.v3.md").write_bytes(BUDGET_MD.encode("utf-8"))
+    derive_budget(plans, "t001-doc.v3")
+    for number in range(1, attempts + 1):
+        run = repo / ".agent" / "runs" / "t001-doc" / ("attempt-%03d" % number)
+        (run / "claim").mkdir(parents=True)
+        (run / "run.json").write_text(json.dumps({"wall_seconds": 6000}), encoding="utf-8")
+    return hub
+
+
+class HubOwnerBase(RolesRepo):
+    """hub stop、hub budget 的用例共用的读写：信箱的状态、账本与审计，.agent 的快照。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+        patcher = mock.patch.dict(os.environ, {"CODEKIT_ACTOR": "user-ui"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def state(self, repo=None):
+        return json.loads(((repo or self.repo) / ".agent" / "mailbox" / "ledger" / "state.json").read_text(encoding="utf-8"))
+
+    def edit_state(self, change, repo=None):
+        import kit_hub as kh  # noqa: PLC0415
+        data = self.state(repo)
+        change(data["tasks"])
+        kh.Hub(repo or self.repo).save_state(data)
+
+    def events(self, repo=None):
+        path = (repo or self.repo) / ".agent" / "mailbox" / "ledger" / "events.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def audit_lines(self):
+        path = self.repo / ".agent" / "audit" / "hub.jsonl"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def snapshot(self):
+        return sorted((str(path.relative_to(self.repo)), path.read_bytes() if path.is_file() else None)
+                      for path in (self.repo / ".agent").rglob("*"))
+
+    def fresh(self, *parts):
+        repo = self.work.joinpath(*parts)
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+        return repo
+
+
+class HubStop(HubOwnerBase):
+    """r3 第 234 轮：config hub stop 替站主停止一个主任务。校验与落信同 kit_hub.py send --type 停止（同一份 owner_letter、owner_send）；
+    正文经 --body-b64；没登记、已结项、已停止的拒收；--dry-run --json 交预览与令牌（只有主任务的状态一项）、什么也不写；--expect-state 在
+    信箱的状态锁里先重算，不等就退出 4；落信之后在 .agent/audit/hub.jsonl 记一条（不记正文）。"""
+
+    def stop(self, body, *flags, task="T001", repo=None):
+        return run_config(["hub", "stop", "--task", task, "--body-b64", b64(body), *flags], repo or self.repo)
+
+    def preview(self, body="停一下", task="T001"):
+        code, out, err = self.stop(body, "--dry-run", "--json", task=task)
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["dry_run", "action", "preview", "needs_yes", "notes", "state"])
+        self.assertEqual(list(payload["preview"]), STOP_PREVIEW_KEYS)
+        self.assertRegex(payload["state"], STOP_STATE_RE)
+        return payload
+
+    def test_a_stop_lands_what_send_stop_lands(self):
+        """同一个夹具摆两份，一份由 config hub stop 停，一份由 kit_hub.py send --type 停止（正文写进文件）停：落下的信、state.json、新加的
+        账本事件与 stdout 去掉 msg-id 与时刻之后逐字相同，主任务成了 stopped（blocked 的也一样）。"""
+        import kit_hub as kh  # noqa: PLC0415
+        body = "合同方向错了，先停" + CR + LF + "第二行"
+        for name, edit in (("active", None), ("blocked", lambda ts: ts.update(status="blocked", coordinator_rejections=2))):
+            sides = []
+            for side in ("stop", "send"):
+                repo = self.fresh(name, side)
+                build_reply(repo, edit)
+                before = len(self.events(repo))
+                if side == "stop":
+                    code, out, err = self.stop(body, repo=repo)
+                else:
+                    (self.work / name / "stop.md").write_bytes(body.encode("utf-8"))
+                    captured = io.StringIO()
+                    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(io.StringIO()):
+                        code = kh.main(["--repo", str(repo), "send", "T001", "--type", "停止", "--file", str(self.work / name / "stop.md")])
+                    out, err = captured.getvalue(), ""
+                self.assertEqual((code, err), (0, ""), (side, out))
+                msg = OWNER_MSG_RE.search(out).group(0)
+                letter = (repo / ".agent" / "mailbox" / "inbox" / "womovie-c8" / "new" / (msg + ".md")).read_text(encoding="utf-8")
+                added = self.events(repo)[before:]
+                self.assertEqual(added[0]["sha256"], hashlib.sha256(letter.encode("utf-8")).hexdigest(), side)
+                added[0].pop("sha256")
+
+                def shown(text, msg=msg):
+                    return AT_RE.sub("<AT>", text.replace(msg, "<MSG>"))
+                state = (repo / ".agent" / "mailbox" / "ledger" / "state.json").read_text(encoding="utf-8")
+                sides.append((shown(out), shown(letter), shown(state), shown(json.dumps(added, ensure_ascii=False, sort_keys=True))))
+            self.assertEqual(sides[0], sides[1], name)
+            out, letter, state, events = sides[0]
+            self.assertEqual(out, "已投递 <MSG>" + LF)
+            self.assertIn("type: 停止", letter)
+            self.assertIn("摘要: 合同方向错了，先停" + LF + "  第二行" + LF, letter)
+            self.assertEqual(json.loads(state)["tasks"]["T001"]["status"], "stopped")
+            self.assertEqual([event["event"] for event in json.loads(events)], ["letter.delivered"])
+
+    def test_the_audit_record_has_who_when_what_and_no_body(self):
+        build_reply(self.repo)
+        body = "停：合同方向错了（机密：不进审计）"
+        code, out, err = self.stop(body, "--json")
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["delivered", "audit", "notes"])
+        self.assertRegex(payload["delivered"], OWNER_MSG_RE)
+        self.assertRegex(payload["audit"], "aud-[0-9a-f]{32}")
+        self.assertEqual(payload["notes"], [])
+        [line] = self.audit_lines()
+        record = json.loads(line)
+        self.assertEqual(list(record), STOP_AUDIT_KEYS)  # sort_keys 写出，同 management.jsonl 与 hub reply 的
+        self.assertRegex(record.pop("at"), AT_RE)
+        self.assertEqual(record.pop("audit_id"), payload["audit"])
+        self.assertEqual(record, {
+            "action": "hub.stop", "actor": "user-ui", "chars": len(body), "delivered": payload["delivered"], "expect_state": None,
+            "record_type": "hub-audit", "schema_version": 1, "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(), "task": "T001"})
+        self.assertNotIn("机密", line)
+        self.assertFalse((self.repo / ".agent" / "audit" / "management.jsonl").exists())  # 配置写入的审计不动
+
+    def test_dry_run_previews_without_writing_or_locking(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_reply(self.repo)
+        before = self.snapshot()
+        with kh.DirLock(self.mailbox / ".lock"):  # 预览不拿信箱的状态锁
+            payload = self.preview("停一下")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual({key: payload[key] for key in ("dry_run", "action", "needs_yes", "notes")},
+                         {"dry_run": True, "action": "hub.stop", "needs_yes": False, "notes": []})
+        self.assertEqual(payload["preview"], {"from": "站主", "to": "womovie-c8", "task_id": "T001", "type": "停止", "chars": 3,
+                                              "sha256_12": hashlib.sha256("停一下".encode("utf-8")).hexdigest()[:12]})
+        self.assertNotIn("停一下", json.dumps(payload, ensure_ascii=False))  # 不交正文原文
+        # 令牌就是 hub reply 的 task 那一项
+        code, out, _err = run_config(["hub", "reply", "--task", "T001", "--reply-to", QUESTION, "--body-b64", b64("x"), "--dry-run", "--json"],
+                                     self.repo)
+        self.assertEqual((code, payload["state"]), (0, "v1;" + json.loads(out)["state"].split(";")[-1]))
+
+    def test_a_matching_expect_state_stops_and_the_same_token_is_stale_after(self):
+        build_reply(self.repo)
+        token = self.preview()["state"]
+        code, out, err = self.stop("停一下", "--expect-state", token)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(json.loads(self.audit_lines()[0])["expect_state"], token)
+        before = self.snapshot()
+        self.assertEqual(self.stop("停一下", "--expect-state", token), (4, "", "ERROR: 主任务 T001 的状态" + STALE_TAIL + LF))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_each_fact_the_token_covers_and_leaves_out(self):
+        build_reply(self.repo)
+        base = self.state()["tasks"]["T001"]
+        for change in (lambda tasks: tasks["T001"].update(status="done"),  # 预览之后结项了：先报过期，不是“已结项”
+                       lambda tasks: tasks["T001"].update(status="blocked"),
+                       lambda tasks: tasks["T001"]["stages"]["5-exec"].update(status="assigned"),
+                       lambda tasks: tasks["T001"].update(owner_rework={"suffix": "2-contract", "msg": "m", "requested_at": "t", "text": "x"}),
+                       lambda tasks: tasks["T001"]["contract"].update(version=2)):
+            token = self.preview()["state"]
+            self.edit_state(change)
+            before = self.snapshot()
+            self.assertEqual(self.stop("停一下", "--expect-state", token), (4, "", "ERROR: 主任务 T001 的状态" + STALE_TAIL + LF))
+            self.assertEqual(self.snapshot(), before)
+            self.edit_state(lambda tasks: tasks.update(T001=json.loads(json.dumps(base))))
+        token = self.preview()["state"]
+        for change in (lambda tasks: tasks["T001"]["stages"]["1-plan"].update(assigned_at="2026-11-28T09:00:00Z", note="在办"),
+                       lambda tasks: tasks["T001"].update(coordinator_rejections=3, notes=["一条备注"], created_at="2026-11-28T00:00:00Z"),
+                       lambda tasks: tasks["T002"].update(status="stopped"),
+                       lambda tasks: tasks["T001"].update(decisions=[{"msg": "m", "text": "x", "at": "t"}])):
+            self.edit_state(change)
+            self.assertEqual(self.preview()["state"], token)
+        self.assertEqual(self.stop("停一下", "--expect-state", token)[0], 0)
+
+    def test_unregistered_finished_and_stopped_tasks_are_refused(self):
+        build_reply(self.repo)
+        self.edit_state(lambda tasks: tasks["T002"].update(status="done"))
+        before = self.snapshot()
+        for task, message in (("T003", "没有登记主任务 T003"), ("T002", "主任务 T002 已结项")):
+            for flags in ([], ["--json"], ["--dry-run", "--json"]):
+                self.assertEqual(self.stop("停一下", *flags, task=task), (2, "", "ERROR: %s" % message + LF), (task, flags))
+        self.assertEqual(self.snapshot(), before)  # 拒收的一封也不落、什么都不改
+        self.assertEqual(self.stop("停一下")[0], 0)
+        for flags in ([], ["--dry-run", "--json"]):
+            self.assertEqual(self.stop("再停一次", *flags), (2, "", "ERROR: 主任务 T001 已停止" + LF))
+
+    def test_usage_errors_come_in_order_before_the_repository(self):
+        good = b64("停一下")
+        token = "v1;task=" + "1" * 64
+        base64_error = "--body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）"
+
+        def argv(*flags, task="T001", body=good):
+            return ["hub", "stop", "--task", task, "--body-b64", body, *flags]
+
+        cases = [(argv("--dry-run", "--json", "--expect-state", token), "--dry-run 与 --expect-state 不能一起用"),
+                 (argv("--dry-run", task="T01"), "--dry-run 只输出 JSON：加 --json")]  # 组合先于任务号
+        for bad in ("v1;letter=absent;replies=absent;task=" + "1" * 64, token + ";contract=absent", token.upper(), token + ";", "v1;task=ABSENT", ""):
+            cases.append((argv("--expect-state", bad), "--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state"))
+        for task in ("T01", "T001-1-plan", "T0000001"):
+            cases.append((argv(task=task, body="QQ"), "任务号要是 T 加 3 到 6 位数字：%s" % task))  # 任务号先于正文
+        for body in ("QQ", "Q-==", "中文"):
+            cases.append((argv(body=body), base64_error))
+        cases += [(argv(body=base64.b64encode(bytes([0xC0, 0xAF])).decode("ascii")), "--body-b64 解出来不是 UTF-8"),
+                  (argv(body=b64(" " + LF)), "正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有"),
+                  (argv(body=b64("长" * 2001)), "信有 2001 字，超过 2000 字：压缩一下，或把细节写进仓库里的文件、在信里给路径"),
+                  (argv(body=b64(LF.join("第 %d 行" % n for n in range(36)))), "正文 41 行，超过 40 行：细节放进 report.md")]
+        plain = self.work / "plain"
+        plain.mkdir()
+        for args, message in cases:
+            for where in (self.repo, plain):  # 都在找仓库之前：不在 Git 仓库里也照样先报
+                for flags in ([[]] if "--dry-run" in args else [[], ["--json"]]):
+                    self.assertEqual(run_config(args + flags, where), (2, "", "ERROR: %s" % message + LF), (args, where))
+        self.assertIn("ERROR: 不在 Git 仓库里", run_config(argv(body=b64("长" * 2000)) + ["--dry-run", "--json"], plain)[2])  # 2000 字照收
+
+    def test_without_kit_hub(self):
+        build_reply(self.repo)
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(self.stop("停一下", "--json"),
+                             (1, "", "ERROR: config hub stop 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+        self.assertEqual(self.audit_lines(), [])
+
+
+class HubBudget(HubOwnerBase):
+    """r3 第 234 轮：config hub budget 替站主追加主任务的 attempt 预算，做的事同 kit_hub.py task budget（同一份 owner_budget、raise_budget）；
+    理由经 --reason-b64；--dry-run --json 交预览与令牌（主任务的状态、合同与它的 Budget）、什么也不写，执行端正在办写进 notes；确认时执行端
+    正在办照 task budget 拒绝，runner 正在办手上这一步不等、也拒绝；追加之后在 .agent/audit/hub.jsonl 记一条（不记理由原文）。"""
+
+    def setUp(self):
+        super().setUp()
+        import kit_hub as kh  # noqa: PLC0415
+        self.calls, self.answer = [], {}
+
+        def fake_pd(hub_, args, timeout=600):
+            self.calls.append(args[0])
+            if args[0] == "derive-json":
+                derive_budget(Path(hub_.repo) / ".agent" / "plans", args[1])
+            return self.answer.get(args[0], (0, "ok"))
+
+        for patcher in (mock.patch.object(kh, "run_pd", fake_pd), mock.patch.object(kh, "contract_requirements", lambda hub_, ts_: [])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def budget(self, *flags, attempts="5", reason=REASON, task="T001", repo=None):
+        return run_config(["hub", "budget", "--task", task, "--attempts", attempts, "--reason-b64", b64(reason), *flags], repo or self.repo)
+
+    def preview(self, **where):
+        code, out, err = self.budget("--dry-run", "--json", **where)
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["dry_run", "action", "preview", "needs_yes", "notes", "state"])
+        self.assertEqual(list(payload["preview"]), BUDGET_PREVIEW_KEYS)
+        self.assertRegex(payload["state"], BUDGET_STATE_RE)
+        return payload
+
+    def test_a_raise_is_what_task_budget_does(self):
+        """同一个夹具摆两份，一份由 config hub budget 追加，一份由 kit_hub.py task budget 追加：写下的合同、state.json、新加的账本事件与
+        stdout 去掉时刻之后逐字相同（派遣过的出 v4，没派遣过的就地改 v3）。"""
+        import kit_hub as kh  # noqa: PLC0415
+        for dispatched, reason in ((True, REASON), (False, "  " + REASON + LF)):  # 理由照 task budget 去掉首尾空白
+            sides = []
+            for side in ("budget", "task"):
+                repo = self.fresh(str(dispatched), side)
+                build_budget(repo, dispatched)
+                before = len(self.events(repo))
+                if side == "budget":
+                    code, out, err = self.budget(repo=repo, reason=reason)
+                else:
+                    captured = io.StringIO()
+                    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(io.StringIO()):
+                        code = kh.main(["--repo", str(repo), "task", "budget", "T001", "--attempts", "5", "--reason", reason])
+                    out, err = captured.getvalue(), ""
+                self.assertEqual((code, err), (0, ""), (side, out))
+                plans = sorted((path.name, path.read_text(encoding="utf-8")) for path in (repo / ".agent" / "plans").iterdir())
+                state = (repo / ".agent" / "mailbox" / "ledger" / "state.json").read_text(encoding="utf-8")
+                added = json.dumps(self.events(repo)[before:], ensure_ascii=False, sort_keys=True)
+                sides.append((out, plans, AT_RE.sub("<AT>", state), AT_RE.sub("<AT>", added)))
+            self.assertEqual(sides[0], sides[1], dispatched)
+            out, plans, state, added = sides[0]
+            key = "t001-doc.v4" if dispatched else "t001-doc.v3"
+            self.assertEqual(out, RAISED % key + LF)
+            self.assertIn("- max_attempts_total: 5" + LF, dict(plans)[key + ".md"])
+            self.assertIn("- max_wall_seconds_total: 32400" + LF, dict(plans)[key + ".md"])  # 已用 18000 秒，再留两次单次时限
+            ts = json.loads(state)["tasks"]["T001"]
+            self.assertEqual((ts["contract"]["key"], ts["exec"]["attempts_left"]), (key, 2))
+            self.assertEqual([event["event"] for event in json.loads(added)], ["contract.bumped", "budget.raised"] if dispatched else ["budget.raised"])
+
+    def test_the_json_output_and_the_audit_record(self):
+        build_budget(self.repo)
+        code, out, err = self.budget("--json")
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["contract", "attempts", "audit", "notes"])
+        self.assertEqual((payload["contract"], payload["attempts"], payload["notes"]), ("t001-doc.v4", 5, []))
+        self.assertRegex(payload["audit"], "aud-[0-9a-f]{32}")
+        [line] = self.audit_lines()
+        record = json.loads(line)
+        self.assertEqual(list(record), BUDGET_AUDIT_KEYS)
+        self.assertRegex(record.pop("at"), AT_RE)
+        self.assertEqual(record.pop("audit_id"), payload["audit"])
+        self.assertEqual(record, {
+            "action": "hub.budget", "actor": "user-ui", "attempts": [3, 5], "chars": len(REASON), "contract": "t001-doc.v4", "expect_state": None,
+            "record_type": "hub-audit", "schema_version": 1, "sha256": hashlib.sha256(REASON.encode("utf-8")).hexdigest(), "task": "T001",
+            "validated": True, "wall_total": [21600, 32400]})
+        self.assertNotIn(REASON, line)  # 理由原文只在 task budget 本来就记的 budget.raised 里
+        self.assertFalse((self.repo / ".agent" / "audit" / "management.jsonl").exists())
+        self.assertEqual(self.calls, ["derive-json", "validate"])
+        self.assertEqual([path.name for path in (self.mailbox / ".pause").glob("*")] if (self.mailbox / ".pause").is_dir() else [], [])
+        self.assertFalse((self.mailbox / ".runners" / "T001").exists())  # runner 的锁用完放回
+
+    def test_a_raise_whose_contract_fails_validation_is_kept_and_audited(self):
+        build_budget(self.repo)
+        self.answer["validate"] = (1, "合同坏了")
+        self.assertEqual(self.budget("--json"), (3, "", "ERROR: 预算没有追加成：validate 失败：" + LF + "合同坏了" + LF))
+        ts = self.state()["tasks"]["T001"]
+        self.assertEqual((ts["contract"]["key"], bool(ts["contract"]["problems"])), ("t001-doc.v4", True))  # 同 task budget：新版本已经写下
+        self.assertFalse(json.loads(self.audit_lines()[0])["validated"])
+
+    def test_dry_run_previews_without_writing_or_locking(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_budget(self.repo)
+        kh.runner_lock(kh.Hub(self.repo), "T001").parent.mkdir(parents=True)  # 用例自己拿的 runner 锁放回之后 .runners 留着
+        before = self.snapshot()
+        with kh.DirLock(self.mailbox / ".lock"), kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):  # 两把锁都不拿
+            payload = self.preview()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.calls, [])
+        self.assertEqual({key: payload[key] for key in ("dry_run", "action", "needs_yes", "notes")},
+                         {"dry_run": True, "action": "hub.budget", "needs_yes": False, "notes": []})
+        self.assertEqual(payload["preview"], {
+            "task_id": "T001", "version": [3, 4], "attempts_used": 3, "max_attempts_total": [3, 5], "max_wall_seconds_total": [21600, 32400],
+            "chars": len(REASON), "sha256_12": hashlib.sha256(REASON.encode("utf-8")).hexdigest()[:12]})
+        self.assertNotIn(REASON, json.dumps(payload, ensure_ascii=False))  # 不交理由原文
+        # 令牌的 task 一项同 hub stop 的
+        code, out, _err = run_config(["hub", "stop", "--task", "T001", "--body-b64", b64("x"), "--dry-run", "--json"], self.repo)
+        self.assertEqual((code, payload["state"].split(";")[1]), (0, json.loads(out)["state"].split(";")[1]))
+        # 没派遣过的合同就地改，版本前后一样；累计墙钟够再跑两次时两边相同
+        self.edit_state(lambda tasks: tasks["T001"]["contract"].update(dispatched=False))
+        plans = self.repo / ".agent" / "plans"
+        (plans / "t001-doc.v3.md").write_bytes(BUDGET_MD.replace("21600", "99999").encode("utf-8"))
+        derive_budget(plans, "t001-doc.v3")
+        preview = self.preview(attempts="6")["preview"]
+        self.assertEqual((preview["version"], preview["max_attempts_total"], preview["max_wall_seconds_total"]), ([3, 3], [3, 6], [99999, 99999]))
+
+    def test_a_matching_expect_state_raises_and_the_same_token_is_stale_after(self):
+        build_budget(self.repo, dispatched=False)
+        token = self.preview()["state"]
+        code, out, err = self.budget("--expect-state", token, "--json")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(json.loads(self.audit_lines()[0])["expect_state"], token)
+        before = self.snapshot()
+        # 没派遣过的合同就地改：版本号没变，靠 contract 一项过期
+        self.assertEqual(self.budget("--expect-state", token, attempts="6"), (4, "", "ERROR: 主任务 T001 的合同与预算" + STALE_TAIL + LF))
+        self.assertEqual(self.snapshot(), before)
+        self.edit_state(lambda tasks: tasks["T001"]["contract"].update(dispatched=True))
+        token = self.preview(attempts="6")["state"]
+        self.assertEqual(self.budget("--expect-state", token, attempts="6")[0], 0)
+        self.assertEqual(self.budget("--expect-state", token, attempts="7"),
+                         (4, "", "ERROR: 主任务 T001 的状态、主任务 T001 的合同与预算" + STALE_TAIL + LF))
+
+    def test_each_fact_the_token_covers_and_leaves_out(self):
+        build_budget(self.repo)
+        base = self.state()["tasks"]["T001"]
+        plans = self.repo / ".agent" / "plans"
+        saved = (plans / "t001-doc.v3.json").read_bytes()
+        task, contract = "主任务 T001 的状态", "主任务 T001 的合同与预算"
+
+        def stale(change, expected):
+            token = self.preview()["state"]
+            change()
+            before = self.snapshot()
+            self.assertEqual(self.budget("--expect-state", token), (4, "", "ERROR: %s%s" % ("、".join(expected), STALE_TAIL) + LF), expected)
+            self.assertEqual(self.snapshot(), before)
+            self.edit_state(lambda tasks: tasks.update(T001=json.loads(json.dumps(base))))
+            (plans / "t001-doc.v3.json").write_bytes(saved)
+
+        stale(lambda: self.edit_state(lambda tasks: tasks["T001"].update(status="blocked")), [task])
+        stale(lambda: self.edit_state(lambda tasks: tasks["T001"]["stages"]["5-exec"].update(status="assigned")), [task])  # 执行端开了工
+        stale(lambda: self.edit_state(lambda tasks: tasks["T001"]["contract"].update(version=4)), [task])  # 合同出了新版本
+        stale(lambda: self.edit_state(lambda tasks: tasks["T001"]["contract"].update(dispatched=False)), [contract])
+        stale(lambda: self.edit_state(lambda tasks: tasks["T001"]["contract"].update(key="t001-doc.v2")), [contract])
+        budget = dict(json.loads(saved)["budget"], max_attempts_total=4)
+        stale(lambda: (plans / "t001-doc.v3.json").write_text(json.dumps({"budget": budget}), encoding="utf-8"), [contract])
+        stale(lambda: self.edit_state(lambda tasks: tasks["T001"].update(status="blocked", contract=dict(tasks["T001"]["contract"], dispatched=False))),
+              [task, contract])  # 几项一起变：照令牌的次序
+        token = self.preview()["state"]
+        for change in (lambda tasks: tasks["T001"]["stages"]["5-exec"].update(failed_at="2026-11-28T09:00:00Z", note="预算用完"),
+                       lambda tasks: tasks["T001"].update(coordinator_rejections=3, notes=["一条备注"], created_at="2026-11-28T00:00:00Z"),
+                       lambda tasks: tasks["T001"]["exec"].update(attempts_left=1),
+                       lambda tasks: tasks["T002"].update(status="blocked")):
+            self.edit_state(change)
+            self.assertEqual(self.preview()["state"], token)
+        # 合同 JSON 里 Budget 之外的键也不算
+        (plans / "t001-doc.v3.json").write_text(json.dumps({"budget": json.loads(saved)["budget"], "checks": []}), encoding="utf-8")
+        self.assertEqual(self.preview()["state"], token)
+        self.assertEqual(self.budget("--expect-state", token)[0], 0)
+
+    def test_the_exec_stage_at_work_is_a_note_in_the_preview_and_a_refusal_on_confirm(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_budget(self.repo)
+        hub = kh.Hub(self.repo)
+        kh.exec_marks(hub).mkdir(parents=True)
+        mark = kh.exec_marks(hub) / "T001.json"
+        mark.write_text(json.dumps({"pid": os.getpid(), "task": "T001"}), encoding="utf-8")
+        payload = self.preview()
+        self.assertEqual(payload["notes"], [EXEC_BUSY + "（这时确认会被拒绝，稍后再试）"])
+        before = self.snapshot()
+        for flags in (["--expect-state", payload["state"]], ["--json"]):  # 照 task budget 拒绝：文字与退出码相同
+            self.assertEqual(self.budget(*flags), (3, "", "ERROR: " + EXEC_BUSY + LF), flags)
+        self.assertEqual(self.snapshot(), before)
+        mark.unlink()
+        # 预览之后执行端开了工：带令牌确认是退出 4（不是“正在办”）；不带令牌照 task budget 拒绝
+        token = self.preview()["state"]
+        self.edit_state(lambda tasks: tasks["T001"]["stages"]["5-exec"].update(status="assigned"))
+        self.assertEqual(self.budget("--expect-state", token), (4, "", "ERROR: 主任务 T001 的状态" + STALE_TAIL + LF))
+        self.assertEqual(self.budget(), (3, "", "ERROR: " + EXEC_BUSY + LF))
+        self.assertEqual(self.calls, [])
+
+    def test_a_runner_at_work_on_the_task_is_refused_without_waiting(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_budget(self.repo)
+        token = self.preview()["state"]
+        with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
+            before = self.snapshot()
+            started = time.monotonic()
+            self.assertEqual(self.budget("--expect-state", token), (3, "", "ERROR: " + RUNNER_BUSY + LF))
+            self.assertLess(time.monotonic() - started, 5)  # 不等它让出锁
+            self.assertEqual(self.snapshot(), before)  # 也不挂暂停标记
+        self.assertEqual(self.budget("--expect-state", token)[0], 0)
+
+    def test_an_exec_stage_running_under_its_runner_is_reported_before_the_runner_lock(self):
+        """执行端跑的时候 runner 一直拿着锁：确认先不拿锁核一遍，预览之后开了工的退出 4、不带令牌的照 task budget 说执行端正在办，
+        都不报“runner 正在办”。"""
+        import kit_hub as kh  # noqa: PLC0415
+        build_budget(self.repo)
+        token = self.preview()["state"]
+        self.edit_state(lambda tasks: tasks["T001"]["stages"]["5-exec"].update(status="assigned"))
+        with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
+            self.assertEqual(self.budget("--expect-state", token), (4, "", "ERROR: 主任务 T001 的状态" + STALE_TAIL + LF))
+            self.assertEqual(self.budget("--json"), (3, "", "ERROR: " + EXEC_BUSY + LF))
+            self.assertEqual(self.preview()["notes"], [EXEC_BUSY + "（这时确认会被拒绝，稍后再试）"])
+        self.assertEqual(self.calls, [])
+
+    def test_refusals_are_the_ones_task_budget_gives(self):
+        build_budget(self.repo)
+        before = self.snapshot()
+        small = "预算没有追加成：--attempts 要大于现在的 3、不超过 20，而且至少 5（已用掉 3 次，返工之后还要留一次）"
+        for where, code, message in ((dict(task="T003"), 2, "没有登记主任务 T003"),
+                                     (dict(task="T002"), 2, "T002 是 active、合同 还没写：没有可追加预算的执行阶段"),
+                                     (dict(attempts="4"), 3, small), (dict(attempts="3"), 3, small), (dict(attempts="21"), 3, small)):
+            for flags in ([], ["--json"], ["--dry-run", "--json"]):
+                self.assertEqual(self.budget(*flags, **where), (code, "", "ERROR: %s" % message + LF), (where, flags))
+        self.assertEqual(self.snapshot(), before)
+        plans = self.repo / ".agent" / "plans"
+        (plans / "t001-doc.v3.md").write_bytes(BUDGET_MD.replace("- max_attempts_total: 3" + LF, "").encode("utf-8"))
+        self.assertEqual(self.budget(), (3, "", "ERROR: 预算没有追加成：合同 Budget 里找不到唯一的“- max_attempts_total:”行" + LF))
+        for status in ("done", "stopped"):
+            self.edit_state(lambda tasks, status=status: tasks["T001"].update(status=status))
+            for flags in ([], ["--dry-run", "--json"]):
+                self.assertEqual(self.budget(*flags), (2, "", "ERROR: T001 是 %s、合同 t001-doc.v3：没有可追加预算的执行阶段" % status + LF))
+        self.assertEqual((self.calls, self.audit_lines()), ([], []))
+
+    def test_usage_errors_come_in_order_before_the_repository(self):
+        good = b64(REASON)
+        token = "v1;task=%s;contract=absent" % ("1" * 64)
+
+        def argv(*flags, task="T001", reason=good, attempts="5"):
+            return ["hub", "budget", "--task", task, "--attempts", attempts, "--reason-b64", reason, *flags]
+
+        cases = [(argv("--dry-run", "--json", "--expect-state", token), "--dry-run 与 --expect-state 不能一起用"),
+                 (argv("--dry-run", task="T01"), "--dry-run 只输出 JSON：加 --json")]
+        for bad in ("v1;task=" + "1" * 64, "v1;letter=absent;replies=absent;task=" + "1" * 64, "v1;contract=absent;task=" + "1" * 64,
+                    token.upper(), token + ";", ""):
+            cases.append((argv("--expect-state", bad), "--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state"))
+        for task in ("T01", "T001-5-exec"):
+            cases.append((argv(task=task, reason="QQ"), "任务号要是 T 加 3 到 6 位数字：%s" % task))  # 任务号先于理由
+        for reason in ("QQ", "Q-==", "中文"):
+            cases.append((argv(reason=reason), "--reason-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）"))
+        cases += [(argv(reason=base64.b64encode(bytes([0xC0, 0xAF])).decode("ascii")), "--reason-b64 解出来不是 UTF-8"),
+                  (argv(reason=b64(" " + CR + LF + chr(0x3000))), "理由是空的：--reason-b64 解出来去掉首尾空白之后一个字也没有")]
+        plain = self.work / "plain"
+        plain.mkdir()
+        for args, message in cases:
+            for where in (self.repo, plain):
+                for flags in ([[]] if "--dry-run" in args else [[], ["--json"]]):
+                    self.assertEqual(run_config(args + flags, where), (2, "", "ERROR: %s" % message + LF), (args, where))
+        self.assertIn("ERROR: 不在 Git 仓库里", run_config(argv("--dry-run", "--json"), plain)[2])
+        code, out, err = run_config(argv(attempts="五"), plain)  # --attempts 不是整数：argparse 拒
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("argument --attempts: invalid int value", err)
+
+    def test_without_kit_hub(self):
+        build_budget(self.repo)
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(self.budget("--json"),
+                             (1, "", "ERROR: config hub budget 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
         self.assertEqual(self.audit_lines(), [])
 
 

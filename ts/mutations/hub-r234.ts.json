@@ -1,0 +1,168 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 234 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS stop 的令牌不算主任务的状态",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      const token = `v1;task=${replyTask(ts)}`;",
+      "new": "      const token = \"v1;task=absent\";"
+    },
+    {
+      "name": "T02 TS stop 的 --expect-state 不比",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      replyStale(token, args.expect_state ?? null, task, \"\", HUB_STOP_FACTS);",
+      "new": ""
+    },
+    {
+      "name": "T03 TS 停止信不拒已结项的主任务",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (pyEq(status, \"done\") || pyEq(status, \"stopped\")) throw new ConfigError(",
+      "new": "  if (pyEq(status, \"stopped\")) throw new ConfigError("
+    },
+    {
+      "name": "T04 TS 没登记的主任务也发停止信",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (!(ts instanceof Map)) throw new ConfigError(`没有登记主任务 ${task}`, EXIT_USAGE);",
+      "new": "  if (false) throw new ConfigError(`没有登记主任务 ${task}`, EXIT_USAGE);"
+    },
+    {
+      "name": "T05 TS 停止信的类型不是停止",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    task, type: \"停止\", reply_to: null,",
+      "new": "    task, type: \"回复\", reply_to: null,"
+    },
+    {
+      "name": "T06 TS stop 的审计记了正文",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"chars\", BigInt(codePoints(summary).length)], [\"sha256\", digest],",
+      "new": "[\"chars\", BigInt(codePoints(summary).length)], [\"body\", summary], [\"sha256\", digest],"
+    },
+    {
+      "name": "T07 TS stop 的预览也落信",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    stopped = await ownerSend(hub, owner, { dryRun: args.dry_run === true, check, after });",
+      "new": "    stopped = await ownerSend(hub, owner, { dryRun: false, check, after });"
+    },
+    {
+      "name": "T08 TS budget 的令牌不算合同",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      const token = `v1;task=${replyTask(ts)};contract=${budgetContract(hub, ts)}`;",
+      "new": "      const token = `v1;task=${replyTask(ts)};contract=absent`;"
+    },
+    {
+      "name": "T09 TS 合同一项不算派遣过没有",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"key\", key], [\"dispatched\", pyTruthy(contract.get(\"dispatched\") ?? null)], [\"budget\", budget]",
+      "new": "[\"key\", key], [\"budget\", budget]"
+    },
+    {
+      "name": "T10 TS budget 的 --expect-state 不比",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      replyStale(token, args.expect_state ?? null, task, \"\", HUB_BUDGET_FACTS);",
+      "new": ""
+    },
+    {
+      "name": "T11 TS 确认时不先核执行端",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "args.dry_run === true ? { dryRun: true, check, notes } : { dryRun: true, check });",
+      "new": "{ dryRun: true, check, notes });"
+    },
+    {
+      "name": "T12 TS runner 正在办也等",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": ", 1.0, hubRunnerBusy(task));",
+      "new": ", 1.0);"
+    },
+    {
+      "name": "T13 TS withTaskQuiet 的 busy 不起作用",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (busy !== null && lockAlive(runnerLock(hub, task), deps)) throw new HubError(busy, EXIT_BLOCKED);",
+      "new": "  if (false) throw new HubError(busy, EXIT_BLOCKED);"
+    },
+    {
+      "name": "T14 TS 执行端正在办在预览里也拒绝",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      if (options.notes === undefined) throw new HubError(`",
+      "new": "      if (true) throw new HubError(`"
+    },
+    {
+      "name": "T15 TS 预览也追加",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "options.dryRun ? budgetPlan(hub, ts, attempts) : await raiseBudget(hub, ts, attempts, deps);",
+      "new": "await raiseBudget(hub, ts, attempts, deps);"
+    },
+    {
+      "name": "T16 TS 合同版本不看派遣过没有",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const next = pyTruthy(getOf(pyItem(ts, \"contract\"), \"dispatched\")) ? version + 1n : version;",
+      "new": "const next = version + 1n;"
+    },
+    {
+      "name": "T17 TS budget 的审计记了理由",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"validated\", problems.length === 0], [\"chars\", BigInt(codePoints(reason).length)],",
+      "new": "[\"validated\", problems.length === 0], [\"reason\", reason], [\"chars\", BigInt(codePoints(reason).length)],"
+    },
+    {
+      "name": "T18 TS 启动器没把停止交给 config",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "args.command.join(\" \") === \"config hub stop\" ?",
+      "new": "args.command.join(\" \") === \"config hub stops\" ?"
+    },
+    {
+      "name": "T19 TS 启动器没把追加预算交给 config",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "args.command.join(\" \") === \"config hub budget\" ?",
+      "new": "args.command.join(\" \") === \"config hub budgets\" ?"
+    },
+    {
+      "name": "T20 TS CONFIG_COMMANDS 没有 config hub stop",
+      "file": "ts/packages/config/src/cli.ts",
+      "old": "  \"config hub stop\",\n",
+      "new": ""
+    },
+    {
+      "name": "T21 TS CONFIG_COMMANDS 没有 config hub budget",
+      "file": "ts/packages/config/src/cli.ts",
+      "old": "  \"config hub budget\",\n",
+      "new": ""
+    },
+    {
+      "name": "T22 TS 不设内核用的 Python",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (typeof args.context?.executable === \"string\") setKernelPython(args.context.executable);",
+      "new": ""
+    },
+    {
+      "name": "T23 TS 理由照正文的选项名解",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "replyText(String(args.reason_b64), \"--reason-b64\", \"理由\")",
+      "new": "replyText(String(args.reason_b64))"
+    },
+    {
+      "name": "T24 TS pyargs-v1 的 attempts 收小数",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "          \"type\": \"integer\"\n        },\n        \"reason_b64\": {",
+      "new": "          \"type\": \"number\"\n        },\n        \"reason_b64\": {"
+    },
+    {
+      "name": "T25 TS pyargs-v1 的 budget 不要 executable",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "            \"lock_wait_seconds\",\n            \"executable\"",
+      "new": "            \"lock_wait_seconds\""
+    }
+  ]
+}

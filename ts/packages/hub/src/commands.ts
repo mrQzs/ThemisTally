@@ -39,6 +39,7 @@ import { DirLock, Hub, type HubState, canonicalJson, dirLockAlive, ledgerEvents 
 import { budgetUsage } from "./prompt.ts";
 import { quizsResting } from "./quizs.ts";
 import { runnerLock } from "./requeue.ts";
+import { setKernelPython } from "./runpd.ts";
 import { checkSpendCap, describeSpendCap, turnMetrics } from "./spend.ts";
 import { execMarks, jevStuck } from "./runexec.ts";
 import { moveBase, newTaskState, stageBusy, stageStatusTable } from "./taskstate.ts";
@@ -127,9 +128,12 @@ export function configuredParallel(hub: Hub, args: CommandArgs): number {
 
 /**
  * 站主的命令要改某个主任务的状态：这个主任务此刻不能有 runner 在办信（kit_hub.task_quiet）。先挂暂停标记，拿它的 runner 锁；没有 supervisor
- * 时再拿总锁。命令办完撤掉标记。
+ * 时再拿总锁。命令办完撤掉标记。第 234 轮：给了 busy（config hub budget：本机服务的请求里不等 runner 让出锁）时，runner 正在办信就照 busy 报
+ * BLOCKED，不挂标记、不等。
  */
-export async function withTaskQuiet<T>(hub: Hub, task: string, out: CommandOut, deps: EngineDeps, body: () => Promise<T>, wait: number | null = null): Promise<T> {
+export async function withTaskQuiet<T>(hub: Hub, task: string, out: CommandOut, deps: EngineDeps, body: () => Promise<T>, wait: number | null = null,
+  busy: string | null = null): Promise<T> {
+  if (busy !== null && lockAlive(runnerLock(hub, task), deps)) throw new HubError(busy, EXIT_BLOCKED);
   const seconds = wait ?? (supervisorAlive(hub, deps) ? OWNER_WAIT_SECONDS : 1.0);
   const marker = pauseMarker(hub, task);
   mkdirSync(dirname(marker), { recursive: true });
@@ -397,6 +401,30 @@ function markPid(hub: Hub, task: string): PyValue {
 const budgetLine = (key: string): ReturnType<typeof compilePy> => compilePy(`(?m)^- ${key}: *[0-9]+`);
 
 export async function raiseBudget(hub: Hub, ts: PyDict, attempts: bigint, deps: EngineDeps = REAL_ENGINE_DEPS): Promise<[PyDict, string[]]> {
+  const [plan, planned] = budgetPlan(hub, ts, attempts);
+  if (planned.length > 0) return [new Map(), planned];
+  if (pyTruthy(getOf(pyItem(ts, "contract"), "dispatched"))) {
+    const problems = await bumpContractVersion(hub, ts);
+    if (problems.length > 0) return [new Map(), problems];
+  }
+  const [md] = contractPaths(hub, ts);
+  let contract = readText(md);
+  const wall = pyItem(plan, "wall_total") as PyValue[];
+  for (const [key, value] of [["max_attempts_total", attempts], ["max_wall_seconds_total", wall[1] as bigint]] as const) {
+    contract = subn(budgetLine(key), `- ${key}: ${value}`, contract)[0];
+  }
+  writeFileSync(md, contract, "utf8");
+  const change = new Map<string, PyValue>([
+    ["key", pyItem(pyItem(ts, "contract"), "key")], ["attempts", pyItem(plan, "attempts")], ["wall_total", wall],
+  ]);
+  return [change, await deps.revalidateContract(hub, ts, deps)];
+}
+
+/**
+ * kit_hub.budget_plan（第 234 轮拆出，config hub budget 的预览也用）：raiseBudget 动手之前的核对与计算，不写文件。计划的 attempts、wall_total 是合同
+ * Budget 的（现在，追加之后），version 是合同版本的（现在，追加之后：派遣过的出下一版），used 是各版本已领取的 attempt 数。
+ */
+export function budgetPlan(hub: Hub, ts: PyDict, attempts: bigint): [PyDict, string[]] {
   const budget = orMap(getOf(loads(readText(contractPaths(hub, ts)[1]) || "{}"), "budget"));
   const used = budgetUsage(hub, ts);
   const need = BigInt(used.attempts_started + MIN_ATTEMPTS_LEFT);
@@ -414,20 +442,11 @@ export async function raiseBudget(hub: Hub, ts: PyDict, attempts: bigint, deps: 
   for (const key of ["max_attempts_total", "max_wall_seconds_total"]) {
     if (budgetLine(key).finditer(existing).length !== 1) return [new Map(), [`合同 Budget 里找不到唯一的“- ${key}:”行`]];
   }
-  if (pyTruthy(getOf(pyItem(ts, "contract"), "dispatched"))) {
-    const problems = await bumpContractVersion(hub, ts);
-    if (problems.length > 0) return [new Map(), problems];
-  }
-  const [md] = contractPaths(hub, ts);
-  let contract = readText(md);
-  for (const [key, value] of [["max_attempts_total", attempts], ["max_wall_seconds_total", wall]] as const) {
-    contract = subn(budgetLine(key), `- ${key}: ${value}`, contract)[0];
-  }
-  writeFileSync(md, contract, "utf8");
-  const change = new Map<string, PyValue>([
-    ["key", pyItem(pyItem(ts, "contract"), "key")], ["attempts", [total, attempts]], ["wall_total", [wallTotal, wall]],
-  ]);
-  return [change, await deps.revalidateContract(hub, ts, deps)];
+  const version = pyIntOf(pyItem(pyItem(ts, "contract"), "version"));
+  const next = pyTruthy(getOf(pyItem(ts, "contract"), "dispatched")) ? version + 1n : version;
+  return [new Map<string, PyValue>([
+    ["attempts", [total, attempts]], ["wall_total", [wallTotal, wall]], ["version", [version, next]], ["used", BigInt(used.attempts_started)],
+  ]), []];
 }
 
 /** re.subn(pattern, 字面的替换文字, text)：只用于不会空匹配、替换文字里没有反向引用的模式。 */
@@ -486,9 +505,29 @@ export async function cmdTaskBudget(args: CommandArgs, out: CommandOut = new PyO
   const reason = pyStrip(optional(args, "reason") || "");
   if (!reason) throw new HubError("--reason 要写明为什么追加（会记进事件）", EXIT_USAGE);
   const attempts = pyIntOf(args["attempts"] ?? null);
-  const change = await withTaskQuiet(hub, task, out, deps, () => withStateLock(hub, async () => {
+  const change = await withTaskQuiet(hub, task, out, deps, () => ownerBudget(hub, task, attempts, reason, {}, deps));
+  printBudgetRaised(out, task, attempts, change);
+  return EXIT_OK;
+}
+
+/**
+ * config hub budget 另给的几样（kit_hub.owner_budget 的 dry_run、check、after、notes）：dryRun 只核对（不拿锁、什么也不写），交回 budgetPlan 的计划；
+ * check 在读出状态之后、别的核对之前（令牌）；after 在存完状态、放锁之前（审计）；notes 只随 dryRun 给（预览）：执行端正在办写进它、不拒绝。
+ */
+export interface OwnerBudgetOptions {
+  readonly dryRun?: boolean;
+  readonly check?: (state: HubState, ts: PyValue) => void;
+  readonly after?: (change: PyDict, problems: readonly string[]) => void;
+  readonly notes?: string[];
+}
+
+/** kit_hub.owner_budget（第 234 轮从 cmdTaskBudget 抽出；调用方先拿 withTaskQuiet）：拿着信箱的状态锁核对主任务、追加预算（raiseBudget）、记事件。 */
+export async function ownerBudget(hub: Hub, task: string, attempts: bigint, reason: string, options: OwnerBudgetOptions = {},
+  deps: EngineDeps = REAL_ENGINE_DEPS): Promise<PyDict> {
+  const body = async (): Promise<PyDict> => {
     const state = hub.loadState();
     const ts = pyGet(state.tasks(), task) as PyDict | null;
+    options.check?.(state, ts);
     if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
     const status = getOf(ts, "status");
     const key = getOf(pyItem(ts, "contract"), "key");
@@ -497,19 +536,25 @@ export async function cmdTaskBudget(args: CommandArgs, out: CommandOut = new PyO
     }
     const pid = markPid(hub, task);
     if (stageBusy(pyItem(pyItem(ts, "stages"), "5-exec")) || (pyTruthy(pid) && deps.pidAlive(Number(pyIntOf(pid))) !== false)) {
-      throw new HubError(`${task} 的执行端正在办：等它交付再追加`, EXIT_BLOCKED);
+      if (options.notes === undefined) throw new HubError(`${task} 的执行端正在办：等它交付再追加`, EXIT_BLOCKED);
+      options.notes.push(`${task} 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）`);
     }
-    const [raised, problems] = await raiseBudget(hub, ts, attempts, deps);
-    if (raised.size > 0) {
+    const [raised, problems] = options.dryRun ? budgetPlan(hub, ts, attempts) : await raiseBudget(hub, ts, attempts, deps);
+    if (raised.size > 0 && options.dryRun !== true) {
       (pyItem(ts, "exec") as PyDict).set("attempts_left", attemptsLeft(hub, ts));
       await hub.saveState(state); // 新版本合同已经写下：问题也要记在状态里，不然下一次升版撞上同名文件
       await hub.appendEvent("budget.raised", [["task", task], ["reason", reason], ...[...raised].map(([name, value]) => [String(name), value] as const)]);
+      options.after?.(raised, problems);
     }
     if (problems.length > 0) throw new HubError(`预算没有追加成：${problems.join("；")}`, EXIT_BLOCKED);
     return raised;
-  }));
+  };
+  return options.dryRun ? body() : withStateLock(hub, body);
+}
+
+/** kit_hub.budget_raised：追加之后告诉站主的一行（task budget 与 config hub budget 不带 --json 时）。 */
+export function printBudgetRaised(out: CommandOut, task: string, attempts: bigint, change: PyDict): void {
   out.print(`${task} 的预算追加到 ${attempts} 次（合同 ${pyStrValue(pyItem(change, "key"))}）。接着用 send 回复协调人，让它给执行端重发返工`);
-  return EXIT_OK;
 }
 
 /** 已结项的主任务：补做结项收尾。 */
@@ -696,7 +741,9 @@ export function carryNote(carry: string | null, deferred: readonly string[]): st
 /** kit_roles.HUB_REPLY_ACTION、HUB_REPLY_STATE_RE（令牌：被回的信、站主回它的信、主任务的状态，各是 sha256 或 absent）、HUB_REPLY_FACTS。 */
 const HUB_REPLY_ACTION = "hub.reply";
 const HUB_REPLY_STATE_RE = /^v1;letter=(?:[0-9a-f]{64}|absent);replies=(?:[0-9a-f]{64}|absent);task=(?:[0-9a-f]{64}|absent)$/u;
-const HUB_REPLY_FACTS: readonly (readonly [string, (msg: string, task: string) => string])[] = [
+/** 令牌的各项在过期提示里怎么说（次序同令牌）：hub reply、stop、budget 各一张。 */
+type StaleFacts = readonly (readonly [string, (msg: string, task: string) => string])[];
+const HUB_REPLY_FACTS: StaleFacts = [
   ["letter", (msg) => `被回的信 ${msg}`], ["replies", (msg) => `站主对 ${msg} 的回信`], ["task", (_msg, task) => `主任务 ${task} 的状态`],
 ];
 
@@ -727,7 +774,7 @@ export async function hubReply(env: RolesEnv): Promise<number> {
       const found = hubNamedLetter(hubLetterIndex(ctx.repo.agentDir, OWNER), `${replyTo}.md`);
       const token = replyState(hub, ctx.repo.agentDir, ts, found, replyTo);
       seen.state = token;
-      if (args.expect_state != null && token !== args.expect_state) throw replyStale(token, args.expect_state, task, replyTo);
+      replyStale(token, args.expect_state ?? null, task, replyTo);
       replyTarget(found, replyTo, task);
     };
     const after = (msg: string, decision: boolean): void => {
@@ -757,32 +804,32 @@ export async function hubReply(env: RolesEnv): Promise<number> {
   return EXIT_OK;
 }
 
-/** kit_roles._hub_reply_mode：预览与令牌的组合（同 runInWriteMode 的两条），令牌要是预览给的形状。 */
-function replyMode(args: RolesArgs): void {
+/** kit_roles._hub_reply_mode：预览与令牌的组合（同 runInWriteMode 的两条），令牌要是预览给的形状（hub reply、stop、budget 各有各的 stateRe）。 */
+function replyMode(args: RolesArgs, stateRe: RegExp = HUB_REPLY_STATE_RE): void {
   if (args.dry_run === true && args.expect_state != null) throw new ConfigError("--dry-run 与 --expect-state 不能一起用", EXIT_USAGE);
   if (args.dry_run === true && args.json !== true) throw new ConfigError("--dry-run 只输出 JSON：加 --json", EXIT_USAGE);
-  if (args.expect_state != null && !HUB_REPLY_STATE_RE.test(args.expect_state)) {
+  if (args.expect_state != null && !stateRe.test(args.expect_state)) {
     throw new ConfigError("--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state", EXIT_USAGE);
   }
 }
 
 /**
- * kit_roles._hub_reply_text：严格的标准 base64（解出来再编码要逐字还原；Buffer 的解码宽松，靠这一步挡）、strict UTF-8（开头的 BOM 照 Python
- * 留着）、去掉首尾空白不空；换行照 cmd_send 读文件的通用换行。超过 2000 字由 ownerLetter 报。
+ * kit_roles._hub_reply_text：--body-b64 的正文（hub budget 的 --reason-b64 同样解）。严格的标准 base64（解出来再编码要逐字还原；Buffer 的解码宽松，
+ * 靠这一步挡）、strict UTF-8（开头的 BOM 照 Python 留着）、去掉首尾空白不空；换行照 cmd_send 读文件的通用换行。超过 2000 字由 ownerLetter 报。
  */
-function replyText(value: string): string {
+function replyText(value: string, option = "--body-b64", label = "正文"): string {
   const data = Buffer.from(value, "base64");
-  if (data.toString("base64") !== value) throw new ConfigError("--body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", EXIT_USAGE);
+  if (data.toString("base64") !== value) throw new ConfigError(`${option} 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）`, EXIT_USAGE);
   let text: string;
   try {
     text = pyDecodeUtf8(data);
   } catch (error) {
-    if (error instanceof PyUnicodeDecodeError) throw new ConfigError("--body-b64 解出来不是 UTF-8", EXIT_USAGE);
+    if (error instanceof PyUnicodeDecodeError) throw new ConfigError(`${option} 解出来不是 UTF-8`, EXIT_USAGE);
     throw error;
   }
   const CR = String.fromCharCode(13);
   text = text.split(CR + LF).join(LF).split(CR).join(LF);
-  if (!pyStrip(text)) throw new ConfigError("正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有", EXIT_USAGE);
+  if (!pyStrip(text)) throw new ConfigError(`${label}是空的：${option} 解出来去掉首尾空白之后一个字也没有`, EXIT_USAGE);
   return text;
 }
 
@@ -822,13 +869,14 @@ function replyTask(ts: PyValue): string {
   return sha256Hex(encodeUtf8(canonicalJson(facts)));
 }
 
-/** kit_roles._hub_reply_stale：--expect-state 对不上（退出 4），写明三项里哪几项变了。 */
-function replyStale(token: string, expected: string, task: string, msgId: string): ConfigError {
+/** kit_roles._hub_reply_stale：带了 --expect-state 又对不上就退出 4，写明令牌里哪几项变了，次序同令牌（facts：hub reply、stop、budget 各一张）。 */
+function replyStale(token: string, expected: string | null, task: string, msgId: string, facts: StaleFacts = HUB_REPLY_FACTS): void {
+  if (expected === null || token === expected) return;
   const parts = (value: string): Map<string, string> => new Map(value.split(";").slice(1).map((part) => [part.slice(0, part.indexOf("=")), part.slice(part.indexOf("=") + 1)]));
   const mine = parts(token);
   const theirs = parts(expected);
-  const changed = HUB_REPLY_FACTS.filter(([name]) => mine.get(name) !== theirs.get(name)).map(([, label]) => label(msgId, task));
-  return new ConfigError(`${changed.join("、")} 在预览之后变了：什么也没写，重新预览`, EXIT_STALE);
+  const changed = facts.filter(([name]) => mine.get(name) !== theirs.get(name)).map(([, label]) => label(msgId, task));
+  throw new ConfigError(`${changed.join("、")} 在预览之后变了：什么也没写，重新预览`, EXIT_STALE);
 }
 
 /** kit_roles._hub_reply_target：--reply-to 要是站主收件箱里的一封、它的 task-id 等于 --task 或以它加 - 开头。 */
@@ -846,6 +894,156 @@ function replyPreview(owner: OwnerLetter, decision: boolean): PyDict {
     ["from", owner.meta.get("from") ?? null], ["to", owner.meta.get("to") ?? null], ["task_id", owner.meta.get("task-id") ?? null],
     ["in_reply_to", owner.meta.get("in-reply-to") ?? null], ["type", owner.meta.get("type") ?? null], ["decision", decision], ["rework", owner.rework],
     ["carry", owner.carry], ["facts_checked", owner.factsChecked], ["chars", BigInt(codePoints(summary).length)], ["sha256_12", sha256Hex(encodeUtf8(summary)).slice(0, 12)],
+  ]);
+}
+
+// --- config hub stop、config hub budget（站主停止主任务、追加 attempt 预算，r3 第 234 轮）：kit_roles.cmd_hub_stop、cmd_hub_budget 的 TS 一份 -------------------
+
+/**
+ * kit_roles 的 HUB_STOP_*、HUB_BUDGET_*、HUB_RUNNER_BUSY：hub stop 的令牌只有主任务的状态一项（同 hub reply 的 task 项），hub budget 的另有合同与它的
+ * Budget（budgetContract）；hub budget 不等 runner 让出锁。
+ */
+const HUB_STOP_ACTION = "hub.stop";
+const HUB_STOP_STATE_RE = /^v1;task=(?:[0-9a-f]{64}|absent)$/u;
+const HUB_STOP_FACTS: StaleFacts = [["task", (_msg, task) => `主任务 ${task} 的状态`]];
+const HUB_BUDGET_ACTION = "hub.budget";
+const HUB_BUDGET_STATE_RE = /^v1;task=(?:[0-9a-f]{64}|absent);contract=(?:[0-9a-f]{64}|absent)$/u;
+const HUB_BUDGET_FACTS: StaleFacts = [["task", (_msg, task) => `主任务 ${task} 的状态`], ["contract", (_msg, task) => `主任务 ${task} 的合同与预算`]];
+const hubRunnerBusy = (task: string): string => `${task} 的 runner 正在办手上这一步（不等它让出锁）：稍后再试`;
+
+/**
+ * kit_roles.cmd_hub_stop（r3 第 234 轮，界面“停止主任务”的内核一半）：校验与落信是 ownerLetter、ownerSend（send --type 停止 用的同一份），这里多的是
+ * 正文从 --body-b64 解码、没登记与已结项、已停止的拒收、预览与令牌、落信之后的审计。启动器只在这条命令上把它交给 runConfig。
+ */
+export async function hubStop(env: RolesEnv): Promise<number> {
+  const { args, out } = env;
+  replyMode(args, HUB_STOP_STATE_RE);
+  const task = hubTaskArg(String(args.task));
+  const body = replyText(String(args.body_b64));
+  const request: CommandArgs = {
+    task, type: "停止", reply_to: null, rework: null, carry: null, facts_checked: false, decision: false, no_decision: false,
+  };
+  const seen: { state?: string; audit?: string } = {};
+  let owner: OwnerLetter;
+  let stopped: OwnerSent;
+  try {
+    owner = ownerLetter(request, body);
+    const ctx = env.open();
+    const hub = new Hub(ctx.repo.root);
+    const check = (_state: HubState, ts: PyValue): void => {
+      const token = `v1;task=${replyTask(ts)}`;
+      seen.state = token;
+      replyStale(token, args.expect_state ?? null, task, "", HUB_STOP_FACTS);
+      stopTarget(ts, task);
+    };
+    const after = (msg: string): void => {
+      const summary = owner.fields.get("摘要") as string;
+      const digest = sha256Hex(encodeUtf8(summary));
+      seen.audit = appendHubAudit(ctx, HUB_STOP_ACTION, [
+        ["task", task], ["delivered", msg], ["expect_state", args.expect_state ?? null], ["chars", BigInt(codePoints(summary).length)], ["sha256", digest],
+      ]);
+    };
+    stopped = await ownerSend(hub, owner, { dryRun: args.dry_run === true, check, after });
+  } catch (error) {
+    if (error instanceof HubError) throw new ConfigError(error.message, error.code);
+    throw error;
+  }
+  if (args.dry_run === true) {
+    printJson(out, new Map<string, PyValue>([
+      ["dry_run", true], ["action", HUB_STOP_ACTION], ["preview", stopPreview(owner)], ["needs_yes", false], ["notes", []], ["state", seen.state ?? null],
+    ]));
+  } else if (args.json === true) {
+    printJson(out, new Map<string, PyValue>([["delivered", stopped.msg], ["audit", seen.audit ?? null], ["notes", []]]));
+  } else {
+    printOwnerSent(out, stopped.msg as string, false, null, []);
+  }
+  return EXIT_OK;
+}
+
+/** kit_roles._hub_stop_target：停止信只发给进行中（active 或 blocked）的主任务：没登记的、已结项的、已停止的拒收。 */
+function stopTarget(ts: PyValue, task: string): void {
+  if (!(ts instanceof Map)) throw new ConfigError(`没有登记主任务 ${task}`, EXIT_USAGE);
+  const status = ts.get("status") ?? null;
+  if (pyEq(status, "done") || pyEq(status, "stopped")) throw new ConfigError(`主任务 ${task} 已${pyEq(status, "done") ? "结项" : "停止"}`, EXIT_USAGE);
+}
+
+/** kit_roles._hub_stop_preview：将要落的信头（发信人、收信人、主任务、类型），正文只给字数与 sha256 的前 12 位。 */
+function stopPreview(owner: OwnerLetter): PyDict {
+  const summary = owner.fields.get("摘要") as string;
+  const digest = sha256Hex(encodeUtf8(summary));
+  return new Map<string, PyValue>([
+    ["from", owner.meta.get("from") ?? null], ["to", owner.meta.get("to") ?? null], ["task_id", owner.meta.get("task-id") ?? null],
+    ["type", owner.meta.get("type") ?? null], ["chars", BigInt(codePoints(summary).length)], ["sha256_12", digest.slice(0, 12)],
+  ]);
+}
+
+/**
+ * kit_roles.cmd_hub_budget（r3 第 234 轮，界面“追加 attempt 预算”的内核一半）：做的事同 task budget（同一份 ownerBudget、raiseBudget）。理由从
+ * --reason-b64 解码；预览交计划与令牌，执行端正在办写进 notes；确认时先不拿锁核一遍（令牌过期退出 4，执行端还在办照 task budget 拒绝），runner
+ * 正在办手上这一步也不等、拒绝；拿到它的锁之后照 task budget 在信箱的状态锁里重新核对、追加，记审计。启动器只在这条命令上把它交给 runConfig。
+ */
+export async function hubBudget(env: RolesEnv): Promise<number> {
+  const { args, out } = env;
+  replyMode(args, HUB_BUDGET_STATE_RE);
+  const task = hubTaskArg(String(args.task));
+  const reason = pyStrip(replyText(String(args.reason_b64), "--reason-b64", "理由"));
+  const attempts = pyIntOf((args.attempts ?? null) as PyValue);
+  // 追加时 raiseBudget 要跑调度器（runPd）：照 hub 的入口用启动器给的 Python（pi_dispatch.TS_CONFIG_PYTHON）；没给就由 runPd 照旧报“没有设定”
+  if (typeof args.context?.executable === "string") setKernelPython(args.context.executable);
+  const seen: { state?: string; audit?: string } = {};
+  const notes: string[] = [];
+  let plan: PyDict;
+  try {
+    const ctx = env.open();
+    const hub = new Hub(ctx.repo.root);
+    const check = (_state: HubState, ts: PyValue): void => {
+      const token = `v1;task=${replyTask(ts)};contract=${budgetContract(hub, ts)}`;
+      seen.state = token;
+      replyStale(token, args.expect_state ?? null, task, "", HUB_BUDGET_FACTS);
+    };
+    const after = (change: PyDict, problems: readonly string[]): void => {
+      seen.audit = appendHubAudit(ctx, HUB_BUDGET_ACTION, [
+        ["task", task], ["expect_state", args.expect_state ?? null], ["contract", pyItem(change, "key")], ["attempts", pyItem(change, "attempts")],
+        ["wall_total", pyItem(change, "wall_total")], ["validated", problems.length === 0], ["chars", BigInt(codePoints(reason).length)],
+        ["sha256", sha256Hex(encodeUtf8(reason))],
+      ]);
+    };
+    plan = await ownerBudget(hub, task, attempts, reason, args.dry_run === true ? { dryRun: true, check, notes } : { dryRun: true, check });
+    if (args.dry_run !== true) {
+      plan = await withTaskQuiet(hub, task, out, REAL_ENGINE_DEPS, () => ownerBudget(hub, task, attempts, reason, { check, after }), 1.0, hubRunnerBusy(task));
+    }
+  } catch (error) {
+    if (error instanceof HubError) throw new ConfigError(error.message, error.code);
+    throw error;
+  }
+  if (args.dry_run === true) {
+    printJson(out, new Map<string, PyValue>([
+      ["dry_run", true], ["action", HUB_BUDGET_ACTION], ["preview", budgetPreview(task, plan, reason)], ["needs_yes", false], ["notes", notes], ["state", seen.state ?? null],
+    ]));
+  } else if (args.json === true) {
+    printJson(out, new Map<string, PyValue>([["contract", pyItem(plan, "key")], ["attempts", attempts], ["audit", seen.audit ?? null], ["notes", []]]));
+  } else {
+    printBudgetRaised(out, task, attempts, plan);
+  }
+  return EXIT_OK;
+}
+
+/** kit_roles._hub_budget_contract：现在的合同键、派遣过没有、合同 JSON 的 Budget 段（raiseBudget 读的那一份），照 canonicalJson 取 sha256；没登记、合同还没写的 absent。 */
+function budgetContract(hub: Hub, ts: PyValue): string {
+  const contract = ts instanceof Map && ts.get("contract") instanceof Map ? (ts.get("contract") as PyDict) : new Map<string, PyValue>();
+  const key = contract.get("key") ?? null;
+  if (!pyTruthy(key)) return "absent";
+  const budget = getOf(loads(readText(contractPaths(hub, ts as PyDict)[1]) || "{}"), "budget");
+  const facts = new Map<string, PyValue>([["key", key], ["dispatched", pyTruthy(contract.get("dispatched") ?? null)], ["budget", budget]]);
+  return sha256Hex(encodeUtf8(canonicalJson(facts)));
+}
+
+/** kit_roles._hub_budget_preview：主任务、合同版本（现在，追加之后）、各版本已领取的 attempt、两项上限（现在，追加之后），理由只给字数与 sha256 的前 12 位。 */
+function budgetPreview(task: string, plan: PyDict, reason: string): PyDict {
+  const digest = sha256Hex(encodeUtf8(reason));
+  return new Map<string, PyValue>([
+    ["task_id", task], ["version", pyItem(plan, "version")], ["attempts_used", pyItem(plan, "used")], ["max_attempts_total", pyItem(plan, "attempts")],
+    ["max_wall_seconds_total", pyItem(plan, "wall_total")], ["chars", BigInt(codePoints(reason).length)], ["sha256_12", digest.slice(0, 12)],
   ]);
 }
 

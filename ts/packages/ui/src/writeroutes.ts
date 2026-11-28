@@ -152,11 +152,13 @@ export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
 /**
  * U4：内核已经有预览（--dry-run）、界面的写路由还没做的写命令。T031 把 config hub set、config hub unset 挪进了
  * OPEN_WRITE_COMMAND_PATHS；T083 片一把 config hub reply 也挪了进去（它的令牌是 v1;letter=…;replies=…;task=…，
- * checkPreview 按 action 另核，见 HUB_REPLY_STATE_RE）。现在是空数组，导出保留给后续片：内核再加可预览的写命令时
- * 照旧会被 W2 拦下来，要么给它做路由，要么在这里写明等哪一片。
- * write-argv.test.ts 的 W2 核对“开放的加上这里的 = 内核里带 --dry-run 的写命令”。
+ * checkPreview 按 action 另核，见 HUB_REPLY_STATE_RE）。内核再加可预览的写命令时照旧会被 W2 拦下来，要么给它做路由，
+ * 要么在这里写明等哪一片。write-argv.test.ts 的 W2 核对“开放的加上这里的 = 内核里带 --dry-run 的写命令”。
+ * config hub stop、config hub budget（r3 第 234 轮，站主停止主任务、追加 attempt 预算）：路由与界面是 D2b 的下一片；
+ * 令牌分别是 v1;task=… 与 v1;task=…;contract=…（scripts/kit_roles.py 的 HUB_STOP_STATE_RE、HUB_BUDGET_STATE_RE），
+ * 不合本文件 STATE_RE 与 HUB_REPLY_STATE_RE 的形状，接路由时另核。
  */
-export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = [];
+export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = ["config hub stop", "config hub budget"];
 
 /** U4：显式不开放的写命令，每条带一句理由；命令路径都不在 OPEN_WRITE_COMMAND_PATHS 里，也都被内核解析器拒绝。 */
 export const NOT_OPEN_WRITE_COMMANDS: readonly { readonly path: readonly string[]; readonly reason: string }[] = [

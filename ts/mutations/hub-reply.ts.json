@@ -59,8 +59,8 @@
     {
       "name": "T08 TS --expect-state 不比",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "      if (args.expect_state != null && token !== args.expect_state) throw replyStale(",
-      "new": "      if (false) throw replyStale("
+      "old": "  if (expected === null || token === expected) return;",
+      "new": "  if (true) return;"
     },
     {
       "name": "T09 TS 落信在比对之前",
@@ -131,8 +131,8 @@
     {
       "name": "T20 TS 空正文照收",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "  if (!pyStrip(text)) throw new ConfigError(\"正文是空的",
-      "new": "  if (false) throw new ConfigError(\"正文是空的"
+      "old": "  if (!pyStrip(text)) throw new ConfigError(",
+      "new": "  if (false) throw new ConfigError("
     },
     {
       "name": "T21 TS 不做通用换行",
@@ -155,7 +155,7 @@
     {
       "name": "T24 TS 令牌的形状不核",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "  if (args.expect_state != null && !HUB_REPLY_STATE_RE.test(args.expect_state)) {",
+      "old": "  if (args.expect_state != null && !stateRe.test(args.expect_state)) {",
       "new": "  if (false) {"
     },
     {

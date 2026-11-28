@@ -8130,6 +8130,26 @@ BUDGET_LINE = "(?m)^- %s: *[0-9]+"
 def raise_budget(hub: Hub, ts: Dict[str, Any], attempts: int) -> Tuple[Dict[str, Any], List[str]]:
     """合同出下一版，max_attempts_total 改成 attempts；累计墙钟不够再跑 MIN_ATTEMPTS_LEFT 次时一并补足。
     返回（改动，问题）。"""
+    plan, problems = budget_plan(hub, ts, attempts)
+    if problems:
+        return {}, problems
+    if ts["contract"].get("dispatched"):
+        problems = bump_contract_version(hub, ts)
+        if problems:
+            return {}, problems
+    md, _js = contract_paths(hub, ts)
+    text = read_text(md)
+    for key, value in (("max_attempts_total", attempts), ("max_wall_seconds_total", plan["wall_total"][1])):
+        text = re.sub(BUDGET_LINE % key, "- %s: %d" % (key, value), text)
+    md.write_text(text, encoding="utf-8", newline="\n")
+    change = {"key": ts["contract"]["key"], "attempts": plan["attempts"], "wall_total": plan["wall_total"]}
+    return change, revalidate_contract(hub, ts)
+
+
+def budget_plan(hub: Hub, ts: Dict[str, Any], attempts: int) -> Tuple[Dict[str, Any], List[str]]:
+    """raise_budget 动手之前的核对与计算，不写文件（第 234 轮拆出，config hub budget 的预览也用）：交回（计划，问题）。计划的 attempts、
+    wall_total 是合同 Budget 的 max_attempts_total、max_wall_seconds_total（现在，追加之后），version 是合同版本（现在，追加之后：派遣过的
+    出下一版，同 bump_contract_version），used 是各版本已领取的 attempt 数。"""
     budget = json.loads(read_text(contract_paths(hub, ts)[1]) or "{}").get("budget") or {}
     used = budget_usage(hub, ts)
     need = used["attempts_started"] + MIN_ATTEMPTS_LEFT
@@ -8143,18 +8163,9 @@ def raise_budget(hub: Hub, ts: Dict[str, Any], attempts: int) -> Tuple[Dict[str,
     for key in ("max_attempts_total", "max_wall_seconds_total"):
         if len(re.findall(BUDGET_LINE % key, current)) != 1:
             return {}, ["合同 Budget 里找不到唯一的“- %s:”行" % key]
-    if ts["contract"].get("dispatched"):
-        problems = bump_contract_version(hub, ts)
-        if problems:
-            return {}, problems
-    md, _js = contract_paths(hub, ts)
-    text = read_text(md)
-    for key, value in (("max_attempts_total", attempts), ("max_wall_seconds_total", wall)):
-        text = re.sub(BUDGET_LINE % key, "- %s: %d" % (key, value), text)
-    md.write_text(text, encoding="utf-8", newline="\n")
-    change = {"key": ts["contract"]["key"], "attempts": [budget.get("max_attempts_total"), attempts],
-              "wall_total": [budget.get("max_wall_seconds_total"), wall]}
-    return change, revalidate_contract(hub, ts)
+    version = int(ts["contract"]["version"])
+    return {"attempts": [budget.get("max_attempts_total"), attempts], "wall_total": [budget.get("max_wall_seconds_total"), wall],
+            "version": [version, version + 1 if ts["contract"].get("dispatched") else version], "used": used["attempts_started"]}, []
 
 
 def cmd_task_cap(args: argparse.Namespace) -> int:
@@ -8199,28 +8210,51 @@ def cmd_task_budget(args: argparse.Namespace) -> int:
     if not reason:
         raise HubError("--reason 要写明为什么追加（会记进事件）", EXIT_USAGE)
     with task_quiet(hub, args.task):
-        with DirLock(hub.root / ".lock"):
-            state = hub.load_state()
-            ts = state["tasks"].get(args.task)
-            if ts is None:
-                raise HubError("没有登记主任务 %s" % args.task, EXIT_USAGE)
-            if ts.get("status") in ("done", "stopped") or not ts["contract"].get("key"):
-                raise HubError("%s 是 %s、合同 %s：没有可追加预算的执行阶段" % (
-                    args.task, ts.get("status"), ts["contract"].get("key") or "还没写"), EXIT_USAGE)
-            mark = exec_marks(hub) / ("%s.json" % args.task)
-            pid = json.loads(read_text(mark) or "{}").get("pid") if mark.is_file() else None
-            if stage_busy(ts["stages"]["5-exec"]) or (pid and pd.pid_alive(int(pid)) is not False):
-                raise HubError("%s 的执行端正在办：等它交付再追加" % args.task, EXIT_BLOCKED)
-            change, problems = raise_budget(hub, ts, args.attempts)
-            if change:
-                ts["exec"]["attempts_left"] = attempts_left(hub, ts)
-                hub.save_state(state)  # 新版本合同已经写下：问题也要记在状态里，不然下一次升版撞上同名文件
-                hub.append_event("budget.raised", task=args.task, reason=reason, **change)
-            if problems:
-                raise HubError("预算没有追加成：" + "；".join(problems), EXIT_BLOCKED)
-    print("%s 的预算追加到 %d 次（合同 %s）。接着用 send 回复协调人，让它给执行端重发返工"
-          % (args.task, args.attempts, change["key"]))
+        change = owner_budget(hub, args.task, args.attempts, reason)
+    budget_raised(args.task, args.attempts, change)
     return EXIT_OK
+
+
+def owner_budget(hub: Hub, task: str, attempts: int, reason: str, dry_run: bool = False,
+                 check: Optional[Callable[[Dict[str, Any], Optional[Dict[str, Any]]], None]] = None,
+                 after: Optional[Callable[[Dict[str, Any], List[str]], None]] = None,
+                 notes: Optional[List[str]] = None) -> Dict[str, Any]:
+    """拿着信箱的状态锁核对主任务、追加预算（raise_budget）、记事件（第 234 轮从 cmd_task_budget 抽出；调用方先拿 task_quiet）：交回
+    raise_budget 的改动。config hub budget 另给几样：dry_run 只核对（不拿锁、什么也不写），交回 budget_plan 的计划；check(state, ts) 在
+    读出状态之后、别的核对之前（令牌）；after(改动, 问题) 在存完状态、放锁之前（审计）；notes 只随 dry_run 给（预览）：执行端正在办
+    不拒绝，写进 notes。"""
+    lock = contextlib.nullcontext() if dry_run else DirLock(hub.root / ".lock")
+    with lock:
+        state = hub.load_state()
+        ts = state["tasks"].get(task)
+        if check is not None:
+            check(state, ts)
+        if ts is None:
+            raise HubError("没有登记主任务 %s" % task, EXIT_USAGE)
+        if ts.get("status") in ("done", "stopped") or not ts["contract"].get("key"):
+            raise HubError("%s 是 %s、合同 %s：没有可追加预算的执行阶段" % (
+                task, ts.get("status"), ts["contract"].get("key") or "还没写"), EXIT_USAGE)
+        mark = exec_marks(hub) / ("%s.json" % task)
+        pid = json.loads(read_text(mark) or "{}").get("pid") if mark.is_file() else None
+        if stage_busy(ts["stages"]["5-exec"]) or (pid and pd.pid_alive(int(pid)) is not False):
+            if notes is None:
+                raise HubError("%s 的执行端正在办：等它交付再追加" % task, EXIT_BLOCKED)
+            notes.append("%s 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）" % task)
+        change, problems = budget_plan(hub, ts, attempts) if dry_run else raise_budget(hub, ts, attempts)
+        if change and not dry_run:
+            ts["exec"]["attempts_left"] = attempts_left(hub, ts)
+            hub.save_state(state)  # 新版本合同已经写下：问题也要记在状态里，不然下一次升版撞上同名文件
+            hub.append_event("budget.raised", task=task, reason=reason, **change)
+            if after is not None:
+                after(change, problems)
+        if problems:
+            raise HubError("预算没有追加成：" + "；".join(problems), EXIT_BLOCKED)
+    return change
+
+
+def budget_raised(task: str, attempts: int, change: Dict[str, Any]) -> None:
+    """追加之后告诉站主的一行（task budget 与 config hub budget 不带 --json 时）。"""
+    print("%s 的预算追加到 %d 次（合同 %s）。接着用 send 回复协调人，让它给执行端重发返工" % (task, attempts, change["key"]))
 
 
 def cmd_task_cleanup(args: argparse.Namespace) -> int:
@@ -8694,13 +8728,18 @@ def pause_requested(hub: Hub, task: str) -> bool:
 
 
 @contextlib.contextmanager
-def task_quiet(hub: Hub, task: str, wait: Optional[float] = None):
+def task_quiet(hub: Hub, task: str, wait: Optional[float] = None, busy: Optional[str] = None):
     """站主的命令要改某个主任务的状态（task close、cleanup、exec-recheck）：这个主任务此刻不能有 runner 在办信。
     拿它的 runner 锁，supervisor 就不会给它起 runner；串行的 hub 办所有主任务的信，还要拿总锁。并行时总锁一直在
     supervisor 手里，它自己不办信，不用等（第 21 轮：此前一律拿总锁，并行时这三个命令都拿不到锁）。
 
     第 42 轮：runner 拿着锁直到闲下来退出，T012 一封接一封有信，站主的 task budget 重试半小时也插不进去。
-    并行时先挂暂停标记：runner 办完手上这一步就让出锁，supervisor 不再给它起 runner，命令办完撤掉标记。"""
+    并行时先挂暂停标记：runner 办完手上这一步就让出锁，supervisor 不再给它起 runner，命令办完撤掉标记。
+
+    第 234 轮：给了 busy（config hub budget：本机服务的请求里不等 runner 让出锁，那可能要一小时）时，这个主任务的 runner 正在办信
+    就照 busy 报 EXIT_BLOCKED，不挂暂停标记、不等。"""
+    if busy is not None and lock_alive(runner_lock(hub, task)):
+        raise HubError(busy, EXIT_BLOCKED)
     if wait is None:
         wait = OWNER_WAIT_SECONDS if supervisor_alive(hub) else 1.0
     marker = pause_marker(hub, task)

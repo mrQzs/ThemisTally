@@ -37,6 +37,8 @@ export const CONFIG_COMMANDS = [
   "config rollback",
   ...ROLES_COMMANDS.map((path) => `config ${path}`),
   "config hub reply",
+  "config hub stop",
+  "config hub budget",
   ...PROBE_COMMANDS.map((path) => `config ${path}`),
   ...PLUGINS_ACTIONS.map((action) => `plugins ${action}`),
 ];
@@ -97,14 +99,16 @@ function runPlugins(args: PluginsArgs & WriteModeArgs, kit: Kit, lockWait: numbe
 }
 
 /**
- * hubMetrics：config hub metrics 要的 hub 统计（r3 第 228 轮）；hubReply：config hub reply 的落信（第 231 轮）。启动器只在这两条命令上交来
- * （hub 包依赖 config，这里引不到它）。
+ * hubMetrics：config hub metrics 要的 hub 统计（r3 第 228 轮）；hubReply：config hub reply 的落信（第 231 轮）；hubStop、hubBudget：config hub stop
+ * 的停止与 config hub budget 的追加预算（第 234 轮）。启动器只在各自那条命令上交来（hub 包依赖 config，这里引不到它）。
  */
 export async function runConfig(
   args: ConfigArgs & WriteArgs & WriteModeArgs & { readonly context?: ConfigContext },
   out: PyOut,
   hubMetrics: HubMetricsSource | null = null,
   hubReply: HubReplyCommand | null = null,
+  hubStop: HubReplyCommand | null = null,
+  hubBudget: HubReplyCommand | null = null,
 ): Promise<number> {
   const kitRoot = args.context?.kit_root;
   const rawWait = args.context?.lock_wait_seconds;
@@ -140,9 +144,14 @@ export async function runConfig(
         return inWriteMode(args) ? runInWriteMode(args, out, handler) : handler(out);
       }
       case "config hub reply":
-        // kit_config.cmd_hub_reply：预览与令牌比的是信箱里的事实、拿的是信箱的状态锁，不走写模式
-        if (hubReply === null) throw new ConfigError("内部错误：启动器没有交来 hub 的回信（config hub reply）");
-        return await hubReply({ args: args as unknown as RolesArgs, out, open: () => writeContext(args, kit, lockWait, out), hubMetrics });
+      case "config hub stop":
+      case "config hub budget": {
+        // kit_config.HUB_OWNER_COMMANDS（第 231、234 轮）：预览与令牌比的是信箱与合同里的事实、拿的是信箱的锁，不走写模式
+        const path = args.command.join(" ");
+        const command = path === "config hub reply" ? hubReply : path === "config hub stop" ? hubStop : hubBudget;
+        if (command === null) throw new ConfigError(`内部错误：启动器没有交来 hub 的这条命令（${path}）`);
+        return await command({ args: args as unknown as RolesArgs, out, open: () => writeContext(args, kit, lockWait, out), hubMetrics });
+      }
       default: {
         const path = args.command.slice(1).join(" ");
         const rolesEnv = (o: PyOut): RolesEnv => ({ args: args as unknown as RolesArgs, out: o, open: () => writeContext(args, kit, lockWait, o), hubMetrics });

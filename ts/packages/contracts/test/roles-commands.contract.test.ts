@@ -11,11 +11,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { BODY_LIMIT } from "@themis/config/roles-binding";
+import { CONTRACT_EXECUTOR_LINE } from "@themis/hub/constants";
 import { Hub, canonicalState } from "@themis/hub/mailbox";
 import { newTaskState } from "@themis/hub/taskstate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Command, CONTEXT, RUNNERS, type Runner, gitRepo, normalize, run, shown, state } from "./config-cli.ts";
 import { REPO, removeDir, scratchDir } from "./harness.ts";
+import { git as fixtureGit } from "./repo-fixtures.ts";
 
 const ROOT = realpathSync.native(scratchDir("roles-cmd"));
 const BIN = join(ROOT, "bin");
@@ -1326,6 +1328,10 @@ interface ReplyScene {
   readonly expect: readonly string[];
   readonly absent?: readonly string[];
   readonly check?: (stdouts: readonly string[], repo: string) => void;
+  /** 夹具仓库目录名的前缀（缺省 hub-reply；第 234 轮的场景另用一个，同一个 ROOT 下不撞名） */
+  readonly prefix?: string;
+  /** 跑完之后比哪些文件（缺省 replyFiles：信箱与审计） */
+  readonly files?: (repo: string) => string;
 }
 
 /**
@@ -1354,7 +1360,7 @@ function replyFiles(repo: string): string {
 
 /** 一种实现在一份新摆的夹具上跑完一个场景：逐步的（退出码、stdout、stderr）与最后的文件，落下的 msg-id 依次换成 <MSG1>…，再照 normalize 遮仓库、审计号与时刻。 */
 function replyRun(runner: Runner, scene: ReplyScene, index: number): { steps: unknown[]; files: string; stdouts: string[]; repo: string } {
-  const repo = gitRepo(join(ROOT, `hub-reply-${index}-${runner}`));
+  const repo = gitRepo(join(ROOT, `${scene.prefix ?? "hub-reply"}-${index}-${runner}`));
   scene.setup(repo);
   const raw: { status: number | null; stdout: string; stderr: string }[] = [];
   for (const step of scene.steps) {
@@ -1370,7 +1376,7 @@ function replyRun(runner: Runner, scene: ReplyScene, index: number): { steps: un
   const ids: string[] = [];
   for (const item of raw) for (const found of item.stdout.matchAll(OWNER_MSG)) if (found[0] !== EARLIER && !ids.includes(found[0])) ids.push(found[0]);
   const swap = (text: string): string => ids.reduce((acc, id, at) => acc.replaceAll(id, `<MSG${at + 1}>`), text);
-  const text = normalize(swap(`${JSON.stringify(raw)}${LF}#####${LF}${replyFiles(repo)}`), repo);
+  const text = normalize(swap(`${JSON.stringify(raw)}${LF}#####${LF}${(scene.files ?? replyFiles)(repo)}`), repo);
   const [steps, files] = text.split(`${LF}#####${LF}`);
   return { steps: JSON.parse(steps ?? "[]") as unknown[], files: files ?? "", stdouts: raw.map((item) => item.stdout), repo };
 }
@@ -1491,22 +1497,273 @@ const REPLY_SCENES: readonly ReplyScene[] = [
   },
 ];
 
+/** 一个场景在四种实现上各跑一遍：Python 的退出码、该有与不该有的文字、check，其余三种逐步的输出与最后的文件都与 Python 一致。 */
+function agreeOnScene(scene: ReplyScene, index: number): void {
+  const [python, ...others] = RUNNERS.map((runner) => ({ runner, ...replyRun(runner, scene, index) }));
+  const first = python as { steps: unknown[]; files: string; stdouts: string[]; repo: string };
+  const steps = first.steps as Record<string, unknown>[];
+  expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.exits);
+  const text = `${steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF)}${LF}${first.files}`.split(CR + LF).join(LF);
+  for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+  for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+  scene.check?.(first.stdouts, first.repo);
+  for (const other of others) {
+    const differ = other.steps.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+    expect(differ === -1 ? null : { runner: other.runner, python: steps[differ], other: other.steps[differ] }).toEqual(null);
+    expect(other.files, `${other.runner} 跑完的信箱与审计`).toBe(first.files);
+  }
+}
+
 describe("hub reply（r3 第 231 轮，站主回信）", () => {
   for (const [index, scene] of REPLY_SCENES.entries()) {
-    it(scene.name, () => {
-      const [python, ...others] = RUNNERS.map((runner) => ({ runner, ...replyRun(runner, scene, index) }));
-      const first = python as { steps: unknown[]; files: string; stdouts: string[]; repo: string };
-      const steps = first.steps as Record<string, unknown>[];
-      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.exits);
-      const text = `${steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF)}${LF}${first.files}`.split(CR + LF).join(LF);
-      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
-      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
-      scene.check?.(first.stdouts, first.repo);
-      for (const other of others) {
-        const differ = other.steps.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
-        expect(differ === -1 ? null : { runner: other.runner, python: steps[differ], other: other.steps[differ] }).toEqual(null);
-        expect(other.files, `${other.runner} 跑完的信箱与审计`).toBe(first.files);
-      }
-    }, 600_000);
+    it(scene.name, () => agreeOnScene(scene, index), 600_000);
+  }
+});
+
+// --- hub stop、hub budget（r3 第 234 轮，站主停止主任务、追加 attempt 预算）：stop 的校验与落信同 kit_hub.py send --type 停止，没登记、已结项、
+// 已停止的拒收；budget 做的事同 kit_hub.py task budget（合同出下一版、改 max_attempts_total）。budget 追加时 revalidate_contract 照真的跑（真的
+// derive-json、validate 与 contract_requirements），所以夹具先提交一个固定作者与时刻的空提交当 base_sha，合同写成过得了内核要求的样子。
+// 每种实现各在一份新摆的夹具上跑同一串命令，逐步的输出与最后的信箱、审计（budget 另有合同目录）都与 Python 一致 -------------------------------
+
+const STOP_STATE = /^v1;task=[0-9a-f]{64}$/u;
+const BUDGET_STATE = /^v1;task=[0-9a-f]{64};contract=[0-9a-f]{64}$/u;
+const TICK = String.fromCharCode(96);
+const REASON = "内核用掉了一次";
+const EXEC_BUSY = "T001 的执行端正在办：等它交付再追加";
+const TOO_FEW = "预算没有追加成：--attempts 要大于现在的 3、不超过 20，而且至少 5（已用掉 3 次，返工之后还要留一次）";
+const TOKEN_SHAPE = "ERROR: --expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state";
+
+interface StopOptions {
+  readonly task?: string;
+  readonly body?: string;
+  readonly b64?: string;
+  readonly dryRun?: boolean;
+  readonly expectState?: string;
+  readonly json?: boolean;
+}
+/** hub stop：argv 照给的选项拼（正文缺省是“先停”的 base64），pyargs 是 argparse 的 Namespace。 */
+function stopCommand(options: StopOptions = {}): Command {
+  const task = options.task ?? "T001";
+  const body = options.b64 ?? b64Of(options.body ?? "先停");
+  const json = options.json ?? Boolean(options.dryRun);
+  const argv = [
+    "--task", task, "--body-b64", body, ...(options.dryRun ? ["--dry-run"] : []),
+    ...(options.expectState !== undefined ? [`--expect-state=${options.expectState}`] : []), ...(json ? ["--json"] : []),
+  ];
+  return roles(["hub", "stop"], argv, { task, body_b64: body, dry_run: Boolean(options.dryRun), expect_state: options.expectState ?? null, json });
+}
+
+interface BudgetOptions {
+  readonly task?: string;
+  readonly attempts?: number;
+  readonly reason?: string;
+  readonly b64?: string;
+  readonly dryRun?: boolean;
+  readonly expectState?: string;
+  readonly json?: boolean;
+}
+/**
+ * hub budget：argv 照给的选项拼（--attempts 缺省 5，理由缺省是 REASON 的 base64），pyargs 的 attempts 是 argparse 交来的 int；context 另带
+ * executable（pi_dispatch.TS_CONFIG_PYTHON：追加时 TS 跑调度器用的 Python，同 Python 这一边用的那个）。
+ */
+function budgetCommand(options: BudgetOptions = {}): Command {
+  const task = options.task ?? "T001";
+  const attempts = options.attempts ?? 5;
+  const reason = options.b64 ?? b64Of(options.reason ?? REASON);
+  const json = options.json ?? Boolean(options.dryRun);
+  const argv = [
+    "--task", task, "--attempts", String(attempts), "--reason-b64", reason, ...(options.dryRun ? ["--dry-run"] : []),
+    ...(options.expectState !== undefined ? [`--expect-state=${options.expectState}`] : []), ...(json ? ["--json"] : []),
+  ];
+  const fields = { task, attempts: BigInt(attempts), reason_b64: reason, dry_run: Boolean(options.dryRun), expect_state: options.expectState ?? null, json };
+  const context = { ...CONTEXT, executable: process.env["THEMIS_PYTHON"] ?? "python" };
+  return { label: ["hub", "budget", ...argv].join(" "), argv: ["hub", "budget", ...argv], args: (repo) => ({ command: ["config", "hub", "budget"], repo, ...fields, context }) };
+}
+
+/** t001-doc.v3：plan-fixtures 那份最小合同，改成过得了内核的 contract_requirements（禁改本片门禁、V01 跑本片门禁、集成 local_branch, merge、名册的执行模型）。 */
+function budgetMd(base: string): string {
+  return [
+    "# TASK: t001-doc", "", "## Identity", "- plan_version: 3", `- base_sha: ${base}`, "- risk_level: low", "- authorized_actions: local_edit, local_test",
+    "- integration_actions: local_branch, merge", CONTRACT_EXECUTOR_LINE, "", "## Goal", "改一个文件。", "", "## Non-goals", "无", "",
+    "## Repository facts", `- ${TICK}src/a.ts${TICK} 已有`, "", "## Scope", "- allowed_modified_files: src/a.ts", "- allowed_new_files: 无",
+    "- allowed_deleted_files: 无", "- forbidden_paths: tests/test_gate_t001_*.py", "- dependency_changes: forbidden", "", "## Behavior contract", "照旧。", "",
+    "## Steps", "1. 改。", "", "## Validation commands",
+    `- V01（必要，基线应失败）：${TICK}python -m pytest tests/test_gate_t001_baseline.py -q${TICK} · cwd：仓库根 · 超时：300s`, "",
+    "## Definition of done", "- D01: 行为正确；证据：V01", "", "## Stop conditions", "无", "", "## Budget", "- max_attempts_total: 3",
+    "- max_wall_seconds_per_attempt: 1200", "- max_wall_seconds_total: 2400", "", "## Report back", "照常。", "", "## Forbidden", "无", "",
+  ].join(LF);
+}
+
+/**
+ * hub budget 的夹具：hub reply 那份信箱；T001 的合同 t001-doc.v3（派遣过），执行阶段 failed（预算用完、协调人来问时的样子）；runs 里三个领取过的
+ * attempt，各用了 600 秒；先提交一个固定作者与时刻的空提交当 base_sha（四份夹具的提交号相同）。
+ */
+function budgetMailbox(repo: string): void {
+  replyMailbox(repo, (ts) => {
+    ts.set("contract", new Map<string, PyValue>([["key", "t001-doc.v3"], ["version", 3n], ["dispatched", true], ["md", ".agent/plans/t001-doc.v3.md"]]));
+    ts.set("exec", new Map<string, PyValue>([["run_dir", "r"], ["check_ok", false], ["attempts_left", 0n]]));
+    ((ts.get("stages") as PyDict).get("5-exec") as PyDict).set("status", "failed");
+  });
+  fixtureGit(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  const plans = join(repo, ".agent", "plans");
+  put(join(plans, "t001-doc.v3.md"), budgetMd(fixtureGit(repo, "rev-parse", "HEAD")));
+  put(join(plans, "t001-doc.v3.json"), JSON.stringify({ budget: { max_attempts_total: 3, max_wall_seconds_per_attempt: 1200, max_wall_seconds_total: 2400 } }));
+  for (const name of ["attempt-001", "attempt-002", "attempt-003"]) {
+    const attempt = join(repo, ".agent", "runs", "t001-doc", name);
+    mkdirSync(join(attempt, "claim"), { recursive: true });
+    put(join(attempt, "run.json"), JSON.stringify({ wall_seconds: 600 }));
+  }
+}
+
+/**
+ * budget 跑完之后比的文件：信箱与审计（replyFiles），加上合同目录里的各份文件原样。账本里 dispatcher.called 的 impl 遮掉：它记的是选择文件选了哪一套
+ * 调度器，契约的 Python 这一边经 harness 用的是全选 python 的选择文件，TS 的 runPd 读内核目录下真的那份（生产上两边读同一份，记的相同）。
+ */
+function budgetFiles(repo: string): string {
+  const plans = join(repo, ".agent", "plans");
+  const names = existsSync(plans) ? readdirSync(plans).sort() : [];
+  const files = [replyFiles(repo), ...names.map((name) => `plans/${name}${LF}${readFileSync(join(plans, name), "utf8")}`)].join(`${LF}=====${LF}`);
+  return files.replace(/"impl": "(?:python|ts)"/gu, '"impl": "<impl>"');
+}
+
+/** 执行标记与 runner 的锁：pid 写这个测试进程自己的（活着），用完删掉，不进最后比的文件。 */
+const execMark = (repo: string): string => join(mailboxOf(repo), "ledger", "exec-active", "T001.json");
+const runnerHeld = (repo: string): string => join(mailboxOf(repo), ".runners", "T001");
+
+const OWNER_SCENES: readonly ReplyScene[] = [
+  {
+    name: "hub stop 的用法错误与拒收：报一行错、退出 2、stdout 空，什么也不写；先核组合、令牌形状、任务号、正文，再核主任务（没登记、已结项、已停止）",
+    prefix: "hub-stop",
+    setup: (repo) => replyMailbox(repo),
+    steps: [
+      stopCommand({ dryRun: true, expectState: `v1;task=${"1".repeat(64)}` }), stopCommand({ dryRun: true, json: false, task: "T01" }),
+      stopCommand({ expectState: `v1;letter=absent;replies=absent;task=${"1".repeat(64)}` }), stopCommand({ task: "T01", b64: "QQ" }),
+      stopCommand({ b64: "QQ" }), stopCommand({ b64: Buffer.from([0xc0, 0xaf]).toString("base64") }), stopCommand({ body: ` ${LF}` }),
+      stopCommand({ body: "长".repeat(2001) }), stopCommand({ task: "T003" }), stopCommand({ task: "T003", dryRun: true }),
+      { act: editState((tasks) => Object.assign(tasks["T002"] as object, { status: "done" })) },
+      stopCommand({ task: "T002", json: true }),
+      { act: editState((tasks) => Object.assign(tasks["T002"] as object, { status: "stopped" })) },
+      stopCommand({ task: "T002", dryRun: true }),
+    ],
+    exits: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, null, 2, null, 2],
+    expect: [
+      "ERROR: --dry-run 与 --expect-state 不能一起用", "ERROR: --dry-run 只输出 JSON：加 --json", TOKEN_SHAPE, "ERROR: 任务号要是 T 加 3 到 6 位数字：T01",
+      "ERROR: --body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", "ERROR: --body-b64 解出来不是 UTF-8",
+      "ERROR: 正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有", "ERROR: 信有 2001 字，超过 2000 字：压缩一下，或把细节写进仓库里的文件、在信里给路径",
+      "ERROR: 没有登记主任务 T003", "ERROR: 主任务 T002 已结项", "ERROR: 主任务 T002 已停止",
+    ],
+    absent: ['"delivered"', "已投递", '"dry_run"'],
+    check: (stdouts, repo) => {
+      expect(stdouts.filter((stdout) => stdout !== ""), "stdout 都是空的").toEqual([]);
+      expect(existsSync(join(repo, ".agent", "audit")), "没有审计").toBe(false);
+    },
+  },
+  {
+    name: "hub stop：预览的令牌只有主任务的状态一项、什么也不写；带令牌落信（--json 交 msg-id 与审计号），同一个令牌再用退出 4；文字照 send 的一行，审计不记正文",
+    prefix: "hub-stop",
+    setup: (repo) => replyMailbox(repo),
+    steps: [
+      stopCommand({ dryRun: true }), (stdouts) => stopCommand({ json: true, expectState: tokenOf(stdouts[0]) }),
+      (stdouts) => stopCommand({ expectState: tokenOf(stdouts[0]) }), stopCommand({ dryRun: true, task: "T002" }),
+      { act: editState((tasks) => Object.assign(tasks["T002"] as object, { notes: ["一条备注"], coordinator_rejections: 3 })) },
+      (stdouts) => stopCommand({ task: "T002", expectState: tokenOf(stdouts[3]), body: `第一行${CR}${LF}第二行` }),
+    ],
+    exits: [0, 0, 4, 0, null, 0],
+    expect: ['"action": "hub.stop"', '"type": "停止"', '"delivered": "<MSG1>"', '"audit": "<aud0>"', `ERROR: 主任务 T001 的状态${STALE_TAIL}`, "已投递 <MSG2>",
+      "type: 停止", "摘要: 第一行", '"actor": "user"'],
+    absent: ["management.jsonl", "已记为站主决定"],
+    check: (stdouts, repo) => {
+      const preview = JSON.parse(stdouts[0] ?? "{}") as Record<string, unknown>;
+      expect(Object.keys(preview), "顶层的键与次序").toEqual(["dry_run", "action", "preview", "needs_yes", "notes", "state"]);
+      expect(preview["preview"]).toEqual({ from: "站主", to: "womovie-c8", task_id: "T001", type: "停止", chars: 2, sha256_12: sha256Of("先停").slice(0, 12) });
+      expect([preview["needs_yes"], preview["notes"]]).toEqual([false, []]);
+      expect(String(preview["state"])).toMatch(STOP_STATE);
+      expect(Object.keys(JSON.parse(stdouts[1] ?? "{}"))).toEqual(["delivered", "audit", "notes"]);
+      expect(stdouts[2], "过期时 stdout 空").toBe("");
+      const lines = readFileSync(join(repo, ".agent", "audit", "hub.jsonl"), "utf8").split(LF).filter((line) => line !== "");
+      expect(lines.length).toBe(2);
+      expect(Object.keys(JSON.parse(lines[0] ?? "{}")), "sort_keys 写出").toEqual([
+        "action", "actor", "at", "audit_id", "chars", "delivered", "expect_state", "record_type", "schema_version", "sha256", "task"]);
+      expect(lines.join(LF), "审计不记正文").not.toContain("先停");
+      const tasks = (JSON.parse(readFileSync(stateOf(repo), "utf8")) as { tasks: Record<string, Record<string, unknown>> }).tasks;
+      expect([tasks["T001"]?.["status"], tasks["T002"]?.["status"]]).toEqual(["stopped", "stopped"]);
+    },
+  },
+  {
+    name: "hub budget 的用法错误与拒收：组合、令牌形状、任务号、理由先报；没登记、没有合同、已结项照 task budget 退出 2，上限不对退出 3；执行端或 runner 正在办都不等、退出 3（预览把前者写进 notes）；什么也不写",
+    prefix: "hub-budget",
+    setup: (repo) => budgetMailbox(repo),
+    files: budgetFiles,
+    steps: [
+      budgetCommand({ dryRun: true, expectState: `v1;task=${"1".repeat(64)};contract=absent` }), budgetCommand({ expectState: `v1;task=${"1".repeat(64)}` }),
+      budgetCommand({ task: "T001-5-exec", b64: "QQ" }), budgetCommand({ b64: "QQ=" }), budgetCommand({ b64: Buffer.from([0xed, 0xa0, 0x80]).toString("base64") }),
+      budgetCommand({ reason: `${String.fromCharCode(0x3000)}${CR}${LF}` }), budgetCommand({ task: "T003" }), budgetCommand({ task: "T002", dryRun: true }),
+      budgetCommand({ attempts: 4 }), budgetCommand({ attempts: 21, dryRun: true }),
+      { act: (repo) => put(execMark(repo), JSON.stringify({ pid: process.pid, task: "T001" })) },
+      budgetCommand({ dryRun: true }), budgetCommand({ json: true }),
+      // 执行端跑的时候它的 runner 一直拿着锁：先不拿锁核一遍，报的是执行端正在办，不是 runner
+      { act: (repo) => put(join(runnerHeld(repo), "owner.json"), JSON.stringify({ pid: process.pid, token: "contract", at: REPLY_AT })) },
+      budgetCommand({}),
+      { act: (repo) => unlinkSync(execMark(repo)) },
+      budgetCommand({}), budgetCommand({ dryRun: true }),
+      { act: (repo) => removeDir(runnerHeld(repo)) },
+      { act: editState((tasks) => Object.assign(tasks["T001"] as object, { status: "done" })) },
+      budgetCommand({}),
+    ],
+    exits: [2, 2, 2, 2, 2, 2, 2, 2, 3, 3, null, 0, 3, null, 3, null, 3, 0, null, null, 2],
+    expect: [
+      "ERROR: --dry-run 与 --expect-state 不能一起用", TOKEN_SHAPE, "ERROR: 任务号要是 T 加 3 到 6 位数字：T001-5-exec",
+      "ERROR: --reason-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", "ERROR: --reason-b64 解出来不是 UTF-8",
+      "ERROR: 理由是空的：--reason-b64 解出来去掉首尾空白之后一个字也没有", "ERROR: 没有登记主任务 T003", "ERROR: T002 是 active、合同 还没写：没有可追加预算的执行阶段",
+      `ERROR: ${TOO_FEW}`, `"${EXEC_BUSY}（这时确认会被拒绝，稍后再试）"`, `ERROR: ${EXEC_BUSY}`,
+      "ERROR: T001 的 runner 正在办手上这一步（不等它让出锁）：稍后再试", "ERROR: T001 是 done、合同 t001-doc.v3：没有可追加预算的执行阶段",
+    ],
+    absent: ['"contract": "t001-doc', "budget.raised"],
+    check: (stdouts, repo) => {
+      expect(stdouts.filter((stdout) => stdout !== "").length, "只有两次预览交了 JSON").toBe(2);
+      expect(existsSync(join(repo, ".agent", "audit")), "没有审计").toBe(false);
+      expect(existsSync(join(repo, ".agent", "plans", "t001-doc.v4.md")), "没出新版本").toBe(false);
+    },
+  },
+  {
+    name: "hub budget：预览给合同版本、已用与两项上限的前后和两项令牌；带令牌追加（真的 derive-json、validate），--json 交新合同键与审计号；同一个令牌再用退出 4；"
+      + "没派遣过的 v4 就地改、令牌只过期合同一项；文字照 task budget 的一行",
+    prefix: "hub-budget",
+    setup: (repo) => budgetMailbox(repo),
+    files: budgetFiles,
+    steps: [
+      budgetCommand({ dryRun: true }), (stdouts) => budgetCommand({ json: true, expectState: tokenOf(stdouts[0]) }),
+      (stdouts) => budgetCommand({ attempts: 6, expectState: tokenOf(stdouts[0]) }), budgetCommand({ dryRun: true, attempts: 6 }),
+      (stdouts) => budgetCommand({ attempts: 6, expectState: tokenOf(stdouts[3]) }), (stdouts) => budgetCommand({ attempts: 7, expectState: tokenOf(stdouts[3]) }),
+    ],
+    exits: [0, 0, 4, 0, 0, 4],
+    expect: ['"action": "hub.budget"', '"contract": "t001-doc.v4"', '"audit": "<aud0>"', `ERROR: 主任务 T001 的状态、主任务 T001 的合同与预算${STALE_TAIL}`,
+      "T001 的预算追加到 6 次（合同 t001-doc.v4）。接着用 send 回复协调人，让它给执行端重发返工", `ERROR: 主任务 T001 的合同与预算${STALE_TAIL}`,
+      '"event": "budget.raised"', '"event": "contract.bumped"', "- max_attempts_total: 6", "- max_wall_seconds_total: 4200"],
+    check: (stdouts, repo) => {
+      const at = (index: number): Record<string, unknown> => JSON.parse(stdouts[index] ?? "{}") as Record<string, unknown>;
+      expect(Object.keys(at(0)), "顶层的键与次序").toEqual(["dry_run", "action", "preview", "needs_yes", "notes", "state"]);
+      expect(at(0)["preview"]).toEqual({
+        task_id: "T001", version: [3, 4], attempts_used: 3, max_attempts_total: [3, 5], max_wall_seconds_total: [2400, 4200], chars: 7,
+        sha256_12: sha256Of(REASON).slice(0, 12),
+      });
+      expect(String(at(0)["state"])).toMatch(BUDGET_STATE);
+      expect(Object.keys(at(1))).toEqual(["contract", "attempts", "audit", "notes"]);
+      expect([at(1)["contract"], at(1)["attempts"], at(1)["notes"]]).toEqual(["t001-doc.v4", 5, []]);
+      expect((at(3)["preview"] as Record<string, unknown>)["version"], "v4 还没派遣：就地改").toEqual([4, 4]);
+      const lines = readFileSync(join(repo, ".agent", "audit", "hub.jsonl"), "utf8").split(LF).filter((line) => line !== "");
+      expect(lines.length).toBe(2);
+      const first = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+      expect(Object.keys(first), "sort_keys 写出").toEqual([
+        "action", "actor", "at", "attempts", "audit_id", "chars", "contract", "expect_state", "record_type", "schema_version", "sha256", "task", "validated", "wall_total"]);
+      expect([first["attempts"], first["wall_total"], first["contract"], first["validated"], first["sha256"]]).toEqual([[3, 5], [2400, 4200], "t001-doc.v4", true, sha256Of(REASON)]);
+      expect(lines.join(LF), "审计不记理由原文").not.toContain(REASON);
+    },
+  },
+];
+
+describe("hub stop、hub budget（r3 第 234 轮，站主停止主任务、追加 attempt 预算）", () => {
+  for (const [index, scene] of OWNER_SCENES.entries()) {
+    it(scene.name, () => agreeOnScene(scene, index), 600_000);
   }
 });

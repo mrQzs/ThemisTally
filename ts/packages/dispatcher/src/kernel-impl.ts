@@ -23,7 +23,7 @@ export const TS_CONFIG_COMMANDS = table([
   ["config", "show"], ["config", "validate"], ["config", "set"], ["config", "unset"], ["config", "history"], ["config", "rollback"], ["config", "init"],
   ["config", "decisions"], ["config", "secret"], ["config", "runtime", "list"], ["config", "runtime", "scan"], ["config", "runtime", "add"],
   ["config", "runtime", "remove"], ["config", "runtime", "probe"], ["config", "models"], ["config", "profile", "show"], ["config", "profile", "add"],
-  ["config", "profile", "edit"], ["config", "profile", "remove"], ["config", "role", "show"], ["config", "role", "set"], ["config", "hub", "show"], ["config", "hub", "status"], ["config", "hub", "letters"], ["config", "hub", "metrics"], ["config", "hub", "reply"], ["config", "hub", "set"], ["config", "hub", "unset"], ["config", "quizs", "providers"], ["config", "quizs", "live"],
+  ["config", "profile", "edit"], ["config", "profile", "remove"], ["config", "role", "show"], ["config", "role", "set"], ["config", "hub", "show"], ["config", "hub", "status"], ["config", "hub", "letters"], ["config", "hub", "metrics"], ["config", "hub", "reply"], ["config", "hub", "stop"], ["config", "hub", "budget"], ["config", "hub", "set"], ["config", "hub", "unset"], ["config", "quizs", "providers"], ["config", "quizs", "live"],
   ["config", "preset", "list"],
   ["config", "preset", "show"], ["config", "preset", "save"], ["config", "preset", "use"], ["config", "preset", "diff"], ["config", "preset", "remove"],
   ["config", "doctor"], ["plugins", "list"], ["plugins", "show"], ["plugins", "verify"], ["plugins", "enable"], ["plugins", "disable"],

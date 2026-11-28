@@ -80,8 +80,8 @@
     {
       "name": "P11 --expect-state 不比",
       "file": "scripts/kit_roles.py",
-      "old": "            if args.expect_state is not None and token != args.expect_state:",
-      "new": "            if False:"
+      "old": "    if expected is None or token == expected:",
+      "new": "    if True:"
     },
     {
       "name": "P12 落信在比对之前",
@@ -92,8 +92,8 @@
     {
       "name": "P13 过期提示列出全部三项",
       "file": "scripts/kit_roles.py",
-      "old": "changed = [label % {\"msg\": msg_id, \"task\": task} for name, label in HUB_REPLY_FACTS if mine[name] != theirs[name]]",
-      "new": "changed = [label % {\"msg\": msg_id, \"task\": task} for name, label in HUB_REPLY_FACTS]"
+      "old": "changed = [label % {\"msg\": msg_id, \"task\": task} for name, label in facts if mine[name] != theirs[name]]",
+      "new": "changed = [label % {\"msg\": msg_id, \"task\": task} for name, label in facts]"
     },
     {
       "name": "P14 过期时退出 2",
@@ -194,7 +194,7 @@
     {
       "name": "P30 令牌的形状不核",
       "file": "scripts/kit_roles.py",
-      "old": "    if args.expect_state is not None and not HUB_REPLY_STATE_RE.fullmatch(args.expect_state):",
+      "old": "    if args.expect_state is not None and not state_re.fullmatch(args.expect_state):",
       "new": "    if False:"
     },
     {
@@ -218,7 +218,7 @@
     {
       "name": "P34 hub reply 也走写模式",
       "file": "scripts/kit_config.py",
-      "old": "        if args.func is not cmd_hub_reply and hasattr(args, ",
+      "old": "        if args.func not in HUB_OWNER_COMMANDS and hasattr(args, ",
       "new": "        if hasattr(args, "
     }
   ]

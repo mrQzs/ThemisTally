@@ -83,6 +83,8 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"], ["config", "hub", "metrics", "--json"],
     ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
       "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
+    ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],
+    ["config", "hub", "budget", "--task", "T072", "--attempts", "5", "--reason-b64", "QQ==", "--dry-run", "--json"],
     ["config", "quizs", "providers", "--json"], ["config", "quizs", "live"],
     ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"], ["config", "preset", "use", "day", "--expect-state=v1;config=x"],
     ["config", "preset", "diff", "a", "b"], ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],
@@ -154,6 +156,33 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     for (const key of ["task", "reply_to", "decision", "no_decision", "rework", "carry", "facts_checked", "body_b64", "dry_run", "expect_state", "json"] as const) {
       const { [key]: _dropped, ...without } = base;
       expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+  });
+
+  it("config hub stop 与 config hub budget（第 234 轮）：task、body_b64、reason_b64 是字符串，attempts 是整数，expect_state 是字符串或 null，开关是布尔；budget 的 context 另带 executable；缺哪个、多一个都不过", () => {
+    const context = { kit_root: "C:/k", lock_wait_seconds: 5 };
+    const stop = { command: ["config", "hub", "stop"], repo: null, task: "T072", body_b64: "QQ==", dry_run: true, expect_state: null, json: true, context };
+    const budget = {
+      command: ["config", "hub", "budget"], repo: null, task: "T072", attempts: 5, reason_b64: "QQ==", dry_run: false, expect_state: "v1;task=absent", json: false,
+      context: { ...context, executable: "C:/py/python.exe" },
+    };
+    expect(schemaErrors("pyargs-v1", stop)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", budget)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...budget, context }), "budget 的 context 缺 executable").not.toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...stop, context: budget.context }), "stop 的 context 不带 executable").not.toEqual([]);
+    for (const [key, value] of [["task", null], ["body_b64", null], ["dry_run", "true"], ["expect_state", 4], ["json", null], ["reply_to", "m"], ["attempts", 5]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...stop, [key]: value }), `stop 的 ${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const [key, value] of [["attempts", "5"], ["attempts", 5.5], ["attempts", null], ["reason_b64", null], ["dry_run", 1], ["body_b64", "QQ=="]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...budget, [key]: value }), `budget 的 ${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["task", "body_b64", "dry_run", "expect_state", "json"] as const) {
+      const { [key]: _dropped, ...without } = stop;
+      expect(schemaErrors("pyargs-v1", without), `stop 缺 ${key}`).not.toEqual([]);
+    }
+    for (const key of ["task", "attempts", "reason_b64", "dry_run", "expect_state", "json"] as const) {
+      const { [key]: _dropped, ...without } = budget;
+      expect(schemaErrors("pyargs-v1", without), `budget 缺 ${key}`).not.toEqual([]);
     }
   });
 });

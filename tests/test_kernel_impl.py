@@ -716,6 +716,8 @@ CONFIG_SAMPLES = [
     ["config", "hub", "metrics", "--json"],
     ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
      "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
+    ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],
+    ["config", "hub", "budget", "--task", "T072", "--attempts", "5", "--reason-b64", "QQ==", "--dry-run", "--json"],
     ["config", "preset", "show", "day"], ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"],
     ["config", "preset", "use", "day", "--expect-state=v1;config=x"], ["config", "preset", "diff", "a", "b"],
     ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],
@@ -766,6 +768,10 @@ def test_config_handoff_passes_the_parsed_arguments_and_the_context():
         "cadence_seconds"] == 60
     # plugins 自己的 --repo 优先，与 kit_plugins.main 一样
     assert pd.config_handoff(args_of(["--repo", "C:/a", "plugins", "--repo", "C:/b", "list"]))["repo"] == "C:/b"
+    # r3 第 234 轮：config hub budget 追加时 TS 要跑调度器，context 另带 executable（同 hub 的转交）；hub stop 不带
+    budget = pd.config_handoff(args_of(["config", "hub", "budget", "--task", "T001", "--attempts", "5", "--reason-b64", "QQ=="]))
+    assert budget["context"] == {"kit_root": str(pd.KIT_ROOT), "lock_wait_seconds": kit_config.LOCK_WAIT_SECONDS, "executable": sys.executable}
+    assert "executable" not in pd.config_handoff(args_of(["config", "hub", "stop", "--task", "T001", "--body-b64", "QQ=="]))["context"]
     assert pd.config_handoff(args_of(["--repo", "C:/a", "plugins", "list"]))["repo"] == "C:/a"
 
 

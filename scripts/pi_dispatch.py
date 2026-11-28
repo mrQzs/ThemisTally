@@ -230,6 +230,8 @@ TS_CONFIG_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
     ("config", "hub", "metrics"): ("repo", "json"),
     ("config", "hub", "reply"): ("repo", "task", "reply_to", "decision", "no_decision", "rework", "carry", "facts_checked", "body_b64",
                                  "dry_run", "expect_state", "json"),
+    ("config", "hub", "stop"): ("repo", "task", "body_b64", "dry_run", "expect_state", "json"),
+    ("config", "hub", "budget"): ("repo", "task", "attempts", "reason_b64", "dry_run", "expect_state", "json"),
     ("config", "hub", "set"): ("repo", "post", "profile", "fallback", "yes", "dry_run", "json", "expect_state"),
     ("config", "hub", "unset"): ("repo", "post", "yes", "dry_run", "json", "expect_state"),
     ("config", "quizs", "providers"): ("repo", "json"),
@@ -10508,7 +10510,14 @@ def config_handoff(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     pyargs: Dict[str, Any] = {"command": list(path)}
     pyargs.update((key, getattr(parsed, "command" if key == "command_option" else key)) for key in keys)
     pyargs["context"] = {"kit_root": str(KIT_ROOT), "lock_wait_seconds": kit_config.LOCK_WAIT_SECONDS}
+    if path in TS_CONFIG_PYTHON:
+        pyargs["context"]["executable"] = sys.executable
     return pyargs
+
+
+#: 转交时 context 另带 executable（sys.executable）的 config 命令（r3 第 234 轮）：config hub budget 追加时要跑调度器的 derive-json、validate
+#: （kit_hub.run_pd），TS 的 hub 没有 sys.executable，照 hub 的转交（kit_hub.hub_handoff 的 executable）由启动器给
+TS_CONFIG_PYTHON = (("config", "hub", "budget"),)
 
 
 def dispatcher_handoff(args: argparse.Namespace, impl: Dict[str, str]) -> Optional[Dict[str, Any]]:

@@ -986,6 +986,20 @@ def cmd_hub_reply(args: argparse.Namespace) -> int:
     return int(_kit_roles().cmd_hub_reply(args))
 
 
+def cmd_hub_stop(args: argparse.Namespace) -> int:
+    """config hub stop（r3 第 234 轮）：站主停止一个主任务，由 kit_roles 办；同 hub reply 不走 run_in_write_mode。"""
+    return int(_kit_roles().cmd_hub_stop(args))
+
+
+def cmd_hub_budget(args: argparse.Namespace) -> int:
+    """config hub budget（r3 第 234 轮）：站主追加主任务的 attempt 预算，由 kit_roles 办；同 hub reply 不走 run_in_write_mode。"""
+    return int(_kit_roles().cmd_hub_budget(args))
+
+
+#: 站主经界面改信箱与主任务的命令（第 231、234 轮）：令牌比的是信箱与合同里的事实、拿的是信箱的锁，main 不交给 run_in_write_mode
+HUB_OWNER_COMMANDS = (cmd_hub_reply, cmd_hub_stop, cmd_hub_budget)
+
+
 def _kit_roles() -> Any:
     """惰性导入 scripts/kit_roles.py：只有配置里有 v3 键时才需要它（D12）。"""
     try:
@@ -1701,7 +1715,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_roles_command("cmd_role"))
 
     p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信，"
-                                   "metrics 读各工人、各主任务的回合用量；reply 是站主回一封站主收件箱里的信")
+                                   "metrics 读各工人、各主任务的回合用量；reply 是站主回一封站主收件箱里的信，stop 停止一个主任务，"
+                                   "budget 追加主任务的 attempt 预算")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
     q.add_argument("--json", action="store_true")
@@ -1739,6 +1754,32 @@ def build_parser() -> argparse.ArgumentParser:
                    help="预览给的 state：在信箱的状态锁里重算，主任务、被回的信或站主对它的回信在预览之后变了就退出 4、不落信")
     q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或落下的 msg-id、生效的决定与审计编号")
     q.set_defaults(func=cmd_hub_reply)
+    q = actions.add_parser("stop", help="站主停止一个主任务（r3 第 234 轮）：给协调人发“停止”信，校验与落信同 kit_hub.py send --type 停止，"
+                                        "正文经 --body-b64 交；没登记、已结项、已停止的拒收；--dry-run --json 预览，--expect-state 带预览给的令牌"
+                                        "执行；落信后记审计 .agent/audit/hub.jsonl")
+    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字")
+    q.add_argument("--body-b64", required=True, dest="body_b64", metavar="B64",
+                   help="正文（为什么停）：UTF-8 的标准 base64（不用命令行传原文，避开引号与换行），去掉首尾空白后 1 到 2000 字")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="只预览，不落信、不改状态（要与 --json 一起用）：信头与 state 令牌")
+    q.add_argument("--expect-state", dest="expect_state", metavar="STATE",
+                   help="预览给的 state：在信箱的状态锁里重算，主任务的状态在预览之后变了就退出 4、不落信")
+    q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或落下的 msg-id 与审计编号")
+    q.set_defaults(func=cmd_hub_stop)
+    q = actions.add_parser("budget", help="站主追加主任务的 attempt 预算（r3 第 234 轮）：同 kit_hub.py task budget（合同出下一版，"
+                                          "max_attempts_total 改成 N），理由经 --reason-b64 交；--dry-run --json 预览，--expect-state 带预览给的令牌"
+                                          "执行；执行端正在办、runner 正在办手上这一步都不等、拒绝；追加后记审计 .agent/audit/hub.jsonl")
+    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字")
+    q.add_argument("--attempts", type=int, required=True,
+                   help="新的 max_attempts_total（各版本累计）：大于现在的、不超过 20，至少是已用掉的加 2")
+    q.add_argument("--reason-b64", required=True, dest="reason_b64", metavar="B64",
+                   help="为什么追加（记进事件）：UTF-8 的标准 base64，去掉首尾空白不空")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="只预览，不改合同与状态（要与 --json 一起用）：合同版本、已用与追加前后的上限、state 令牌")
+    q.add_argument("--expect-state", dest="expect_state", metavar="STATE",
+                   help="预览给的 state：主任务的状态、合同或它的 Budget 在预览之后变了就退出 4、什么也不改")
+    q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或追加之后的合同、上限与审计编号")
+    q.set_defaults(func=cmd_hub_budget)
     q = actions.add_parser("set", help="<岗位> <profile>；适配器要在这个岗位允许的范围里")
     q.add_argument("post")
     q.add_argument("profile")
@@ -1880,7 +1921,7 @@ def main(argv: Optional[Sequence[str]] = None, repo: Optional[str] = None) -> in
         return EXIT_USAGE
     check_parsed(parser, args)
     try:
-        if args.func is not cmd_hub_reply and hasattr(args, "dry_run") and (args.dry_run or args.json or args.expect_state is not None):
+        if args.func not in HUB_OWNER_COMMANDS and hasattr(args, "dry_run") and (args.dry_run or args.json or args.expect_state is not None):
             return run_in_write_mode(args)
         return int(args.func(args))
     except ConfigError as exc:

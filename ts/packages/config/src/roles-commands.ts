@@ -59,6 +59,11 @@ export interface RolesArgs {
   readonly facts_checked?: boolean;
   readonly dry_run?: boolean;
   readonly expect_state?: string | null;
+  /** hub budget 的 --attempts（argparse 的 int）与 --reason-b64（原样字符串），r3 第 234 轮；hub stop 只用 --task、--body-b64 与预览、令牌 */
+  readonly attempts?: bigint | number;
+  readonly reason_b64?: string;
+  /** 启动器的 context：hub budget 另带 executable（pi_dispatch.TS_CONFIG_PYTHON：追加时跑调度器用的 Python） */
+  readonly context?: { readonly executable?: unknown };
   readonly host?: string | null;
   readonly cadence_seconds?: bigint | number | null;
   readonly name?: string;
@@ -94,7 +99,7 @@ export interface RolesEnv {
 
 /**
  * config hub reply（r3 第 231 轮）：校验与落信是 hub 包的 ownerLetter、ownerSend（kit_hub.py send 用的同一份），config 引不到它们，由启动器交来
- * @themis/hub 的 hubReply（kit_roles.cmd_hub_reply 的 TS 一份）。
+ * @themis/hub 的 hubReply（kit_roles.cmd_hub_reply 的 TS 一份）。第 234 轮的 config hub stop、config hub budget 同样由启动器交来 hubStop、hubBudget。
  */
 export type HubReplyCommand = (env: RolesEnv) => Promise<number>;
 

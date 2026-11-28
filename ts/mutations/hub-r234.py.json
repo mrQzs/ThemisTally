@@ -1,0 +1,225 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "tests/test_kernel_impl.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "HubStop or HubBudget or config_handoff or config_and_plugins_leaf"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "S01 stop 的令牌不算主任务的状态",
+      "file": "scripts/kit_roles.py",
+      "old": "seen[\"state\"] = token = \"v1;task=%s\" % _hub_reply_task(kh, ts)",
+      "new": "seen[\"state\"] = token = \"v1;task=absent\""
+    },
+    {
+      "name": "S02 stop 的 --expect-state 不比",
+      "file": "scripts/kit_roles.py",
+      "old": "            _hub_reply_stale(token, args.expect_state, task, \"\", HUB_STOP_FACTS)",
+      "new": "            pass"
+    },
+    {
+      "name": "S03 停止信不拒已结项的主任务",
+      "file": "scripts/kit_roles.py",
+      "old": "    if ts.get(\"status\") in (\"done\", \"stopped\"):\n        raise _error(\"主任务 %s 已%s\"",
+      "new": "    if ts.get(\"status\") == \"stopped\":\n        raise _error(\"主任务 %s 已%s\""
+    },
+    {
+      "name": "S04 没登记的主任务也发停止信",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not isinstance(ts, dict):\n        raise _error(\"没有登记主任务 %s\" % task, EXIT_USAGE)",
+      "new": "    if False:\n        raise _error(\"没有登记主任务 %s\" % task, EXIT_USAGE)"
+    },
+    {
+      "name": "S05 停止信的类型不是停止",
+      "file": "scripts/kit_roles.py",
+      "old": "request = argparse.Namespace(task=task, type=\"停止\",",
+      "new": "request = argparse.Namespace(task=task, type=\"回复\","
+    },
+    {
+      "name": "S06 stop 的审计记了正文",
+      "file": "scripts/kit_roles.py",
+      "old": "\"task\": task, \"delivered\": msg, \"expect_state\": args.expect_state, \"chars\": len(body), \"sha256\": digest})",
+      "new": "\"task\": task, \"delivered\": msg, \"expect_state\": args.expect_state, \"chars\": len(body), \"body\": body, \"sha256\": digest})"
+    },
+    {
+      "name": "S07 stop 的预览也落信",
+      "file": "scripts/kit_roles.py",
+      "old": "msg = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after)[0]",
+      "new": "msg = kh.owner_send(hub, request, meta, fields, dry_run=False, check=check, after=after)[0]"
+    },
+    {
+      "name": "S08 stop 认 hub reply 的令牌形状",
+      "file": "scripts/kit_roles.py",
+      "old": "    _hub_reply_mode(args, HUB_STOP_STATE_RE)",
+      "new": "    _hub_reply_mode(args)"
+    },
+    {
+      "name": "S09 stop 的预览交了正文",
+      "file": "scripts/kit_roles.py",
+      "old": "\"type\": meta[\"type\"], \"chars\": len(body),",
+      "new": "\"type\": meta[\"type\"], \"body\": body, \"chars\": len(body),"
+    },
+    {
+      "name": "B01 budget 的令牌不算合同",
+      "file": "scripts/kit_roles.py",
+      "old": "\"v1;task=%s;contract=%s\" % (_hub_reply_task(kh, ts), _hub_budget_contract(kh, hub, ts))",
+      "new": "\"v1;task=%s;contract=%s\" % (_hub_reply_task(kh, ts), \"absent\")"
+    },
+    {
+      "name": "B02 budget 的令牌不算主任务的状态",
+      "file": "scripts/kit_roles.py",
+      "old": "\"v1;task=%s;contract=%s\" % (_hub_reply_task(kh, ts), _hub_budget_contract(kh, hub, ts))",
+      "new": "\"v1;task=%s;contract=%s\" % (\"absent\", _hub_budget_contract(kh, hub, ts))"
+    },
+    {
+      "name": "B03 合同一项不算派遣过没有",
+      "file": "scripts/kit_roles.py",
+      "old": "    facts = {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\")), \"budget\": budget}",
+      "new": "    facts = {\"key\": contract[\"key\"], \"budget\": budget}"
+    },
+    {
+      "name": "B04 合同一项不算 Budget 段",
+      "file": "scripts/kit_roles.py",
+      "old": "    facts = {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\")), \"budget\": budget}",
+      "new": "    facts = {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\"))}"
+    },
+    {
+      "name": "B05 budget 的 --expect-state 不比",
+      "file": "scripts/kit_roles.py",
+      "old": "            _hub_reply_stale(token, args.expect_state, task, \"\", HUB_BUDGET_FACTS)",
+      "new": "            pass"
+    },
+    {
+      "name": "B06 确认时不先核执行端（runner 拿着锁时报成 runner）",
+      "file": "scripts/kit_roles.py",
+      "old": "check=check, notes=notes if args.dry_run else None)",
+      "new": "check=check, notes=notes)"
+    },
+    {
+      "name": "B07 runner 正在办也等",
+      "file": "scripts/kit_roles.py",
+      "old": "            with kh.task_quiet(hub, task, wait=1.0, busy=HUB_RUNNER_BUSY % task):",
+      "new": "            with kh.task_quiet(hub, task, wait=1.0):"
+    },
+    {
+      "name": "B08 task_quiet 的 busy 不起作用",
+      "file": "scripts/kit_hub.py",
+      "old": "    if busy is not None and lock_alive(runner_lock(hub, task)):",
+      "new": "    if False:"
+    },
+    {
+      "name": "B09 预览也拿信箱的状态锁",
+      "file": "scripts/kit_hub.py",
+      "old": "    lock = contextlib.nullcontext() if dry_run else DirLock(hub.root / \".lock\")",
+      "new": "    lock = DirLock(hub.root / \".lock\")"
+    },
+    {
+      "name": "B10 执行端正在办在预览里也拒绝",
+      "file": "scripts/kit_hub.py",
+      "old": "            if notes is None:\n                raise HubError(\"%s 的执行端正在办：等它交付再追加\" % task, EXIT_BLOCKED)",
+      "new": "            if True:\n                raise HubError(\"%s 的执行端正在办：等它交付再追加\" % task, EXIT_BLOCKED)"
+    },
+    {
+      "name": "B11 执行端正在办的提醒不进 notes",
+      "file": "scripts/kit_hub.py",
+      "old": "            notes.append(\"%s 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）\" % task)",
+      "new": "            pass"
+    },
+    {
+      "name": "B12 预览也追加",
+      "file": "scripts/kit_hub.py",
+      "old": "        change, problems = budget_plan(hub, ts, attempts) if dry_run else raise_budget(hub, ts, attempts)",
+      "new": "        change, problems = raise_budget(hub, ts, attempts)"
+    },
+    {
+      "name": "B13 预览的合同版本不看派遣过没有",
+      "file": "scripts/kit_hub.py",
+      "old": "\"version\": [version, version + 1 if ts[\"contract\"].get(\"dispatched\") else version]",
+      "new": "\"version\": [version, version + 1]"
+    },
+    {
+      "name": "B14 budget 的审计记了理由",
+      "file": "scripts/kit_roles.py",
+      "old": "\"wall_total\": change[\"wall_total\"], \"validated\": not problems, \"chars\": len(reason), \"sha256\": digest})",
+      "new": "\"wall_total\": change[\"wall_total\"], \"validated\": not problems, \"chars\": len(reason), \"reason\": reason, \"sha256\": digest})"
+    },
+    {
+      "name": "B15 审计的 validated 写死",
+      "file": "scripts/kit_roles.py",
+      "old": "\"validated\": not problems,",
+      "new": "\"validated\": True,"
+    },
+    {
+      "name": "B16 追加有问题时不记审计",
+      "file": "scripts/kit_hub.py",
+      "old": "            if after is not None:\n                after(change, problems)",
+      "new": "            if after is not None and not problems:\n                after(change, problems)"
+    },
+    {
+      "name": "B17 理由照正文的选项名解",
+      "file": "scripts/kit_roles.py",
+      "old": "    reason = _hub_reply_text(args.reason_b64, \"--reason-b64\", \"理由\").strip()",
+      "new": "    reason = _hub_reply_text(args.reason_b64).strip()"
+    },
+    {
+      "name": "B18 理由不去首尾空白",
+      "file": "scripts/kit_roles.py",
+      "old": "    reason = _hub_reply_text(args.reason_b64, \"--reason-b64\", \"理由\").strip()",
+      "new": "    reason = _hub_reply_text(args.reason_b64, \"--reason-b64\", \"理由\")"
+    },
+    {
+      "name": "B19 执行端在办也照追加",
+      "file": "scripts/kit_hub.py",
+      "old": "        if stage_busy(ts[\"stages\"][\"5-exec\"]) or (pid and pd.pid_alive(int(pid)) is not False):",
+      "new": "        if False:"
+    },
+    {
+      "name": "B20 预览不报上限不对",
+      "file": "scripts/kit_hub.py",
+      "old": "        if problems:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)",
+      "new": "        if problems and not dry_run:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)"
+    },
+    {
+      "name": "K01 hub stop 也走写模式",
+      "file": "scripts/kit_config.py",
+      "old": "HUB_OWNER_COMMANDS = (cmd_hub_reply, cmd_hub_stop, cmd_hub_budget)",
+      "new": "HUB_OWNER_COMMANDS = (cmd_hub_reply, cmd_hub_budget)"
+    },
+    {
+      "name": "K02 hub budget 也走写模式",
+      "file": "scripts/kit_config.py",
+      "old": "HUB_OWNER_COMMANDS = (cmd_hub_reply, cmd_hub_stop, cmd_hub_budget)",
+      "new": "HUB_OWNER_COMMANDS = (cmd_hub_reply, cmd_hub_stop)"
+    },
+    {
+      "name": "D01 转交名单漏了 reason_b64",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    (\"config\", \"hub\", \"budget\"): (\"repo\", \"task\", \"attempts\", \"reason_b64\", \"dry_run\", \"expect_state\", \"json\"),",
+      "new": "    (\"config\", \"hub\", \"budget\"): (\"repo\", \"task\", \"attempts\", \"dry_run\", \"expect_state\", \"json\"),"
+    },
+    {
+      "name": "D02 转交名单漏了 stop 的 body_b64",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    (\"config\", \"hub\", \"stop\"): (\"repo\", \"task\", \"body_b64\", \"dry_run\", \"expect_state\", \"json\"),",
+      "new": "    (\"config\", \"hub\", \"stop\"): (\"repo\", \"task\", \"dry_run\", \"expect_state\", \"json\"),"
+    },
+    {
+      "name": "D03 budget 的 context 不带 executable",
+      "file": "scripts/pi_dispatch.py",
+      "old": "TS_CONFIG_PYTHON = ((\"config\", \"hub\", \"budget\"),)",
+      "new": "TS_CONFIG_PYTHON = ()"
+    }
+  ]
+}

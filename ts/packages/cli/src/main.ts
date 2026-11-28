@@ -178,11 +178,13 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
   if (CONFIG_COMMANDS.includes(args.command.join(" "))) {
     try {
-      // config hub metrics（r3 第 228 轮）用 hub 包的回合统计、config hub reply（第 231 轮）用 hub 包的落信：hub 依赖 config，只能由这里动态导入后
-      // 交过去；别的 config 命令不加载 hub 的模块
+      // config hub metrics（r3 第 228 轮）用 hub 包的回合统计、config hub reply（第 231 轮）用 hub 包的落信、config hub stop 与 budget（第 234 轮）用
+      // hub 包的停止与追加预算：hub 依赖 config，只能由这里动态导入后交过去；别的 config 命令不加载 hub 的模块
       const hubMetrics = args.command.join(" ") === "config hub metrics" ? (await import("@themis/hub/commands")).HUB_METRICS_SOURCE : null;
       const hubReply = args.command.join(" ") === "config hub reply" ? (await import("@themis/hub/commands")).hubReply : null;
-      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics, hubReply);
+      const hubStop = args.command.join(" ") === "config hub stop" ? (await import("@themis/hub/commands")).hubStop : null;
+      const hubBudget = args.command.join(" ") === "config hub budget" ? (await import("@themis/hub/commands")).hubBudget : null;
+      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics, hubReply, hubStop, hubBudget);
     } catch (error) {
       return crash(out, error);
     }

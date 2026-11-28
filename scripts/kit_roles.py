@@ -1749,8 +1749,7 @@ def _hub_reply(args: Any) -> int:
         def check(_state: Any, ts: Any) -> None:
             found = _hub_named_letter(_hub_letter_index(hub.root, kh.OWNER), args.reply_to + ".md")
             seen["state"] = token = _hub_reply_state(kh, hub, ts, found, args.reply_to)
-            if args.expect_state is not None and token != args.expect_state:
-                raise _hub_reply_stale(token, args.expect_state, task, args.reply_to)
+            _hub_reply_stale(token, args.expect_state, task, args.reply_to)
             _hub_reply_target(found, args.reply_to, task)
 
         def after(msg: str, decision: bool) -> None:
@@ -1775,33 +1774,34 @@ def _hub_reply(args: Any) -> int:
     return EXIT_OK
 
 
-def _hub_reply_mode(args: Any) -> None:
-    """预览与令牌的组合（同 kit_config.run_in_write_mode 的两条；--json 不预览时交落信的结果），令牌要是预览给的形状。"""
+def _hub_reply_mode(args: Any, state_re: Any = HUB_REPLY_STATE_RE) -> None:
+    """预览与令牌的组合（同 kit_config.run_in_write_mode 的两条；--json 不预览时交执行的结果），令牌要是预览给的形状（hub reply、stop、
+    budget 各有各的 state_re）。"""
     if args.dry_run and args.expect_state is not None:
         raise _error("--dry-run 与 --expect-state 不能一起用", EXIT_USAGE)
     if args.dry_run and not args.json:
         raise _error("--dry-run 只输出 JSON：加 --json", EXIT_USAGE)
-    if args.expect_state is not None and not HUB_REPLY_STATE_RE.fullmatch(args.expect_state):
+    if args.expect_state is not None and not state_re.fullmatch(args.expect_state):
         raise _error("--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state", EXIT_USAGE)
 
 
-def _hub_reply_text(value: str) -> str:
-    """--body-b64 的正文：严格的标准 base64（解出来再编码要逐字还原：字母表只有 A–Z、a–z、0–9、+、/，= 只在末尾补齐到 4 的倍数），
-    解出来是 UTF-8（strict）、去掉首尾空白不空。换行照 cmd_send 读文件的通用换行：CRLF 与单独的 CR 都换成 LF。超过 2000 字由
-    owner_letter 照 cmd_send 报。"""
+def _hub_reply_text(value: str, option: str = "--body-b64", label: str = "正文") -> str:
+    """--body-b64 的正文（hub budget 的 --reason-b64 同样解）：严格的标准 base64（解出来再编码要逐字还原：字母表只有 A–Z、a–z、0–9、+、/，
+    = 只在末尾补齐到 4 的倍数），解出来是 UTF-8（strict）、去掉首尾空白不空。换行照 cmd_send 读文件的通用换行：CRLF 与单独的 CR 都换成
+    LF。超过 2000 字由 owner_letter 照 cmd_send 报。"""
     try:
         data: Optional[bytes] = base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError):
         data = None
     if data is None or base64.b64encode(data).decode("ascii") != value:
-        raise _error("--body-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", EXIT_USAGE)
+        raise _error("%s 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）" % option, EXIT_USAGE)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        raise _error("--body-b64 解出来不是 UTF-8", EXIT_USAGE)
+        raise _error("%s 解出来不是 UTF-8" % option, EXIT_USAGE)
     text = text.replace(chr(13) + chr(10), chr(10)).replace(chr(13), chr(10))
     if not text.strip():
-        raise _error("正文是空的：--body-b64 解出来去掉首尾空白之后一个字也没有", EXIT_USAGE)
+        raise _error("%s是空的：%s 解出来去掉首尾空白之后一个字也没有" % (label, option), EXIT_USAGE)
     return text
 
 
@@ -1859,11 +1859,15 @@ def _hub_reply_task(kh: Any, ts: Any) -> str:
     return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
 
 
-def _hub_reply_stale(token: str, expected: str, task: str, msg_id: str) -> Exception:
-    """--expect-state 对不上（退出 4，本机服务转成 409）：照 kit_config 的过期提示，写明三项里哪几项变了。"""
+def _hub_reply_stale(token: str, expected: Optional[str], task: str, msg_id: str,
+                     facts: Tuple[Tuple[str, str], ...] = HUB_REPLY_FACTS) -> None:
+    """带了 --expect-state 又对不上（退出 4，本机服务转成 409）：照 kit_config 的过期提示，写明令牌里哪几项变了，次序同令牌（facts 是这条
+    命令的令牌各项怎么说：hub reply、stop、budget 共用）。"""
+    if expected is None or token == expected:
+        return
     mine, theirs = (dict(part.split("=", 1) for part in value.split(";")[1:]) for value in (token, expected))
-    changed = [label % {"msg": msg_id, "task": task} for name, label in HUB_REPLY_FACTS if mine[name] != theirs[name]]
-    return _error("%s 在预览之后变了：什么也没写，重新预览" % "、".join(changed), _kc().EXIT_STALE)
+    changed = [label % {"msg": msg_id, "task": task} for name, label in facts if mine[name] != theirs[name]]
+    raise _error("%s 在预览之后变了：什么也没写，重新预览" % "、".join(changed), _kc().EXIT_STALE)
 
 
 def _hub_reply_target(found: Optional[Tuple[Path, Dict[str, Any]]], msg_id: str, task: str) -> None:
@@ -1883,6 +1887,146 @@ def _hub_reply_preview(meta: Dict[str, str], fields: Dict[str, str], request: An
     return {"from": meta["from"], "to": meta["to"], "task_id": meta["task-id"], "in_reply_to": meta["in-reply-to"], "type": meta["type"],
             "decision": decision, "rework": request.rework, "carry": request.carry, "facts_checked": request.facts_checked,
             "chars": len(body), "sha256_12": hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]}
+
+
+# --- hub stop、hub budget（站主停止主任务、追加 attempt 预算，r3 第 234 轮）------------------------------------
+
+HUB_STOP_ACTION = "hub.stop"
+#: hub stop 的令牌：v1;task=…，只有主任务的状态一项（取法同 hub reply 的 task 项）。站主对这个主任务发过的停止信不另算：停止信一落下
+#: 主任务就是 stopped（没登记、已结项、已停止的拒收），这一项已经盖住“站主先停了它”
+HUB_STOP_STATE_RE = re.compile("v1;task=(?:[0-9a-f]{64}|absent)")
+HUB_STOP_FACTS = (("task", "主任务 %(task)s 的状态"),)
+HUB_BUDGET_ACTION = "hub.budget"
+#: hub budget 的令牌：v1;task=…;contract=…。task 同上（执行阶段开了工、合同出了新版本都在里面）；contract 是现在的合同键、派遣过没有与
+#: 合同 JSON 的 Budget 段（_hub_budget_contract：没派遣过的合同追加时就地改，版本号不变）
+HUB_BUDGET_STATE_RE = re.compile("v1;task=(?:[0-9a-f]{64}|absent);contract=(?:[0-9a-f]{64}|absent)")
+HUB_BUDGET_FACTS = (("task", "主任务 %(task)s 的状态"), ("contract", "主任务 %(task)s 的合同与预算"))
+#: hub budget 不等 runner 让出锁：本机服务的请求里照 task budget 那样等，最长要一小时
+HUB_RUNNER_BUSY = "%s 的 runner 正在办手上这一步（不等它让出锁）：稍后再试"
+
+
+def cmd_hub_stop(args: Any) -> int:
+    """config hub stop（r3 第 234 轮，界面“停止主任务”的内核一半）：站主给协调人发“停止”信。校验与落信是 kit_hub 的 owner_letter、
+    owner_send（kit_hub.py send --type 停止 用的同一份），这里多的是：正文从 --body-b64 解码；没登记、已结项、已停止的主任务拒收；
+    --dry-run --json 核对完交预览与令牌；--expect-state 在信箱的状态锁里先重算令牌；落信之后记审计。"""
+    return _run(_hub_stop, args)
+
+
+def _hub_stop(args: Any) -> int:
+    _hub_reply_mode(args, HUB_STOP_STATE_RE)
+    task = _hub_task_arg(args.task)
+    text = _hub_reply_text(args.body_b64)
+    kh = _kit_hub("config hub stop")
+    request = argparse.Namespace(task=task, type="停止", reply_to=None, rework=None, carry=None, facts_checked=False, decision=False,
+                                 no_decision=False)
+    seen: Dict[str, Any] = {}
+    try:
+        meta, fields = kh.owner_letter(request, text)
+        repo = _kc()._repo(args.repo)
+        hub = kh.Hub(repo.root)
+
+        def check(_state: Any, ts: Any) -> None:
+            seen["state"] = token = "v1;task=%s" % _hub_reply_task(kh, ts)
+            _hub_reply_stale(token, args.expect_state, task, "", HUB_STOP_FACTS)
+            _hub_stop_target(ts, task)
+
+        def after(msg: str, _decision: bool) -> None:
+            body = fields["摘要"]
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            seen["audit"] = _kc().append_hub_audit(repo, HUB_STOP_ACTION, {
+                "task": task, "delivered": msg, "expect_state": args.expect_state, "chars": len(body), "sha256": digest})
+
+        msg = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after)[0]
+    except kh.HubError as exc:
+        raise _error(str(exc), exc.code)
+    if args.dry_run:
+        _print_json({"dry_run": True, "action": HUB_STOP_ACTION, "preview": _hub_stop_preview(meta, fields), "needs_yes": False,
+                     "notes": [], "state": seen["state"]})
+    elif args.json:
+        _print_json({"delivered": msg, "audit": seen["audit"], "notes": []})
+    else:
+        kh.owner_sent(msg, False, None, [])
+    return EXIT_OK
+
+
+def _hub_stop_target(ts: Any, task: str) -> None:
+    """停止信只发给进行中（active 或 blocked）的主任务：没登记的、已结项的、已停止的拒收（说法同 owner_send 与协调人的信被拒时）。"""
+    if not isinstance(ts, dict):
+        raise _error("没有登记主任务 %s" % task, EXIT_USAGE)
+    if ts.get("status") in ("done", "stopped"):
+        raise _error("主任务 %s 已%s" % (task, "结项" if ts.get("status") == "done" else "停止"), EXIT_USAGE)
+
+
+def _hub_stop_preview(meta: Dict[str, str], fields: Dict[str, str]) -> Dict[str, Any]:
+    """预览：将要落的信头（发信人、收信人、主任务、类型），正文只给字数与 sha256 的前 12 位，不交原文。"""
+    body = fields["摘要"]
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return {"from": meta["from"], "to": meta["to"], "task_id": meta["task-id"], "type": meta["type"], "chars": len(body),
+            "sha256_12": digest[:12]}
+
+
+def cmd_hub_budget(args: Any) -> int:
+    """config hub budget（r3 第 234 轮，界面“追加 attempt 预算”的内核一半）：做的事同 kit_hub.py task budget（同一份 owner_budget、
+    raise_budget：合同出下一版，max_attempts_total 改成 N，最小值“已用 + 2”与累计墙钟补足照旧）。理由从 --reason-b64 解码；--dry-run --json
+    交预览与令牌，执行端正在办写进 notes。确认时先不拿锁核一遍（预览之后执行端开了工、合同出了新版本的退出 4，执行端还在办的照 task budget
+    拒绝），runner 正在办手上这一步也不等、拒绝；拿到它的锁之后照 task budget 在信箱的状态锁里重新核对、追加，记审计。"""
+    return _run(_hub_budget, args)
+
+
+def _hub_budget(args: Any) -> int:
+    _hub_reply_mode(args, HUB_BUDGET_STATE_RE)
+    task = _hub_task_arg(args.task)
+    reason = _hub_reply_text(args.reason_b64, "--reason-b64", "理由").strip()
+    kh = _kit_hub("config hub budget")
+    seen: Dict[str, Any] = {}
+    notes: List[str] = []
+    try:
+        repo = _kc()._repo(args.repo)
+        hub = kh.Hub(repo.root)
+
+        def check(_state: Any, ts: Any) -> None:
+            seen["state"] = token = "v1;task=%s;contract=%s" % (_hub_reply_task(kh, ts), _hub_budget_contract(kh, hub, ts))
+            _hub_reply_stale(token, args.expect_state, task, "", HUB_BUDGET_FACTS)
+
+        def after(change: Dict[str, Any], problems: List[str]) -> None:
+            digest = hashlib.sha256(reason.encode("utf-8")).hexdigest()
+            seen["audit"] = _kc().append_hub_audit(repo, HUB_BUDGET_ACTION, {
+                "task": task, "expect_state": args.expect_state, "contract": change["key"], "attempts": change["attempts"],
+                "wall_total": change["wall_total"], "validated": not problems, "chars": len(reason), "sha256": digest})
+
+        plan = kh.owner_budget(hub, task, args.attempts, reason, dry_run=True, check=check, notes=notes if args.dry_run else None)
+        if not args.dry_run:
+            with kh.task_quiet(hub, task, wait=1.0, busy=HUB_RUNNER_BUSY % task):
+                plan = kh.owner_budget(hub, task, args.attempts, reason, check=check, after=after)
+    except kh.HubError as exc:
+        raise _error(str(exc), exc.code)
+    if args.dry_run:
+        _print_json({"dry_run": True, "action": HUB_BUDGET_ACTION, "preview": _hub_budget_preview(task, plan, reason), "needs_yes": False,
+                     "notes": notes, "state": seen["state"]})
+    elif args.json:
+        _print_json({"contract": plan["key"], "attempts": args.attempts, "audit": seen["audit"], "notes": []})
+    else:
+        kh.budget_raised(task, args.attempts, plan)
+    return EXIT_OK
+
+
+def _hub_budget_contract(kh: Any, hub: Any, ts: Any) -> str:
+    """hub budget 令牌的 contract 一项：现在的合同键、派遣过没有（决定追加时出不出下一版）、合同 JSON 的 Budget 段（raise_budget 读的那一份），
+    照 kit_hub.canonical_json 写出来取 sha256；没登记、合同还没写的是 absent。"""
+    contract = _object(ts.get("contract")) if isinstance(ts, dict) else {}
+    if not contract.get("key"):
+        return "absent"
+    budget = json.loads(kh.read_text(kh.contract_paths(hub, ts)[1]) or "{}").get("budget")
+    facts = {"key": contract["key"], "dispatched": bool(contract.get("dispatched")), "budget": budget}
+    return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
+
+
+def _hub_budget_preview(task: str, plan: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    """预览：主任务、合同版本（现在，追加之后）、各版本已领取的 attempt、max_attempts_total 与 max_wall_seconds_total（现在，追加之后；累计
+    墙钟够再跑两次时两边相同），理由只给字数与 sha256 的前 12 位。"""
+    digest = hashlib.sha256(reason.encode("utf-8")).hexdigest()
+    return {"task_id": task, "version": plan["version"], "attempts_used": plan["used"], "max_attempts_total": plan["attempts"],
+            "max_wall_seconds_total": plan["wall_total"], "chars": len(reason), "sha256_12": digest[:12]}
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------
