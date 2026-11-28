@@ -133,7 +133,7 @@ INBOX_TEXTS = ("共${total}封，未读${unread}封", "站主收件箱，${unrea
 INBOX_LAST_RE = r'，显示最近(?:200|\$\{[A-Za-z_$][\w$]*\})封'
 
 # B6：共用信件行（合同逐字）
-ROW_DECL_WANT = "export function HubLetterRow({ letter, expanded, onToggle, taskLabel }: { letter: HubLetter; expanded: boolean; onToggle: () => void; taskLabel?: string | null })"
+ROW_DECL_WANT = "export function HubLetterRow({ letter, expanded, onToggle, taskLabel, action }: { letter: HubLetter; expanded: boolean; onToggle: () => void; taskLabel?: string | null; action?: ReactNode })"
 LETTERS_DRAWER_PROPS_WANT = "{ task, title, load }"
 LETTERS_DRAWER_TYPE_WANT = "{ task: string; title: string | null; load: HubLettersReader }"
 ROW_CLASSES = ("hub-letter__head", "hub-letter__at tt-num", "hub-letter__who", "hub-letter__first", "hub-letter__rest",

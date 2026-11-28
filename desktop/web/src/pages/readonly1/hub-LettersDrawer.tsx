@@ -2,7 +2,7 @@
 // 请求，卸载后不写状态（照 plugins-PluginDrawer.tsx 的写法）。信件正文是不可信内容：只当纯文本渲染，不解析链接、
 // Markdown 或 HTML；纯函数都从 ./hub-logic 引，逻辑不在这里抄一份。一封信的那一段 <li> 抽成同文件导出的
 // HubLetterRow：站主收件箱抽屉（./hub-InboxDrawer）复用同一段，展开状态（Set）仍由各自的父组件持有。
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Tag, type TagTone } from '../../components';
 import type { Envelope, HubLetter, HubLettersData } from '../../api';
 import {
@@ -32,8 +32,9 @@ function tagTone(tone: HubTone): TagTone {
 /**
  * 一封信：头一行（时刻、发信人 → 收信人、类型标签、事由标签与未读标签）加正文（缺省只第一行，可展开）。展开状态由
  * 父组件持有；taskLabel 给了就在事由标签后面再挂一枚主任务号（站主收件箱用），没给就不挂——两个抽屉的 DOM 只差这一枚。
+ * action 给了就挂在 <li> 的最后一个子节点（站主收件箱的 [回信…] 与「已回信」用），没给时这一行逐字不变。
  */
-export function HubLetterRow({ letter, expanded, onToggle, taskLabel }: { letter: HubLetter; expanded: boolean; onToggle: () => void; taskLabel?: string | null }) {
+export function HubLetterRow({ letter, expanded, onToggle, taskLabel, action }: { letter: HubLetter; expanded: boolean; onToggle: () => void; taskLabel?: string | null; action?: ReactNode }) {
   const parts = hubLetterBodyParts(letter.body);
   return (
     <li className="hub-letter">
@@ -57,6 +58,7 @@ export function HubLetterRow({ letter, expanded, onToggle, taskLabel }: { letter
         </>
       )}
       {letter.body_truncated && <p className="hub-letters__hint">{hubLetterTruncatedNote(letter.body_truncated)}</p>}
+      {action}
     </li>
   );
 }

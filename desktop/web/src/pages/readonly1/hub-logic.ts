@@ -271,3 +271,56 @@ export function hubInboxTaskLabel(taskId: string | null): string {
 export function hubInboxEmptyText(unreadOnly: boolean): string {
   return unreadOnly ? '没有未读的信' : '没有发给站主的信';
 }
+
+// --- 站主回信（本片的 config hub reply）----------------------------------------------------------------------------------
+
+// 正文上限：去首尾空白后不超过这么多码点（scripts/kit_hub.py 的 REPLY_MAX_CHARS）。
+export const HUB_REPLY_MAX_CHARS = 2000;
+
+// 能返工的七个阶段（内核 --rework 只认这七个；JEV 的两个阶段不给返工）。
+export const HUB_REPLY_REWORK_STAGES: readonly { value: string; label: string }[] = [
+  { value: '1-plan', label: hubStageName('1-plan') },
+  { value: '2-contract', label: hubStageName('2-contract') },
+  { value: '3-gate-pre', label: hubStageName('3-gate-pre') },
+  { value: '4-audit-pre', label: hubStageName('4-audit-pre') },
+  { value: '5-exec', label: hubStageName('5-exec') },
+  { value: '6-gate-post', label: hubStageName('6-gate-post') },
+  { value: '7-audit-post', label: hubStageName('7-audit-post') },
+];
+
+/** 事由里可提交的主任务号：^T[0-9]{3,6}$ 开头那一截（T085-5-exec 取 T085）；取不出给 null。 */
+export function hubReplyTaskId(taskId: string | null): string | null {
+  if (taskId === null) return null;
+  const found = LETTER_TASK_RE.exec(taskId);
+  return found === null ? null : found[1];
+}
+
+/** 能不能回：类型是「提问」或「阻塞」，且事由里取得到主任务号（其余类型界面上没有 [回信…]）。 */
+export function hubReplyAllowed(letter: HubLetter): boolean {
+  if (letter.type !== '提问' && letter.type !== '阻塞') return false;
+  return hubReplyTaskId(letter.task_id) !== null;
+}
+
+/** 正文字数：去首尾空白后的码点数（代理对算一个）。 */
+export function hubReplyChars(text: string): number {
+  return [...text.trim()].length;
+}
+
+/** 三档决定的中文：undefined 是「照内核默认」（请求里不传 decision 键）。 */
+export function hubReplyDecisionText(decision: boolean | undefined): string {
+  if (decision === undefined) return '照内核默认';
+  return decision ? '记为决定' : '不记';
+}
+
+/** 返工阶段的中文：undefined 是「不要」（请求里不传 rework 键），其余走阶段中文名。 */
+export function hubReplyReworkText(rework: string | undefined): string {
+  return rework === undefined ? '不要' : hubStageName(rework);
+}
+
+/** 回信之后那一行：送达号与审计号都有时写「已回信（信件 X，审计 Y）」，只有送达号时写「已回信（信件 X）」，都没有时写「已回信」。 */
+export function hubReplySentLine(delivered: string | null, audit: string | null): string {
+  if (delivered !== null && audit !== null) return `已回信（信件 ${delivered}，审计 ${audit}）`;
+  if (delivered !== null) return `已回信（信件 ${delivered}）`;
+  if (audit !== null) return `已回信（审计 ${audit}）`;
+  return '已回信';
+}

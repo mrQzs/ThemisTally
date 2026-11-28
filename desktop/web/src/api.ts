@@ -42,6 +42,7 @@ import {
   mockUsePreset,
 } from './mock/writes';
 import { mockCancelJob, mockGetJob, mockStartJob } from './mock/jobs';
+import { mockHubReplyPreview, mockHubReplySend } from './mock/hub-reply';
 import { liveClient } from './live/mode';
 import { isEnvelope } from './live/transport';
 import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history-entries';
@@ -1265,4 +1266,109 @@ export function verifyPlugins(id?: string): Promise<Envelope<PluginsVerifyData>>
     if (row === undefined) return missingEnvelope(command, id);
     return okEnvelope(command, { ...clone(data), plugins: [clone(row)] });
   });
+}
+
+// ---- 站主回信（本片两个函数，不进 WriteAction 联合）------------------------------------------------------------------------
+// 回信不是配置写动作，PreviewData 的形状也对不上（内核的 hub.reply 预览交出的是一封回信的六项内容），所以另起两个函数：
+// 预览 POST /api/v1/preview（顶层只许 action 与 args，多一个键服务回 400），确认 POST /api/v1/hub/inbox/<信件编号>/reply
+// （信件编号是路径参数，服务会压进正文，所以正文里不再带 reply_to）。时限照服务的 PREVIEW_TIMEOUT = 30 与 WRITE_TIMEOUT = 90。
+
+// 回信的入参：task 是主任务号（内核 --task 只认主任务号，带阶段后缀的由界面取开头那一截），reply_to 是被回的信件编号。
+export interface HubReplyArgs {
+  task: string;
+  reply_to: string;
+  text: string;
+  decision?: boolean;
+  rework?: string;
+}
+
+// 预览里那一封回信的六项内容（内核 hub.reply 的 preview 对象，服务剥掉 state 与 confirmation 后透传）。
+export interface HubReplyPreview {
+  from: string;
+  to: string;
+  type: string;
+  task_id: string;
+  in_reply_to: string;
+  decision: boolean;
+  rework: string | null;
+  carry: string | null;
+  facts_checked: boolean;
+  chars: number;
+  sha256_12: string;
+}
+
+// 预览信封的 data：内核那一层在 data.preview 里，六项内容在 data.preview.preview 里（两层），确认号在 data.confirmation。
+export interface HubReplyPreviewData {
+  preview: HubReplyPreview;
+  confirmation: string;
+}
+
+// 回信结果（内核 --json 的 stdout）：送达号与审计号；解析不出时两项都是 null（界面走退回文案）。
+export interface HubReplyReceipt {
+  delivered: string | null;
+  audit: string | null;
+}
+
+// 预览的正文：五个键，decision 与 rework 只在有值时出现（服务侧是可选键，不给就不传）。
+function previewArgs(args: HubReplyArgs): Record<string, unknown> {
+  const out: Record<string, unknown> = { task: args.task, reply_to: args.reply_to, text: args.text };
+  if (args.decision !== undefined) out.decision = args.decision;
+  if (args.rework !== undefined) out.rework = args.rework;
+  return out;
+}
+
+export function previewHubReply(args: HubReplyArgs): Promise<HttpReply<HubReplyPreviewData>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .post<unknown>('/api/v1/preview', { action: 'hub.reply', args: previewArgs(args) }, PREVIEW_TIMEOUT_SECONDS)
+      .then((reply) => {
+        const row = reply.body.data as { preview?: { preview?: HubReplyPreview }; confirmation?: string } | null;
+        const nested = row === null || row.preview === undefined ? null : row.preview.preview;
+        const inner = nested === undefined ? null : nested;
+        const confirmationText = row === null ? null : row.confirmation;
+        if (reply.status !== 200 || !reply.body.ok || inner === null || typeof confirmationText !== 'string') {
+          return { status: reply.status, body: { ...reply.body, data: null } };
+        }
+        return {
+          status: reply.status,
+          body: { ...reply.body, data: { preview: inner, confirmation: confirmationText } },
+        };
+      });
+  }
+  return mockHubReplyPreview(args);
+}
+
+export function sendHubReply(args: HubReplyArgs, confirmation: string): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<null>(
+      '/api/v1/hub/inbox/' + encodeURIComponent(args.reply_to) + '/reply',
+      {
+        task: args.task,
+        text: args.text,
+        ...(args.decision !== undefined ? { decision: args.decision } : {}),
+        ...(args.rework !== undefined ? { rework: args.rework } : {}),
+        confirmation
+      },
+      WRITE_TIMEOUT_SECONDS
+    );
+  }
+  return mockHubReplySend(args, confirmation);
+}
+
+// 回信结果：output 是内核 --json 的 stdout 非空行（indent=2 的多行 JSON），拼起来 JSON.parse 取 delivered 与 audit；
+// 解析不出或字段不是字符串时两项都给 null（notes 不取）。
+export function parseHubReplyReceipt(output: readonly string[]): HubReplyReceipt {
+  let row: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(output.join('\n'));
+    if (typeof parsed === 'object' && parsed !== null) row = parsed as Record<string, unknown>;
+  } catch {
+    row = null;
+  }
+  return {
+    delivered: typeof row?.delivered === 'string' ? row.delivered : null,
+    audit: typeof row?.audit === 'string' ? row.audit : null,
+  };
 }

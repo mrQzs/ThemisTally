@@ -207,3 +207,16 @@
   padding: 0;
   list-style: none;
 }
+
+/* 最近一次回信的结果（本片）：「已回信（信件 X，审计 Y）」，重读之后仍留在顶部。 */
+.hub-inbox__sent {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+/* 已经回过的信（本片）：贴在信件行末尾的一枚小标记，不用按钮（这封信已经没有可点的动作）。 */
+.hub-letter__replied {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-3);
+}

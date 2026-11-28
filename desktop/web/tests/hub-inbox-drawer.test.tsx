@@ -168,6 +168,91 @@ describe('收件箱抽屉的范围切换', () => {
   });
 });
 
+describe('收件箱抽屉的回信入口与回信之后', () => {
+  /** 五封信：只有「提问」与「阻塞」且取得到主任务号的能回；提问但事由是 null 的也不能回。 */
+  function replyInbox(): HubInboxData {
+    const letters = [
+      letter({ msg_id: 'r-1', task_id: 'T078-5-exec', type: '交付', unread: false }),
+      letter({ msg_id: 'r-2', task_id: 'T079-1-plan', type: '提问', unread: true }),
+      letter({ msg_id: 'r-3', task_id: 'T080-2-contract', type: '阻塞', unread: true, from: 'planner-opus' }),
+      letter({ msg_id: 'r-4', task_id: 'T081', type: '任务', unread: false, at: null }),
+      letter({ msg_id: 'r-5', task_id: null, type: '提问', unread: false }),
+    ];
+    return {
+      schema_version: 'hub-inbox.v1',
+      to: '站主',
+      task: null,
+      unread_only: false,
+      last: 200,
+      total: letters.length,
+      unread: letters.filter((row) => row.unread).length,
+      letters,
+    };
+  }
+
+  const replyButtons = (root: HTMLElement): HTMLButtonElement[] =>
+    Array.from(root.querySelectorAll('button')).filter((b) => text(b) === '回信…') as HTMLButtonElement[];
+
+  /** 点某一封的 [回信…]，写正文、预览、确认回信，一路等到底。 */
+  async function replyTo(root: HTMLElement, ariaLabel: string): Promise<void> {
+    const btn = replyButtons(root).find((b) => b.getAttribute('aria-label') === ariaLabel);
+    expect(btn, `应有 [回信…]（${ariaLabel}）`).toBeTruthy();
+    fireEvent.click(btn as HTMLButtonElement);
+    await settle();
+    const d = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(d, '回信框应开着').toBeTruthy();
+    fireEvent.change(d.querySelector('textarea') as HTMLTextAreaElement, { target: { value: '站主的口径' } });
+    await settle();
+    fireEvent.click(Array.from(d.querySelectorAll('button')).find((b) => text(b) === '预览') as HTMLButtonElement);
+    await settle();
+    const confirm = Array.from(d.querySelectorAll('button')).find((b) => text(b) === '确认回信');
+    expect(confirm, '预览之后应出现 [确认回信]').toBeTruthy();
+    fireEvent.click(confirm as HTMLButtonElement);
+    await settle();
+  }
+
+  it('只有「提问」与「阻塞」的信有 [回信…]，文案与无障碍名称逐字，其余信没有', async () => {
+    const { container } = await mount(() => Promise.resolve(ok(replyInbox(), [])));
+    expect(replyButtons(container).map((b) => b.getAttribute('aria-label'))).toEqual([
+      '回信给 规划端（T080）',
+      '回信给 执行端（T079）',
+    ]);
+    for (const b of replyButtons(container)) expect(b.textContent).toBe('回信…');
+    // 交付、任务与事由是 null 的提问：没有按钮
+    const items = Array.from(container.querySelectorAll('li'));
+    expect(items).toHaveLength(5);
+    expect(text(items[4])).toContain('交付');
+    expect(items[4].querySelector('button[aria-label^="回信给"]')).toBeNull();
+    expect(text(items[1])).toContain('任务');
+    expect(items[1].querySelector('button[aria-label^="回信给"]')).toBeNull();
+    expect(text(items[0])).toContain('提问');
+    expect(items[0].querySelector('button[aria-label^="回信给"]')).toBeNull();
+  });
+
+  it('回信成功后抽屉重读一次，顶部出现「已回信（信件 X，审计 Y）」，回过的那一行显示「已回信」', async () => {
+    let reads = 0;
+    const load: HubInboxReader = () => {
+      reads += 1;
+      return Promise.resolve(ok(replyInbox(), []));
+    };
+    const { container } = await mount(load);
+    expect(reads).toBe(1);
+    expect(container.querySelector('.hub-inbox__sent')).toBeNull();
+    await replyTo(container, '回信给 执行端（T079）');
+    expect(reads, '回信成功后重读一次收件箱').toBe(2);
+    expect(text(container.querySelector('.hub-inbox__sent'))).toBe(
+      '已回信（信件 20261127T120000000000Z-owner-a1b2c3，审计 aud-0123456789abcdef0123456789abcdef）',
+    );
+    expect(document.querySelector('[role="dialog"]'), '回信成功后关框').toBeNull();
+    const replied = Array.from(container.querySelectorAll('li')).filter((li) => text(li).includes('已回信'));
+    expect(replied, '回过的那一行显示「已回信」').toHaveLength(1);
+    expect(text(replied[0]?.querySelector('.hub-letter__replied'))).toBe('已回信');
+    // 重读之后那一行仍在，别的信仍带 [回信…]
+    expect(text(container.querySelector('.hub-inbox__sent'))).toContain('已回信（信件');
+    expect(replyButtons(container).map((b) => b.getAttribute('aria-label'))).toEqual(['回信给 规划端（T080）']);
+  });
+});
+
 describe('收件箱抽屉的请求次序', () => {
   it('只认最后一次请求：后到的旧请求不覆盖新范围的结果', async () => {
     let release: (() => void) | null = null;

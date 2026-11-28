@@ -1,0 +1,76 @@
+/* 站主回信对话框的样式（本片）：只用 tokens.css 里已有的 --tt-* 令牌，不声明令牌、不写死颜色。 */
+.hr-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+/* 顶部那一行原信：只当纯文本，按原样换行显示（信件正文不解析链接与标记）。 */
+.hr-dialog__original {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 正文：原生多行文本框，占满对话框的宽度；边框与圆角取令牌（照组件库输入框的口径）。 */
+.hr-dialog__text {
+  width: 100%;
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-sm);
+  background: var(--tt-surface-1);
+  font: var(--tt-text-md);
+  color: var(--tt-text-1);
+  resize: vertical;
+}
+
+/* 计数：正文下面一行 N/2000，等宽字形。 */
+.hr-dialog__count {
+  margin: 0;
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-3);
+}
+
+/* 预览区：六行「标签 值」，标签窄一列、值左对齐。 */
+.hr-dialog__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  margin: 0;
+  padding: var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+}
+
+.hr-dialog__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--tt-space-2);
+}
+
+.hr-dialog__label {
+  min-width: 5rem;
+  font: var(--tt-text-caption-strong);
+  color: var(--tt-text-3);
+}
+
+.hr-dialog__value {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+/* 出错：内核报错原文按原样换行显示（逐行，不加前缀）。 */
+.hr-dialog__error {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
