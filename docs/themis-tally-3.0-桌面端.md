@@ -632,6 +632,12 @@ flowchart LR
 | `host.reveal(relPath)` | 服务页 | 在资源管理器中显示 | 只认 `.agent/` 下的相对路径 |
 | `host.notify(kind)` | 服务页 | 发系统通知 | 固定的类型 |
 | `host.openSettings()` | 服务页 | 切到设置外壳页 | — |
+| `host.saveTheme(pref)` | 服务页 | 保存主题（走 `shell.saveSettings` 的同一条保存），回刚存下的 `{theme, density}`（T061） | `pref` 只认 `system`、`light`、`dark` |
+| `host.getAppearance()`；外壳页里是 `shell.getAppearance()` | 服务页、外壳页 | 同步读已保存的主题与密度，页面第一次渲染前就能用；读不到回 `null`，页面用缺省的暗、标准（T061） | — |
+| `host.onAppearance(listener)`；外壳页里是事件 `appearance`（`shell.on('appearance', listener)`） | 服务页、外壳页 | 订阅外观事件：任何一次保存改了主题或密度，开着的窗口都当场收到 `{theme, density}`；返回退订函数（T061） | — |
+| `host.listRepos()` | 服务页 | 列出设置里的仓库（`id`、`name`，标出正在跑的那一个），不带路径（T064） | — |
+| `host.switchRepo(id)` | 服务页 | 不退出应用切到另一个仓库：先存设置，成功了才停旧服务、回首次启动页并起新仓库的服务；校验或存盘失败什么都不动（T064） | `id` 必须在仓库列表里，且不是正在跑的仓库 |
+| `host.addRepo()` | 服务页 | 弹选目录对话框添加仓库，同一路径重复添加沿用原来的条目（T064） | 路径只能来自对话框；必须是 Git 仓库且有 `.agent` 目录 |
 
 **Electron 的安全设置全部显式写出**（对照 3.3）：
 

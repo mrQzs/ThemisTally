@@ -39,7 +39,9 @@
       "Bash(bash scripts/dispatch-pi.sh * --out=*)"
     ],
     "deny": [
-      "Edit(/.agent/runs/**)"
+      "Edit(/.agent/runs/**)",
+      "Bash(bash scripts/dispatch-pi.sh ui*)",
+      "Bash(python scripts/pi_dispatch.py ui*)"
     ]
   }
 }

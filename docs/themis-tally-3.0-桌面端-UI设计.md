@@ -1132,8 +1132,8 @@ stateDiagram-v2
 
 | 对象 | 谁用 | 函数与事件 |
 |---|---|---|
-| `window.themisHost` | 服务页 | `reauth()`、`openSecretWindow(url, jobId)`、`openExternal(url)`、`reveal(relPath)`、`notify(kind)`、`openSettings()` |
-| `window.themisShell` | 外壳页 | `getState()`、`pickRepo()`、`pickPython()`、`pickKit()`、`pickTranscriptDir()`（选中且校验通过即由外壳保存）、`saveSettings(patch)`（不接受路径）、`startService(repo)`、`restartService()`、`openExternal(url)`；事件 `service-state` |
+| `window.themisHost` | 服务页 | `reauth()`、`openSecretWindow(url, jobId)`、`openExternal(url)`、`reveal(relPath)`、`notify(kind)`、`openSettings()`、`saveTheme(pref)`、`getAppearance()`（同步）、`onAppearance(listener)`（返回退订函数）、`listRepos()`、`switchRepo(id)`、`addRepo()` |
+| `window.themisShell` | 外壳页 | `getState()`、`pickRepo()`、`pickPython()`、`pickKit()`、`pickTranscriptDir()`（选中且校验通过即由外壳保存）、`saveSettings(patch)`（不接受路径）、`startService(repo)`、`restartService()`、`openExternal(url)`、`getAppearance()`（同步）；事件 `service-state`、`appearance` |
 
 原型里两个对象都用桩函数代替；代码里用 TypeScript 接口声明，方便之后接到真实外壳。
 
