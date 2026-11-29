@@ -31,9 +31,9 @@ import {
 } from "@themis/hub/land";
 import {
   LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, dirtyLandingPaths, gateBaselines, markOwnerMoved, ownerSweep, readOwnerSweep,
-  regressionSweep, rehearsalLetter, rehearsalSeconds, rehearseLanding, sweepGates, tsInstallIfStale, warnDirtyLanding,
+  regressionSweep, rehearsalLetter, rehearsalSeconds, rehearseLanding, rerunNodes, sweepGates, tsInstallIfStale, warnDirtyLanding,
 } from "@themis/hub/sweep";
-import { Engine, type EngineDeps, type StateLike, land, releaseDependents, resumedSession } from "@themis/hub/engine";
+import { Engine, type EngineDeps, REAL_ENGINE_DEPS, type StateLike, land, releaseDependents, resumedSession } from "@themis/hub/engine";
 import { HEAVY_WAIT_SECONDS, LAND_TRY_SECONDS, type LaneDeps, REAL_LANE_DEPS } from "@themis/hub/heavy";
 import {
   type CommandArgs, type CommandOut, cmdExecRecheck, cmdInit, cmdMetrics, cmdSend, cmdStatus, cmdTake, cmdTaskAfter, cmdTaskBudget, cmdTaskCap, cmdTaskCleanup,
@@ -57,7 +57,7 @@ import {
   streamEvents, turnCostUsd,
 } from "@themis/hub/audit";
 import { boundSpec, executorLine, hubBindings } from "@themis/hub/bindings";
-import { quizsBudgetStop, quizsLiveFiles, quizsUnready } from "@themis/hub/quizs";
+import { isolationEvent, quizsBudgetStop, quizsLiveFiles, quizsUnready } from "@themis/hub/quizs";
 import * as constants from "@themis/hub/constants";
 import {
   answersQuestion, budgetProblems, contractDigest, contractPaths, contractRequirements, decisionsSection, dodCoverageProblems, externalFactProblems,
@@ -89,7 +89,8 @@ import {
   returnStages, routineMoves, stageBusy, stageStatusTable, upstreamNotes,
 } from "@themis/hub/taskstate";
 import {
-  addModifiedFiles, attemptsLeft, carryBack, carrySource, carryable, checksPassed, crashCancelled, cutOff, emptyCommit, failedAttempt, failedChecksBrief, failureLines,
+  addModifiedFiles, attemptsLeft, carryBack, carryChanges, carryProblem, carrySource, carryable, checksPassed, crashCancelled, cutOff, emptyCommit, failedAttempt,
+  failedChecksBrief, failureLines, latestCarryable,
   gateClaims, interruptedAttempt, jevFlag, latestChecks, reportLeftovers, retrySection, reworkCommits, reworkSection, reworkSource, returnedBlockers, unfinishedWhy,
   unreportedGateClaims,
 } from "@themis/hub/exec";
@@ -752,6 +753,21 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
       case "runner_crashed":
         value = runnerCrashed(a as PyValue[], textOf(b), textOf(args[2]));
         break;
+      case "isolation_event": // 第 235 轮的纯函数
+        value = isolationEvent(textOf(a));
+        break;
+      case "rerun_nodes":
+        value = rerunNodes(Number(a), textOf(b));
+        break;
+      case "carry_problem": // 第 235 轮：第一个参数是仓库
+        value = carryProblem(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
+        break;
+      case "latest_carryable":
+        value = latestCarryable(new Hub(textOf(a)), dictOf(b));
+        break;
+      case "carry_changes": // 第 235 轮：第三个参数是 attempt 目录
+        value = carryChanges(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
+        break;
       case "interrupted_attempt": // 交回 Path 或（Path, 原因），同 python_probe.py
         value = interruptedAttempt(new Hub(textOf(a)), dictOf(b));
         break;
@@ -963,6 +979,7 @@ function innerCall(name: string, args: readonly unknown[], toTagged: (value: PyV
   }
   if (name === "sleep") return { fn: name, seconds: args[0] };
   if (name === "Engine.step") return { fn: name, repo: (args[0] as Engine).hub.repo, only_task: (args[0] as Engine).onlyTask }; // 第一个参数是 Engine 本身
+  if (name === "isolation_ask") return { fn: name, flag: args[0], workspace: args[1] }; // 第 235 轮：比问的是哪一项、哪个工作区
   if (Object.hasOwn(REST_ARITY, name)) { // ⑤i1：hub、ts 之外的参数也比（最后的 deps 不算）
     return { fn: name, repo: (args[0] as Hub).repo, ts: toTagged(args[1] as PyDict), rest: toTagged(args.slice(2, 2 + (REST_ARITY[name] as number)) as PyValue) };
   }
@@ -1042,6 +1059,7 @@ function injectorSync(name: string, queue: InnerEntry[], roots: readonly string[
     if (name === "run_supervised" || name === "ts_runner") return superviseResult(value as PyDict) as never;
     if (name === "sweep_gates") return [Number((value as PyValue[])[0]), (value as PyValue[])[1], (value as PyValue[])[2]] as never; // ⑤h2：退出码是 number
     if (name === "rerun_failed_gates") return [Number((value as PyValue[])[0]), (value as PyValue[])[1]] as never; // 第 208 轮：同上
+    if (name === "isolation_ask") return (value === null ? null : [Number((value as PyValue[])[0]), (value as PyValue[])[1]]) as never; // 第 235 轮：同上
     return (name === "run_pd" ? [Number((value as PyValue[])[0]), (value as PyValue[])[1]] : value) as never;
   };
 }
@@ -1573,6 +1591,7 @@ function engineDepsOf(gateDeps: GatePostDeps, landDeps: LandDeps, sweepDeps: Swe
     rehearseLanding: pick.has("rehearse_landing") ? pick.inject("rehearse_landing") : (h, t) => rehearseLanding(h, t, deps),
     releaseHeld: pick.has("release_held") ? pick.inject("release_held") : (h) => releaseHeld(h), // ⑤i2
     inputFileLimit: constants.INPUT_FILE_LIMIT,
+    isolationAsk: pick.has("isolation_ask") ? pick.inject("isolation_ask") : REAL_ENGINE_DEPS.isolationAsk, // 第 235 轮
     ...constantsGiven,
   };
   return deps;

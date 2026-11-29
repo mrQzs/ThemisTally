@@ -99,9 +99,9 @@
     },
     {
       "name": "T15 TS 发信时只差 Scope 的越界也当场拒",
-      "file": "ts/packages/hub/src/commands.ts",
-      "old": "reworkCommits(ts as PyDict), () => true)) {",
-      "new": "reworkCommits(ts as PyDict))) {"
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  if (carryable(purePathStr(runsOf(hub, ts), carry), reworkCommits(ts), () => true)) return null;",
+      "new": "  if (carryable(purePathStr(runsOf(hub, ts), carry), reworkCommits(ts))) return null;"
     },
     {
       "name": "T16 TS 发信时不告诉站主哪几条要等新版本",
@@ -117,7 +117,7 @@
     },
     {
       "name": "T18 TS 拒收的说法变了",
-      "file": "ts/packages/hub/src/commands.ts",
+      "file": "ts/packages/hub/src/exec.ts",
       "old": "只差 Scope 的（${SCOPE_COVERABLE}）之外",
       "new": "只差 Scope 的（${SCOPE_COVERABLE}）以外"
     }

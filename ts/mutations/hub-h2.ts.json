@@ -110,8 +110,8 @@
   {
    "name": "S23 没过时附 14 行",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "code === 0 ? summary : `${summary}${LF}${tail(out, 15n)}`",
-   "new": "code === 0 ? summary : `${summary}${LF}${tail(out, 14n)}`"
+   "old": "ok ? summary : `${summary}${LF}${tail(out, 15n)}`",
+   "new": "ok ? summary : `${summary}${LF}${tail(out, 14n)}`"
   },
   {
    "name": "S24 不记 regression.swept",
@@ -350,7 +350,7 @@
   {
    "name": "S81 站主扫描的全文不留",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "  keepSweepOutput(purePathStr(purePathParent(ownerSweepPath(hub)), \"owner-sweep-pytest.log\"), out);\n",
+   "old": "  keepSweepOutput(purePathStr(purePathParent(ownerSweepPath(hub)), \"owner-sweep-pytest.log\"), `${out}${rerun !== null ? rerun.log : \"\"}`);\n",
    "new": ""
   },
   {
@@ -374,7 +374,7 @@
   {
    "name": "S85 没过不写信",
    "file": "ts/packages/hub/src/sweep.ts",
-   "old": "  if (code !== 0) {\n    const since = pyGet(marker, \"since\");",
+   "old": "  if (!passed) {\n    const since = pyGet(marker, \"since\");",
    "new": "  if (false) {\n    const since = pyGet(marker, \"since\");"
   },
   {

@@ -59,8 +59,8 @@
     {
       "name": "P08 指名的 attempt 当场不核对接不接得上",
       "file": "scripts/kit_hub.py",
-      "old": "        if carry is not None and not carryable(hub.repo",
-      "new": "        if False and carry is not None and not carryable(hub.repo"
+      "old": "        problem = carry_problem(hub, ts, carry) if carry is not None else None",
+      "new": "        problem = None"
     },
     {
       "name": "P09 指名记不进主任务状态",

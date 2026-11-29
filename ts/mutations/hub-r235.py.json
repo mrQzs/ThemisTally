@@ -1,0 +1,279 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "tests/test_kit_v2100.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "unrestored_quizs or isolation_repair or sweep_red_on_a_few or carried_attempt_tells or contract_rework_carries or carried_attempt_to_diff"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 退出 7 不自动修",
+      "file": "scripts/kit_hub.py",
+      "old": "            if turn.get(\"api_error\") == QUIZS_ISOLATION_UNRESTORED and not turn[\"violations\"]:",
+      "new": "            if False:"
+    },
+    {
+      "name": "P02 修好了照样标 failed、写信",
+      "file": "scripts/kit_hub.py",
+      "old": "                if repaired:\n                    return",
+      "new": "                if False:\n                    return"
+    },
+    {
+      "name": "P03 同一批信可以修第二次",
+      "file": "scripts/kit_hub.py",
+      "old": "        if done.get(\"letters\") == names:",
+      "new": "        if False:"
+    },
+    {
+      "name": "P04 别的 runner 拿着锁也修",
+      "file": "scripts/kit_hub.py",
+      "old": "        elif holder is not None:",
+      "new": "        elif False:"
+    },
+    {
+      "name": "P05 本进程拿着锁也当别人",
+      "file": "scripts/kit_hub.py",
+      "old": "    return None if pid == os.getpid() else (pid or \"未知\")",
+      "new": "    return pid or \"未知\""
+    },
+    {
+      "name": "P06 已经 restored 也修",
+      "file": "scripts/kit_hub.py",
+      "old": "    if code == 0 and record[\"before\"] == \"restored\":\n        return None, record",
+      "new": "    if False:\n        return None, record"
+    },
+    {
+      "name": "P07 没给出结论也修",
+      "file": "scripts/kit_hub.py",
+      "old": "    if record[\"before\"] != \"isolation_unrestored\":",
+      "new": "    if False:"
+    },
+    {
+      "name": "P08 修隔离的退出码不核",
+      "file": "scripts/kit_hub.py",
+      "old": "    if code != 0 or record[\"repair\"] != \"restored\":",
+      "new": "    if record[\"repair\"] != \"restored\":"
+    },
+    {
+      "name": "P09 不删快照",
+      "file": "scripts/kit_hub.py",
+      "old": "            os.unlink(snapshot)",
+      "new": "            pass"
+    },
+    {
+      "name": "P10 快照删不掉也算修好",
+      "file": "scripts/kit_hub.py",
+      "old": "            return \"删不掉 runner 点名的快照（照 Quizs 的规矩仍算没修好）\", record",
+      "new": "            pass"
+    },
+    {
+      "name": "P11 修完不再查",
+      "file": "scripts/kit_hub.py",
+      "old": "    if code != 0 or record[\"after\"] != \"restored\":",
+      "new": "    if False:"
+    },
+    {
+      "name": "P12 修好了不放回开工信",
+      "file": "scripts/kit_hub.py",
+      "old": "                os.rename(str(path), str(box / path.name))",
+      "new": "                pass"
+    },
+    {
+      "name": "P13 放回时不带 resume",
+      "file": "scripts/kit_hub.py",
+      "old": "            stage[\"resume\"] = resume",
+      "new": "            pass"
+    },
+    {
+      "name": "P14 账本的事件名变了",
+      "file": "scripts/kit_hub.py",
+      "old": "self.hub.append_event(\"quizs.isolation_repair\",",
+      "new": "self.hub.append_event(\"quizs.isolation_repaired\","
+    },
+    {
+      "name": "P15 阻塞信不写修不好的那一句",
+      "file": "scripts/kit_hub.py",
+      "old": "\"。内核自动修工作区的隔离没成：%s\" % isolation if isolation else \"\"",
+      "new": "\"\""
+    },
+    {
+      "name": "Q01 红的多也单跑",
+      "file": "scripts/kit_hub.py",
+      "old": "    return ids if len(ids) <= SWEEP_RERUN_LIMIT else []",
+      "new": "    return ids"
+    },
+    {
+      "name": "Q02 超时也单跑",
+      "file": "scripts/kit_hub.py",
+      "old": "    ids = failed_gate_ids(out) if code > 0 else []\n    return ids if",
+      "new": "    ids = failed_gate_ids(out)\n    return ids if"
+    },
+    {
+      "name": "Q03 一次单跑全部",
+      "file": "scripts/kit_hub.py",
+      "old": "    runs = [rerun_failed_gates(path, [node]) for node in ids]",
+      "new": "    runs = [rerun_failed_gates(path, ids)] * len(ids)"
+    },
+    {
+      "name": "Q04 站主回归单跑全过也写信",
+      "file": "scripts/kit_hub.py",
+      "old": "    passed = code == 0 or (rerun is not None and rerun[\"ok\"])",
+      "new": "    passed = code == 0"
+    },
+    {
+      "name": "Q05 合入后回归单跑全过也算没过",
+      "file": "scripts/kit_hub.py",
+      "old": "    ok = code == 0 or (rerun is not None and rerun[\"ok\"])",
+      "new": "    ok = code == 0"
+    },
+    {
+      "name": "Q06 快速失败的退出码不标",
+      "file": "scripts/kit_hub.py",
+      "old": "fast_fail=any(mark in out for mark in FAST_FAIL_MARKS)",
+      "new": "fast_fail=False"
+    },
+    {
+      "name": "Q07 账本不记首次的退出码",
+      "file": "scripts/kit_hub.py",
+      "old": "first_exit=code,",
+      "new": "first_exit=0,"
+    },
+    {
+      "name": "Q08 owner-sweep.json 不记 flaky",
+      "file": "scripts/kit_hub.py",
+      "old": "            data[\"last\"][\"flaky\"] = rerun[\"ids\"]",
+      "new": "            pass"
+    },
+    {
+      "name": "Q09 单跑的输出不进全文",
+      "file": "scripts/kit_hub.py",
+      "old": "keep_sweep_output(record.with_name(\"owner-sweep-pytest.log\"), out + (rerun[\"log\"] if rerun else \"\"))",
+      "new": "keep_sweep_output(record.with_name(\"owner-sweep-pytest.log\"), out)"
+    },
+    {
+      "name": "Q10 还红的不列",
+      "file": "scripts/kit_hub.py",
+      "old": "    return \"；红的 %d 条逐条单跑，还红 %d 条：%s\" % (len(rerun[\"ids\"]), len(still), \"、\".join(still))",
+      "new": "    return \"\""
+    },
+    {
+      "name": "Q11 合入后回归不记 flaky",
+      "file": "scripts/kit_hub.py",
+      "old": "        ts[\"regression\"][\"flaky\"] = rerun[\"ids\"]",
+      "new": "        pass"
+    },
+    {
+      "name": "C01 认不出带 carry 接手的",
+      "file": "scripts/kit_hub.py",
+      "old": "        if base and link.get(\"commit\") == base and link.get(\"from\"):",
+      "new": "        if False:"
+    },
+    {
+      "name": "C02 不去掉本片门禁",
+      "file": "scripts/kit_hub.py",
+      "old": "\"--\", \".\", \":(exclude)%s\" % pattern]",
+      "new": "\"--\", \".\"]"
+    },
+    {
+      "name": "C03 Scope 外的文件不点出",
+      "file": "scripts/kit_hub.py",
+      "old": "    outside = [path for path in paths if not inside(path)]",
+      "new": "    outside = []"
+    },
+    {
+      "name": "C04 文件多也不截",
+      "file": "scripts/kit_hub.py",
+      "old": "    if len(lines) > CARRY_STAT_LINES + 1:",
+      "new": "    if False:"
+    },
+    {
+      "name": "C05 交差信不附相对接手候选的改动",
+      "file": "scripts/kit_hub.py",
+      "old": "    if carried is not None:\n        fields[\"相对接手候选的改动\"] = carried",
+      "new": "    if False:\n        fields[\"相对接手候选的改动\"] = carried"
+    },
+    {
+      "name": "I01 执行说明没有第 11 条",
+      "file": "scripts/pi_dispatch.py",
+      "old": "11. plan.md 末尾有内核追加的 Rework 一节（",
+      "new": "11. plan.md 末尾有 Rework 一节（"
+    },
+    {
+      "name": "R01 carry 不限给合同端的返工",
+      "file": "scripts/kit_hub.py",
+      "old": "        if given is not None or item.get(\"carry_why\") is not None:",
+      "new": "        if False:"
+    },
+    {
+      "name": "R02 站主指名了也另安排",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ts.get(\"owner_carry\"):\n        return None, None",
+      "new": "    if False:\n        return None, None"
+    },
+    {
+      "name": "R03 写了 carry 不要 carry_why",
+      "file": "scripts/kit_hub.py",
+      "old": "    if given is not None and not why:",
+      "new": "    if False:"
+    },
+    {
+      "name": "R04 none 当成 attempt 去核",
+      "file": "scripts/kit_hub.py",
+      "old": "    if given == \"none\":",
+      "new": "    if False:"
+    },
+    {
+      "name": "R05 指名的 attempt 不核",
+      "file": "scripts/kit_hub.py",
+      "old": "        problem = carry_problem(hub, ts, str(given))\n        if problem:",
+      "new": "        problem = None\n        if problem:"
+    },
+    {
+      "name": "R06 没写 carry 不默认带",
+      "file": "scripts/kit_hub.py",
+      "old": "    latest = latest_carryable(hub, ts)",
+      "new": "    latest = None"
+    },
+    {
+      "name": "R07 默认带的看最早的 attempt",
+      "file": "scripts/kit_hub.py",
+      "old": "    return attempts[-1].name if attempts and carry_problem(hub, ts, attempts[-1].name) is None else None",
+      "new": "    return attempts[0].name if attempts and carry_problem(hub, ts, attempts[0].name) is None else None"
+    },
+    {
+      "name": "R08 投递的信不附接手候选",
+      "file": "scripts/kit_hub.py",
+      "old": "            fields[\"接手候选\"] = carry[\"line\"]",
+      "new": "            pass"
+    },
+    {
+      "name": "R09 带的不记进 owner_carry",
+      "file": "scripts/kit_hub.py",
+      "old": "        ts[\"owner_carry\"] = {\"attempt\": plan[\"attempt\"], \"msg\": msg, \"at\": utc_now(), \"by\": plan[\"by\"]}",
+      "new": "        pass"
+    },
+    {
+      "name": "R10 账本的事件名变了",
+      "file": "scripts/kit_hub.py",
+      "old": "hub.append_event(\"contract_rework.carry\",",
+      "new": "hub.append_event(\"contract_rework.carried\","
+    },
+    {
+      "name": "R11 schema 的 carry 不限三位编号",
+      "file": "scripts/hub/schemas/coordinator.json",
+      "old": "\"pattern\": \"^(attempt-[0-9]{3}|none)$\"",
+      "new": "\"pattern\": \"^(attempt-[0-9]+|none)$\""
+    }
+  ]
+}

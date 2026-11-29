@@ -30,7 +30,7 @@ import {
 import { answersQuestion, contractPaths } from "./contract.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, releaseDependents } from "./engine.ts";
 import { HubError } from "./errors.ts";
-import { ATTEMPT_IN_FLIGHT, CARRY_NAME_RE, SCOPE_COVERABLE, attemptsLeft, carryable, reworkCommits } from "./exec.ts";
+import { ATTEMPT_IN_FLIGHT, CARRY_NAME_RE, attemptsLeft, carryProblem } from "./exec.ts";
 import { heavyHolder, laneQueue } from "./heavy.ts";
 import { git } from "./kernel.ts";
 import { landingBlockers } from "./land.ts";
@@ -669,10 +669,9 @@ export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSend
     decision = decision || (!noDecision && ts !== null && kind === "回复" && !rework
       && !pyTruthy(getOf(orMap(getOf(ts, "contract")), "version")) && answersQuestion(hub, replyTo));
     if (rework && ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
-    // 第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算，派遣时照重写之后的那一版重算（carryBack）
-    if (carry !== null && !carryable(purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts as PyDict, "contract_task")), carry), reworkCommits(ts as PyDict), () => true)) {
-      throw new HubError(`${carry} 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（${SCOPE_COVERABLE}）之外越界 0 条`, EXIT_USAGE);
-    }
+    // 第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算（carryProblem，第 235 轮起与协调人给合同端的返工共用）
+    const problem = carry !== null ? carryProblem(hub, ts as PyDict, carry) : null;
+    if (problem !== null) throw new HubError(problem, EXIT_USAGE);
     if (carry !== null) { // carryable 放过的越界只剩只差 Scope 的那一种
       const scope = purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts as PyDict, "contract_task")), carry, "scope.json");
       const violations = getOf(loads(readText(scope) || "{}"), "violations");

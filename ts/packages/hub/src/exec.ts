@@ -6,13 +6,13 @@
 // 执行报告、scope.json、checks.json、events-summary.json 与 JEV 的回答是执行端、调度器与决策端点交来的，可以是任何 JSON 值：取键、迭代、
 // 切片、格式化都照 Python 的语义，报错的类型与文字也照 Python。
 import { statSync } from "node:fs";
-import { mtimeUtcSeconds } from "@themis/base/clock";
+import { mtimeUtcSeconds, utcNow } from "@themis/base/clock";
 import { readText } from "@themis/base/fsutil";
 import { PyCrash, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyJoinStrings, pyPercentD, pyPlus, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { pyCaught } from "@themis/base/pyexc";
 import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
-import { S, ci, cmpCodePoints, codePoints, pyLower, pyRegex, pySplit, pySplitlines, pyStrip } from "@themis/base/pyre";
+import { S, ci, cmpCodePoints, codePoints, pyLower, pyRegex, pyRstrip, pySplit, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
 import { PySet, hashKey, pyLess } from "@themis/base/pyset";
 import { pyEq } from "@themis/base/pyvalue";
@@ -27,10 +27,12 @@ import { HubError } from "./errors.ts";
 import { git } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { budgetUsage } from "./prompt.ts";
-import { relativeTo, returnStages } from "./taskstate.ts";
+import { gatePattern, relativeTo, returnStages } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
+const NUL = String.fromCharCode(0);
+const TAB = String.fromCharCode(9);
 const BT = "`";
 
 /** 调度器还在办的 attempt。 */
@@ -310,6 +312,117 @@ export function carrySource(hub: Hub, ts: PyDict): [string, PyValue] | null {
   }
   // 执行阶段的记录被上游重新交付清掉了：找最近一个能接着改的 attempt
   return carryBack(hub, ts, "upstream");
+}
+
+/**
+ * kit_hub.carry_problem：指名接手的 attempt 接不上的原因，接得上是 null；站主 send --carry（第 190 轮）与协调人给合同端的返工写的 carry（第 235 轮）
+ * 共用。第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算，派遣时照重写之后的那一版重算（carryBack）。
+ */
+export function carryProblem(hub: Hub, ts: PyDict, carry: string): string | null {
+  if (carryable(purePathStr(runsOf(hub, ts), carry), reworkCommits(ts), () => true)) return null;
+  return `${carry} 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（${SCOPE_COVERABLE}）之外越界 0 条`;
+}
+
+/** kit_hub.latest_carryable（第 235 轮，候选 #111③）：最近一个 attempt 能接着改（carryProblem 认它）时交回它的目录名，否则 null。 */
+export function latestCarryable(hub: Hub, ts: PyDict): string | null {
+  const last = attemptsOf(runsOf(hub, ts)).at(-1);
+  return last !== undefined && carryProblem(hub, ts, purePathName(last)) === null ? purePathName(last) : null;
+}
+
+/** kit_hub.rework_carry 的安排：带哪个 attempt（不带是 null）、谁定的、为什么、交付的信里“接手候选”那一栏。 */
+export interface CarryPlan {
+  readonly attempt: string | null;
+  readonly by: string;
+  readonly why: string;
+  readonly line: string;
+}
+
+/**
+ * kit_hub.rework_carry（第 235 轮，候选 #111③）：协调人（或内核代办）给合同端发“返工”时，合同重写之后执行端带不带上一轮的候选。交回（安排, 拒收的原因）：
+ * 协调人写了 carry（attempt-NNN 或 none）就照它办，要附 carry_why；没写、最近一个 attempt 又能接着改，就默认带上它；站主已经指名了（owner_carry）的
+ * 照站主的；别的信写了 carry、carry_why 拒收。
+ */
+export function reworkCarry(hub: Hub, ts: PyDict, kind: string, suffix: string | null, item: PyDict): [CarryPlan | null, string | null] {
+  const given = pyGet(item, "carry");
+  const why = pyStrip(pyStrValue(or(pyGet(item, "carry_why"), "")));
+  if (kind !== "返工" || suffix !== "2-contract") {
+    if (given !== null || pyGet(item, "carry_why") !== null) return [null, `carry、carry_why 只能随给合同端的“返工”（${pyStrValue(pyItem(ts, "task"))}-2-contract）写`];
+    return [null, null];
+  }
+  if (pyTruthy(pyGet(ts, "owner_carry"))) return [null, null];
+  if (given !== null && !why) return [null, "写了 carry 要附 carry_why：为什么带或不带"];
+  if (given === "none") return [{ attempt: null, by: "协调人", why, line: `不带：合同重写之后执行端照新合同从基线重来（协调人：${why}）` }, null];
+  if (given !== null) {
+    const name = pyStrValue(given);
+    const problem = carryProblem(hub, ts, name);
+    if (problem !== null) return [null, problem];
+    return [{ attempt: name, by: "协调人", why, line: `合同重写之后执行端接着 ${name} 的候选改（协调人：${why}）` }, null];
+  }
+  const latest = latestCarryable(hub, ts);
+  if (latest === null) return [null, null];
+  return [{
+    attempt: latest, by: "内核默认", why: "协调人没写 carry",
+    line: `内核默认带了 carry：合同重写之后执行端接着 ${latest} 的候选改（协调人没写 carry，最近一个 attempt 还没有结论、候选能接着改）`,
+  }, null];
+}
+
+/** kit_hub.note_carry（第 235 轮，候选 #111③）：reworkCarry 的安排在信投递之后记下：带的记进 owner_carry（下一次派遣时用掉），账本记 contract_rework.carry。 */
+export async function noteCarry(hub: Hub, ts: PyDict, plan: CarryPlan, msg: string): Promise<void> {
+  if (plan.attempt !== null) ts.set("owner_carry", new Map<string, PyValue>([["attempt", plan.attempt], ["msg", msg], ["at", utcNow()], ["by", plan.by]]));
+  await hub.appendEvent("contract_rework.carry", [["task", pyItem(ts, "task")], ["attempt", plan.attempt], ["by", plan.by], ["why", plan.why],
+    ["line", plan.line], ["msg", msg]]);
+}
+
+/** 第 235 轮（候选 #111①）：交付信里“相对接手候选的改动”最多列这么多个文件的 --stat 行（再多的只留个数与合计那一行）。 */
+export const CARRY_STAT_LINES = 12;
+
+/** kit_hub.carried_from（第 235 轮，候选 #111①）：这个 attempt 是带 carry 接手的（基线是返工链上的一个返工提交）时交回它接手的 attempt 目录，否则 null。 */
+export function carriedFrom(ts: PyDict, runDir: string): string | null {
+  const base = pyGet(readJson(purePathStr(runDir, "meta.json")), "base_sha");
+  for (const link of pyIter(pyPlus(or(pyGet(ts, "rework_chain"), []), or(pyGet(ts, "rework_chain_superseded"), [])))) {
+    if (pyTruthy(base) && pyEq(pyGet(link, "commit"), base) && pyTruthy(pyGet(link, "from"))) {
+      return purePathStr(purePathParent(runDir), pyStrValue(pyGet(link, "from")));
+    }
+  }
+  return null;
+}
+
+/** str.split(TAB, 2)：最多切成三段，第三段留着后面的制表符。 */
+function splitTwice(item: string): string[] {
+  const first = item.indexOf(TAB);
+  if (first < 0) return [item];
+  const second = item.indexOf(TAB, first + 1);
+  return second < 0 ? [item.slice(0, first), item.slice(first + 1)] : [item.slice(0, first), item.slice(first + 1, second), item.slice(second + 1)];
+}
+
+/**
+ * kit_hub.carry_changes（第 235 轮，候选 #111①）：带 carry 接手的 attempt 交差时，交付信的“相对接手候选的改动”一栏：两份候选的树之间的 git diff --stat
+ * （--ignore-cr-at-eol，去掉本片门禁，不认改名，宽度写死 120），最多 CARRY_STAT_LINES 个文件；合同 Scope 名单（rewrittenScope）之外的文件另起一行
+ * 点出。不是带 carry 接手的、哪一边的候选记录里没有 tree 时 null。
+ */
+export function carryChanges(hub: Hub, ts: PyDict, runDir: string): string | null {
+  const previous = carriedFrom(ts, runDir);
+  if (previous === null) return null;
+  const old = pyGet(readJson(purePathStr(previous, "candidate.json")), "tree");
+  const fresh = pyGet(readJson(purePathStr(runDir, "candidate.json")), "tree");
+  if (!pyTruthy(old) || !pyTruthy(fresh)) return null;
+  const pattern = gatePattern(ts);
+  const name = purePathName(previous);
+  const options = ["--ignore-cr-at-eol", "--no-renames", pyStrValue(old), pyStrValue(fresh), "--", ".", `:(exclude)${pattern}`];
+  const stat = pyRstrip(git(["-c", "core.quotepath=off", "diff", "--stat=120", ...options], hub.repo, false));
+  if (!stat) return `相对接手的 ${name} 的候选没有改动（去掉本片门禁 ${pattern}）`;
+  let lines = stat.split(LF);
+  if (lines.length > CARRY_STAT_LINES + 1) {
+    lines = [...lines.slice(0, CARRY_STAT_LINES), ` …… 另有 ${lines.length - 1 - CARRY_STAT_LINES} 个文件`, lines.at(-1) as string];
+  }
+  let text = `相对接手的 ${name} 的候选（git diff --stat，去掉本片门禁 ${pattern}）：${LF}${lines.join(LF)}`;
+  const listed = git(["diff", "--numstat", "-z", ...options], hub.repo, false);
+  const paths = listed.split(NUL).map(splitTwice).filter((parts) => parts.length === 3 && !(parts[0] === "0" && parts[1] === "0"))
+    .map((parts) => parts[2] as string);
+  const inside = rewrittenScope(hub, ts); // 交差时合同还是派遣的那一版（下一次派遣才升版）
+  const outside = paths.filter((path) => !inside(path));
+  if (outside.length) text += `${LF}合同 Scope 名单之外的文件：${outside.join("、")}`;
+  return text;
 }
 
 /** 这个候选之后，终审退回执行端时列的阻塞项（门禁热修补之后接着改要照它改）；没有时为空。 */

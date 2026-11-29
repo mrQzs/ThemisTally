@@ -12314,3 +12314,399 @@ def test_a_crash_recovered_attempt_counts_as_unfinished_and_vitest_runs_capped(t
     gate = kh.turn_prompt(hub, ts, "gate-sonnet", "T001-3-gate-pre", [], tmp_path)
     assert ("- " + note) in gate and "（T083 的 V03 不限并发，内核两次基线核验都没跑完）。" in gate
     assert kh.GATE_PITFALLS[-1].startswith(note) and "Validation commands：" not in gate
+
+
+# ---------------------------------------------------------------------------
+# 第 235 轮：工人回合退出 7 自动修隔离（#118）、站主回归与合入后回归逐条单跑（#117）、带候选接手（#111）
+# ---------------------------------------------------------------------------
+
+def isolation_line(state, **extra):
+    """Quizs 原生 runner 的一行 isolation 事件。"""
+    return json.dumps(dict({"type": "isolation", "state": state}, **extra)) + LF
+
+
+def isolation_setup(tmp_path, monkeypatch, answers, holder=None):
+    """第 235 轮（候选 #118）：合同端停在 assigned（runner 崩溃之后放回的开工信，带 resume），它在 Quizs 上的回合以退出 7 结束；answers 是假的
+    原生 runner 依次答的（退出码, 输出），None 是找不到原生组件。holder 是这个主任务 runner 锁的持有者 pid（不给就没有这把锁）。
+    交回 hub、问过的（项, 工作区的目录名）与开工信的 msg-id。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setattr(kh, "ensure_worktree", lambda hub_, ts_, kind, commit: workspace)
+    monkeypatch.setattr(kh, "worktree_root", lambda repo: tmp_path / "worktrees")
+    monkeypatch.setattr(kh, "role_prompt", lambda agent: "角色：%s" % agent)
+    ts = make_ts()
+    ts["stages"]["1-plan"]["status"] = "delivered"
+    ts["stages"]["2-contract"].update(status="assigned", assigned_at=kh.utc_now(), kind="开工")
+    hub.save_state({"tasks": {"T001": ts}})
+    msg = hub.deliver({"from": kh.COORDINATOR, "to": "contract-glm", "task-id": "T001-2-contract", "in-reply-to": "none", "type": "开工"},
+                      fields())
+    state = hub.load_state()
+    state["tasks"]["T001"]["stages"]["2-contract"]["resume"] = {"at": kh.utc_now(), "turn": None, "letters": ["%s.md" % msg]}
+    hub.save_state(state)
+    if holder is not None:
+        lock = kh.runner_lock(hub, "T001")
+        lock.mkdir(parents=True)
+        (lock / "owner.json").write_text(json.dumps({"pid": holder, "token": "t", "at": kh.utc_now()}), encoding="utf-8")
+    asked = []
+    queue = list(answers)
+
+    def ask(flag, where):
+        asked.append((flag, Path(where).name))
+        return queue.pop(0)
+
+    monkeypatch.setattr(kh, "isolation_ask", ask)
+    return hub, asked, msg
+
+
+def test_an_unrestored_quizs_workspace_is_repaired_once_and_the_turn_redone(tmp_path, monkeypatch):
+    # 第 235 轮（候选 #118）：11-28 22:06Z T087 的门禁前段，runner 子进程崩溃（0xC0000409）之后重做的回合 1.8 秒就以退出 7（ISOLATION_UNRESTORED）
+    # 结束，阶段 failed、阻塞信等站主照 ui/quizs_repair_isolation.py 手修。照 Quizs 的做法自动修：--isolation-status → 只在 isolation_unrestored 时
+    # --repair-isolation → restored 就删快照 → 再查一次；修好了开工信放回去、resume 照带，不标 failed、不写信，账本记 quizs.isolation_repair。
+    # 同一批信只自动修一次：重做的回合又退出 7 就写信给站主，信里写明为什么没再修
+    import base64
+    snapshot = tmp_path / "isolation" / "journal.bin"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_bytes(b"QIL1")
+    encoded = base64.b64encode(str(snapshot).encode("utf-8")).decode("ascii")
+    answers = [(7, isolation_line("isolation_unrestored", snapshot_path_base64=encoded)),
+               (0, json.dumps({"type": "domain", "state": "low"}) + LF + isolation_line("restored", snapshot_path_base64=encoded)),
+               (0, isolation_line("restored", snapshot_path_base64=encoded))]
+    hub, asked, msg = isolation_setup(tmp_path, monkeypatch, answers)
+    runner = FakeRunner([(None, [], kh.QUIZS_ISOLATION_UNRESTORED), (None, [], kh.QUIZS_ISOLATION_UNRESTORED)])
+    engine = kh.Engine(hub, runner)
+    assert engine.step()
+    assert asked == [("--isolation-status", "ws"), ("--repair-isolation", "ws"), ("--isolation-status", "ws")]
+    assert not snapshot.exists() and hub.unread(kh.OWNER) == [] and hub.unread(kh.COORDINATOR) == []
+    assert [path.name for path in hub.unread("contract-glm")] == ["%s.md" % msg]
+    ts = hub.load_state()["tasks"]["T001"]
+    stage = ts["stages"]["2-contract"]
+    assert ts["status"] == "active" and stage["status"] == "assigned" and stage["resume"]["letters"] == ["%s.md" % msg]
+    assert (stage["isolation_repair"]["letters"], stage["isolation_repair"]["turn"]) == (["%s.md" % msg], "t1")
+    events = [event for event in events_of(hub) if event["event"] == "quizs.isolation_repair"]
+    assert [(e["ok"], e["why"], e["before"], e["repair"], e["snapshot_deleted"], e["after"], e["turn"], e["stage"]) for e in events] == [
+        (True, None, "isolation_unrestored", "restored", True, "restored", "t1", "2-contract")]
+    assert "上一回合办到一半" in runner.calls[0][2]
+    # 重做这一回合（resume 照带），又退出 7：这批信已经自动修过一次，不再问 runner，照旧标 failed、写信给站主
+    assert engine.step()
+    assert len(asked) == 3 and len(runner.calls) == 2 and "上一回合办到一半" in runner.calls[1][2]
+    ts = hub.load_state()["tasks"]["T001"]
+    assert ts["status"] == "blocked" and ts["stages"]["2-contract"]["status"] == "failed"
+    owner = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert len(owner) == 1 and ("contract-glm 的回合遇到模型接口报错，阶段已标为 failed：quizs 退出码 7（ISOLATION_UNRESTORED）（回合 t2）。"
+                                "内核自动修工作区的隔离没成：这批信已经自动修过一次隔离（回合 t1），重做的回合又退出 7：内核不再修") in owner[0]
+    assert [e["ok"] for e in events_of(hub) if e["event"] == "quizs.isolation_repair"] == [True, False]
+    # runner 输出的读法：读到第一行读不出的为止，最后一条 isolation 说了算
+    assert kh.isolation_event(isolation_line("restored") + "{not json" + LF + isolation_line("isolation_unrestored")) == {
+        "type": "isolation", "state": "restored"}
+    assert kh.isolation_event(json.dumps({"type": "error", "reason": "ISOLATION_STATE"}) + LF) == {}
+
+
+def test_the_isolation_repair_writes_to_the_owner_which_step_failed(tmp_path, monkeypatch):
+    # 第 235 轮（候选 #118）：修不好时照旧标 failed、写信给站主，信里写明卡在哪一步（找不到原生 runner、查隔离没给出结论、--repair-isolation 没成、
+    # 快照删不掉、修完再查仍不是 restored）；问之前已经是 restored 的（站主先修了）照修好了办，开工信放回去
+    import base64
+    unrestored = isolation_line("isolation_unrestored")
+    missing = base64.b64encode(str(tmp_path / "gone" / "journal.bin").encode("utf-8")).decode("ascii")
+    cases = {
+        "no_runner": ([None], "找不到 Quizs 的原生 runner（worktree-runner.exe）：设 QUIZS_NATIVE 指向放它的目录，或让 QUIZS_CMD 指向 Quizs 源码入口"),
+        "no_verdict": ([(2, "not json" + LF + unrestored)], "查隔离（worktree-runner --isolation-status）没给出结论：退出码 2"),
+        "refused": ([(7, unrestored), (7, unrestored)],
+                    "修隔离（worktree-runner --repair-isolation）没成：退出码 7、状态 isolation_unrestored（runner 独占打开隔离日志，"
+                    "还有活的回合拿着它时修不了，什么也不动）"),
+        "restored_but_nonzero": ([(7, unrestored), (1, isolation_line("restored"))],
+                                 "修隔离（worktree-runner --repair-isolation）没成：退出码 1、状态 restored（runner 独占打开隔离日志，"
+                                 "还有活的回合拿着它时修不了，什么也不动）"),
+        "snapshot": ([(7, unrestored), (0, isolation_line("restored", snapshot_path_base64=missing))], "删不掉 runner 点名的快照（照 Quizs 的规矩仍算没修好）"),
+        "still": ([(7, unrestored), (0, isolation_line("restored")), (7, unrestored)],
+                  "修完再查（worktree-runner --isolation-status）仍不是 restored：退出码 7、状态 isolation_unrestored"),
+    }
+    for name, (answers, why) in cases.items():
+        hub, asked, msg = isolation_setup(tmp_path / name, monkeypatch, answers)
+        assert kh.Engine(hub, FakeRunner([(None, [], kh.QUIZS_ISOLATION_UNRESTORED)])).step(), name
+        assert len(asked) == len(answers) and hub.unread("contract-glm") == [], name
+        ts = hub.load_state()["tasks"]["T001"]
+        assert ts["status"] == "blocked" and ts["stages"]["2-contract"]["status"] == "failed", name
+        assert "isolation_repair" not in ts["stages"]["2-contract"], name
+        owner = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+        assert len(owner) == 1 and ("内核自动修工作区的隔离没成：" + why) in owner[0], name
+        events = [event for event in events_of(hub) if event["event"] == "quizs.isolation_repair"]
+        assert [(e["ok"], e["why"]) for e in events] == [(False, why)], name
+    # 问之前已经是 restored：不修、不删，开工信放回去重做
+    hub, asked, msg = isolation_setup(tmp_path / "restored", monkeypatch, [(0, isolation_line("restored"))])
+    assert kh.Engine(hub, FakeRunner([(None, [], kh.QUIZS_ISOLATION_UNRESTORED)])).step()
+    assert asked == [("--isolation-status", "ws")] and [path.name for path in hub.unread("contract-glm")] == ["%s.md" % msg]
+    assert hub.unread(kh.OWNER) == [] and hub.load_state()["tasks"]["T001"]["stages"]["2-contract"]["status"] == "assigned"
+    events = [event for event in events_of(hub) if event["event"] == "quizs.isolation_repair"]
+    assert [(e["ok"], e["before"], "repair" in e) for e in events] == [(True, "restored", False)]
+    # 别的接口报错不修：照旧写信，不问 runner
+    hub, asked, msg = isolation_setup(tmp_path / "other", monkeypatch, [])
+    assert kh.Engine(hub, FakeRunner([(None, [], "quizs 退出码 4（UPSTREAM_TLS）")])).step()
+    assert asked == [] and "内核自动修" not in hub.unread(kh.OWNER)[0].read_text(encoding="utf-8")
+
+
+def test_the_isolation_repair_waits_until_no_other_runner_holds_the_task(tmp_path, monkeypatch):
+    # 第 235 轮（候选 #118）：这个主任务的 runner 锁有别的活着的持有者时，确认不了这个工作区没有在跑的 Quizs 回合：不问 runner、不修，照旧写信。
+    # （不进 hub-r235 的契约：锁的持有者活着的调用，采样器照规矩不重放）
+    holder = os.getppid()
+    hub, asked, msg = isolation_setup(tmp_path, monkeypatch, [], holder=holder)
+    assert kh.Engine(hub, FakeRunner([(None, [], kh.QUIZS_ISOLATION_UNRESTORED)])).step()
+    owner = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert asked == [] and len(owner) == 1
+    assert "T001 的 runner 锁还有别的活着的持有者（pid %d）：确认不了这个工作区没有在跑的 Quizs 回合，没有修" % holder in owner[0]
+    assert kh.runner_elsewhere(hub, "T001") == holder
+    (kh.runner_lock(hub, "T001") / "owner.json").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    assert kh.runner_elsewhere(hub, "T001") is None  # 本进程拿着锁（生产上 runner 自己就是持有者）
+
+
+def sweep_setup(tmp_path, monkeypatch, outcomes):
+    """第 235 轮（候选 #117）：一份有门禁基准的仓库，sweep_gates 依次交回 outcomes 里的（退出码, 输出），rerun_failed_gates 照 reruns 里各节点
+    的退出码交回（没写的是 0）。交回仓库、hub、单跑过的节点与 reruns。"""
+    repo, _head = git_repo(tmp_path)
+    monkeypatch.setattr(kh, "worktree_root", lambda repo_: tmp_path / "wt")
+    (tmp_path / "wt").mkdir()
+    land_on_main(repo, "tests/test_gate_t001_baseline.py", "def test_a():" + LF + "    pass" + LF, "门禁基准")
+    hub = kh.Hub(repo)
+    hub.ensure()
+    queue = list(outcomes)
+    reran, reruns = [], {}
+
+    def gates(path):
+        code, out = queue.pop(0)
+        return code, out, ["tests/test_gate_t001_baseline.py"]
+
+    def rerun(path, ids):
+        reran.append(list(ids))
+        code = reruns.get(ids[0], 0)
+        return code, "%s%s%s" % (ids[0], LF, "1 failed" if code else "1 passed")
+
+    monkeypatch.setattr(kh, "sweep_gates", gates)
+    monkeypatch.setattr(kh, "rerun_failed_gates", rerun)
+    return repo, hub, reran, reruns
+
+
+def test_a_sweep_red_on_a_few_nodes_reruns_them_one_at_a_time(tmp_path, monkeypatch):
+    # 第 235 轮（候选 #117）：11-28 12:24Z 第 233、234 轮之后的站主回归只红 t021 一条（Bun 没写出握手行就以 0xC0000409 退出），车道里单跑 15 条全过，
+    # 内核却写了阻塞信。照落地预演第 208 轮的做法，站主回归与合入后回归红的不超过 3 条就在同一棵树上逐条单跑：全过记成一过性的，不写阻塞信；
+    # 还有红的照旧写信。账本记 sweep.rerun（节点名、首次的退出码、首次输出里有没有 0xC0000409 / 3221226505、逐条的退出码）
+    a, b = "tests/test_gate_t021_baseline.py::test_pipeline_locked_existing", "tests/test_gate_t001_baseline.py::test_a"
+    red = LF.join(["E         Error: 服务没有写出握手行（退出码 3221226505）：", "FAILED %s - AssertionError" % a, "ERROR %s - RuntimeError" % b,
+                   "1 failed, 1 error, 1457 passed in 1182.55s (0:19:42)"])
+    four = LF.join(["FAILED tests/test_gate_t001_baseline.py::test_%d" % n for n in range(4)] + ["4 failed"])
+    repo, hub, reran, reruns = sweep_setup(tmp_path, monkeypatch, [(1, red), (1, red), (1, four), (1, red), (-1, "超过 2400 秒没有跑完")])
+    assert kh.rerun_nodes(1, red) == [a, b] and kh.rerun_nodes(1, four) == [] and kh.rerun_nodes(-1, red) == [] and kh.rerun_nodes(0, red) == []
+
+    def moved(name):
+        before = kh.git(["rev-parse", "HEAD"], repo).strip()
+        tip = land_on_main(repo, name, "x" + LF, "站主的一轮（%s）" % name)
+        kh.mark_owner_moved(hub, before, tip, ["git"])
+        return tip
+
+    def reruns_logged():
+        return [(e["label"], e["task"], e["failed"], e["first_exit"], e["fast_fail"], e["exits"], e["ok"])
+                for e in events_of(hub) if e["event"] == "sweep.rerun"]
+
+    # 红 2 条、逐条单跑都过：一过性的，站主回归算通过、不写阻塞信；owner-sweep.json 的 last 照记首次的退出码，另记 flaky
+    tip = moved("one.txt")
+    ok, summary = kh.owner_sweep(hub)
+    assert ok and reran == [[a], [b]] and hub.unread(kh.OWNER) == []
+    assert summary.endswith("；红的 2 条（%s、%s）在同一棵树上逐条单跑全部通过：一过性的，多半是环境问题，没写阻塞信" % (a, b))
+    marker = kh.read_owner_sweep(hub)
+    assert (marker["last"]["exit"], marker["last"]["flaky"], marker["last"]["head"], marker["pending"]) == (1, [a, b], tip, False)
+    log = (hub.root / "ledger" / "owner-sweep-pytest.log").read_text(encoding="utf-8")
+    assert log.startswith(red) and ("=== 单跑 %s（退出码 0）===" % a) in log and ("=== 单跑 %s（退出码 0）===" % b) in log
+    assert reruns_logged() == [("站主提交之后的回归", None, [a, b], 1, True, [0, 0], True)]
+    # 单跑还有红的：照旧写阻塞信，信里多一句还红哪几条
+    reruns[b] = 1
+    moved("two.txt")
+    ok, summary = kh.owner_sweep(hub)
+    owner = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert not ok and len(owner) == 1 and "门禁回归在末端" in owner[0] and ("；红的 2 条逐条单跑，还红 1 条：%s" % b) in owner[0]
+    assert "flaky" not in kh.read_owner_sweep(hub)["last"] and reruns_logged()[-1] == ("站主提交之后的回归", None, [a, b], 1, True, [0, 1], False)
+    # 红的超过 3 条：不单跑，照旧写信，账本不记 sweep.rerun
+    moved("three.txt")
+    ok, summary = kh.owner_sweep(hub)
+    assert not ok and len(reran) == 4 and len(reruns_logged()) == 2 and len(hub.unread(kh.OWNER)) == 2
+    # 合入后回归同样：红的单跑都过就交回通过，ts["regression"] 另记 flaky；超时的不单跑
+    reruns[b] = 0
+    ts = make_ts()
+    ok, summary = kh.regression_sweep(hub, ts)
+    assert ok and "；红的 2 条（" in summary and ts["regression"]["exit"] == 1 and ts["regression"]["flaky"] == [a, b]
+    assert reruns_logged()[-1] == ("合入后回归", "T001", [a, b], 1, True, [0, 0], True)
+    assert "=== 单跑" in (hub.task_dir("T001") / "regression-sweep.log").read_text(encoding="utf-8")
+    ok, summary = kh.regression_sweep(hub, ts)
+    assert not ok and len(reruns_logged()) == 3 and "flaky" not in ts["regression"] and summary.endswith("超过 2400 秒没有跑完")
+
+
+def carry_repo(tmp_path):
+    """第 235 轮（候选 #111①）：返工链上 attempt-001 的候选（返工提交 rework），attempt-002 接着它改（候选 fresh：改源码、新增 Scope 里的与 Scope
+    外的文件、动本片门禁）；attempt-004 接着它新增 14 个文件；attempt-003 不是带 carry 接手的。交回仓库、hub、ts 与 attempt 目录的表。"""
+    repo, head = git_repo(tmp_path)
+    land_on_main(repo, "src/x.ts", "export const x = 1;" + LF, "基线的源码")
+    base = kh.git(["rev-parse", "HEAD"], repo).strip()
+    land_on_main(repo, "src/x.ts", "export const x = 2;" + LF, "上一轮的候选")
+    land_on_main(repo, "tests/test_gate_t001_baseline.py", "def test_a():" + LF + "    pass" + LF, "本片门禁")
+    rework = kh.git(["rev-parse", "HEAD"], repo).strip()
+    land_on_main(repo, "src/x.ts", "export const x = 3;" + LF + "export const y = 4;" + LF, "接着改")
+    land_on_main(repo, "src/y.ts", "export const y = 4;" + LF, "Scope 里的新文件")
+    land_on_main(repo, "notes/out.txt", "顺手写的" + LF, "Scope 外的新文件")
+    land_on_main(repo, "tests/test_gate_t001_baseline.py", "def test_a():" + LF + "    assert True" + LF, "动了门禁")
+    fresh = kh.git(["rev-parse", "HEAD"], repo).strip()
+    kh.git(["checkout", "-q", rework], repo)
+    for n in range(14):
+        land_on_main(repo, "src/f%02d.ts" % n, "export const f = %d;" % n + LF, "第 %d 个" % n)
+    many = kh.git(["rev-parse", "HEAD"], repo).strip()
+    hub = kh.Hub(repo)
+    hub.ensure()
+    plans = repo / ".agent" / "plans"
+    plans.mkdir(parents=True)
+    (plans / "t001-doc.v1.md").write_text(LF.join(["# TASK: t001-doc", "", "## Scope", "- allowed_modified_files:", "  - src/*.ts",
+                                                   "- allowed_new_files: src/y.ts, src/f*.ts", ""]), encoding="utf-8")
+    ts = locked(kh.new_task_state("T001", "doc", "改文档", base, True))
+    ts["rework_chain"] = [{"from": "attempt-001", "commit": rework, "contract": "t001-doc.v1", "why": "audit"}]
+    runs = repo / ".agent" / "runs" / "t001-doc"
+    attempts = {}
+    for name, base_sha, tree in (("attempt-001", base, rework), ("attempt-002", rework, fresh), ("attempt-003", base, fresh),
+                                 ("attempt-004", rework, many), ("attempt-005", rework, None)):
+        folder = runs / name
+        folder.mkdir(parents=True)
+        (folder / "meta.json").write_text(json.dumps({"base_sha": base_sha, "plan_version": 1}), encoding="utf-8")
+        candidate = {"tree": kh.git(["rev-parse", tree + "^{tree}"], repo).strip()} if tree else {}
+        (folder / "candidate.json").write_text(json.dumps(candidate), encoding="utf-8")
+        (folder / "state.json").write_text(json.dumps({"state": "NEEDS_REVIEW"}), encoding="utf-8")
+        (folder / "scope.json").write_text(json.dumps({"violations": [], "files": ["src/x.ts"]}), encoding="utf-8")
+        attempts[name] = folder
+    return repo, hub, ts, attempts
+
+
+def test_a_carried_attempt_tells_the_coordinator_what_changed_since_the_candidate_it_took_over(tmp_path, monkeypatch):
+    # 第 235 轮（候选 #111①）：11-27 T080 的 a005 接着 a004 改，挪了注释、整份重写 300 行的测试，违反合同 v5“除四件事以外一个字都不许动”；协调人
+    # 判成门禁写错、开了热修补，站主比对两份候选才看出来。带 carry 接手的 attempt 交差时，交付信多一栏“相对接手候选的改动”：两份候选的树之间的
+    # git diff --stat（--ignore-cr-at-eol，去掉本片门禁），合同 Scope 名单之外的文件另起一行点出；不去读合同正文
+    repo, hub, ts, attempts = carry_repo(tmp_path)
+    assert kh.carried_from(ts, attempts["attempt-002"]) == attempts["attempt-001"] and kh.carried_from(ts, attempts["attempt-003"]) is None
+    text = kh.carry_changes(hub, ts, attempts["attempt-002"])
+    lines = text.split(LF)
+    assert lines[0] == "相对接手的 attempt-001 的候选（git diff --stat，去掉本片门禁 tests/test_gate_t001_*.py）："
+    assert [line.split("|")[0].strip() for line in lines[1:4]] == ["notes/out.txt", "src/x.ts", "src/y.ts"]
+    assert lines[4].strip() == "3 files changed, 4 insertions(+), 1 deletion(-)" and "test_gate_t001_baseline.py" not in text
+    assert lines[5] == "合同 Scope 名单之外的文件：notes/out.txt" and len(lines) == 6
+    many = kh.carry_changes(hub, ts, attempts["attempt-004"]).split(LF)
+    assert len(many) == 1 + kh.CARRY_STAT_LINES + 2 and many[-2] == " …… 另有 2 个文件" and many[-1].strip().startswith("14 files changed")
+    assert kh.carry_changes(hub, ts, attempts["attempt-003"]) is None and kh.carry_changes(hub, ts, attempts["attempt-005"]) is None
+    # 交差信（finish_exec）：带 carry 接手的多这一栏，放在六栏之后；不是的没有
+    monkeypatch.setattr(kh, "run_pd", lambda hub_, args, timeout=600: (0, "全部检查通过"))
+    letter = kh.finish_exec(hub, ts, attempts["attempt-002"], 0)
+    assert list(letter)[-1] == "相对接手候选的改动" and letter["相对接手候选的改动"] == text
+    assert "相对接手候选的改动" not in kh.finish_exec(hub, ts, attempts["attempt-003"], 0)
+    # 一行也没多改：照样写明
+    same = dict(ts, rework_chain=[{"from": "attempt-002", "commit": "r" * 40}])
+    (attempts["attempt-005"] / "meta.json").write_text(json.dumps({"base_sha": "r" * 40}), encoding="utf-8")
+    (attempts["attempt-005"] / "candidate.json").write_text((attempts["attempt-002"] / "candidate.json").read_text(encoding="utf-8"),
+                                                            encoding="utf-8")
+    assert kh.carry_changes(hub, same, attempts["attempt-005"]) == "相对接手的 attempt-002 的候选没有改动（去掉本片门禁 tests/test_gate_t001_*.py）"
+
+
+def carry_engine(tmp_path, monkeypatch):
+    """第 235 轮（候选 #111③）：执行端报了合同矛盾（协调人能退合同端返工），attempt-001 已记 REVISE，attempt-002 自己收了尾、检查没过（NEEDS_REVIEW，
+    候选非空、越界 0：能接着改）。交回 hub 与一个让协调人这一回合只交 item 这一封信、交回（ts, 投给合同端的信, 投给协调人的信）的函数。"""
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setattr(kh, "ensure_worktree", lambda hub_, ts_, kind, commit: workspace)
+    monkeypatch.setattr(kh, "worktree_root", lambda repo: tmp_path / "worktrees")
+    monkeypatch.setattr(kh, "role_prompt", lambda agent: "角色：%s" % agent)
+    ts = locked(make_ts())
+    ts["exec"] = {"run_dir": None, "conflicts": 1}
+    hub.save_state({"tasks": {"T001": ts}})
+    runs = tmp_path / ".agent" / "runs" / "t001-doc"
+    for name, state in (("attempt-001", "REVISE"), ("attempt-002", "NEEDS_REVIEW")):
+        folder = runs / name
+        (folder / "checks" / "20261128T000000Z").mkdir(parents=True)
+        (folder / "state.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+        (folder / "meta.json").write_text(json.dumps({"base_sha": "b" * 40, "plan_version": 1}), encoding="utf-8")
+        (folder / "candidate.patch").write_text("diff --git a/src/x.ts b/src/x.ts" + LF, encoding="utf-8")
+        (folder / "scope.json").write_text(json.dumps({"violations": []}), encoding="utf-8")
+        (folder / "checks" / "20261128T000000Z" / "checks.json").write_text(json.dumps({"results": [{"id": "V01", "status": "failed"}]}),
+                                                                             encoding="utf-8")
+
+    def coordinator(item, before=None):
+        state = hub.load_state()
+        ts = state["tasks"]["T001"]
+        ts["stages"]["2-contract"]["status"] = "delivered"
+        ts["coordinator_rejections"] = 0
+        ts.pop("owner_carry", None)
+        ts.pop("reworks", None)  # 每一场都是这一阶段的头一次返工
+        if before is not None:
+            before(ts)
+        hub.save_state(state)
+        for path in hub.unread("contract-glm") + hub.unread(kh.COORDINATOR):
+            hub.take(path)
+        owner_task(hub)
+        assert kh.Engine(hub, FakeRunner([({"letters": [item], "state": "s"}, [])])).step()
+        return (hub.load_state()["tasks"]["T001"], [path.read_text(encoding="utf-8") for path in hub.unread("contract-glm")],
+                [path.read_text(encoding="utf-8") for path in hub.unread(kh.COORDINATOR)])
+
+    return hub, runs, coordinator
+
+
+def test_a_contract_rework_carries_the_latest_attempt_unless_the_coordinator_says_not_to(tmp_path, monkeypatch):
+    # 第 235 轮（候选 #111③）：11-29 T084 终审只要改 1 行，协调人退合同端返工时没带 carry，a002 从基线完整重做（1175 秒），冒烟与终审整片作废。
+    # 协调人给合同端发“返工”、最近一个 attempt 能接着改时，信里写 carry（attempt-NNN 或 none）与 carry_why；没写就默认带上最近那个，交付的信多一栏
+    # “接手候选”写“内核默认带了 carry”，账本记 contract_rework.carry；带的记进 owner_carry，同站主 send --carry，合同重写之后派遣时接着它改
+    hub, runs, coordinator = carry_engine(tmp_path, monkeypatch)
+    rework = {"to": "contract-glm", "type": "返工", "task_id": "T001-2-contract", "in_reply_to": "none", "摘要": "合同的 Scope 漏了 src/y.ts",
+              "提交": "无", "验证": "执行端举证", "偏离": "无", "需协调人决定": "无", "证据": "无", "brief": "# 任务书" + LF + "补 Scope"}
+    ts = hub.load_state()["tasks"]["T001"]
+    assert kh.latest_carryable(hub, ts) == "attempt-002" and kh.carry_problem(hub, ts, "attempt-002") is None
+    assert kh.carry_problem(hub, ts, "attempt-001") == ("attempt-001 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，"
+                                                        "只差 Scope 的（out_of_scope）之外越界 0 条")
+
+    def carried():
+        return [(e["attempt"], e["by"], e["why"], e["line"]) for e in events_of(hub) if e["event"] == "contract_rework.carry"]
+
+    default = "内核默认带了 carry：合同重写之后执行端接着 attempt-002 的候选改（协调人没写 carry，最近一个 attempt 还没有结论、候选能接着改）"
+    ts, delivered, notice = coordinator(rework)
+    assert len(delivered) == 1 and ("接手候选: " + default) in delivered[0] and notice == []
+    assert {key: ts["owner_carry"][key] for key in ("attempt", "by")} == {"attempt": "attempt-002", "by": "内核默认"}
+    assert ts["owner_carry"]["msg"] in delivered[0] and ts["stages"]["2-contract"]["status"] == "assigned"
+    assert carried() == [("attempt-002", "内核默认", "协调人没写 carry", default)]
+    # 合同重写之后派遣：照 owner_carry 跨重写接着 attempt-002 改（carry_back 的 rewrite，同站主 send --carry）
+    rewritten = dict(ts, contract=dict(ts["contract"], written_version=2))
+    assert kh.carry_back(hub, rewritten, "upstream") == (runs / "attempt-002", "rewrite")
+    # 协调人写明不带：照旧不带，信里与账本记下它的理由
+    ts, delivered, notice = coordinator(dict(rework, carry="none", carry_why="上一轮的做法要推倒"))
+    assert "owner_carry" not in ts and ("接手候选: 不带：合同重写之后执行端照新合同从基线重来（协调人：上一轮的做法要推倒）") in delivered[0]
+    assert carried()[-1] == (None, "协调人", "上一轮的做法要推倒", "不带：合同重写之后执行端照新合同从基线重来（协调人：上一轮的做法要推倒）")
+    # 协调人写明带哪一个：照站主 send --carry 的规矩核
+    ts, delivered, notice = coordinator(dict(rework, carry="attempt-002", carry_why="只差终审点的一行"))
+    assert (ts["owner_carry"]["attempt"], ts["owner_carry"]["by"]) == ("attempt-002", "协调人")
+    assert "接手候选: 合同重写之后执行端接着 attempt-002 的候选改（协调人：只差终审点的一行）" in delivered[0]
+    # 拒收：指名接不上的、写了 carry 不写理由的、别的信写了 carry 的；什么也不投、不记
+    refusals = [(dict(rework, carry="attempt-001", carry_why="x"), "attempt-001 接不上：要有这个 attempt"),
+                (dict(rework, carry="attempt-002"), "写了 carry 要附 carry_why：为什么带或不带"),
+                (dict(rework, to=kh.OWNER, type="汇报", task_id="T001", carry="none", carry_why="x"),
+                 "carry、carry_why 只能随给合同端的“返工”（T001-2-contract）写")]
+    for item, reason in refusals:
+        ts, delivered, notice = coordinator(item)
+        assert delivered == [] and "owner_carry" not in ts and ts["stages"]["2-contract"]["status"] == "delivered", reason
+        assert len(notice) == 1 and "type: 核验" in notice[0] and reason in notice[0], reason
+    assert len(carried()) == 3
+    # 站主已经随 --rework 2-contract 指名了：照站主的，不另安排
+    ts, delivered, notice = coordinator(rework, before=lambda ts_: ts_.update(owner_carry={"attempt": "attempt-002", "msg": "m", "at": "t"}))
+    assert ts["owner_carry"] == {"attempt": "attempt-002", "msg": "m", "at": "t"} and "接手候选" not in delivered[0] and len(carried()) == 3
+    # 最近一个 attempt 接不上（站主停掉的 attempt-003）：不默认带
+    (runs / "attempt-003").mkdir()
+    (runs / "attempt-003" / "state.json").write_text(json.dumps({"state": "ABANDONED"}), encoding="utf-8")
+    ts, delivered, notice = coordinator(rework)
+    assert "owner_carry" not in ts and "接手候选" not in delivered[0] and len(carried()) == 3
+    # 协调人的交差 schema 与角色说明都写了这两个键
+    letter = kh.tool_schema("coordinator")["properties"]["letters"]["items"]["properties"]
+    assert letter["carry"]["pattern"] == "^(attempt-[0-9]{3}|none)$" and letter["carry_why"]["minLength"] == 1
+    assert kh.schema_errors(kh.role_schema("coordinator"), {"letters": [dict(rework, carry="attempt-1")], "state": "s"}) == [
+        "$.letters[0].carry 不符合 ^(attempt-[0-9]{3}|none)$"]
+    prompt = (kh.TEMPLATE_DIR / "coordinator.md").read_text(encoding="utf-8")
+    assert "**给合同端发返工时，写明执行端带不带上一轮的候选（carry）**" in prompt and "内核默认带上最近那个 attempt" in prompt

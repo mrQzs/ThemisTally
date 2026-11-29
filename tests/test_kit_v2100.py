@@ -330,6 +330,15 @@ class InstructionForms(unittest.TestCase):
             self.assertIn("10. 传给带依赖数组的 hook（useEffect、useCallback、自写的 useXxx(fn)）的函数与对象要引用稳定", rules)
             self.assertIn("先查依赖数组里有没有每次渲染新建的值（T074 的 attempt-001", rules)
 
+    def test_the_rules_ask_a_carried_attempt_to_diff_against_the_candidate_it_took_over(self):
+        # r3 第 235 轮（候选 #111②）：T080 的 a005 接着 a004 改，挪了注释、整份重写 300 行的测试；pi 与 Quizs 两版都有这一条，排在第 10 条之后
+        for text in (pd.render_instruction(META, _contract(), EXECUTOR, 600), pd.QUIZS_INSTRUCTION_TEMPLATE):
+            rules = text.split("## 必须遵守")[1].split("## 机器合同摘要")[0]
+            self.assertIn("11. plan.md 末尾有内核追加的 Rework 一节（基线是上一轮某个 attempt 的候选，你接着它改）时：交差之前跑 "
+                          "`git diff --stat HEAD` 与 `git status --short`", rules)
+            self.assertIn("确要留下的，在执行报告的 `interpretations` 里逐个写明为什么", rules)
+            self.assertLess(rules.index("10. 传给带依赖数组的 hook"), rules.index("11. plan.md 末尾"))
+
 
 def _report_text(report):
     return "## 执行报告" + NL + "```json" + NL + json.dumps(report, ensure_ascii=False) + NL + "```" + NL

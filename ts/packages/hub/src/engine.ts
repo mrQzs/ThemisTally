@@ -10,6 +10,7 @@ import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyCaught, pyExceptionName } from "@themis/base/pyexc";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyLenValue, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
+import { pyRename } from "@themis/base/pyos";
 import { purePathName, purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints, codePoints, pyRstrip, pySplit, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
@@ -17,12 +18,12 @@ import { pathArg } from "@themis/dispatcher/evidence";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { acceptContract, acceptGatePre } from "./accept.ts";
 import {
-  AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, READ_TOOLS,
-  ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
+  AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
+  READ_TOOLS, ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
 } from "./constants.ts";
 import { dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
-import { interruptedAttempt } from "./exec.ts";
+import { interruptedAttempt, noteCarry, reworkCarry } from "./exec.ts";
 import { type GatePostDeps, REAL_GATE_POST_DEPS, acceptGatePost, applyCandidate, ensureWorktree, seedWhitebox } from "./gatepost.ts";
 import { LaneBusy, withHeavyLane } from "./heavy.ts";
 import { removeInputs, stageInputs } from "./inputs.ts";
@@ -32,6 +33,8 @@ import { letterErrors, parseLetter, renderLetter, stageOf } from "./letters.ts";
 import { DirLock, type Hub, HubState, capLetters, holdLetters, keepPrevious, letterMain, releaseHeld } from "./mailbox.ts";
 import { spendCapProblem } from "./spend.ts";
 import { letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
+import { isolationAsk, repairIsolation } from "./quizs.ts";
+import { runnerElsewhere } from "./requeue.ts";
 import { EXEC_LAND_RETRY_SECONDS, LandBusy, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
@@ -65,6 +68,8 @@ export interface EngineDeps extends SweepDeps, LandDeps, GatePostDeps {
   readonly releaseHeld: (hub: Hub) => Promise<string[]>;
   /** INPUT_FILE_LIMIT（inputs_fixture 改成 64）：交给 stageInputs 的 options.limit。 */
   readonly inputFileLimit: number;
+  /** 第 235 轮（候选 #118）：kit_hub.isolation_ask，问 Quizs 的原生 runner 一次（用例换上的照记录注入）。 */
+  readonly isolationAsk: (flag: string, workspace: string) => Promise<[number, string] | null>;
 }
 
 export const REAL_ENGINE_DEPS: EngineDeps = {
@@ -82,6 +87,7 @@ export const REAL_ENGINE_DEPS: EngineDeps = {
   regressionSweep: (hub, ts, deps) => regressionSweep(hub, ts, deps),
   releaseHeld: (hub) => releaseHeld(hub),
   inputFileLimit: INPUT_FILE_LIMIT,
+  isolationAsk: (flag, workspace) => isolationAsk(flag, workspace),
 };
 
 /** load_state 读出来的（三方合并写），或者用例手搭的字典（整份写）。 */
@@ -382,6 +388,9 @@ export class Engine implements Landing {
     }
     const kind = meta.get("type") as string;
     const to = meta.get("to") as string;
+    const [carry, problem] = reworkCarry(this.hub, ts as PyDict, kind, suffix, item); // 第 235 轮（候选 #111③）
+    if (problem !== null) return problem;
+    if (carry !== null) fields.set("接手候选", carry.line);
     if ((kind === "开工" || kind === "返工") && WORKERS.includes(to)) {
       const live = ts as PyDict; // guard 放行了开工、返工，主任务一定登记过
       const stage = suffix as string;
@@ -420,7 +429,8 @@ export class Engine implements Landing {
       target.set("kind", kind);
       target.delete("last_letter"); // stage_busy 靠它认旧状态里停下的阶段
     }
-    await this.hub.deliver(meta, fields);
+    const msg = await this.hub.deliver(meta, fields);
+    if (carry !== null) await noteCarry(this.hub, ts as PyDict, carry, msg);
     await this.hub.saveState(state);
     return null;
   }
@@ -549,7 +559,13 @@ export class Engine implements Landing {
       [turn, error] = await this.redeliver(current, ts, agent, taskId, suffix, texts, workspace, problems, turn);
     }
     if (pyTruthy(pyItem(turn, "violations")) || error || pyTruthy(pyGet(turn, "rate_limited_until"))) {
-      await this.voided(current, ts, agent, taskId, suffix, turn, error, timeouts, retried);
+      let isolation = ""; // 第 235 轮（候选 #118）：退出 7 自动修隔离没成时写进阻塞信的那一句
+      if (pyEq(pyGet(turn, "api_error"), QUIZS_ISOLATION_UNRESTORED) && !pyTruthy(pyItem(turn, "violations"))) {
+        let repaired: boolean;
+        [repaired, isolation] = await this.isolationRetry(current, ts, agent, suffix, workspace, taken, turn, resume);
+        if (repaired) return;
+      }
+      await this.voided(current, ts, agent, taskId, suffix, turn, error, timeouts, retried, isolation);
       return;
     }
     if (retried !== null) {
@@ -562,6 +578,7 @@ export class Engine implements Landing {
     stage.set("fields", fields);
     stage.delete("timed_out"); // 这一回合交出了信：上一回合超时的提醒用过了
     stage.delete("budget_stop"); // 第 229 轮：撞上预算的提醒也用过了
+    stage.delete("isolation_repair"); // 第 235 轮：自动修过隔离的那批信办完了
     stage.set("last_letter", pyItem(meta, "type")); // 合同端发“阻塞”指出规划有缺陷时，协调人能退回规划端（第 15 轮）
     if (isDelivery(meta.get("type"))) {
       if (problems.length > 0) {
@@ -583,9 +600,48 @@ export class Engine implements Landing {
     if (pyEq(pyItem(stage, "status"), "delivered")) await this.autoJev(current, ts, suffix);
   }
 
+  /**
+   * kit_hub 的 Engine.isolation_retry（第 235 轮，候选 #118）：工人回合以退出 7（QUIZS_ISOLATION_UNRESTORED）结束时，这个主任务的 runner 锁没有
+   * 别的活着的持有者（runnerElsewhere），就照 Quizs 的做法自动修隔离（repairIsolation）；修好了把读掉的信放回去重做这一回合（阶段照旧 assigned，
+   * resume 照样带上），不标 failed、不写阻塞信。同一批信只自动修一次。账本记 quizs.isolation_repair。交回（修好放回了没有, 没修时写进阻塞信的那一句）。
+   * 为什么只核 runner 锁，见 Python 的同名方法。
+   */
+  private async isolationRetry(state: StateLike, ts: PyDict, agent: string, suffix: string, workspace: string, taken: readonly string[], turn: PyDict,
+    resume: PyValue): Promise<[boolean, string]> {
+    const names = taken.map((path) => purePathName(path));
+    const stage = dict(pyItem(pyItem(ts, "stages"), suffix), "get");
+    const task = pyStrValue(pyItem(ts, "task"));
+    const done = or(pyGet(stage, "isolation_repair"), new Map());
+    const holder = runnerElsewhere(this.hub, task);
+    let record: PyDict = new Map();
+    let why: string | null;
+    if (pyEq(pyGet(done, "letters"), names)) {
+      why = `这批信已经自动修过一次隔离（回合 ${pyStrValue(pyGet(done, "turn"))}），重做的回合又退出 7：内核不再修`;
+    } else if (holder !== null) {
+      why = `${task} 的 runner 锁还有别的活着的持有者（pid ${pyStrValue(holder)}）：确认不了这个工作区没有在跑的 Quizs 回合，没有修`;
+    } else {
+      [why, record] = await repairIsolation(workspace, this.deps.isolationAsk);
+    }
+    await this.hub.appendEvent("quizs.isolation_repair", [["task", task], ["agent", agent], ["stage", suffix], ["turn", pyItem(turn, "turn_id")],
+      ["workspace", workspace], ["ok", why === null], ["why", why], ...[...record].map(([key, value]) => [String(key), value] as const)]);
+    if (why !== null) return [false, why];
+    const box = this.hub.inbox(agent);
+    for (const path of taken) {
+      try {
+        pyRename(path, purePathStr(box, purePathName(path)));
+      } catch (error) {
+        if (!pyCaught(error, ["OSError"])) throw error; // 挪不动：当别人已经放回了（同 requeueLetters）
+      }
+    }
+    stage.set("isolation_repair", new Map<string, PyValue>([["letters", names], ["turn", pyItem(turn, "turn_id")], ["at", utcNow()]]));
+    if (resume !== null) stage.set("resume", resume);
+    await this.hub.saveState(state);
+    return [true, ""];
+  }
+
   /** worker_job 里回合作废的那一段：阶段标 failed，接口报错交给站主，其余写阻塞信给协调人。 */
   private async voided(state: StateLike, ts: PyDict, agent: string, taskId: string, suffix: string, turn: PyDict, error: string | null,
-    timeouts: number, retried: { first: string; firstTurn: PyValue } | null): Promise<void> {
+    timeouts: number, retried: { first: string; firstTurn: PyValue } | null, isolation = ""): Promise<void> {
     const violations = pyIter(pyItem(turn, "violations")).map((item) => pyStrValue(item)).join("；");
     let reason = violations || error || `接口限流（到 ${pyStrValue(pyItem(turn, "rate_limited_until"))}）`;
     if (retried !== null) {
@@ -605,7 +661,8 @@ export class Engine implements Landing {
       // 环境问题（例如 2026-10-19 旧机器上的 403）：协调人也会遇到同样的错，直接交给站主。带着 rate_limited_until 走到这里的只有
       // 当场重交的回合（第 108 轮）：限流过后协调人照常能返工，交给它
       await this.escalate(ts, pyTruthy(stop) ? budgetStopLetter(agent, stop, turn)
-        : `${agent} 的回合遇到模型接口报错，阶段已标为 failed：${pyStrValue(pyItem(turn, "api_error"))}（回合 ${pyStrValue(pyItem(turn, "turn_id"))}）`);
+        : `${agent} 的回合遇到模型接口报错，阶段已标为 failed：${pyStrValue(pyItem(turn, "api_error"))}（回合 ${pyStrValue(pyItem(turn, "turn_id"))}）`
+          + (isolation ? `。内核自动修工作区的隔离没成：${isolation}` : ""));
       await this.hub.saveState(state);
       return;
     }

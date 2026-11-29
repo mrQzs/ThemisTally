@@ -5,21 +5,24 @@
 // 命令（报 HubError）、命令档案（用内核的环境）与工作区参数（接门禁的预装）各留一层包装。第 210 轮：Quizs 写的错误原因（quizsErrorReason）
 // 也下沉过去，执行端的事件流摘要共用。
 import { findBunOnPath } from "@themis/base/native";
+import { pyCaught } from "@themis/base/pyexc";
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
+import { pyDecodeUtf8 } from "@themis/base/pyio";
 import { PyJsonError, type PyDict, type PyKey, type PyValue, loads } from "@themis/base/pyjson";
 import { jsonlLines } from "@themis/base/jsonl";
 import { purePathStr } from "@themis/base/pypath";
 import { pyStrip } from "@themis/base/pyre";
 import { pyWhich } from "@themis/base/pyshutil";
 import { type SuperviseResult, runSupervised } from "@themis/base/supervise";
+import { QUIZS_ISOLATION_TIMEOUT } from "@themis/dispatcher/events-quizs";
 import { runCapture } from "@themis/dispatcher/pi-cli";
 import {
-  QUIZS_OUTPUT_FILE, QUIZS_TURN_PLAN,
+  QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_FILE, QUIZS_TURN_PLAN,
   fencedJson, quizsCacheRoot, quizsCommandProfile as commandProfile, quizsErrorReason, quizsLiveFiles, quizsLivePlan, quizsNativeDir,
   quizsWorktreeArgs as worktreeArgs, quizsWorktreeUnready, resolveQuizsCommand as quizsCommand,
 } from "@themis/dispatcher/quizs";
 import { DispatchError, readJsonOr } from "@themis/dispatcher/repo";
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
@@ -356,4 +359,77 @@ export function quizsBudgetStop(turnDir: string, apiError: string, wallSeconds: 
   const listed = counts.length ? `（${counts.map(([name, n]) => `${pyStrValue(name)} ${n}`).join("、")}）` : "";
   stop.set("usage", `跑了 ${Math.trunc(wall)} 秒，工具调用 ${counts.reduce((sum, [, n]) => sum + n, 0n)} 次${listed}，模型输出${isInt(output) ? ` ${output} token` : "没有回报"}`);
   return stop;
+}
+
+/**
+ * kit_hub.isolation_ask（第 235 轮，候选 #118）：问一次 Quizs 的原生 runner（worktree-runner.exe <flag> --cwd <工作区>），交回（退出码, 标准输出）；
+ * 找不到原生组件时 null。runner 照 quizsNativeDir，时限同执行端的隔离探针。
+ */
+export async function isolationAsk(flag: string, workspace: string): Promise<[number, string] | null> {
+  const native = quizsNativeDir();
+  if (native === null) return null;
+  const [code, out] = await runCapture([purePathStr(native, QUIZS_NATIVE_FILES[0]), flag, "--cwd", workspace], { timeout: QUIZS_ISOLATION_TIMEOUT });
+  return [code, out];
+}
+
+/** kit_hub.isolation_event：runner 输出里最后一条 isolation 事件，读法同 quizsIsolationVerdict（读到第一行读不出的为止）；没有是空的。 */
+export function isolationEvent(out: string): PyDict {
+  let found: PyDict = new Map();
+  for (const raw of out.split(LF)) {
+    const line = raw.endsWith(CR) ? raw.slice(0, -1) : raw;
+    if (!line) continue;
+    let event: PyValue;
+    try {
+      event = loads(line);
+    } catch (error) {
+      if (error instanceof PyJsonError && error.kind !== "RecursionError") break;
+      throw error;
+    }
+    if (event instanceof Map && event.get("type") === "isolation") found = event;
+  }
+  return found;
+}
+
+/**
+ * kit_hub.repair_isolation（第 235 轮，候选 #118）：照 Quizs 自己的做法修工作区的隔离（nativeWorktreeIsolation(..., repair=true) 与
+ * acceptRestoration，同站主手修用的 ui/quizs_repair_isolation.py）：先只读问一次；只在 isolation_unrestored 时 --repair-isolation，它说 restored
+ * 就删掉它点名的快照（删不掉算没修好），再问一次要是 restored。问之前已经是 restored 的照修好了办。交回（没修好时卡在哪一步的说明, 各步的状态）。
+ * ask 是 isolationAsk（用例照记录注入）。
+ */
+export async function repairIsolation(workspace: string, ask: (flag: string, workspace: string) => Promise<[number, string] | null>): Promise<[string | null, PyDict]> {
+  const record: PyDict = new Map();
+  const shown = (code: number | null): string => (code === null ? "None" : String(code));
+  const asked = async (flag: string): Promise<[number | null, string]> => (await ask(flag, workspace)) ?? [null, ""];
+  const first = await ask("--isolation-status", workspace);
+  if (first === null) {
+    return [`找不到 Quizs 的原生 runner（${QUIZS_NATIVE_FILES[0]}）：设 ${QUIZS_NATIVE_ENV} 指向放它的目录，或让 QUIZS_CMD 指向 Quizs 源码入口`, record];
+  }
+  let [code, out]: [number | null, string] = first;
+  record.set("before", isolationEvent(out).get("state") ?? null);
+  if (code === 0 && record.get("before") === "restored") return [null, record];
+  if (record.get("before") !== "isolation_unrestored") return [`查隔离（worktree-runner --isolation-status）没给出结论：退出码 ${shown(code)}`, record];
+  [code, out] = await asked("--repair-isolation");
+  const event = isolationEvent(out);
+  record.set("repair", event.get("state") ?? null);
+  if (code !== 0 || record.get("repair") !== "restored") {
+    return [`修隔离（worktree-runner --repair-isolation）没成：退出码 ${shown(code)}、状态 ${pyStrValue(record.get("repair") ?? null)}`
+      + "（runner 独占打开隔离日志，还有活的回合拿着它时修不了，什么也不动）", record];
+  }
+  const encoded = event.get("snapshot_path_base64") ?? null;
+  record.set("snapshot_deleted", false);
+  if (typeof encoded === "string" && encoded) {
+    try {
+      unlinkSync(pyDecodeUtf8(Buffer.from(encoded, "base64")));
+    } catch (error) {
+      if (!pyCaught(error, ["ValueError", "OSError"])) throw error;
+      return ["删不掉 runner 点名的快照（照 Quizs 的规矩仍算没修好）", record];
+    }
+    record.set("snapshot_deleted", true);
+  }
+  [code, out] = await asked("--isolation-status");
+  record.set("after", isolationEvent(out).get("state") ?? null);
+  if (code !== 0 || record.get("after") !== "restored") {
+    return [`修完再查（worktree-runner --isolation-status）仍不是 restored：退出码 ${shown(code)}、状态 ${pyStrValue(record.get("after") ?? null)}`, record];
+  }
+  return [null, record];
 }

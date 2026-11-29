@@ -22,7 +22,9 @@
           "偏离": {"type": "string"},
           "需协调人决定": {"type": "string"},
           "证据": {"type": "string"},
-          "brief": {"type": "string", "description": "开工、返工时必填：下一阶段任务书的 Markdown 全文"}
+          "brief": {"type": "string", "description": "开工、返工时必填：下一阶段任务书的 Markdown 全文"},
+          "carry": {"type": "string", "pattern": "^(attempt-[0-9]{3}|none)$", "description": "只随给合同端（<主任务>-2-contract）的返工写：合同重写之后执行端接着哪个 attempt 的候选改（attempt-NNN），或 none 从基线重来。最近一个 attempt 还没有结论、候选能接着改时不写，内核默认带上它"},
+          "carry_why": {"type": "string", "minLength": 1, "description": "写了 carry 时必填：为什么带或不带"}
         }
       }
     },

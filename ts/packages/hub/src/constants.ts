@@ -312,6 +312,8 @@ export const QUIZS_UPSTREAM = "（UPSTREAM）";
  *  命令的原始输出超过 output-limits.json 的 raw_bytes（Quizs 只在工作区模式的命令输出超限时报它）。11-26 T077 两次都被写成“模型接口报错”。 */
 export const QUIZS_CANCELLED = "quizs 退出码 5（CANCELLED）";
 export const QUIZS_OUTPUT_STOP = "quizs 退出码 5（OUTPUT_BUDGET_EXCEEDED）";
+/** 第 235 轮（候选 #118）：Quizs 起工作区模式的回合先核对工作区的隔离，上一个回合被打断、没还原时以这一句结束（退出码 7；11-28 22:06Z T087 的门禁前段）。 */
+export const QUIZS_ISOLATION_UNRESTORED = "quizs 退出码 7（ISOLATION_UNRESTORED）";
 /** 第 229 轮：撞上预算之后重做时，按停下的那一项给的做法（kit_hub 的 BUDGET_STOP_ADVICE）。 */
 export const BUDGET_STOP_ADVICE = {
   timeout: "- 这一回合的时限没有变：先把确定的部分做完并交出来，没做完的写进交付信。",

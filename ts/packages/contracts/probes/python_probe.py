@@ -1576,6 +1576,12 @@ def op_hub_contract(request):
             value = kit_hub.landing_base_problem(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]))
         elif fn in ("own_gates_only", "runner_crashed"):  # 第 233 轮的纯函数
             value = getattr(kit_hub, fn)(*args)
+        elif fn in ("isolation_event", "rerun_nodes"):  # 第 235 轮的纯函数
+            value = getattr(kit_hub, fn)(*args)
+        elif fn in ("carry_problem", "latest_carryable"):  # 第 235 轮：第一个参数是仓库
+            value = getattr(kit_hub, fn)(kit_hub.Hub(Path(args[0])), *args[1:])
+        elif fn == "carry_changes":  # 第 235 轮：第三个参数是 attempt 目录
+            value = kit_hub.carry_changes(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]))
         elif fn in ("interrupted_attempt", "carry_back", "carry_source", "rework_source", "failed_attempt"):  # 交回 Path 或（Path, 原因）
             given = [kit_hub.Hub(Path(args[0]))] + args[1:] if fn in ("interrupted_attempt", "carry_back", "carry_source") else args
             found = getattr(kit_hub, fn)(*given)
@@ -1886,7 +1892,7 @@ FLOW_ALWAYS = {"accept_gate_post": ("run_supervised",), "apply_candidate": ("mkd
                "run_exec": ("mkdtemp", "run_contract_checks"), "hotfix_recheck": ("mkdtemp", "run_contract_checks"),
                "landing_blockers": ("pid_alive",),  # ⑤h1：执行标记记的是采样进程的 pid，重放时它已经不在
                # ⑤h2：门禁基准不在重放里真跑（真跑放在手写场景），临时 worktree 照记录建；第 232 轮：预演接着跑的合同检查同样照记录注入
-               "regression_sweep": ("sweep_gates", "mkdtemp"),
+               "regression_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates"),  # 第 235 轮：红的不多就逐条单跑
                "rehearse_landing": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks"),
                "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks")}  # 第 208 轮：单跑同门禁基准，照记录注入
 #: ⑤h2：没有 ts 参数的流程函数（重放与比较时 ts 记成 None）
@@ -1916,7 +1922,8 @@ FLOW_GIT_ENV = {"GIT_AUTHOR_NAME": "themis-contract", "GIT_AUTHOR_EMAIL": "contr
 FLOW_I_FUNCTIONS = ("land", "release_dependents", "requeue_interrupted", "requeue_task", "requeue_letters", "report_stranded_exec")  # ⑤i2 加续接一族
 FLOW_INNER_I = ("role_prompt", "ensure_worktree", "apply_candidate", "seed_whitebox", "run_exec", "run_jev", "finalize", "tidy_finished",
                 "regression_sweep", "Engine.verify_delivery", "Engine.auto_jev",
-                "release_held")  # ⑤i2：4778 的 hold_until_called 换掉它，step 每一步先调
+                "release_held",  # ⑤i2：4778 的 hold_until_called 换掉它，step 每一步先调
+                "isolation_ask")  # 第 235 轮：工人回合退出 7 之后问 Quizs 的原生 runner（用例换上假的）
 FLOW_ALWAYS_I = ("mkdtemp", "run_supervised", "sweep_gates", "pid_alive", "rerun_failed_gates",  # 第 208 轮加单跑
                  "run_contract_checks")  # 第 232 轮：落地预演与热修补之后的复检照合同跑的检查
 #: ⑤j1：站主命令。参数只有一个 Namespace，记成仓库与 Namespace 的各键（去掉 func）；调用期间另记读到的标准输入与写出的 stdout、stderr。
@@ -2430,6 +2437,8 @@ def _flow_inner_call(name, args, kwargs):
         return {"fn": name, "repo": str(args[0].hub.repo), "only_task": args[0].only_task}
     if name == "release_held":  # ⑤i2：只有 hub 一个参数
         return {"fn": name, "repo": str(args[0].repo)}
+    if name == "isolation_ask":  # 第 235 轮：比问的是哪一项、哪个工作区
+        return {"fn": name, "flag": args[0], "workspace": str(args[1])}
     if name in FLOW_INNER_I:  # ⑤i1：hub、ts 之外的参数也比
         return {"fn": name, "repo": str(args[0].repo), "ts": to_tagged(_plain(args[1])), "rest": to_tagged(_plain(list(args[2:])))}
     if name == "run_pd":

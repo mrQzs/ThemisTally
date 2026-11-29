@@ -21,8 +21,8 @@
     {
       "name": "T07 指名的 attempt 当场不核对接不接得上",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "    if (carry !== null && !carryable(",
-      "new": "    if (false && carry !== null && !carryable("
+      "old": "    const problem = carry !== null ? carryProblem(hub, ts as PyDict, carry) : null;",
+      "new": "    const problem = null;"
     },
     {
       "name": "T08 目录名末尾带斜杠也收",

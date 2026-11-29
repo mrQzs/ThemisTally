@@ -19,7 +19,7 @@ import { COORDINATOR, EXIT_BLOCKED, EXIT_OK, KERNEL, OWNER, ROSTER, type RosterS
 import { HubError } from "./errors.ts";
 import { ATTEMPT_IN_FLIGHT, attemptsLeft, attemptsOf, carryable, crashCancelled, interruptedAttempt, reworkCommits } from "./exec.ts";
 import { parseLetter } from "./letters.ts";
-import { DirLock, type Hub, ledgerEvents, letterMain } from "./mailbox.ts";
+import { DirLock, type Hub, dirLockAlive, ledgerEvents, letterMain } from "./mailbox.ts";
 import { execMarks } from "./runexec.ts";
 import { runPd } from "./runpd.ts";
 import { invalidateAfter, relativeTo, stageBusy } from "./taskstate.ts";
@@ -370,6 +370,24 @@ export function tasksWithWork(hub: Hub): string[] {
 
 export function runnerLock(hub: Hub, task: string | null): string {
   return task === null ? purePathStr(hub.root, ".runner") : purePathStr(hub.root, ".runners", task);
+}
+
+/**
+ * kit_hub.runner_elsewhere（第 235 轮，候选 #118）：这个主任务的 runner 锁（.runners/<任务>）有活着的、不是本进程的持有者时交回它的 pid（owner.json
+ * 还没写完的是“未知”），否则 null。串行的 hub 拿的是 .runner，这把锁不在。
+ */
+export function runnerElsewhere(hub: Hub, task: string): PyValue {
+  const lock = runnerLock(hub, task);
+  if (!dirLockAlive(lock)) return null;
+  let owner: PyValue;
+  try {
+    owner = loads(readText(purePathStr(lock, "owner.json")) || "{}");
+  } catch (error) {
+    if (!pyCaught(error, ["ValueError"])) throw error;
+    owner = new Map();
+  }
+  const pid = pyGet(owner, "pid");
+  return pyEq(pid, BigInt(process.pid)) ? null : pyTruthy(pid) ? pid : "未知";
 }
 
 // -- 小工具（engine.ts 里有同名的几样，那边不导出） -------------------------------------------------------------------------

@@ -1,0 +1,177 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r235.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS 退出 7 不自动修",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "      if (pyEq(pyGet(turn, \"api_error\"), QUIZS_ISOLATION_UNRESTORED) && !pyTruthy(pyItem(turn, \"violations\"))) {",
+      "new": "      if (false) {"
+    },
+    {
+      "name": "T02 TS 修好了照样标 failed",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "        if (repaired) return;",
+      "new": "        if (false) return;"
+    },
+    {
+      "name": "T03 TS 同一批信可以修第二次",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    if (pyEq(pyGet(done, \"letters\"), names)) {",
+      "new": "    if (false) {"
+    },
+    {
+      "name": "T04 TS 已经 restored 也修",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "  if (code === 0 && record.get(\"before\") === \"restored\") return [null, record];",
+      "new": ""
+    },
+    {
+      "name": "T05 TS 修隔离的退出码不核",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "  if (code !== 0 || record.get(\"repair\") !== \"restored\") {",
+      "new": "  if (record.get(\"repair\") !== \"restored\") {"
+    },
+    {
+      "name": "T06 TS 不删快照",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "      unlinkSync(pyDecodeUtf8(Buffer.from(encoded, \"base64\")));",
+      "new": "      pyDecodeUtf8(Buffer.from(encoded, \"base64\"));"
+    },
+    {
+      "name": "T07 TS 修完不再查",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "  if (code !== 0 || record.get(\"after\") !== \"restored\") {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T08 TS 修好了不放回开工信",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "        pyRename(path, purePathStr(box, purePathName(path)));",
+      "new": ""
+    },
+    {
+      "name": "T09 TS 放回时不带 resume",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    if (resume !== null) stage.set(\"resume\", resume);",
+      "new": ""
+    },
+    {
+      "name": "T10 TS 阻塞信不写修不好的那一句",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "          + (isolation ? `。内核自动修工作区的隔离没成：${isolation}` : \"\"));",
+      "new": "          + \"\");"
+    },
+    {
+      "name": "U01 TS 红的多也单跑",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  return ids.length <= SWEEP_RERUN_LIMIT ? ids : [];",
+      "new": "  return ids;"
+    },
+    {
+      "name": "U02 TS 一次单跑全部",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  for (const node of ids) runs.push(await deps.rerunGates(path, [node], deps.sweepSeconds));",
+      "new": "  for (const node of ids) runs.push(await deps.rerunGates(path, ids, deps.sweepSeconds));"
+    },
+    {
+      "name": "U03 TS 站主回归单跑全过也写信",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  const passed = code === 0 || (rerun !== null && rerun.ok);",
+      "new": "  const passed = code === 0;"
+    },
+    {
+      "name": "U04 TS 合入后回归单跑全过也算没过",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  const ok = code === 0 || (rerun !== null && rerun.ok);",
+      "new": "  const ok = code === 0;"
+    },
+    {
+      "name": "U05 TS 快速失败的退出码不标",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "[\"fast_fail\", FAST_FAIL_MARKS.some((mark) => out.includes(mark))]",
+      "new": "[\"fast_fail\", false]"
+    },
+    {
+      "name": "U06 TS owner-sweep.json 不记 flaky",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "    if (rerun !== null && rerun.ok) (data.get(\"last\") as PyDict).set(\"flaky\", [...rerun.ids]);",
+      "new": ""
+    },
+    {
+      "name": "U07 TS 还红的不列",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  const still = rerun.ids.filter((_, at) => rerun.exits[at] !== 0);",
+      "new": "  const still: string[] = [];"
+    },
+    {
+      "name": "V01 TS 认不出带 carry 接手的",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "    if (pyTruthy(base) && pyEq(pyGet(link, \"commit\"), base) && pyTruthy(pyGet(link, \"from\"))) {",
+      "new": "    if (false) {"
+    },
+    {
+      "name": "V02 TS 不去掉本片门禁",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "\"--\", \".\", `:(exclude)${pattern}`];",
+      "new": "\"--\", \".\"];"
+    },
+    {
+      "name": "V03 TS Scope 外的文件不点出",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  const outside = paths.filter((path) => !inside(path));",
+      "new": "  const outside: string[] = [];"
+    },
+    {
+      "name": "V04 TS 文件多也不截",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  if (lines.length > CARRY_STAT_LINES + 1) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "V05 TS 交差信不附相对接手候选的改动",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  if (carried !== null) fields.set(\"相对接手候选的改动\", carried);",
+      "new": ""
+    },
+    {
+      "name": "W01 TS carry 不限给合同端的返工",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "    if (given !== null || pyGet(item, \"carry_why\") !== null) return [null, ",
+      "new": "    if (false) return [null, "
+    },
+    {
+      "name": "W02 TS 写了 carry 不要 carry_why",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  if (given !== null && !why) return [null, ",
+      "new": "  if (false) return [null, "
+    },
+    {
+      "name": "W03 TS 没写 carry 不默认带",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  const latest = latestCarryable(hub, ts);",
+      "new": "  const latest = null;"
+    },
+    {
+      "name": "W04 TS 投递的信不附接手候选",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    if (carry !== null) fields.set(\"接手候选\", carry.line);",
+      "new": ""
+    },
+    {
+      "name": "W05 TS 带的不记进 owner_carry",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "  if (plan.attempt !== null) ts.set(\"owner_carry\", new Map<string, PyValue>(",
+      "new": "  if (false) ts.set(\"owner_carry\", new Map<string, PyValue>("
+    }
+  ]
+}

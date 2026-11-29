@@ -102,8 +102,8 @@
     {
       "name": "P15 发信时只差 Scope 的越界也当场拒",
       "file": "scripts/kit_hub.py",
-      "old": "                                               rework_commits(ts), lambda path: True):",
-      "new": "                                               rework_commits(ts)):"
+      "old": "    if carryable(hub.repo / \".agent\" / \"runs\" / ts[\"contract_task\"] / carry, rework_commits(ts), lambda path: True):",
+      "new": "    if carryable(hub.repo / \".agent\" / \"runs\" / ts[\"contract_task\"] / carry, rework_commits(ts)):"
     },
     {
       "name": "P16 发信时不告诉站主哪几条要等新版本",

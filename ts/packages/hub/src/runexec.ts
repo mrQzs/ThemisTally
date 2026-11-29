@@ -37,7 +37,7 @@ import { DECISIONS_KEY_ENV, EXIT_BLOCKED, KERNEL, OWNER } from "./constants.ts";
 import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
-  RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt, failedChecksBrief,
+  RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt, failedChecksBrief,
   failureLines, gateClaims, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
 } from "./exec.ts";
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
@@ -678,11 +678,14 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
   const pending: [string, string][] = [["合同矛盾", listing("contract_conflicts")], ["未决问题", listing("unresolved_questions")]];
   const decide = (claims.length ? "执行端说门禁测试有错（原话见下面与“偏离”）：给 gate-sonnet 发返工（热修补），或给站主发提问；门禁重新交付或站主答复之前，"
     + "内核不放行执行端返工。" : "") + stalled + pending.filter(([, text]) => text !== "无").map(([name, text]) => `${name}：${text}`).join("；");
-  return new Map<string, PyValue>([
+  const fields = new Map<string, PyValue>([
     ["摘要", codePoints(`执行端自述 ${saidText}；DoD：${done}；候选改动 ${changedText}`).slice(0, 400).join("")],
     ["提交", `无（候选补丁 ${rel}/candidate.patch）`], ["验证", verdictLine], ["偏离", deviation], ["需协调人决定", decide || "无"],
     ["证据", `${rel}/summary.md、${rel}/executor-report.md、${rel}/checks/`],
   ]);
+  const carried = carryChanges(hub, ts, runDir); // 第 235 轮（候选 #111①）
+  if (carried !== null) fields.set("相对接手候选的改动", carried);
+  return fields;
 }
 
 /** 这个 attempt 交付之后的最后一个终审回合记录（输出合格、没有违规）；没有终审过时为 None。 */

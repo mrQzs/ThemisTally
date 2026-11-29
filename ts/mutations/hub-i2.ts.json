@@ -399,8 +399,8 @@
   {
    "name": "D15 投递之后不存状态",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "    await this.hub.deliver(meta, fields);\n    await this.hub.saveState(state);\n    return null;",
-   "new": "    await this.hub.deliver(meta, fields);\n    return null;"
+   "old": "    if (carry !== null) await noteCarry(this.hub, ts as PyDict, carry, msg);\n    await this.hub.saveState(state);\n    return null;",
+   "new": "    if (carry !== null) await noteCarry(this.hub, ts as PyDict, carry, msg);\n    return null;"
   },
   {
    "name": "B01 brief 不去尾部空白",

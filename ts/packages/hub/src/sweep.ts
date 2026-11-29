@@ -213,20 +213,69 @@ export function keepSweepOutput(path: string, out: string): void {
   writeTextAtomic(path, out);
 }
 
+/** 第 235 轮（候选 #117①）：站主回归、合入后回归红的用例（pytest 节点）不超过这么多条，就在同一棵树上逐条单跑一遍（照第 208 轮的预演）。 */
+export const SWEEP_RERUN_LIMIT = 3;
+/** 第 235 轮（候选 #117②）：快速失败（STATUS_STACK_BUFFER_OVERRUN）的退出码在 pytest 输出里的写法：首次的输出里看得到就在账本里单独标出。 */
+export const FAST_FAIL_MARKS: readonly string[] = ["3221226505", "0xC0000409", "0xc0000409"];
+
+/** kit_hub.rerun_nodes：全部门禁基准红了（pytest 自己的退出码大于 0）、红的节点不超过 SWEEP_RERUN_LIMIT 条时交回这几条，否则空。 */
+export function rerunNodes(code: number, out: string): string[] {
+  const ids = code > 0 ? failedGateIds(out) : [];
+  return ids.length <= SWEEP_RERUN_LIMIT ? ids : [];
+}
+
+/** sweepRerun 的结果：单跑的节点、逐条的退出码、全过没有、附在全文后面的单跑输出。 */
+export interface SweepRerun {
+  readonly ids: string[];
+  readonly exits: number[];
+  readonly ok: boolean;
+  readonly log: string;
+}
+
+/**
+ * kit_hub.sweep_rerun（第 235 轮，候选 #117①）：站主回归、合入后回归红的不多时，在同一棵树上、同一个车道时段里逐条单跑一遍（一次一条）；
+ * 账本记 sweep.rerun（节点名、首次的退出码、首次的输出里有没有快速失败的退出码、逐条的退出码）。没单跑是 null。
+ */
+export async function sweepRerun(hub: Hub, path: string, label: string, task: PyValue, tip: string, code: number, out: string,
+  deps: SweepDeps): Promise<SweepRerun | null> {
+  const ids = rerunNodes(code, out);
+  if (!ids.length) return null;
+  const runs: [number, string][] = [];
+  for (const node of ids) runs.push(await deps.rerunGates(path, [node], deps.sweepSeconds));
+  const exits = runs.map(([exit]) => exit);
+  const ok = exits.every((exit) => exit === 0);
+  await hub.appendEvent("sweep.rerun", [["label", label], ["task", task], ["head", tip], ["failed", ids], ["first_exit", BigInt(code)],
+    ["fast_fail", FAST_FAIL_MARKS.some((mark) => out.includes(mark))], ["exits", exits.map((exit) => BigInt(exit))], ["ok", ok]]);
+  const log = runs.map(([exit, text], at) => `${LF}=== 单跑 ${ids[at] as string}（退出码 ${pyPercentD(exit)}）===${LF}${text}`).join("");
+  return { ids, exits, ok, log };
+}
+
+/** kit_hub.rerun_note：单跑过的，摘要后面接的一句。 */
+export function rerunNote(rerun: SweepRerun): string {
+  if (rerun.ok) return `；红的 ${rerun.ids.length} 条（${rerun.ids.join("、")}）在同一棵树上逐条单跑全部通过：一过性的，多半是环境问题，没写阻塞信`;
+  const still = rerun.ids.filter((_, at) => rerun.exits[at] !== 0);
+  return `；红的 ${rerun.ids.length} 条逐条单跑，还红 ${still.length} 条：${still.join("、")}`;
+}
+
 /**
  * 在合入后的末端上跑全部门禁基准（第 20 轮）。并行的两个主任务各自只验过自己合同的检查，合在一起可能互相打破。在临时 worktree 里跑，
- * 不碰主工作区。
+ * 不碰主工作区。第 235 轮（候选 #117①）：红的不多就在同一棵树上逐条单跑（sweepRerun），全过算一过性的，交回通过。
  */
 export async function regressionSweep(hub: Hub, ts: PyDict, deps: SweepDeps = REAL_SWEEP_DEPS): Promise<[boolean, string]> {
   if (!gateBaselines(hub.repo).length) return [true, "合入后没有门禁基准可跑"];
   const tip = pyStrip(git(["rev-parse", "HEAD"], hub.repo));
-  const [code, out, tests] = await scratchWorktree(hub, "sweep", tip,
-    (path) => withHeavyLane(hub, "合入后回归", pyItem(ts, "task"), async () => deps.sweepGates(path, deps.sweepSeconds), deps), deps);
-  keepSweepOutput(purePathStr(hub.taskDir(pyStrValue(pyItem(ts, "task"))), "regression-sweep.log"), out);
+  const [code, out, tests, rerun] = await scratchWorktree(hub, "sweep", tip,
+    (path) => withHeavyLane(hub, "合入后回归", pyItem(ts, "task"), async () => {
+      const [gateCode, gateOut, gateTests] = await deps.sweepGates(path, deps.sweepSeconds);
+      return [gateCode, gateOut, gateTests, await sweepRerun(hub, path, "合入后回归", pyItem(ts, "task"), tip, gateCode, gateOut, deps)] as const;
+    }, deps), deps);
+  keepSweepOutput(purePathStr(hub.taskDir(pyStrValue(pyItem(ts, "task"))), "regression-sweep.log"), `${out}${rerun !== null ? rerun.log : ""}`);
   ts.set("regression", new Map<string, PyValue>([["head", tip], ["exit", BigInt(code)], ["tests", [...tests]], ["tail", tail(out, 15n)], ["at", utcNow()]]));
   await hub.appendEvent("regression.swept", [["task", pyItem(ts, "task")], ["head", tip], ["exit", BigInt(code)]]);
-  const summary = `合入后的门禁回归（${tests.length} 份，末端 ${short(tip)}）：${pyStrip(tail(out, 1n)) || "没有输出"}`;
-  return [code === 0, code === 0 ? summary : `${summary}${LF}${tail(out, 15n)}`];
+  if (rerun !== null && rerun.ok) (ts.get("regression") as PyDict).set("flaky", [...rerun.ids]);
+  const ok = code === 0 || (rerun !== null && rerun.ok);
+  const summary = `合入后的门禁回归（${tests.length} 份，末端 ${short(tip)}）：${pyStrip(tail(out, 1n)) || "没有输出"}${rerun !== null ? rerunNote(rerun) : ""}`;
+  return [ok, ok ? summary : `${summary}${LF}${tail(out, 15n)}`];
 }
 
 /** 第 232 轮（候选 #109）：落地预演的合同检查没过时，信里每条附日志的最后几行（同预演门禁红了的 tail(out, 15)），最多附 RETRY_MAX_CHECKS 条。 */
@@ -613,23 +662,31 @@ export async function tsInstallIfStale(hub: Hub, deps: SweepDeps = REAL_SWEEP_DE
   return [ok, summary];
 }
 
-/** owner_sweep 的本体：先让主工作区 ts/ 的依赖跟上末端（第 64 轮），再在当前末端上跑全部门禁基准，再给过了检查的候选各做一次落地预演。 */
+/**
+ * owner_sweep 的本体：先让主工作区 ts/ 的依赖跟上末端（第 64 轮），再在当前末端上跑全部门禁基准，再给过了检查的候选各做一次落地预演。
+ * 第 235 轮（候选 #117①）：红的不多就在同一棵树上逐条单跑（sweepRerun），全过算一过性的，不写阻塞信。
+ */
 export async function ownerSweepRun(hub: Hub, marker: PyDict, deps: SweepDeps = REAL_SWEEP_DEPS): Promise<[boolean, string]> {
   await deps.tsInstallIfStale(hub);
   const tip = pyStrip(git(["rev-parse", "HEAD"], hub.repo));
-  const [code, out, tests] = await scratchWorktree(hub, "owner-sweep", tip,
-    (path) => withHeavyLane(hub, "站主提交之后的回归", null, async () => deps.sweepGates(path, deps.sweepSeconds), deps), deps);
+  const [code, out, tests, rerun] = await scratchWorktree(hub, "owner-sweep", tip,
+    (path) => withHeavyLane(hub, "站主提交之后的回归", null, async () => {
+      const [gateCode, gateOut, gateTests] = await deps.sweepGates(path, deps.sweepSeconds);
+      return [gateCode, gateOut, gateTests, await sweepRerun(hub, path, "站主提交之后的回归", null, tip, gateCode, gateOut, deps)] as const;
+    }, deps), deps);
   // 不叫 owner-sweep.log：runners/ 下有同名的、子进程自己的输出，看的人容易拿错
-  keepSweepOutput(purePathStr(purePathParent(ownerSweepPath(hub)), "owner-sweep-pytest.log"), out);
+  keepSweepOutput(purePathStr(purePathParent(ownerSweepPath(hub)), "owner-sweep-pytest.log"), `${out}${rerun !== null ? rerun.log : ""}`);
   await withFileLock(ownerSweepLock(hub), () => {
     const data = readOwnerSweep(hub);
     data.set("last", new Map<string, PyValue>([["head", tip], ["exit", BigInt(code)], ["tests", [...tests]], ["tail", tail(out, 15n)], ["at", utcNow()]]));
+    if (rerun !== null && rerun.ok) (data.get("last") as PyDict).set("flaky", [...rerun.ids]);
     if (pyEq(pyGet(data, "head"), tip)) data.set("pending", false); // 跑的期间站主又动了 HEAD：留着待跑，下一轮跑新的末端
     writeOwnerSweep(hub, data);
   });
   await hub.appendEvent("owner.swept", [["head", tip], ["exit", BigInt(code)], ["hub_impl", hubImpl()]]);
-  const summary = `站主的提交之后，末端 ${short(tip)} 上的全部门禁基准（${tests.length} 份）：${pyStrip(tail(out, 1n)) || "没有输出"}`;
-  if (code !== 0) {
+  const summary = `站主的提交之后，末端 ${short(tip)} 上的全部门禁基准（${tests.length} 份）：${pyStrip(tail(out, 1n)) || "没有输出"}${rerun !== null ? rerunNote(rerun) : ""}`;
+  const passed = code === 0 || (rerun !== null && rerun.ok); // 一过性的照通过办，owner-sweep.json 的 last 照记首次的退出码
+  if (!passed) {
     const since = pyGet(marker, "since");
     const commits = pyTruthy(since) ? pyStrip(git(["log", "--oneline", "-n", "10", `${pyStrValue(since)}..${tip}`], hub.repo, false)) : "";
     await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", "none"], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
@@ -644,5 +701,5 @@ export async function ownerSweepRun(hub: Hub, marker: PyDict, deps: SweepDeps = 
     if (pyGet(ts, "status") !== "active") continue;
     await rehearseAndTell(hub, state, ts, "站主的提交之后", deps);
   }
-  return [code === 0, summary];
+  return [passed, summary];
 }

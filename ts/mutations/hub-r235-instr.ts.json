@@ -1,0 +1,21 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/instruction-quizs.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "I01 TS 执行说明没有第 11 条",
+      "file": "ts/packages/dispatcher/src/instruction.ts",
+      "old": "11. plan.md 末尾有内核追加的 Rework 一节（",
+      "new": "11. plan.md 末尾有 Rework 一节（"
+    }
+  ]
+}

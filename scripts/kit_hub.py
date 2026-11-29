@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime as _dt
 import hashlib
@@ -672,6 +673,9 @@ QUIZS_CANCELLED, QUIZS_OUTPUT_STOP = "quizs 退出码 5（CANCELLED）", "quizs 
 #: 第 229 轮：撞上预算的回合写给站主的阻塞信（工人、quizs_budget_stop 的 reason、api_error、回合号、上限从哪来）
 BUDGET_STOP_LETTER = ("%s 的%s，阶段已标为 failed（%s，回合 %s）。这不是模型接口报错：%s。站主回复恢复后，重做这一阶段时内核会把"
                       "上一回合停在哪里、用了多少告诉工人，让它接着做。")
+#: 第 235 轮（候选 #118）：Quizs 起工作区模式的回合先核对工作区的隔离，上一个回合被打断、没还原时以这一句结束（退出码 7）。11-28 22:06Z T087
+#: 的门禁前段：runner 子进程崩溃（0xC0000409）之后重做的回合 1.8 秒就这样结束，阶段 failed、阻塞信等站主手修（#98 的第二次实撞）
+QUIZS_ISOLATION_UNRESTORED = "quizs 退出码 7（ISOLATION_UNRESTORED）"
 #: 第 142 轮：quizs 排队超时＝提供方的并发名额被占（Quizs 对一个提供方账户只开 1 个名额；结果不明的请求一直占着，要站主核实后释放）
 QUIZS_PERMIT_HELD = (
     "quizs 退出码 5（QUEUE_TIMEOUT）：提供方的并发名额被占着。要么另一个 quizs 回合正在用（等它结束即可）；"
@@ -2555,6 +2559,87 @@ def _is_count(value: Any, *also: type) -> bool:
     return isinstance(value, (int,) + also) and not isinstance(value, bool)
 
 
+def isolation_ask(flag: str, workspace: Path) -> Optional[Tuple[int, str]]:
+    """第 235 轮（候选 #118）：问一次 Quizs 的原生 runner（worktree-runner.exe <flag> --cwd <工作区>），交回（退出码, 标准输出）；找不到原生组件
+    时 None。runner 照 pd.quizs_native_dir（QUIZS_NATIVE，或从 QUIZS_CMD 推出的 Quizs 根，同工作区模式的回合），时限同执行端的隔离探针。"""
+    native = pd.quizs_native_dir()
+    if native is None:
+        return None
+    code, out, _err = pd.run_capture([str(native / pd.QUIZS_NATIVE_FILES[0]), flag, "--cwd", str(workspace)],
+                                     timeout=pd.QUIZS_ISOLATION_TIMEOUT)
+    return code, out
+
+
+def isolation_event(out: str) -> Dict[str, Any]:
+    """第 235 轮（候选 #118）：runner 输出里最后一条 isolation 事件，读法同 pd.quizs_isolation_verdict（读到第一行读不出的为止）；没有是空字典。"""
+    found: Dict[str, Any] = {}
+    for raw in out.split(LF):
+        line = raw[:-1] if raw.endswith(chr(13)) else raw
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            break
+        if isinstance(event, dict) and event.get("type") == "isolation":
+            found = event
+    return found
+
+
+def repair_isolation(workspace: Path) -> Tuple[Optional[str], Dict[str, Any]]:
+    """第 235 轮（候选 #118）：照 Quizs 自己的做法修工作区的隔离（ts/packages/quizs/tools/src/native-command-runner.ts 的
+    nativeWorktreeIsolation(..., repair=true) 与 acceptRestoration，同站主手修用的 ui/quizs_repair_isolation.py）：先只读问一次
+    （--isolation-status，它不清标记）；只在 isolation_unrestored 时 --repair-isolation，它说 restored 就删掉它点名的快照（删不掉照 Quizs 的
+    规矩算没修好），再问一次要是 restored。--repair-isolation 独占打开隔离日志：还有活的 runner 拿着它时修不了、什么也不动。问之前已经是
+    restored 的（站主先修了）照修好了办。交回（没修好时卡在哪一步的说明, 各步的状态）。"""
+    record: Dict[str, Any] = {}
+
+    def ask(flag: str) -> Tuple[Optional[int], str]:
+        found = isolation_ask(flag, workspace)
+        return found if found is not None else (None, "")
+
+    first = isolation_ask("--isolation-status", workspace)
+    if first is None:
+        return ("找不到 Quizs 的原生 runner（%s）：设 %s 指向放它的目录，或让 QUIZS_CMD 指向 Quizs 源码入口"
+                % (pd.QUIZS_NATIVE_FILES[0], pd.QUIZS_NATIVE_ENV)), record
+    code, out = first
+    record["before"] = isolation_event(out).get("state")
+    if code == 0 and record["before"] == "restored":
+        return None, record
+    if record["before"] != "isolation_unrestored":
+        return "查隔离（worktree-runner --isolation-status）没给出结论：退出码 %s" % code, record
+    code, out = ask("--repair-isolation")
+    event = isolation_event(out)
+    record["repair"] = event.get("state")
+    if code != 0 or record["repair"] != "restored":
+        return ("修隔离（worktree-runner --repair-isolation）没成：退出码 %s、状态 %s（runner 独占打开隔离日志，还有活的回合拿着它时修不了，"
+                "什么也不动）" % (code, record["repair"])), record
+    encoded = event.get("snapshot_path_base64")
+    record["snapshot_deleted"] = False
+    if isinstance(encoded, str) and encoded:
+        try:
+            snapshot = base64.b64decode(encoded).decode("utf-8")
+            os.unlink(snapshot)
+        except (ValueError, OSError):
+            return "删不掉 runner 点名的快照（照 Quizs 的规矩仍算没修好）", record
+        record["snapshot_deleted"] = True
+    code, out = ask("--isolation-status")
+    record["after"] = isolation_event(out).get("state")
+    if code != 0 or record["after"] != "restored":
+        return "修完再查（worktree-runner --isolation-status）仍不是 restored：退出码 %s、状态 %s" % (code, record["after"]), record
+    return None, record
+
+
+def runner_elsewhere(hub: "Hub", task: str) -> Optional[Any]:
+    """第 235 轮（候选 #118）：这个主任务的 runner 锁（.runners/<任务>）有活着的、不是本进程的持有者时交回它的 pid（owner.json 还没写完的
+    是“未知”），否则 None。串行的 hub 拿的是 .runner，这把锁不在。"""
+    lock = runner_lock(hub, task)
+    if not lock_alive(lock):
+        return None
+    pid = DirLock(lock).owner().get("pid")
+    return None if pid == os.getpid() else (pid or "未知")
+
+
 def audit_pi_stream(lines: Sequence[str], spec: Dict[str, Any], workspace: Optional[Path] = None,
                     repo: Optional[Path] = None) -> Dict[str, Any]:
     allowed = set(spec["tools"])
@@ -4213,6 +4298,110 @@ def carry_source(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[Path, str]]:
     return carry_back(hub, ts, "upstream")
 
 
+def carry_problem(hub: Hub, ts: Dict[str, Any], carry: str) -> Optional[str]:
+    """指名接手的 attempt 接不上的原因，接得上是 None：站主 send --carry（第 190 轮）与协调人给合同端的返工写的 carry（第 235 轮）共用。
+    第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算，派遣时照重写之后的那一版重算（carry_back）。"""
+    if carryable(hub.repo / ".agent" / "runs" / ts["contract_task"] / carry, rework_commits(ts), lambda path: True):
+        return None
+    return ("%s 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（%s）之外越界 0 条"
+            % (carry, SCOPE_COVERABLE))
+
+
+def latest_carryable(hub: Hub, ts: Dict[str, Any]) -> Optional[str]:
+    """第 235 轮（候选 #111③）：最近一个 attempt 能接着改（carry_problem 认它：TIMEOUT、NEEDS_REVIEW 与崩溃收尾的 CANCELLED，候选里有活）时交回
+    它的目录名，否则 None。"""
+    runs = hub.repo / ".agent" / "runs" / ts["contract_task"]
+    attempts = sorted(runs.glob("attempt-[0-9][0-9][0-9]")) if runs.is_dir() else []
+    return attempts[-1].name if attempts and carry_problem(hub, ts, attempts[-1].name) is None else None
+
+
+def rework_carry(hub: Hub, ts: Dict[str, Any], meta: Dict[str, str], suffix: Optional[str],
+                 item: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """第 235 轮（候选 #111③）：协调人（或内核代办）给合同端发“返工”时，合同重写之后执行端带不带上一轮的候选（carry）。交回（安排, 拒收的原因）：
+    - 协调人信里写了 carry（attempt-NNN 或 none）就照它办，要附 carry_why；指名的 attempt 照站主 send --carry 的规矩核（carry_problem）；
+    - 没写、最近一个 attempt 又能接着改（latest_carryable），就默认带上它：交付的信里多一栏“接手候选”写明“内核默认带了 carry”，账本照记；
+    - 站主已经随 --rework 2-contract 指名了（owner_carry）的照站主的，不再安排；别的信写了 carry、carry_why 拒收。
+    11-29 T084：终审只要改 1 行，协调人退合同端返工时没带 carry，a002 从基线完整重做（1175 秒），冒烟与终审整片作废（经验 #46／K16）。
+    安排是 {"attempt"（不带是 None）, "by", "why", "line"（交付的信里那一栏）}，投递之后由 note_carry 记下。"""
+    given, why = item.get("carry"), str(item.get("carry_why") or "").strip()
+    if meta["type"] != "返工" or suffix != "2-contract":
+        if given is not None or item.get("carry_why") is not None:
+            return None, "carry、carry_why 只能随给合同端的“返工”（%s-2-contract）写" % ts["task"]
+        return None, None
+    if ts.get("owner_carry"):
+        return None, None
+    if given is not None and not why:
+        return None, "写了 carry 要附 carry_why：为什么带或不带"
+    if given == "none":
+        return {"attempt": None, "by": "协调人", "why": why,
+                "line": "不带：合同重写之后执行端照新合同从基线重来（协调人：%s）" % why}, None
+    if given is not None:
+        problem = carry_problem(hub, ts, str(given))
+        if problem:
+            return None, problem
+        return {"attempt": str(given), "by": "协调人", "why": why,
+                "line": "合同重写之后执行端接着 %s 的候选改（协调人：%s）" % (given, why)}, None
+    latest = latest_carryable(hub, ts)
+    if latest is None:
+        return None, None
+    return {"attempt": latest, "by": "内核默认", "why": "协调人没写 carry",
+            "line": "内核默认带了 carry：合同重写之后执行端接着 %s 的候选改（协调人没写 carry，最近一个 attempt 还没有结论、候选能接着改）"
+                    % latest}, None
+
+
+def note_carry(hub: Hub, ts: Dict[str, Any], plan: Dict[str, Any], msg: str) -> None:
+    """第 235 轮（候选 #111③）：rework_carry 的安排在信投递之后记下：带的记进 owner_carry（同站主 send --carry，下一次派遣时用掉），账本记
+    contract_rework.carry。"""
+    if plan["attempt"] is not None:
+        ts["owner_carry"] = {"attempt": plan["attempt"], "msg": msg, "at": utc_now(), "by": plan["by"]}
+    hub.append_event("contract_rework.carry", task=ts["task"], attempt=plan["attempt"], by=plan["by"], why=plan["why"],
+                     line=plan["line"], msg=msg)
+
+
+#: 第 235 轮（候选 #111①）：交付信里“相对接手候选的改动”最多列这么多个文件的 --stat 行（再多的只留个数与合计那一行）
+CARRY_STAT_LINES = 12
+
+
+def carried_from(ts: Dict[str, Any], run_dir: Path) -> Optional[Path]:
+    """第 235 轮（候选 #111①）：这个 attempt 是带 carry 接手的（基线是返工链上的一个返工提交）时，交回它接手的那个 attempt 目录，否则 None。"""
+    base = json.loads(read_text(run_dir / "meta.json") or "{}").get("base_sha")
+    for link in (ts.get("rework_chain") or []) + (ts.get("rework_chain_superseded") or []):
+        if base and link.get("commit") == base and link.get("from"):
+            return run_dir.parent / str(link["from"])
+    return None
+
+
+def carry_changes(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> Optional[str]:
+    """第 235 轮（候选 #111①）：带 carry 接手的 attempt 交差时，交付信的“相对接手候选的改动”一栏：两份候选的树之间的 git diff --stat
+    （--ignore-cr-at-eol，去掉本片门禁 tests/test_gate_<本片>_*.py；不认改名，宽度写死成 120，不随终端变），最多 CARRY_STAT_LINES 个文件；
+    合同 Scope 名单（allowed_new_files 与 allowed_modified_files，rewritten_scope）之外的文件另起一行点出，不去读合同正文。
+    不是带 carry 接手的、哪一边的候选记录里没有 tree 时 None。11-27 T080 的 a005 接着 a004 改，挪了注释、整份重写 300 行的测试，协调人
+    判成门禁写错；站主比对两份候选才看出来。"""
+    previous = carried_from(ts, run_dir)
+    if previous is None:
+        return None
+    old = json.loads(read_text(previous / "candidate.json") or "{}").get("tree")
+    new = json.loads(read_text(run_dir / "candidate.json") or "{}").get("tree")
+    if not old or not new:
+        return None
+    pattern = gate_pattern(ts)
+    options = ["--ignore-cr-at-eol", "--no-renames", str(old), str(new), "--", ".", ":(exclude)%s" % pattern]
+    stat = git(["-c", "core.quotepath=off", "diff", "--stat=120"] + options, hub.repo, check=False).rstrip()
+    if not stat:
+        return "相对接手的 %s 的候选没有改动（去掉本片门禁 %s）" % (previous.name, pattern)
+    lines = stat.split(LF)
+    if len(lines) > CARRY_STAT_LINES + 1:
+        lines = lines[:CARRY_STAT_LINES] + [" …… 另有 %d 个文件" % (len(lines) - 1 - CARRY_STAT_LINES), lines[-1]]
+    text = "相对接手的 %s 的候选（git diff --stat，去掉本片门禁 %s）：%s%s" % (previous.name, pattern, LF, LF.join(lines))
+    listed = git(["diff", "--numstat", "-z"] + options, hub.repo, check=False)
+    paths = [parts[2] for parts in (item.split(chr(9), 2) for item in listed.split(chr(0))) if len(parts) == 3 and parts[:2] != ["0", "0"]]
+    inside = rewritten_scope(hub, ts)  # 交差时合同还是派遣的那一版（下一次派遣才升版）
+    outside = [path for path in paths if not inside(path)]
+    if outside:
+        text += "%s合同 Scope 名单之外的文件：%s" % (LF, "、".join(outside))
+    return text
+
+
 def rebase_candidate(hub: Hub, ts: Dict[str, Any], previous: Path, base: str) -> Tuple[Optional[str], str]:
     """候选建在旧的基准测试上（门禁热修补之后）：在当前基准测试上重放它，返回（返工提交, 问题）。
     branch --rework 的父提交是 attempt 自己的基线，那里还是旧的基准测试，执行端会对着旧测试改。
@@ -4853,12 +5042,16 @@ def finish_exec(hub: Hub, ts: Dict[str, Any], run_dir: Path, run_code: Optional[
     decide = (("执行端说门禁测试有错（原话见下面与“偏离”）：给 gate-sonnet 发返工（热修补），"
                "或给站主发提问；门禁重新交付或站主答复之前，内核不放行执行端返工。" if claims else "") + stalled
               + "；".join("%s：%s" % (name, text) for name, text in pending if text != "无"))
-    return {"摘要": ("执行端自述 %s；DoD：%s；候选改动 %s" % (said, done, changed_text))[:400],
-            "提交": "无（候选补丁 %s/candidate.patch）" % rel,
-            "验证": verdict_line,
-            "偏离": deviation,
-            "需协调人决定": decide or "无",
-            "证据": "%s/summary.md、%s/executor-report.md、%s/checks/" % (rel, rel, rel)}
+    fields = {"摘要": ("执行端自述 %s；DoD：%s；候选改动 %s" % (said, done, changed_text))[:400],
+              "提交": "无（候选补丁 %s/candidate.patch）" % rel,
+              "验证": verdict_line,
+              "偏离": deviation,
+              "需协调人决定": decide or "无",
+              "证据": "%s/summary.md、%s/executor-report.md、%s/checks/" % (rel, rel, rel)}
+    carried = carry_changes(hub, ts, run_dir)  # 第 235 轮（候选 #111①）
+    if carried is not None:
+        fields["相对接手候选的改动"] = carried
+    return fields
 
 
 def load_contract_screen() -> Dict[str, Any]:
@@ -5581,19 +5774,66 @@ def keep_sweep_output(path: Path, out: str) -> None:
     write_text_atomic(path, out)
 
 
+#: 第 235 轮（候选 #117①）：站主回归、合入后回归红的用例（pytest 节点）不超过这么多条，就在同一棵树上逐条单跑一遍（照第 208 轮的预演）
+SWEEP_RERUN_LIMIT = 3
+#: 第 235 轮（候选 #117②）：快速失败（STATUS_STACK_BUFFER_OVERRUN）的退出码在 pytest 输出里的写法：首次的输出里看得到就在账本里单独标出，
+#: 以后数得出它多常见（11-28 站主回归红的那条，Bun 没写出握手行就以 3221226505 退出）
+FAST_FAIL_MARKS = ("3221226505", "0xC0000409", "0xc0000409")
+
+
+def rerun_nodes(code: int, out: str) -> List[str]:
+    """第 235 轮（候选 #117①）：全部门禁基准红了（pytest 自己的退出码大于 0，超时与起不来不算）、红的节点不超过 SWEEP_RERUN_LIMIT 条时
+    交回这几条（failed_gate_ids），否则空。"""
+    ids = failed_gate_ids(out) if code > 0 else []
+    return ids if len(ids) <= SWEEP_RERUN_LIMIT else []
+
+
+def sweep_rerun(hub: Hub, path: Path, label: str, task: Optional[str], head: str, code: int,
+                out: str) -> Optional[Dict[str, Any]]:
+    """第 235 轮（候选 #117①）：站主回归、合入后回归红的不多（rerun_nodes）时，在同一棵树上、同一个车道时段里逐条单跑一遍
+    （rerun_failed_gates 一次一条）。交回 {"ids", "exits", "ok", "log"}（全过 ok 为真，log 是附在全文后面的单跑输出），没单跑是 None。
+    账本记 sweep.rerun：节点名、首次的退出码、首次的输出里有没有快速失败的退出码（fast_fail）、逐条的退出码。11-28 12:24Z 第 233、
+    234 轮之后的站主回归只红 t021 一条（Bun 0xC0000409），车道里单跑 15 条全过；那次是本机提交上限被别的程序吃满，满载时单跑也会红，
+    单跑救的是平时零星的一过性红。"""
+    ids = rerun_nodes(code, out)
+    if not ids:
+        return None
+    runs = [rerun_failed_gates(path, [node]) for node in ids]
+    exits = [run[0] for run in runs]
+    hub.append_event("sweep.rerun", label=label, task=task, head=head, failed=ids, first_exit=code,
+                     fast_fail=any(mark in out for mark in FAST_FAIL_MARKS), exits=exits, ok=not any(exits))
+    log = "".join("%s=== 单跑 %s（退出码 %d）===%s%s" % (LF, node, run[0], LF, run[1]) for node, run in zip(ids, runs))
+    return {"ids": ids, "exits": exits, "ok": not any(exits), "log": log}
+
+
+def rerun_note(rerun: Dict[str, Any]) -> str:
+    """第 235 轮（候选 #117①）：单跑过的，摘要后面接的一句。"""
+    if rerun["ok"]:
+        return "；红的 %d 条（%s）在同一棵树上逐条单跑全部通过：一过性的，多半是环境问题，没写阻塞信" % (
+            len(rerun["ids"]), "、".join(rerun["ids"]))
+    still = [node for node, code in zip(rerun["ids"], rerun["exits"]) if code]
+    return "；红的 %d 条逐条单跑，还红 %d 条：%s" % (len(rerun["ids"]), len(still), "、".join(still))
+
+
 def regression_sweep(hub: Hub, ts: Dict[str, Any]) -> Tuple[bool, str]:
     """在合入后的末端上跑全部门禁基准（第 20 轮）。并行的两个主任务各自只验过自己合同的检查，合在一起可能
-    互相打破：T007 的门禁不在 T006 的合同里，反之亦然。在临时 worktree 里跑，不碰主工作区。"""
+    互相打破：T007 的门禁不在 T006 的合同里，反之亦然。在临时 worktree 里跑，不碰主工作区。
+    第 235 轮（候选 #117①）：红的不多就在同一棵树上逐条单跑（sweep_rerun），全过算一过性的，交回通过。"""
     if not gate_baselines(hub.repo):
         return True, "合入后没有门禁基准可跑"
     head = git(["rev-parse", "HEAD"], hub.repo).strip()
     with scratch_worktree(hub, "sweep", head) as path, heavy_lane(hub, "合入后回归", ts["task"]):
         code, out, tests = sweep_gates(path)
-    keep_sweep_output(hub.task_dir(ts["task"]) / "regression-sweep.log", out)
+        rerun = sweep_rerun(hub, path, "合入后回归", ts["task"], head, code, out)
+    keep_sweep_output(hub.task_dir(ts["task"]) / "regression-sweep.log", out + (rerun["log"] if rerun else ""))
     ts["regression"] = {"head": head, "exit": code, "tests": tests, "tail": tail(out, 15), "at": utc_now()}
     hub.append_event("regression.swept", task=ts["task"], head=head, exit=code)
+    if rerun is not None and rerun["ok"]:
+        ts["regression"]["flaky"] = rerun["ids"]
     summary = "合入后的门禁回归（%d 份，末端 %s）：%s" % (len(tests), head[:12], tail(out, 1).strip() or "没有输出")
-    return code == 0, summary if code == 0 else summary + "\n" + tail(out, 15)
+    ok = code == 0 or (rerun is not None and rerun["ok"])
+    summary += rerun_note(rerun) if rerun is not None else ""
+    return ok, summary if ok else summary + LF + tail(out, 15)
 
 
 def on_branch(hub: Hub, sha: str, where: Optional[Path] = None) -> bool:
@@ -6078,24 +6318,29 @@ def ts_install_if_stale(hub: Hub, runner: Optional[Any] = None) -> Optional[Tupl
 
 def owner_sweep_run(hub: Hub, marker: Dict[str, Any]) -> Tuple[bool, str]:
     """owner_sweep 的本体：先让主工作区 ts/ 的依赖跟上末端（第 64 轮），再在当前末端上跑全部门禁基准，再给过了
-    检查的候选各做一次落地预演。"""
+    检查的候选各做一次落地预演。第 235 轮（候选 #117①）：红的不多就在同一棵树上逐条单跑（sweep_rerun），全过算一过性的，不写阻塞信。"""
     ts_install_if_stale(hub)
     head = git(["rev-parse", "HEAD"], hub.repo).strip()
     with scratch_worktree(hub, "owner-sweep", head) as path, heavy_lane(hub, "站主提交之后的回归"):
         code, out, tests = sweep_gates(path)
+        rerun = sweep_rerun(hub, path, "站主提交之后的回归", None, head, code, out)
     record = owner_sweep_path(hub)
     # 不叫 owner-sweep.log：runners/ 下有同名的、子进程自己的输出，看的人容易拿错
-    keep_sweep_output(record.with_name("owner-sweep-pytest.log"), out)
+    keep_sweep_output(record.with_name("owner-sweep-pytest.log"), out + (rerun["log"] if rerun else ""))
     with file_lock(record.with_name(".owner-sweep.lock")):
         data = read_owner_sweep(hub)
         data["last"] = {"head": head, "exit": code, "tests": tests, "tail": tail(out, 15), "at": utc_now()}
+        if rerun is not None and rerun["ok"]:
+            data["last"]["flaky"] = rerun["ids"]
         if data.get("head") == head:  # 跑的期间站主又动了 HEAD：留着待跑，下一轮跑新的末端
             data["pending"] = False
         write_text_atomic(record, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     hub.append_event("owner.swept", head=head, exit=code, hub_impl=HUB_IMPL)
     summary = "站主的提交之后，末端 %s 上的全部门禁基准（%d 份）：%s" % (head[:12], len(tests),
                                                           tail(out, 1).strip() or "没有输出")
-    if code != 0:
+    summary += rerun_note(rerun) if rerun is not None else ""
+    passed = code == 0 or (rerun is not None and rerun["ok"])  # 一过性的照通过办，owner-sweep.json 的 last 照记首次的退出码
+    if not passed:
         since = marker.get("since") or ""
         commits = git(["log", "--oneline", "-n", "10", "%s..%s" % (since, head)], hub.repo, check=False).strip() \
             if since else ""
@@ -6111,7 +6356,7 @@ def owner_sweep_run(hub: Hub, marker: Dict[str, Any]) -> Tuple[bool, str]:
         if ts.get("status") != "active":
             continue
         rehearse_and_tell(hub, state, ts, "站主的提交之后")
-    return code == 0, summary
+    return passed, summary
 
 
 def land_oracle(hub: Hub, ts: Dict[str, Any]) -> Optional[str]:
@@ -7437,6 +7682,11 @@ class Engine:
             self.hub.append_event("letter.rejected", sender=sender, to=meta["to"], type=meta["type"],
                                   task_id=meta["task-id"], reason=reason)
             return reason
+        carry, problem = rework_carry(self.hub, ts, meta, suffix, item)  # 第 235 轮（候选 #111③）
+        if problem:
+            return problem
+        if carry is not None:
+            fields["接手候选"] = carry["line"]
         if meta["type"] in ("开工", "返工") and meta["to"] in WORKERS:
             brief = item.get("brief")
             if ROSTER[meta["to"]]["adapter"] in ("claude", "pi"):
@@ -7463,7 +7713,9 @@ class Engine:
             ts["stages"][suffix]["assigned_at"] = utc_now()
             ts["stages"][suffix]["kind"] = meta["type"]
             ts["stages"][suffix].pop("last_letter", None)  # stage_busy 靠它认旧状态里停下的阶段
-        self.hub.deliver(meta, fields)
+        msg = self.hub.deliver(meta, fields)
+        if carry is not None:
+            note_carry(self.hub, ts, carry, msg)
         self.hub.save_state(state)
         return None
 
@@ -7564,6 +7816,11 @@ class Engine:
             retried = {"first": " ".join("；".join(problems).split())[:300], "first_turn": turn["turn_id"]}
             turn, error = self.redeliver(state, ts, agent, task_id, suffix, texts, workspace, problems, turn)
         if turn["violations"] or error or turn.get("rate_limited_until"):
+            isolation = ""  # 第 235 轮（候选 #118）：退出 7 自动修隔离没成时写进阻塞信的那一句
+            if turn.get("api_error") == QUIZS_ISOLATION_UNRESTORED and not turn["violations"]:
+                repaired, isolation = self.isolation_retry(state, ts, agent, suffix, workspace, taken, turn, resume)
+                if repaired:
+                    return
             reason = "；".join(turn["violations"]) or error or "接口限流（到 %s）" % turn["rate_limited_until"]
             if retried:
                 self.hub.append_event("delivery.retried", task=ts["task"], stage=suffix, first=retried["first"],
@@ -7582,8 +7839,9 @@ class Engine:
                 # 环境问题（例如 2026-10-19 旧机器上的 403）：协调人也会遇到同样的错，直接交给站主。带着
                 # rate_limited_until 走到这里的只有当场重交的回合（第 108 轮）：限流过后协调人照常能返工，交给它
                 self.escalate(ts, BUDGET_STOP_LETTER % (agent, stop["reason"], turn["api_error"], turn["turn_id"], stop["source"])
-                              if stop else "%s 的回合遇到模型接口报错，阶段已标为 failed：%s（回合 %s）" % (
-                                  agent, turn["api_error"], turn["turn_id"]))
+                              if stop else "%s 的回合遇到模型接口报错，阶段已标为 failed：%s（回合 %s）%s" % (
+                                  agent, turn["api_error"], turn["turn_id"],
+                                  "。内核自动修工作区的隔离没成：%s" % isolation if isolation else ""))
                 self.hub.save_state(state)
                 return
             self.hub.save_state(state)
@@ -7608,6 +7866,7 @@ class Engine:
         stage["fields"] = fields
         stage.pop("timed_out", None)  # 这一回合交出了信：上一回合超时的提醒用过了
         stage.pop("budget_stop", None)  # 第 229 轮：撞上预算的提醒也用过了
+        stage.pop("isolation_repair", None)  # 第 235 轮：自动修过隔离的那批信办完了
         stage["last_letter"] = meta["type"]  # 合同端发“阻塞”指出规划有缺陷时，协调人能退回规划端（第 15 轮）
         if meta["type"] in ("交付", "返工完成"):
             if problems:
@@ -7629,6 +7888,45 @@ class Engine:
         self.hub.deliver(meta, fields)
         if stage["status"] == "delivered":
             self.auto_jev(state, ts, suffix)
+
+    def isolation_retry(self, state: Dict[str, Any], ts: Dict[str, Any], agent: str, suffix: str, workspace: Path,
+                        taken: List[Path], turn: Dict[str, Any], resume: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+        """第 235 轮（候选 #118）：工人回合以退出 7（QUIZS_ISOLATION_UNRESTORED）结束时，确认这个工作区没有在跑的 Quizs 回合，就照 Quizs 的
+        做法自动修隔离（repair_isolation）；修好了把读掉的信放回去重做这一回合（阶段照旧 assigned，被打断续接的 resume 照样带上），不标 failed、
+        不写阻塞信。交回（修好放回了没有, 没修时写进阻塞信的那一句）。账本都记 quizs.isolation_repair（ok、why 与各步的状态）。
+        没有在跑的回合怎么认：退出 7 的这一回合是 Quizs 起回合时核对隔离就退出的，launcher 已经交回、它的进程树随 Job Object 收掉了；阶段的工作区
+        只有这个主任务的工人回合用，回合由这个主任务的 runner 一个一个起；把工作区留成没还原的那个回合，要么是本 runner 先前跑完的，要么跑在已经
+        退出的 runner 里（runner 锁只在持有者不在了才交接，它起的回合连同 Quizs 子进程随 KILL_ON_JOB_CLOSE 一起结束）。所以只核一件事：这个主
+        任务的 runner 锁没有别的活着的持有者（runner_elsewhere）。Quizs 自己再挡一道：--repair-isolation 独占打开隔离日志，还有活的 runner
+        拿着它时修不了、什么也不动（照样写信）。剩下的窗口（活的 Quizs 刚放开日志、还没删快照）要有活的回合，前面已经排除。
+        同一批信只自动修一次（stage 的 isolation_repair 记着信名与回合）：重做的回合又退出 7 就写信，不来回打转。"""
+        names = [path.name for path in taken]
+        stage = ts["stages"][suffix]
+        task = ts["task"]
+        done = stage.get("isolation_repair") or {}
+        holder = runner_elsewhere(self.hub, task)
+        record: Dict[str, Any] = {}
+        if done.get("letters") == names:
+            why: Optional[str] = "这批信已经自动修过一次隔离（回合 %s），重做的回合又退出 7：内核不再修" % done.get("turn")
+        elif holder is not None:
+            why = "%s 的 runner 锁还有别的活着的持有者（pid %s）：确认不了这个工作区没有在跑的 Quizs 回合，没有修" % (task, holder)
+        else:
+            why, record = repair_isolation(workspace)
+        self.hub.append_event("quizs.isolation_repair", task=task, agent=agent, stage=suffix, turn=turn["turn_id"],
+                              workspace=str(workspace), ok=why is None, why=why, **record)
+        if why is not None:
+            return False, why
+        box = self.hub.inbox(agent)
+        for path in taken:
+            try:
+                os.rename(str(path), str(box / path.name))
+            except OSError:
+                pass  # 挪不动：当别人已经放回了（同 requeue_letters）
+        stage["isolation_repair"] = {"letters": names, "turn": turn["turn_id"], "at": utc_now()}
+        if resume is not None:
+            stage["resume"] = resume
+        self.hub.save_state(state)
+        return True, ""
 
     def auto_jev(self, state: Dict[str, Any], ts: Dict[str, Any], suffix: str) -> None:
         """JEV 由内核接着跑（用户 2026-10-19 同意）：上游交付通过、前置条件满足时直接调决策 API，
@@ -8338,11 +8636,10 @@ def owner_send(hub: Hub, args: Any, meta: Dict[str, str], fields: Dict[str, str]
                                 and answers_question(hub, args.reply_to))
         if args.rework and ts is None:
             raise HubError("没有登记主任务 %s" % args.task, EXIT_USAGE)
-        # 第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算，派遣时照重写之后的那一版重算（carry_back）
-        if carry is not None and not carryable(hub.repo / ".agent" / "runs" / ts["contract_task"] / carry,
-                                               rework_commits(ts), lambda path: True):
-            raise HubError("%s 接不上：要有这个 attempt、还没有结论（TIMEOUT 或 NEEDS_REVIEW）、候选里有活，只差 Scope 的（%s）之外"
-                           "越界 0 条" % (carry, SCOPE_COVERABLE), EXIT_USAGE)
+        # 第 230 轮（候选 #108）：合同还没重写，只差 Scope 的越界先不算（carry_problem，第 235 轮起与协调人给合同端的返工共用）
+        problem = carry_problem(hub, ts, carry) if carry is not None else None
+        if problem:
+            raise HubError(problem, EXIT_USAGE)
         if carry is not None:  # carryable 放过的越界只剩只差 Scope 的那一种
             scope = hub.repo / ".agent" / "runs" / ts["contract_task"] / carry / "scope.json"
             deferred = [item["path"] for item in json.loads(read_text(scope) or "{}").get("violations") or []]
