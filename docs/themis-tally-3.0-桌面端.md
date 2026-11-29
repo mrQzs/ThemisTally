@@ -614,7 +614,7 @@ flowchart LR
    - 先加载握手给出的引导地址，之后只允许服务自己的 origin；
    - 每个服务实例一个独立的内存会话分区（分区名随机、不带 `persist:` 前缀），cookie 不写磁盘，多个仓库的会话互不覆盖（r2-S3）。
 4. **外壳页**（r2-B2）：首次启动、设置、服务状态与恢复三个页面打包在应用里，用应用自己的协议加载，不经服务，也不显示任何证据。服务起不来时（例如找不到 Python）用户仍能在这里处理。
-5. **系统集成**：托盘；通知（attempt 结束、等待验收）；在资源管理器中显示文件；每个仓库单实例；切换多个仓库。
+5. **系统集成**：托盘；通知（attempt 结束、等待验收）；在资源管理器中显示文件；整个应用只开一份（单实例，T064）；切换多个仓库。
 6. **退出与恢复**：关闭服务窗口只隐藏到托盘，服务照跑；托盘 [退出] 才停服务、以 0 退出（T067 起）；服务意外退出时切到“服务状态”外壳页，显示退出码，并允许重启。
 
 **宿主接口**：preload 用 `contextBridge` 暴露下表，参数逐个校验；没有通用的文件、进程或 IPC 接口；渲染进程拿不到控制令牌。
@@ -631,7 +631,7 @@ flowchart LR
 | `host.openExternal(url)`；外壳页里是 `shell.openExternal(url)` | 服务页、外壳页 | 外壳弹出自己的确认框，确认后交给系统浏览器 | 只允许 http/https |
 | `host.reveal(relPath)` | 服务页 | 在资源管理器中显示 | 只认 `.agent/` 下的相对路径 |
 | `host.notify(kind)` | 服务页 | 发系统通知 | 固定的类型 |
-| `host.openSettings()` | 服务页 | 切到设置外壳页 | — |
+| `host.openSettings()` | 服务页 | 打开单独的设置窗口，已开着就还原并聚焦（T060） | — |
 | `host.saveTheme(pref)` | 服务页 | 保存主题（走 `shell.saveSettings` 的同一条保存），回刚存下的 `{theme, density}`（T061） | `pref` 只认 `system`、`light`、`dark` |
 | `host.getAppearance()`；外壳页里是 `shell.getAppearance()` | 服务页、外壳页 | 同步读已保存的主题与密度，页面第一次渲染前就能用；读不到回 `null`，页面用缺省的暗、标准（T061） | — |
 | `host.onAppearance(listener)`；外壳页里是事件 `appearance`（`shell.on('appearance', listener)`） | 服务页、外壳页 | 订阅外观事件：任何一次保存改了主题或密度，开着的窗口都当场收到 `{theme, density}`；返回退订函数（T061） | — |
