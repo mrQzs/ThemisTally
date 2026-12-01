@@ -43,6 +43,7 @@ import {
 } from './mock/writes';
 import { mockCancelJob, mockGetJob, mockStartJob } from './mock/jobs';
 import { mockHubReplyPreview, mockHubReplySend } from './mock/hub-reply';
+import { mockHubStopPreview, mockHubStopSend } from './mock/hub-task-ops';
 import { liveClient } from './live/mode';
 import { isEnvelope } from './live/transport';
 import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history-entries';
@@ -1371,4 +1372,60 @@ export function parseHubReplyReceipt(output: readonly string[]): HubReplyReceipt
     delivered: typeof row?.delivered === 'string' ? row.delivered : null,
     audit: typeof row?.audit === 'string' ? row.audit : null,
   };
+}
+
+// ---- 停止主任务（本片两个函数，不进 WriteAction 联合）------------------------------------------------------------------------
+// 预览与回信一样打 /api/v1/preview，确认打 /api/v1/hub/tasks/<任务号>/stop；服务剥掉预览顶层的 state 后，
+// 六项内容在 data.preview.preview 里，确认号在 data.confirmation。回执形状与回信相同，仍用 parseHubReplyReceipt。
+export interface HubStopArgs {
+  task: string;
+  text: string;
+}
+
+export interface HubStopPreview {
+  from: string;
+  to: string;
+  task_id: string;
+  type: string;
+  chars: number;
+  sha256_12: string;
+}
+
+export interface HubStopPreviewData {
+  preview: HubStopPreview;
+  confirmation: string;
+}
+
+export function previewHubStop(args: HubStopArgs): Promise<HttpReply<HubStopPreviewData>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .post<unknown>('/api/v1/preview', { action: 'hub.stop', args: { task: args.task, text: args.text } }, PREVIEW_TIMEOUT_SECONDS)
+      .then((reply) => {
+        const row = reply.body.data as { preview?: { preview?: HubStopPreview }; confirmation?: string } | null;
+        const nested = row === null || row.preview === undefined ? null : row.preview.preview;
+        const inner = nested === undefined ? null : nested;
+        const confirmationText = row === null ? null : row.confirmation;
+        if (reply.status !== 200 || !reply.body.ok || inner === null || typeof confirmationText !== 'string') {
+          return { status: reply.status, body: { ...reply.body, data: null } };
+        }
+        return {
+          status: reply.status,
+          body: { ...reply.body, data: { preview: inner, confirmation: confirmationText } },
+        };
+      });
+  }
+  return mockHubStopPreview(args);
+}
+
+export function sendHubStop(args: HubStopArgs, confirmation: string): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<null>(
+      '/api/v1/hub/tasks/' + encodeURIComponent(args.task) + '/stop',
+      { task: args.task, text: args.text, confirmation },
+      WRITE_TIMEOUT_SECONDS
+    );
+  }
+  return mockHubStopSend(args, confirmation);
 }

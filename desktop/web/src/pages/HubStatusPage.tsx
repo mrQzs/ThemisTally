@@ -16,7 +16,7 @@ export default function HubStatusPage() {
       isEmpty={isHubStatusEmpty}
       empty={{ title: '这个仓库还没有 hub 的主任务' }}
     >
-      {(data) => <HubStatusView data={data} getLetters={getHubLetters} getInbox={getHubInbox} />}
+      {(data, reload) => <HubStatusView data={data} getLetters={getHubLetters} getInbox={getHubInbox} reload={reload} />}
     </PageFrame>
   );
 }

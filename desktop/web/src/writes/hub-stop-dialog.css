@@ -1,0 +1,63 @@
+/* 停止主任务对话框：与回信对话框分开前缀，全部颜色与尺寸取现有设计令牌。 */
+.hs-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+.hs-dialog__text {
+  width: 100%;
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-sm);
+  background: var(--tt-surface-1);
+  font: var(--tt-text-md);
+  color: var(--tt-text-1);
+  resize: vertical;
+}
+
+.hs-dialog__count {
+  margin: 0;
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-3);
+}
+
+.hs-dialog__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  margin: 0;
+  padding: var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+}
+
+.hs-dialog__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--tt-space-2);
+}
+
+.hs-dialog__label {
+  min-width: 5rem;
+  font: var(--tt-text-caption-strong);
+  color: var(--tt-text-3);
+}
+
+.hs-dialog__value {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+.hs-dialog__error {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

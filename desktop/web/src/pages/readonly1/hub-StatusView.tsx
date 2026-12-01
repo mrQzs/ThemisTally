@@ -4,9 +4,10 @@
 // 信件（./hub-LettersDrawer）；页首那枚按钮点开站主收件箱抽屉（./hub-InboxDrawer），两个抽屉互斥。表格的 rows 用
 // useMemo 包住，重渲染时不抢表内焦点。视图只收数据：从 ./hub-logic 与 ./hub-LettersDrawer、./hub-InboxDrawer 引纯函数与
 // 组件，从 ../../api 只 import type。
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Drawer, EmptyState, Table, type TableColumn } from '../../components';
-import type { HubStatusData, HubStatusTask } from '../../api';
+import type { HubReplyReceipt, HubStatusData, HubStatusTask } from '../../api';
+import { HubStopDialog } from '../../writes/HubStopDialog';
 import { HubLettersDrawer, type HubLettersReader } from './hub-LettersDrawer';
 import { HubInboxDrawer, type HubInboxReader } from './hub-InboxDrawer';
 import {
@@ -14,6 +15,8 @@ import {
   hubInboxButtonLabel,
   hubOpenTasks,
   hubStageLabel,
+  hubStopDoneLine,
+  hubTaskActionsAllowed,
   hubTaskStatusText,
   hubUnreadText,
 } from './hub-logic';
@@ -57,31 +60,49 @@ function stageCells(task: HubStatusTask) {
   });
 }
 
-/** 任务号那一格：合 ^T[0-9]{3,6}$ 时是一枚按钮（点开这个主任务的抽屉），否则保持纯文本（null 写「—」）。 */
-function taskCell(taskNo: string | null, onOpen: (taskNo: string) => void): ReactNode {
+/** 任务号那一格：任务号按钮在前；进行中或阻塞的主任务才在后面带一枚 [停止…]。 */
+function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void): ReactNode {
+  const taskNo = task.task;
   if (taskNo === null) return '—';
   if (!TASK_NO_RE.test(taskNo)) return taskNo;
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="hub-task-button"
-      aria-label={`查看 ${taskNo} 的信件`}
-      onClick={() => onOpen(taskNo)}
-      onKeyDown={(e) => {
-        // 行的 keydown 会把 Enter preventDefault 掉：别让按钮的 Enter 被行吃掉
-        if (e.key === 'Enter') e.stopPropagation();
-      }}
-    >
-      {taskNo}
-    </Button>
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="hub-task-button"
+        aria-label={`查看 ${taskNo} 的信件`}
+        onClick={() => onOpen(taskNo)}
+        onKeyDown={(e) => {
+          // 行的 keydown 会把 Enter preventDefault 掉：别让按钮的 Enter 被行吃掉
+          if (e.key === 'Enter') e.stopPropagation();
+        }}
+      >
+        {taskNo}
+      </Button>
+      {hubTaskActionsAllowed(task) && (
+        <span className="hub-task-ops">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`停止 ${taskNo}`}
+            onClick={() => onStop(taskNo)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.stopPropagation();
+            }}
+          >
+            停止…
+          </Button>
+        </span>
+      )}
+    </>
   );
 }
 
-function toRows(tasks: readonly HubStatusTask[], onOpen: (taskNo: string) => void): HubRow[] {
+function toRows(tasks: readonly HubStatusTask[], onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void): HubRow[] {
   return tasks.map((task, index) => ({
     key: `${task.task ?? 'none'}#${index}`,
-    任务: taskCell(task.task, onOpen),
+    任务: taskCell(task, onOpen, onStop),
     标题: task.title ?? '—',
     状态: hubTaskStatusText(task.status),
     阶段: stageCells(task),
@@ -93,13 +114,15 @@ function HubTaskTable({
   label,
   tasks,
   onOpen,
+  onStop,
 }: {
   label: string;
   tasks: readonly HubStatusTask[];
   onOpen: (taskNo: string) => void;
+  onStop: (taskNo: string) => void;
 }) {
   // rows 换新数组时 Table 会把表内焦点挪到行：用 useMemo 包住，重渲染时不换
-  const rows = useMemo(() => toRows(tasks, onOpen), [tasks, onOpen]);
+  const rows = useMemo(() => toRows(tasks, onOpen, onStop), [tasks, onOpen, onStop]);
   return (
     <Table
       aria-label={label}
@@ -118,15 +141,19 @@ function ownerUnread(unread: Record<string, number>): number {
   return typeof count === 'number' && count > 0 ? count : 0;
 }
 
-export function HubStatusView({ data, getLetters, getInbox }: { data: HubStatusData; getLetters: HubLettersReader; getInbox: HubInboxReader }) {
+export function HubStatusView({ data, getLetters, getInbox, reload }: { data: HubStatusData; getLetters: HubLettersReader; getInbox: HubInboxReader; reload: () => Promise<void> }) {
   // 分组也要记住：rows 的 useMemo 靠 tasks 的同一性才不会每次渲染都换新数组（Table 会因此把表内焦点挪到行）
   const open = useMemo(() => hubOpenTasks(data.tasks), [data.tasks]);
   const done = useMemo(() => hubDoneTasks(data.tasks), [data.tasks]);
   const [showDone, setShowDone] = useState(false);
   const [openTask, setOpenTask] = useState<string | null>(null);
   const [openInbox, setOpenInbox] = useState(false);
+  const [stopTask, setStopTask] = useState<string | null>(null);
+  const [stopDone, setStopDone] = useState<string | null>(null);
+  const [focusTask, setFocusTask] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const openTaskRef = useRef<string | null>(null);
+  const sentDataRef = useRef<HubStatusData | null>(null);
 
   const openLetters = useCallback((taskNo: string) => {
     openTaskRef.current = taskNo;
@@ -155,6 +182,33 @@ export function HubStatusView({ data, getLetters, getInbox }: { data: HubStatusD
     rootRef.current?.querySelector<HTMLButtonElement>('[data-hub-inbox-button]')?.focus();
   }, []);
 
+  const openStop = useCallback((taskNo: string) => {
+    setStopTask(taskNo);
+  }, []);
+
+  const closeStop = useCallback(() => {
+    setStopTask(null);
+  }, []);
+
+  const stopSent = useCallback((receipt: HubReplyReceipt) => {
+    const taskNo = stopTask;
+    if (taskNo === null) return;
+    setStopTask(null);
+    setStopDone(hubStopDoneLine(taskNo, receipt.delivered, receipt.audit));
+    sentDataRef.current = data;
+    setFocusTask(taskNo);
+    reload();
+  }, [data, reload, stopTask]);
+
+  // 对话框卸载会把焦点还给入口；等重读换新 data 之后，再把焦点交给那一行的任务号按钮。
+  useEffect(() => {
+    if (focusTask === null || data === sentDataRef.current) return;
+    sentDataRef.current = null;
+    const row = rootRef.current?.querySelector<HTMLButtonElement>(`tbody tr[data-task="${focusTask}"] button.hub-task-button`);
+    setFocusTask(null);
+    row?.focus();
+  }, [data, focusTask]);
+
   const openRow = openTask === null ? undefined : data.tasks.find((task) => task.task === openTask);
   const openTitle = openRow?.title ?? null;
 
@@ -173,21 +227,23 @@ export function HubStatusView({ data, getLetters, getInbox }: { data: HubStatusD
       >
         站主收件箱
       </Button>
+      {stopDone !== null && <p className="hub-task-done">{stopDone}</p>}
       {data.tasks.length === 0 ? (
         <EmptyState title={EMPTY_TITLE} />
       ) : (
         <>
-          <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} />
+          <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} onStop={openStop} />
           {done.length > 0 && (
             <div className="hub__done">
               <Button variant="secondary" size="sm" aria-expanded={showDone} onClick={() => setShowDone((value) => !value)}>
                 已结项 {done.length} 个
               </Button>
-              {showDone && <HubTaskTable label="已结项的主任务" tasks={done} onOpen={openLetters} />}
+              {showDone && <HubTaskTable label="已结项的主任务" tasks={done} onOpen={openLetters} onStop={openStop} />}
             </div>
           )}
         </>
       )}
+      {stopTask !== null && <HubStopDialog task={stopTask} onClose={closeStop} onSent={stopSent} />}
       {openTask !== null && (
         <Drawer open onClose={closeLetters} title={openTitle === null ? openTask : `${openTask} ${openTitle}`}>
           <HubLettersDrawer key={openTask} task={openTask} title={openTitle} load={getLetters} />

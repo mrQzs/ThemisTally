@@ -147,6 +147,19 @@
   font: var(--tt-mono-sm);
 }
 
+/* 任务号后面的操作区：只放本片的停止入口，按钮之间不留多余间隔。 */
+.hub-task-ops {
+  display: inline-flex;
+  margin-left: var(--tt-space-1);
+}
+
+/* 停止之后页首那一行，放在站主收件箱按钮下面。 */
+.hub-task-done {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
 /* 站主收件箱抽屉（本片）：范围切换、概况行、列表与出错。颜色一律取 --tt-* 令牌，尺寸取 --tt-space-*。 */
 .hub-inbox {
   display: flex;

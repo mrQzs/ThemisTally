@@ -324,3 +324,29 @@ export function hubReplySentLine(delivered: string | null, audit: string | null)
   if (audit !== null) return `已回信（审计 ${audit}）`;
   return '已回信';
 }
+
+// --- 停止主任务（本片）--------------------------------------------------------------------------------------------------------
+
+export const HUB_STOP_MAX_CHARS = 2000;
+
+/** 只有进行中或阻塞、任务号又是完整主任务号的行才给停止入口。 */
+export function hubTaskActionsAllowed(task: HubStatusTask): boolean {
+  if (task.status !== 'active' && task.status !== 'blocked') return false;
+  return task.task !== null && /^T[0-9]{3,6}$/u.test(task.task);
+}
+
+/** 停止之后页首那一行：送达号与审计号按实际拿到的组合显示。 */
+export function hubStopDoneLine(task: string, delivered: string | null, audit: string | null): string {
+  if (delivered !== null && audit !== null) return `已停止 ${task}（信件 ${delivered}，审计 ${audit}）`;
+  if (delivered !== null) return `已停止 ${task}（信件 ${delivered}）`;
+  if (audit !== null) return `已停止 ${task}（审计 ${audit}）`;
+  return `已停止 ${task}`;
+}
+
+/** 正在办的原文照留，末尾补一句站主下一步能做什么。 */
+export function hubTaskBusy(messages: readonly string[]): string[] {
+  if (messages.some((message) => message.includes('执行端正在办') || message.includes('runner 正在办'))) {
+    return [...messages, '稍后再试'];
+  }
+  return [...messages];
+}
