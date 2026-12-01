@@ -34,8 +34,8 @@ REDACTION_REL = "ts/packages/ui/src/redaction.ts"
 ROUTES_TEST_REL = "ts/packages/ui/test/routes-auth.test.ts"
 RUNNER_TEST_REL = "ts/packages/ui/test/kernel-runner.test.ts"
 ARGV_TEST_REL = "ts/packages/ui/test/argv-templates.test.ts"
-T042_REL = "tests/test_gate_t042_baseline.py"
-T072_REL = "tests/test_gate_t072_baseline.py"
+# 站主 11-30 收窄：kernel-runner 的时限按路由名取（照 READ_ROUTE_SPECS 的登记次序配对），不比数组尾串
+RUNNER_TIMEOUTS_HEAD = "READ_ROUTE_SPECS.map((spec)=>spec.timeoutSeconds)).toEqual(["
 
 API_REL = f"{SRC_REL}/api.ts"
 MOCK_REL = f"{SRC_REL}/mock/hub-letters.ts"
@@ -265,6 +265,19 @@ def _importing(text, module_spec, names):
             if re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", m.group(1)):
                 found[index] = True
     return found
+
+
+def _runner_timeout(readroutes, runner, name):
+    """kernel-runner 时限数组里路由 name 那一项（原文）：数组照 READ_ROUTE_SPECS 的登记次序排，按名字配对；数组找不到、
+    名字不在登记表里或个数与登记表对不上给 None。"""
+    flat = _squash(runner)
+    at = flat.find(RUNNER_TIMEOUTS_HEAD)
+    names = re.findall('name: *"([^"]+)"', _block(readroutes, "export const READ_ROUTE_SPECS"))
+    if at < 0 or name not in names:
+        return None
+    start = at + len(RUNNER_TIMEOUTS_HEAD)
+    values = flat[start:flat.find("]", start)].split(",")
+    return values[names.index(name)] if len(values) == len(names) else None
 
 
 # ---------------------------------------------------------------------------
@@ -628,38 +641,17 @@ def test_s10_docs():
 
 
 def test_s11_old_assertions_rewritten():
-    """S11 / D09（合同「兼容性」一节）：点名的旧断言按写死的改法改过——t042 的条数正则改 26、时限数组由末五位改成末六位
-    （下限「不应少于 23」与「末尾补 60、150、30」不动）；t072 的「26 条」、t042 计数、toBe / toHaveLength 与时限数组末尾
-    的 30；三份包内用例加 api.hub.letters.get 一行。只核对这些记号，不逐字钉整行。"""
+    """S11 / D09（合同「兼容性」一节）：三份包内用例加 api.hub.letters.get 一行，条数不再是 25，时限数组里
+    api.hub.letters.get 是 30。只核对这些记号，不逐字钉整行。站主 11-30 收窄：对 t042、t072 源码原文的应含与禁含清单撤掉
+    （它们护的条数与时限由 t042、t072 自己按名字核）；时限不再比数组尾串，按 READ_ROUTE_SPECS 的登记次序配上名字取。"""
     problems = []
-    t042 = read_rel(T042_REL)
-    for piece in ('r"27\\s*条"', "len(values) >= 7:", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]",
-                  "values[-2]", "values[-1]"):
-        if piece not in t042:
-            problems.append(f"t042 应含「{piece}」")
-    for old in ('r"26\\s*条"', "len(values) >= 6:", "三处 26 条", "三处改成 26 条"):
-        if old in t042:
-            problems.append(f"t042 的「{old}」应按兼容性一节改掉")
-    if t042.count("不应少于 23") < 2 or "60、150、30" not in t042:
-        problems.append("t042 的下限「不应少于 23」与消息「末尾补 60、150、30」不应改动")
-    t072 = read_rel(T072_REL)
-    for piece in ('text.count("27 条") < 3', 't042.count("27 条") < 2', '"toBe(27)" not in routes_auth',
-                  '"toBe(26)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(27)" not in argv',
-                  '"toHaveLength(26)" in argv'):
-        if piece not in t072:
-            problems.append(f"t072 应含「{piece}」")
-    for old in ('text.count("26 条") < 3', 't042.count("26 条") < 2', '"toBe(26)" not in routes_auth',
-                '"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30, 30]" not in runner', '"toHaveLength(26)" not in argv',
-                '"toHaveLength(25)" in argv'):
-        if old in t072:
-            problems.append(f"t072 的「{old}」应按兼容性一节改掉")
     routes_auth = read_rel(ROUTES_TEST_REL)
     runner = read_rel(RUNNER_TEST_REL)
     argv = read_rel(ARGV_TEST_REL)
     if '"api.hub.letters.get": "/api/v1/hub/letters/T072"' not in routes_auth or "toBe(25)" in routes_auth:
         problems.append("routes-auth.test.ts 的示例表应加一行 api.hub.letters.get，条数 25 应改 26")
-    if 'name: "api.hub.letters.get"' not in runner or "60, 150, 30, 30, 30]" in runner:
-        problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
+    if 'name: "api.hub.letters.get"' not in runner or _runner_timeout(read_rel(READROUTES_REL), runner, ROUTE) not in ("30", "DEFAULT_TIMEOUT"):
+        problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组里 api.hub.letters.get（按登记次序配上名字）是 30")
     if "toHaveLength(25)" in argv:
         problems.append("argv-templates.test.ts 的 toHaveLength 应改 26")
     fail_if(problems, "旧断言（S11）")

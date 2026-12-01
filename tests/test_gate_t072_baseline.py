@@ -65,6 +65,20 @@ HANDLER_WANT = ('jsonRoute(state, ["config", "hub", "status", "--json"], '
 ARGV_WANT = '"api.hub.status.get": ["config", "hub", "status", "--json"]'
 SPEC_WANT = '{ name: "api.hub.status.get", path: "/api/v1/hub/status", timeoutSeconds: DEFAULT_TIMEOUT }'
 
+# 站主 11-30 收窄（每加一条读路由不再连锁改门禁）：三处条数注释只要还在、条数不钉；包内用例的条数只认「至少 27」，
+# 删掉某条既有路由由 READ_ROUTES_27 都在来抓；kernel-runner 的时限按路由名取（照 READ_ROUTE_SPECS 的登记次序配对）
+COUNT_NOTES = ("[0-9]+ *条只读数据路由", "建 *[0-9]+ *条读路由", "[0-9]+ *条读路由的登记表")
+READ_ROUTES_27 = (
+    "api.meta.get", "api.status.get", "api.attempts.list", "api.attempts.show", "api.attempts.file", "api.usage.get",
+    "api.config.get", "api.config.validate", "api.config.history.list", "api.config.history.show", "api.roles.get",
+    "api.profiles.get", "api.presets.list", "api.presets.diff", "api.runtimes.get", "api.plugins.list", "api.plugins.show",
+    "api.secrets.list", "api.secrets.show", "api.hub.roles.get", "api.quizs.providers.get", "api.quizs.live.get",
+    "api.hub.status.get", "api.hub.letters.get", "api.plugins.verify", "api.hub.inbox.get", "api.hub.metrics.get",
+)
+LISTED_LENGTH_RE = "expect[(]listed[.]length[)][.]toBe[(]([0-9]+)[)]"
+SPECS_LENGTH_RE = "expect[(]READ_ROUTE_SPECS[)][.]toHaveLength[(]([0-9]+)[)]"
+RUNNER_TIMEOUTS_HEAD = "READ_ROUTE_SPECS.map((spec)=>spec.timeoutSeconds)).toEqual(["
+
 # B2：21 条路径，次序逐字
 ALLOW_PATHS = [
     ["schema_version"],
@@ -246,6 +260,30 @@ def _validator_body(text, name):
     return text[decl.end():min(ends) if ends else len(text)]
 
 
+def _spec_names(readroutes):
+    """READ_ROUTE_SPECS 的路由名，按登记次序（kernel-runner 的时限数组照这个次序排）。"""
+    return re.findall('name: *"([^"]+)"', _block(readroutes, "export const READ_ROUTE_SPECS"))
+
+
+def _count_at_least(text, pattern, floor):
+    """text 里 pattern 第一处抓到的条数不少于 floor；找不到算不够。"""
+    m = re.search(pattern, text)
+    return m is not None and int(m.group(1)) >= floor
+
+
+def _runner_timeout(readroutes, runner, name):
+    """kernel-runner 时限数组里路由 name 那一项（原文）：数组照 READ_ROUTE_SPECS 的登记次序排，按名字配对；数组找不到、
+    名字不在登记表里或个数与登记表对不上给 None。"""
+    flat = _squash(runner)
+    at = flat.find(RUNNER_TIMEOUTS_HEAD)
+    names = _spec_names(readroutes)
+    if at < 0 or name not in names:
+        return None
+    start = at + len(RUNNER_TIMEOUTS_HEAD)
+    values = flat[start:flat.find("]", start)].split(",")
+    return values[names.index(name)] if len(values) == len(names) else None
+
+
 # ---------------------------------------------------------------------------
 # S 系列：静态断言（不用流水线）
 # ---------------------------------------------------------------------------
@@ -278,8 +316,9 @@ def test_s01_service_route():
             problems.append("路由项的路径应逐字是 /api/v1/hub/status")
     if not re.search(r"import\s*\{[^}]*\bHUB_STATUS_ALLOW\b[^}]*\}\s*from\s*['\"]\./redaction(?:\.ts)?['\"]", code):
         problems.append('readroutes.ts 应从 "./redaction" 引入 HUB_STATUS_ALLOW')
-    if text.count("27 条") < 3:
-        problems.append(f"「27 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('27 条')}")
+    for note in COUNT_NOTES:
+        if re.search(note, text) is None:
+            problems.append(f"三处条数注释（文件头、readRoutes() 说明、登记表说明）应还在，条数不钉：看不到「{note}」")
     if "22 条" in text:
         problems.append("「22 条」应全部改成「23 条」")
     if "api.hub.roles.get 是第 20 条" not in text:
@@ -609,8 +648,9 @@ PAGE_COUNT_GATES = {
 
 def test_s11_old_assertions_rewritten():
     """S11 / D09（合同「兼容性」一节）：点名的旧断言按写死的改法改过——页数常量 9 改 10（11 份）、t010/t011 的页面名单加
-    HubStatusPage.tsx、t006 的 Tab 表与 Ctrl+0、t047 只删 readroutes.ts 那一条字节冻结、t042 的 26 条与时限数组末六位
-    60/150/30/30/30/30、t001 的 D11 行；三份服务用例与两份前端用例的条数与 #/hub。只核对这些记号，不逐字钉整行。"""
+    HubStatusPage.tsx、t006 的 Tab 表与 Ctrl+0、t047 只删 readroutes.ts 那一条字节冻结、t001 的 D11 行；三份服务用例与两份
+    前端用例的条数与 #/hub。只核对这些记号，不逐字钉整行。站主 11-30 收窄：对 t042 源码原文的两条核对撤掉（t042 的条数注释
+    与时限由 t042 自己按名字核）；服务用例的条数只认「至少 27」、既有 27 条路由名都在，hub status 的时限按名字取。"""
     problems = []
     for task, name in PAGE_COUNT_GATES.items():
         rel = f"tests/test_gate_{task}_baseline.py"
@@ -634,25 +674,24 @@ def test_s11_old_assertions_rewritten():
     for keep in ("bun.lock", "roles-styles.css", "roles-hub-logic.test.ts", "package-lock.json"):
         if keep not in digests:
             problems.append(f"t047 的 BASELINE_DIGESTS 其余条目应一字不动：{keep}")
-    t042 = read_rel("tests/test_gate_t042_baseline.py")
-    if t042.count("27 条") < 2:
-        problems.append("t042 的条数注释 26 应改 27（仍要求三处）")
-    # t042 这几条消息的原文是「不应少于 22」（合同逐字改成「不应少于 23」），不是「不少于 22」；至少两处改过
-    if t042.count("不应少于 23") < 2 or "60, 150, 30" not in t042 and "60、150、30" not in t042 or "60, 150]" in t042:
-        problems.append("t042 的「不应少于 22」应改 23，时限数组末三位应是 60、150、30")
     t001 = read_rel("tests/test_gate_t001_baseline.py")
     for piece in ("config hub status --json", "config hub show --json"):
         if piece not in t001:
             problems.append(f"t001 的 D11 行断言应含 {piece}")
+    # 站主 11-30 收窄：条数只认「至少 27」，删掉某条路由由 READ_ROUTES_27 都在来抓；hub status 的时限按名字取，不看数组尾串
+    readroutes = read_rel(READROUTES_REL)
     routes_auth = read_rel(ROUTES_TEST_REL)
     runner = read_rel(RUNNER_TEST_REL)
     argv = read_rel(ARGV_TEST_REL)
-    if '"api.hub.status.get": "/api/v1/hub/status"' not in routes_auth or "toBe(27)" not in routes_auth or "toBe(26)" in routes_auth:
-        problems.append("routes-auth.test.ts 的示例表与条数应按兼容性一节改")
-    if "api.hub.status.get" not in runner or "60, 150, 30, 30, 30, 30, 30]" not in runner:
-        problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
-    if "toHaveLength(27)" not in argv or "toHaveLength(26)" in argv:
-        problems.append("argv-templates.test.ts 的 toHaveLength 应改 27")
+    missing = [name for name in READ_ROUTES_27 if name not in _spec_names(readroutes)]
+    if missing:
+        problems.append(f"READ_ROUTE_SPECS 里应仍有既有的 27 条读路由，缺 {missing}")
+    if '"api.hub.status.get": "/api/v1/hub/status"' not in routes_auth or not _count_at_least(routes_auth, LISTED_LENGTH_RE, 27):
+        problems.append("routes-auth.test.ts 的示例表应有 api.hub.status.get 一行，条数断言 expect(listed.length).toBe(N) 的 N 不少于 27")
+    if "api.hub.status.get" not in runner or _runner_timeout(readroutes, runner, "api.hub.status.get") not in ("30", "DEFAULT_TIMEOUT"):
+        problems.append("kernel-runner.test.ts 的 CASES 应有 api.hub.status.get 一行，时限数组里它（按登记次序配上名字）是 30")
+    if not _count_at_least(argv, SPECS_LENGTH_RE, 27):
+        problems.append("argv-templates.test.ts 的 expect(READ_ROUTE_SPECS).toHaveLength(N) 的 N 不应少于 27")
     if "七端与信箱" not in read_rel(f"{WEB_REL}/tests/shell-tabbar.test.tsx"):
         problems.append("shell-tabbar.test.tsx 的两个列表应在 roles 后插 hub（七端与信箱）")
     if "#/hub" not in read_rel(f"{WEB_REL}/tests/shell-router.test.ts"):

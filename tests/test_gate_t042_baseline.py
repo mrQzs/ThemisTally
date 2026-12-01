@@ -128,6 +128,20 @@ HUB_ALLOW_PATHS = (
 # 超时信封的提示原文（时限覆盖成 1 秒的那条用例；合同边界输入一节）
 TIMEOUT_MESSAGE = "命令超时（1 秒），子进程已结束；请改用 CLI 查看"
 
+# 站主 11-30 收窄（每加一条读路由不再连锁改门禁）：readroutes.ts 三处条数注释只要还在，条数不钉
+COUNT_NOTES = ("[0-9]+ *条只读数据路由", "建 *[0-9]+ *条读路由", "[0-9]+ *条读路由的登记表")
+# 同上：kernel-runner 时限数组按路由名核（数组照 READ_ROUTE_SPECS 的登记次序排，按名字配对），不按倒数下标
+RUNNER_TIMEOUTS = (
+    ("api.quizs.providers.get", ("60", "QUIZS_PROVIDERS_TIMEOUT"), "60（providers）"),
+    ("api.quizs.live.get", ("150", "QUIZS_LIVE_TIMEOUT"), "150（live）"),
+    ("api.hub.status.get", ("30", "DEFAULT_TIMEOUT"), "30（hub status）"),
+    ("api.hub.letters.get", ("30", "DEFAULT_TIMEOUT"), "30（hub letters）"),
+    ("api.plugins.verify", ("30", "DEFAULT_TIMEOUT"), "30（plugins verify）"),
+    ("api.hub.inbox.get", ("30", "DEFAULT_TIMEOUT"), "30（hub inbox）"),
+    ("api.hub.metrics.get", ("30", "DEFAULT_TIMEOUT"), "30（hub metrics）"),
+)
+LF = chr(10)
+
 # quizs-routes.test.ts（合同第六节：替身部分 + 真内核部分都在这一个文件里）
 QUIZS_TEST_TOKENS = (
     (r"startApp", "替身部分照 kernel-runner/support.ts 的 startApp 起进程内应用"),
@@ -403,13 +417,16 @@ def test_static_quizs_routes_registered():
             problems.append(f'READ_ROUTE_ARGV 里应有 "{name}" 的模板')
         elif not _argv_written(template.group(0), *argv):
             problems.append(f'READ_ROUTE_ARGV 的 {name} 模板应恰为 {list(argv)}')
-    # 条数注释：三处 27 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句
-    if len(re.findall(r"27\s*条", text)) < 3:
-        problems.append("readroutes.ts 的条数注释应有三处改成 27 条（文件头、readRoutes() 说明、登记表说明）")
+    # 条数注释：三处都在、条数不钉（站主 11-30 收窄：每加一条读路由不再连锁改门禁）；「api.hub.roles.get 是第 20 条」原文保留；
+    # 登记表说明里补 Quizs 一句
+    for note in COUNT_NOTES:
+        if re.search(note, text) is None:
+            problems.append(f"readroutes.ts 的条数注释应还在（文件头、readRoutes() 说明、登记表说明三处，条数不钉）：看不到「{note}」")
     if re.search(r"api\.hub\.roles\.get\s*是第\s*20\s*条", text) is None or "追加在表末" not in text:
         problems.append("readroutes.ts 应保留「api.hub.roles.get 是第 20 条（追加在表末）」这句原文（T031 门禁点名）")
     at = text.find("export const READ_ROUTE_SPECS")
-    if at < 0 or "Quizs" not in text[max(0, at - 800):at]:
+    # 只看登记表上面那段说明注释（从它的 /** 起）：每加一条读路由说明就长一句，按固定字数往回截会把 Quizs 那句挤出去
+    if at < 0 or "Quizs" not in text[text.rfind("/**", 0, at):at]:
         problems.append("READ_ROUTE_SPECS 的说明注释应补一句后面两条是本片加的 Quizs 读路由")
     # 干净面：去注释后不出现 WRITE（T019 门禁口径的回归）
     if "WRITE" in code:
@@ -519,7 +536,8 @@ def test_static_locked_routes_auth():
 
 def test_static_locked_kernel_runner():
     """D04：kernel-runner.test.ts 的 CASES 加两行（名字、示例路径、argv 取 READ_ROUTE_ARGV）、时限数组补到
-    不少于 22 个值且末尾是 60 与 150、按名字断言两条新路由的时限、「时限照合同」那条用例的档位集合认 150。"""
+    不少于 22 个值、按名字断言两条新路由的时限、「时限照合同」那条用例的档位集合认 150。时限数组里的值按
+    READ_ROUTE_SPECS 的登记次序配上路由名再核（站主 11-30 收窄，原来按倒数下标取，每加一条路由就要推一代）。"""
     text = need_file(KERNEL_RUNNER_REL)
     code = strip_ts_comments(text)
     problems = []
@@ -537,22 +555,13 @@ def test_static_locked_kernel_runner():
     else:
         values = [v.strip() for v in m.group(1).split(",") if v.strip()]
         if len(values) < 23:
-            problems.append(f"时限数组不应少于 23 个值（末尾补 60、150、30），实际 {len(values)}")
-        if len(values) >= 7:
-            if values[-7] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):
-                problems.append(f"时限数组的倒数第七个值应是 60（providers），实际 {values[-7]}")
-            if values[-6] not in ("150", "QUIZS_LIVE_TIMEOUT"):
-                problems.append(f"时限数组的倒数第六个值应是 150（live），实际 {values[-6]}")
-            if values[-5] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第五个值应是 30（hub status），实际 {values[-5]}")
-            if values[-4] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第四个值应是 30（hub letters），实际 {values[-4]}")
-            if values[-3] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第三个值应是 30（plugins verify），实际 {values[-3]}")
-            if values[-2] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第二个值应是 30（hub inbox），实际 {values[-2]}")
-            if values[-1] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的最后一个值应是 30（hub metrics），实际 {values[-1]}")
+            problems.append(f"时限数组不应少于 23 个值，实际 {len(values)}")
+        by_name = _timeouts_by_name(values)
+        if not by_name:
+            problems.append(f"时限数组的个数应与 READ_ROUTE_SPECS 的条数一致（按登记次序配上路由名才能按名字核时限），实际 {len(values)}")
+        for name, allowed, label in RUNNER_TIMEOUTS:
+            if by_name and by_name.get(name) not in allowed:
+                problems.append(f"时限数组里 {name} 的值应是 {label}，实际 {by_name.get(name)}")
     if re.search(r'byName\.get\("api\.quizs\.providers\.get"\)\)\.toBe\(\s*60\s*\)', code) is None:
         problems.append('那条时限用例应按名字断言 byName.get("api.quizs.providers.get") 是 60')
     if re.search(r'byName\.get\("api\.quizs\.live\.get"\)\)\.toBe\(\s*150\s*\)', code) is None:
@@ -561,6 +570,13 @@ def test_static_locked_kernel_runner():
         problems.append("「时限照合同」那条用例的档位集合应认 150（否则新路由的 150 会被它判成 30 而红）")
     problems += _no_skip_marks(code)
     fail_if(problems, "kernel-runner.test.ts（D04）")
+
+
+def _timeouts_by_name(values):
+    """kernel-runner 时限数组的值（原文）按 READ_ROUTE_SPECS 的登记次序配上路由名；两边个数对不上给空表。"""
+    specs = _block(strip_ts_comments(need_file(READROUTES_REL)), "export const READ_ROUTE_SPECS", LF + "];")
+    names = re.findall('name: *"([^"]+)"', specs)
+    return dict(zip(names, values)) if len(names) == len(values) else {}
 
 
 def test_static_locked_argv_templates():

@@ -16,7 +16,8 @@
 - D05 / S07（合同步骤 9）：模型字段的默认状态、[列出模型] 的文案与接线记号、RuntimeModels 只加 export、ProfileForm 换用新组件。
 - S08（合同步骤 4、8、10）：点名的五份服务用例与三份前端用例都在，各带本片的关键断言。
 - D07 / S09（合同步骤 11）：ui README 的结构表与路由表；两句被 t042、t072 钉着的历史说法照旧。
-- D06 / S10（合同「兼容性」一节）：点名的旧断言已按写死的改法改过；t042 时限数组末五位的下标、取值与消息说法逐条钉（60、150、30、30、30）。
+- D06 / S10（合同「兼容性」一节）：点名的旧断言已按写死的改法改过。站主 11-30 收窄：对 t042、t072、t073 源码原文的核对撤掉，
+  条数只认「至少 27」、注释里的条数不钉、时限按路由名取（每加一条读路由不再连锁改门禁）。
 - 行为面（并发、重试、卸载、<redacted> 行的过滤、真内核对照）：本文件没有探针，由 V01、V03 的包内用例与战后白盒测试背书。
 - D08、D10（范围、报告）由调度器范围门禁与审核端管，本文件不重复。
 
@@ -43,9 +44,6 @@ VERIFY_ROUTES_TEST_REL = "ts/packages/ui/test/plugins-verify-routes.test.ts"
 VERIFY_REAL_TEST_REL = "ts/packages/ui/test/plugins-verify-real.test.ts"
 T010_REL = "tests/test_gate_t010_baseline.py"
 T022_REL = "tests/test_gate_t022_baseline.py"
-T042_REL = "tests/test_gate_t042_baseline.py"
-T072_REL = "tests/test_gate_t072_baseline.py"
-T073_REL = "tests/test_gate_t073_baseline.py"
 
 API_REL = f"{SRC_REL}/api.ts"
 MOCK_REL = f"{SRC_REL}/mock/plugins-verify.ts"
@@ -156,26 +154,23 @@ API_SPECS = {MOCK_REL: "../api", HOOK_REL: "../../api", LOGIC_REL: "../../api", 
 
 # S09：ui README
 README_ROW_OLD = "25 条读路由的表"
-README_ROW_NEW = "27 条读路由的表"
 README_KEEP = ("本片加的 23 条只读数据路由", "23 条读路由、预览、14 条写路由")
 
-# S10：合同「兼容性」第 3 条写死的 t042 时限数组末七位（下标、取值与消息里的说法；真值见 kernel-runner.test.ts 的时限数组）
-T042_TAIL = (
-    ('if values[-7] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):', "倒数第七个值应是 60（providers）"),
-    ('if values[-6] not in ("150", "QUIZS_LIVE_TIMEOUT"):', "倒数第六个值应是 150（live）"),
-    ('if values[-5] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第五个值应是 30（hub status）"),
-    ('if values[-4] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第四个值应是 30（hub letters）"),
-    ('if values[-3] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第三个值应是 30（plugins verify）"),
-    ('if values[-2] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第二个值应是 30（hub inbox）"),
-    ('if values[-1] not in ("30", "DEFAULT_TIMEOUT"):', "最后一个值应是 30（hub metrics）"),
+# 站主 11-30 收窄（每加一条读路由不再连锁改门禁）：三处条数注释只要还在、条数不钉；包内用例与 README 的条数只认「至少 27」，
+# 删掉某条既有路由由 READ_ROUTES_27 都在来抓；kernel-runner 的时限按路由名取（照 READ_ROUTE_SPECS 的登记次序配对）。
+# S10 对 t042、t072、t073 源码原文的核对（条数正则、时限数组末七位、三组记号）一并撤掉。
+COUNT_NOTES = ("[0-9]+ *条只读数据路由", "建 *[0-9]+ *条读路由", "[0-9]+ *条读路由的登记表")
+README_ROW_RE = "([0-9]+) *条读路由的表"
+READ_ROUTES_27 = (
+    "api.meta.get", "api.status.get", "api.attempts.list", "api.attempts.show", "api.attempts.file", "api.usage.get",
+    "api.config.get", "api.config.validate", "api.config.history.list", "api.config.history.show", "api.roles.get",
+    "api.profiles.get", "api.presets.list", "api.presets.diff", "api.runtimes.get", "api.plugins.list", "api.plugins.show",
+    "api.secrets.list", "api.secrets.show", "api.hub.roles.get", "api.quizs.providers.get", "api.quizs.live.get",
+    "api.hub.status.get", "api.hub.letters.get", "api.plugins.verify", "api.hub.inbox.get", "api.hub.metrics.get",
 )
-#: t042 的条数正则记号（兼容性第 3 条）：t042 源码里是原始字符串，文件文本里只有一个反斜杠（r"27\s*条"）。
-#: 这里必须用原始字符串写：非原始字符串里写四个反斜杠是两个反斜杠的字面，跟谁都比不上（T076 热修补）。
-T042_COUNT_NEW = r'r"27\s*条"'
-T042_COUNT_OLD = r'r"26\s*条"'
-#: 同一个记号写在 t073 的 Python 源码里：非原始字符串 'r"27\\s*条"'（文件文本里两个反斜杠、值里一个）或原始字符串，两种都认
-T073_COUNT_NEW = (r'r"27\\s*条"', r'r"27\s*条"')
-T073_COUNT_OLD = (r'r"26\\s*条"', r'r"26\s*条"')
+LISTED_LENGTH_RE = "expect[(]listed[.]length[)][.]toBe[(]([0-9]+)[)]"
+SPECS_LENGTH_RE = "expect[(]READ_ROUTE_SPECS[)][.]toHaveLength[(]([0-9]+)[)]"
+RUNNER_TIMEOUTS_HEAD = "READ_ROUTE_SPECS.map((spec)=>spec.timeoutSeconds)).toEqual(["
 
 # ---------------------------------------------------------------------------
 
@@ -376,12 +371,28 @@ def _fields(text):
     return re.sub(r"[\s;,]", "", text)
 
 
-def _s11_required(text, read_line):
-    """旧门禁 S11 里「读出某个文件」（read_line）之后、下一条 for old in ( 之前的那一段：它核对那个文件的应含清单
-    （清单之外合同没点名要改，不查）。找不到给空串。"""
-    at = text.find(read_line)
-    end = text.find("for old in (", at)
-    return text[at:end] if at >= 0 and end > at else ""
+def _spec_names(readroutes):
+    """READ_ROUTE_SPECS 的路由名，按登记次序（kernel-runner 的时限数组照这个次序排）。"""
+    return re.findall('name: *"([^"]+)"', _block(readroutes, "export const READ_ROUTE_SPECS"))
+
+
+def _count_at_least(text, pattern, floor):
+    """text 里 pattern 第一处抓到的条数不少于 floor；找不到算不够。"""
+    m = re.search(pattern, text)
+    return m is not None and int(m.group(1)) >= floor
+
+
+def _runner_timeout(readroutes, runner, name):
+    """kernel-runner 时限数组里路由 name 那一项（原文）：数组照 READ_ROUTE_SPECS 的登记次序排，按名字配对；数组找不到、
+    名字不在登记表里或个数与登记表对不上给 None。"""
+    flat = _squash(runner)
+    at = flat.find(RUNNER_TIMEOUTS_HEAD)
+    names = _spec_names(readroutes)
+    if at < 0 or name not in names:
+        return None
+    start = at + len(RUNNER_TIMEOUTS_HEAD)
+    values = flat[start:flat.find("]", start)].split(",")
+    return values[names.index(name)] if len(values) == len(names) else None
 
 
 # ---------------------------------------------------------------------------
@@ -443,8 +454,9 @@ def test_s01_service_route():
     for old in OLD_COUNT_NOTES:
         if old in text:
             problems.append(f"readroutes.ts 的「{old}」应改成 27 条")
-    if text.count("27 条") < 3:
-        problems.append("readroutes.ts 的三处条数注释应写「27 条」")
+    for note in COUNT_NOTES:
+        if re.search(note, text) is None:
+            problems.append(f"readroutes.ts 的三处条数注释（文件头、readRoutes() 说明、登记表说明）应还在，条数不钉：看不到「{note}」")
     squashed = _squash(text)
     letters_at = squashed.find(_squash(LETTERS_NOTE_KEEP))
     note_at = squashed.find(_squash(VERIFY_NOTE_WANT))
@@ -855,8 +867,8 @@ def test_s09_ui_readme():
     problems = []
     for line in text.splitlines():
         if line.startswith("| `src/readroutes.ts` |"):
-            if README_ROW_NEW not in line or README_ROW_OLD in line:
-                problems.append(f"结构表的 src/readroutes.ts 行应写「{README_ROW_NEW}」")
+            if not _count_at_least(line, README_ROW_RE, 27) or README_ROW_OLD in line:
+                problems.append("结构表的 src/readroutes.ts 行应写「N 条读路由的表」，N 不少于 27")
         if line.startswith("| `src/redaction.ts` |") and "plugins verify" not in line and "PLUGINS_VERIFY" not in line:
             problems.append("结构表的 src/redaction.ts 行应补上 plugins verify 白名单")
     rows = [line for line in text.splitlines() if line.startswith("GET /api/v1/plugins-verify")]
@@ -870,10 +882,9 @@ def test_s09_ui_readme():
 
 def test_s10_old_assertions_rewritten():
     """S10 / D06（合同「兼容性」一节）：点名的旧断言按写死的改法改过——t010 的两个按钮名、三处 it 标题与说明、disabled 为 false；
-    t022 的 DisabledAction、offline 用例与说明；t042 的条数正则改 26、时限数组由末五位改成末六位（下限「不应少于 23」与
-    「60、150、30」不动）；t072、t073 的「26 条」、toBe / toHaveLength 与时限数组末尾的 30（t073 只看应含清单，含 t042 的条数记号；
-    它自己的被禁清单照旧，不管）；三份包内用例加 api.plugins.verify
-    一行；readonly2-app.test.tsx 的 describe 标题保留、不再点名两个按钮；readonly2-plugins.test.tsx 底栏可点。只核对这些记号。"""
+    t022 的 DisabledAction、offline 用例与说明；三份包内用例加 api.plugins.verify 一行（条数至少 27、既有 27 条路由名都在、
+    时限数组里它按名字是 30）；readonly2-app.test.tsx 的 describe 标题保留、不再点名两个按钮；readonly2-plugins.test.tsx
+    底栏可点。只核对这些记号。站主 11-30 收窄：对 t042、t072、t073 源码原文的核对撤掉。"""
     problems = []
     t010 = read_rel(T010_REL)
     for piece in ("'核对全部'", "'重新核对'", "；[核对全部] 可点", "footer：[重新核对] 可点（secondary、md）",
@@ -895,66 +906,22 @@ def test_s10_old_assertions_rewritten():
         if old in t022:
             problems.append(f"t022 的「{old}」应按兼容性一节改掉")
 
-    t042 = read_rel(T042_REL)
-    for piece in (T042_COUNT_NEW, "len(values) >= 7:", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
-                  "values[-1]", "三处改成 27 条"):
-        if piece not in t042:
-            problems.append(f"t042 应含「{piece}」")
-    for old in (T042_COUNT_OLD, "len(values) >= 6:", "三处改成 26 条"):
-        if old in t042:
-            problems.append(f"t042 的「{old}」应按兼容性一节改掉")
-    if t042.count("不应少于 23") < 2 or "60、150、30" not in t042:
-        problems.append("t042 的下限「不应少于 23」与消息「末尾补 60、150、30」不应改动")
-    # 末五位的下标与取值逐条钉：合同 v1 写错的那一处（live 与 hub status/letters 对调）光看记号在不在是放得过去的
-    t042_flat = _flat(t042)
-    for cond, label in T042_TAIL:
-        if _flat(cond) not in t042_flat or label not in t042:
-            problems.append(f"t042 的时限数组应按合同钉死的替换块改：{cond}，消息「{label}」")
-
-    marks_new = ('text.count("27 条") < 3', 't042.count("27 条") < 2', '"toBe(27)" not in routes_auth',
-                 '"toHaveLength(27)" not in argv', '"60, 150, 30, 30, 30, 30, 30]" not in runner')
-    # 第 4 条（t072）与第 5 条（t073）点名的箭头逐字相同：应含箭头右侧（27 系五条，加 26 系两条「in」），不再出现左侧的
-    # 26 系与 25 系七条。
-    marks_old = ('text.count("26 条") < 3', 't042.count("26 条") < 2', '"toBe(26)" not in routes_auth',
-                 '"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30, 30]" not in runner',
-                 '"toHaveLength(26)" not in argv', '"toHaveLength(25)" in argv')
-    marks_26_in = ('"toBe(26)" in routes_auth', '"toHaveLength(26)" in argv')
-    # t072：这些记号都写在它自己的 S11 里，整份文件查。
-    t072 = read_rel(T072_REL)
-    for piece in marks_new + marks_26_in:
-        if piece not in t072:
-            problems.append(f"t072 应含「{piece}」")
-    for old in marks_old:
-        if old in t072:
-            problems.append(f"t072 的「{old}」应按兼容性一节改掉")
-    # t073：第 5 条点名的是它 S11 里核对 t072 的那个应含清单，只在这一段里查。清单之外合同没点名要改（「其余一个字
-    # 不动」）：t073 自己带 not 的被禁清单、它直接查 routes-auth 与 argv 的 "toBe(23)" in routes_auth、
-    # "toHaveLength(23)" in argv，留着或顺延成 24 都不归这里管——拿整个文件去禁会误伤合同允许留着的写法（T076 热修补）。
-    t073 = read_rel(T073_REL)
-    t072_marks = _s11_required(t073, "t072 = read_rel(T072_REL)")
-    for piece in marks_new + marks_26_in:
-        if piece not in t072_marks:
-            problems.append(f"t073 的 S11 核对 t072 的应含清单里应有「{piece}」")
-    for old in marks_old:
-        if old in t072_marks:
-            problems.append(f"t073 的 S11 应按兼容性一节改掉「{old}」")
-    # t073 对 t042 的条数记号同理，只看它的应含清单（被禁清单里留 r"23\s*条" 一类旧记号照旧，不归这里管）。
-    required = _s11_required(t073, "t042 = read_rel(T042_REL)")
-    if (not any(mark in required for mark in T073_COUNT_NEW)
-            or any(mark in required for mark in T073_COUNT_OLD)):
-        problems.append("t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\"26\\s*条\"")
-
+    # 站主 11-30 收窄：对 t042、t072、t073 源码原文的核对撤掉（它们护的条数与时限由各自的门禁按名字核）；包内用例的条数
+    # 只认「至少 27」，删掉某条既有路由由 READ_ROUTES_27 都在来抓；plugins verify 的时限按名字取，不比数组尾串
+    readroutes = read_rel(READROUTES_REL)
     routes_auth = read_rel(ROUTES_TEST_REL)
     runner = read_rel(RUNNER_TEST_REL)
     argv = read_rel(ARGV_TEST_REL)
-    if ('"api.plugins.verify": "/api/v1/plugins-verify",' not in routes_auth or "toBe(27)" not in routes_auth
-            or "toBe(26)" in routes_auth):
-        problems.append("routes-auth.test.ts 的示例表应加一行 api.plugins.verify，条数 26 应改 27")
-    if ('name: "api.plugins.verify"' not in runner or "60, 150, 30, 30, 30, 30, 30]" not in runner
-            or "60, 150, 30, 30, 30, 30]" in runner):
-        problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
-    if "toHaveLength(27)" not in argv or "toHaveLength(26)" in argv:
-        problems.append("argv-templates.test.ts 的 toHaveLength 应改 27")
+    missing = [name for name in READ_ROUTES_27 if name not in _spec_names(readroutes)]
+    if missing:
+        problems.append(f"READ_ROUTE_SPECS 里应仍有既有的 27 条读路由，缺 {missing}")
+    if ('"api.plugins.verify": "/api/v1/plugins-verify",' not in routes_auth
+            or not _count_at_least(routes_auth, LISTED_LENGTH_RE, 27)):
+        problems.append("routes-auth.test.ts 的示例表应有 api.plugins.verify 一行，条数断言 expect(listed.length).toBe(N) 的 N 不少于 27")
+    if 'name: "api.plugins.verify"' not in runner or _runner_timeout(readroutes, runner, ROUTE) not in ("30", "DEFAULT_TIMEOUT"):
+        problems.append("kernel-runner.test.ts 的 CASES 应有 api.plugins.verify 一行，时限数组里它（按登记次序配上名字）是 30")
+    if not _count_at_least(argv, SPECS_LENGTH_RE, 27):
+        problems.append("argv-templates.test.ts 的 expect(READ_ROUTE_SPECS).toHaveLength(N) 的 N 不应少于 27")
 
     app = read_rel(R2_APP_TEST_REL)
     if "describe('夹具下的写入口（过渡）'" not in app:
