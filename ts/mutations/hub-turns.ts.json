@@ -1,0 +1,198 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 236 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "W01 TS schema_version 写错",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "export const HUB_TURNS_SCHEMA = \"hub-turns.v1\";",
+      "new": "export const HUB_TURNS_SCHEMA = \"hub-turns.v0\";"
+    },
+    {
+      "name": "W03 TS output_ok 不看越权",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "=== null && !pyTruthy(violations) : null]",
+      "new": "=== null : null]"
+    },
+    {
+      "name": "W04 TS 记录里没有 output_error 也当交上了",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "[\"output_ok\", record.has(\"output_error\") ?",
+      "new": "[\"output_ok\", true ?"
+    },
+    {
+      "name": "W05 TS violations 交原文不交条数",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "[\"violations\", Array.isArray(violations) ? BigInt(violations.length) : null]",
+      "new": "[\"violations\", violations]"
+    },
+    {
+      "name": "W06 TS violations 不是列表时写 0",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "BigInt(violations.length) : null]",
+      "new": "BigInt(violations.length) : 0n]"
+    },
+    {
+      "name": "W07 TS 记录里的起止取错",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "[key, pyGet(record, key)]),",
+      "new": "[key, pyGet(record, key.replace(\"started\", \"finished\"))]),"
+    },
+    {
+      "name": "W08 TS 主任务只要 session_key 就是它的",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "(stage === null ? pyEq(pyItem(row, \"task\"), main) : pyEq(pyItem(row, \"session_key\"), task))",
+      "new": "pyEq(pyItem(row, \"session_key\"), task)"
+    },
+    {
+      "name": "W09 TS 阶段的子任务交整个主任务的",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "(stage === null ? pyEq(pyItem(row, \"task\"), main) : pyEq(pyItem(row, \"session_key\"), task))",
+      "new": "pyEq(pyItem(row, \"task\"), main)"
+    },
+    {
+      "name": "W10 TS 执行端的 attempt 算进每个阶段",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "stage === null || stage === \"5-exec\" ?",
+      "new": "true ?"
+    },
+    {
+      "name": "W11 TS 5-exec 不算执行端的 attempt",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "stage === null || stage === \"5-exec\" ?",
+      "new": "stage === null ?"
+    },
+    {
+      "name": "W12 TS 没有执行端记录的秒数写成整数 0",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"exec_seconds\", found === null ? 0.0 : pyItem(found, \"seconds\")]",
+      "new": "[\"exec_seconds\", found === null ? 0n : pyItem(found, \"seconds\")]"
+    },
+    {
+      "name": "W13 TS --last 留的是最早的几个",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "mine.slice(-Number(last))",
+      "new": "mine.slice(0, Number(last))"
+    },
+    {
+      "name": "W14 TS 回合数正好等于 N 也算截了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"totals\", totals], [\"truncated\", last !== null && mine.length > Number(last)],",
+      "new": "[\"totals\", totals], [\"truncated\", last !== null && mine.length >= Number(last)],"
+    },
+    {
+      "name": "W15 TS 合计只数交出的回合",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "...turnUsage(mine), [\"exec_attempts\"",
+      "new": "...turnUsage(last === null ? mine : mine.slice(-Number(last))), [\"exec_attempts\""
+    },
+    {
+      "name": "W16 TS 每回合的键序换了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const HUB_TURN_FIELDS = [\"turn_id\", \"session_key\", \"agent\", \"started_at\", \"finished_at\",",
+      "new": "const HUB_TURN_FIELDS = [\"turn_id\", \"session_key\", \"agent\", \"finished_at\", \"started_at\","
+    },
+    {
+      "name": "W17 TS 顶层的键序换了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"totals\", totals], [\"truncated\", last !== null && mine.length > Number(last)],",
+      "new": "[\"truncated\", last !== null && mine.length > Number(last)], [\"totals\", totals],"
+    },
+    {
+      "name": "W18 TS 文字：没回报的花费写成 0.00",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "${cost === null ? \"未回报\" : pyFixed(pyFloatOf(cost), 2)}",
+      "new": "${pyFixed(pyFloatOf(cost ?? 0n), 2)}"
+    },
+    {
+      "name": "W19 TS 文字：没有的值写成否",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "value === true ? \"是\" : value === false ? \"否\" : \"-\"",
+      "new": "value === true ? \"是\" : \"否\""
+    },
+    {
+      "name": "W20 TS 文字：截了不说",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "pyItem(payload, \"truncated\") === true ?",
+      "new": "false ?"
+    },
+    {
+      "name": "W21 TS 文字：没有回合也打表头",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (turns.length > 0) {",
+      "new": "  if (true) {"
+    },
+    {
+      "name": "W22 TS 文字：分钟没除 60",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "${pyFixed(pyFloatOf(pyItem(turn, \"seconds\")) / 60, 1)}",
+      "new": "${pyFixed(pyFloatOf(pyItem(turn, \"seconds\")), 1)}"
+    },
+    {
+      "name": "W23 TS 任务号后面接什么都收",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "(?:-(?:${HUB_STAGES.map(([stage]) => stage).join(\"|\")}))?$",
+      "new": "(?:-.*)?$"
+    },
+    {
+      "name": "W24 TS --last 不核",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "const count = last === null ? null : hubLastArg(last);",
+      "new": "const count = last === null ? null : BigInt(last);"
+    },
+    {
+      "name": "W25 TS 读了配置（配置无效就报错）",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  const repoRoot = env.open().repo.root;",
+      "new": "  const repoRoot = openChecked(env).ctx.repo.root;"
+    },
+    {
+      "name": "W26 TS 不带 --json 也打 JSON",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  env.hubMetrics.printTurns(payload, env.out);",
+      "new": "  printJson(env.out, payload);"
+    },
+    {
+      "name": "W28 TS 启动器没把 hub 的统计交给 hub turns",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "const turns = args.command.join(\" \") === \"config hub turns\";",
+      "new": "const turns = args.command.join(\" \") === \"config hub turn\";"
+    },
+    {
+      "name": "W29 TS hub turns 接到了 hub metrics 上",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "\"hub turns\": hubTurns,",
+      "new": "\"hub turns\": hubMetrics,"
+    },
+    {
+      "name": "S01 pyargs-v1 的 hub turns 里 last 收数字不收字符串",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"last\": {\n          \"anyOf\": [\n            {\n              \"type\": \"null\"\n            },\n            {\n              \"type\": \"string\"",
+      "new": "\"last\": {\n          \"anyOf\": [\n            {\n              \"type\": \"null\"\n            },\n            {\n              \"type\": \"number\""
+    },
+    {
+      "name": "S02 pyargs-v1 的 hub turns 里 task 收 null",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"task\": {\n          \"type\": \"string\"\n        },\n        \"last\": {\n          \"anyOf\": [\n            {\n              \"type\": \"null\"",
+      "new": "\"task\": {\n          \"type\": [\"string\", \"null\"]\n        },\n        \"last\": {\n          \"anyOf\": [\n            {\n              \"type\": \"null\""
+    },
+    {
+      "name": "S03 pyargs-v1 的 hub turns 收多余的键",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "\"additionalProperties\": false,\n      \"required\": [\n        \"command\",\n        \"repo\",\n        \"task\",\n        \"last\",",
+      "new": "\"additionalProperties\": true,\n      \"required\": [\n        \"command\",\n        \"repo\",\n        \"task\",\n        \"last\","
+    }
+  ]
+}

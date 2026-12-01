@@ -1,0 +1,195 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "tests/test_kernel_impl.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "HubTurns or config_handoff or config_and_plugins_leaf"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "P01 schema_version 写错",
+      "file": "scripts/kit_hub.py",
+      "old": "HUB_TURNS_SCHEMA = \"hub-turns.v1\"",
+      "new": "HUB_TURNS_SCHEMA = \"hub-turns.v0\""
+    },
+    {
+      "name": "P02 不要明细也带上（kit_hub.py metrics --json 变了）",
+      "file": "scripts/kit_hub.py",
+      "old": "        if detail:\n            rows[-1].update(turn_detail(record))",
+      "new": "        if True:\n            rows[-1].update(turn_detail(record))"
+    },
+    {
+      "name": "P03 记录里的起止取错（started_at 拿了 finished_at）",
+      "file": "scripts/kit_hub.py",
+      "old": "{key: record.get(key) for key in TURN_DETAIL_KEYS}",
+      "new": "{key: record.get(key.replace(\"started\", \"finished\")) for key in TURN_DETAIL_KEYS}"
+    },
+    {
+      "name": "P04 output_ok 不看越权",
+      "file": "scripts/kit_hub.py",
+      "old": "(record.get(\"output_error\") is None and not violations) if \"output_error\" in record else None",
+      "new": "(record.get(\"output_error\") is None) if \"output_error\" in record else None"
+    },
+    {
+      "name": "P05 记录里没有 output_error 也当交上了",
+      "file": "scripts/kit_hub.py",
+      "old": "(record.get(\"output_error\") is None and not violations) if \"output_error\" in record else None",
+      "new": "(record.get(\"output_error\") is None and not violations)"
+    },
+    {
+      "name": "P06 violations 交原文不交条数",
+      "file": "scripts/kit_hub.py",
+      "old": "violations=len(violations) if isinstance(violations, list) else None)",
+      "new": "violations=violations)"
+    },
+    {
+      "name": "P07 主任务只要 session_key 就是它的（各阶段的不算）",
+      "file": "scripts/kit_hub.py",
+      "old": "(row[\"task\"] == main if stage is None else row[\"session_key\"] == task)",
+      "new": "(row[\"session_key\"] == task)"
+    },
+    {
+      "name": "P08 阶段的子任务交整个主任务的",
+      "file": "scripts/kit_hub.py",
+      "old": "(row[\"task\"] == main if stage is None else row[\"session_key\"] == task)",
+      "new": "(row[\"task\"] == main)"
+    },
+    {
+      "name": "P09 执行端的 attempt 算进每个阶段",
+      "file": "scripts/kit_hub.py",
+      "old": "entry = executions.get(main) if stage in (None, \"5-exec\") else None",
+      "new": "entry = executions.get(main)"
+    },
+    {
+      "name": "P10 5-exec 不算执行端的 attempt",
+      "file": "scripts/kit_hub.py",
+      "old": "if stage in (None, \"5-exec\") else None",
+      "new": "if stage is None else None"
+    },
+    {
+      "name": "P11 没有执行端记录的秒数写成整数 0",
+      "file": "scripts/kit_hub.py",
+      "old": "exec_seconds=entry[\"seconds\"] if entry is not None else 0.0)",
+      "new": "exec_seconds=entry[\"seconds\"] if entry is not None else 0)"
+    },
+    {
+      "name": "P12 --last 留的是最早的几个",
+      "file": "scripts/kit_hub.py",
+      "old": "shown = mine if last is None else mine[-last:]",
+      "new": "shown = mine if last is None else mine[:last]"
+    },
+    {
+      "name": "P13 回合数正好等于 N 也算截了",
+      "file": "scripts/kit_hub.py",
+      "old": "\"totals\": totals, \"truncated\": last is not None and len(mine) > last}",
+      "new": "\"totals\": totals, \"truncated\": last is not None and len(mine) >= last}"
+    },
+    {
+      "name": "P14 合计只数交出的回合",
+      "file": "scripts/kit_hub.py",
+      "old": "    totals = dict(turn_usage(mine), exec_attempts=",
+      "new": "    totals = dict(turn_usage(mine if last is None else mine[-last:]), exec_attempts="
+    },
+    {
+      "name": "P15 每回合的键序换了",
+      "file": "scripts/kit_hub.py",
+      "old": "HUB_TURN_FIELDS = (\"turn_id\", \"session_key\", \"agent\", \"started_at\", \"finished_at\",",
+      "new": "HUB_TURN_FIELDS = (\"turn_id\", \"session_key\", \"agent\", \"finished_at\", \"started_at\","
+    },
+    {
+      "name": "P16 顶层的键序换了（truncated 在 totals 前）",
+      "file": "scripts/kit_hub.py",
+      "old": "\"totals\": totals, \"truncated\": last is not None and len(mine) > last}",
+      "new": "\"truncated\": last is not None and len(mine) > last, \"totals\": totals}"
+    },
+    {
+      "name": "P17 文字：没回报的花费写成 0.00",
+      "file": "scripts/kit_hub.py",
+      "old": "\"未回报\" if turn[\"cost_usd\"] is None else \"%.2f\" % turn[\"cost_usd\"]",
+      "new": "\"%.2f\" % (turn[\"cost_usd\"] or 0)"
+    },
+    {
+      "name": "P18 文字：没有的值写成否",
+      "file": "scripts/kit_hub.py",
+      "old": "\"是\" if value is True else \"否\" if value is False else \"-\"",
+      "new": "\"是\" if value is True else \"否\""
+    },
+    {
+      "name": "P19 文字：截了不说",
+      "file": "scripts/kit_hub.py",
+      "old": "\"（表里只列了最后 %d 个回合）\" % len(payload[\"turns\"]) if payload[\"truncated\"] else \"\"",
+      "new": "\"\""
+    },
+    {
+      "name": "P20 文字：没有回合也打表头",
+      "file": "scripts/kit_hub.py",
+      "old": "    if payload[\"turns\"]:\n        print(\"## %s\" % payload[\"task\"])",
+      "new": "    if True:\n        print(\"## %s\" % payload[\"task\"])"
+    },
+    {
+      "name": "P21 文字：分钟没除 60",
+      "file": "scripts/kit_hub.py",
+      "old": "turn[\"seconds\"] / 60, shown(turn[\"exit_code\"])",
+      "new": "turn[\"seconds\"], shown(turn[\"exit_code\"])"
+    },
+    {
+      "name": "P22 任务号后面接什么都收",
+      "file": "scripts/kit_roles.py",
+      "old": "HUB_TURNS_TASK_RE = re.compile(\"T[0-9]{3,6}(?:-(?:%s))?\" %",
+      "new": "HUB_TURNS_TASK_RE = re.compile(\"T[0-9]{3,6}(?:-.*)?(?:%s)?\" %"
+    },
+    {
+      "name": "P23 --last 不核",
+      "file": "scripts/kit_roles.py",
+      "old": "last = None if args.last is None else _hub_last_arg(args.last)",
+      "new": "last = None if args.last is None else int(args.last)"
+    },
+    {
+      "name": "P24 读了配置（配置无效就报错）",
+      "file": "scripts/kit_roles.py",
+      "old": "    repo = _kc()._repo(args.repo)\n    kh = _kit_hub(\"config hub turns\")",
+      "new": "    repo = _open(args)[1]\n    kh = _kit_hub(\"config hub turns\")"
+    },
+    {
+      "name": "P25 先找仓库再核用法",
+      "file": "scripts/kit_roles.py",
+      "old": "    task = _hub_turns_task(args.task)\n    last = None if args.last is None else _hub_last_arg(args.last)\n    repo = _kc()._repo(args.repo)",
+      "new": "    repo = _kc()._repo(args.repo)\n    task = _hub_turns_task(args.task)\n    last = None if args.last is None else _hub_last_arg(args.last)"
+    },
+    {
+      "name": "P26 不带 --json 也打 JSON",
+      "file": "scripts/kit_roles.py",
+      "old": "        kh.print_turns(payload)",
+      "new": "        _print_json(payload)"
+    },
+    {
+      "name": "P27 kit 里没有 kit_hub.py 时报成 hub metrics",
+      "file": "scripts/kit_roles.py",
+      "old": "    repo = _kc()._repo(args.repo)\n    kh = _kit_hub(\"config hub turns\")",
+      "new": "    repo = _kc()._repo(args.repo)\n    kh = _kit_hub()"
+    },
+    {
+      "name": "P28 --task 不是必填",
+      "file": "scripts/kit_config.py",
+      "old": "q.add_argument(\"--task\", required=True, help=\"主任务号：T 加 3 到 6 位数字，连同它九个阶段的回合",
+      "new": "q.add_argument(\"--task\", help=\"主任务号：T 加 3 到 6 位数字，连同它九个阶段的回合"
+    },
+    {
+      "name": "P29 转交给 TS 时漏了 last",
+      "file": "scripts/pi_dispatch.py",
+      "old": "(\"config\", \"hub\", \"turns\"): (\"repo\", \"task\", \"last\", \"json\"),",
+      "new": "(\"config\", \"hub\", \"turns\"): (\"repo\", \"task\", \"json\"),"
+    }
+  ]
+}

@@ -1310,7 +1310,61 @@ function compareMetricsTasks(a: PyValue, b: PyValue): number {
   return groupA - groupB || numberA - numberB || cmpCodePoints(nameA, nameB);
 }
 
-/** config hub metrics（r3 第 228 轮）用的两样：hub 包依赖 config，config 引不到这里，由启动器（@themis/cli）交过去。 */
+/** config hub turns --json 的输出（r3 第 236 轮，界面按主任务看各岗位的每一回合）。 */
+export const HUB_TURNS_SCHEMA = "hub-turns.v1";
+/** kit_hub.HUB_TURN_FIELDS：turns 每行的键，回合与结局、用量（turnMetrics 那一层的值，与 metrics 同一份）、载体（turnDetail 照记录原样的几项）。 */
+const HUB_TURN_FIELDS = ["turn_id", "session_key", "agent", "started_at", "finished_at", "seconds", "exit_code", "output_ok", "timed_out",
+  "violations", "deliver_refusals", "cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens", "adapter",
+  "model_requested", "models", "binding_profile", "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback"];
+
+/**
+ * kit_hub.hub_turns（r3 第 236 轮）：turnMetrics(hub, true) 里属于 task 的回合。task 是主任务号时连同它九个阶段的（同 hubMetrics 按主任务分组），是阶段的
+ * 子任务号时只要 session_key 就是它的；次序照 turnMetrics。last 给了只交最后 last 个，truncated 说截没截。totals 数全部匹配的回合，口径同 hubMetrics 的
+ * tasks 一行；执行端的 attempt 记在主任务上，算进主任务与它的 5-exec，别的阶段是 0 与 0.0。
+ */
+export function hubTurns(rows: readonly PyDict[], executions: PyDict, task: string, last: bigint | null): PyDict {
+  const [main, stage] = stageOf(task);
+  const mine = rows.filter((row) => (stage === null ? pyEq(pyItem(row, "task"), main) : pyEq(pyItem(row, "session_key"), task)));
+  const key = stage === null || stage === "5-exec" ? [...executions.keys()].find((item) => pyEq(item, main)) : undefined;
+  const found = key === undefined ? null : (executions.get(key) as PyDict);
+  const totals = new Map<string, PyValue>([
+    ...turnUsage(mine), ["exec_attempts", found === null ? 0n : pyItem(found, "attempts")], ["exec_seconds", found === null ? 0.0 : pyItem(found, "seconds")],
+  ]);
+  const shown = last === null ? mine : mine.slice(-Number(last));
+  return new Map<string, PyValue>([
+    ["schema_version", HUB_TURNS_SCHEMA], ["task", task], ["turns", shown.map((row) => new Map(HUB_TURN_FIELDS.map((field): [string, PyValue] => [field, pyItem(row, field)])))],
+    ["totals", totals], ["truncated", last !== null && mine.length > Number(last)],
+  ]);
+}
+
+/** kit_hub.print_turns（r3 第 236 轮）：有回合时一张表，每回合一行（分钟、美元与 token 各栏的写法同 printMetrics 的表），最后一行是 totals。 */
+export function printTurns(payload: PyDict, out: CommandOut): void {
+  const shown = (value: PyValue): string => (value === null ? "-" : pyStrValue(value));
+  const yes = (value: PyValue): string => (value === true ? "是" : value === false ? "否" : "-");
+  const turns = pyItem(payload, "turns") as PyDict[];
+  if (turns.length > 0) {
+    out.print(`## ${pyStrValue(pyItem(payload, "task"))}`);
+    out.print("| 回合 | 阶段 | 工人 | 开始 | 分钟 | 退出码 | 交出 | 超时 | 越权 | 交差退回 | 美元 | 读上下文 token | 其中缓存读 | 输出 token |");
+    out.print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    for (const turn of turns) {
+      const cost = pyItem(turn, "cost_usd");
+      out.print(`| ${shown(pyItem(turn, "turn_id"))} | ${shown(pyItem(turn, "session_key"))} | ${shown(pyItem(turn, "agent"))} | ${shown(pyItem(turn, "started_at"))} | `
+        + `${pyFixed(pyFloatOf(pyItem(turn, "seconds")) / 60, 1)} | ${shown(pyItem(turn, "exit_code"))} | ${yes(pyItem(turn, "output_ok"))} | `
+        + `${yes(pyItem(turn, "timed_out"))} | ${shown(pyItem(turn, "violations"))} | ${recordedSum([turn], "deliver_refusals")} | `
+        + `${cost === null ? "未回报" : pyFixed(pyFloatOf(cost), 2)} | ${tokenSum([turn], "prompt_tokens")} | ${tokenSum([turn], "cache_read_tokens")} | `
+        + `${tokenSum([turn], "output_tokens")} |`);
+    }
+    out.print();
+  }
+  const totals = pyItem(payload, "totals") as PyDict;
+  const usd = pyItem(totals, "cost_usd");
+  const cost = usd === null ? "花费未回报" : `${pyFixed(pyFloatOf(usd), 2)} 美元（回报了花费的 ${pyPercentD(pyItem(totals, "cost_turns"))} 个回合）`;
+  const note = pyItem(payload, "truncated") === true ? `（表里只列了最后 ${turns.length} 个回合）` : "";
+  out.print(`${pyStrValue(pyItem(payload, "task"))} 合计：${pyPercentD(pyItem(totals, "turns"))} 个回合，${pyFixed(pyFloatOf(pyItem(totals, "seconds")) / 60, 1)} 分钟，`
+    + `${cost}；执行端 ${pyPercentD(pyItem(totals, "exec_attempts"))} 个 attempt，${pyFixed(pyFloatOf(pyItem(totals, "exec_seconds")) / 60, 1)} 分钟${note}`);
+}
+
+/** config hub metrics（r3 第 228 轮）与 config hub turns（第 236 轮）用的几样：hub 包依赖 config，config 引不到这里，由启动器（@themis/cli）交过去。 */
 export const HUB_METRICS_SOURCE: HubMetricsSource = {
   summary: (repoRoot) => {
     const hub = new Hub(repoRoot);
@@ -1320,6 +1374,11 @@ export const HUB_METRICS_SOURCE: HubMetricsSource = {
     const hub = new Hub(repoRoot);
     printMetrics(turnMetrics(hub), execMetrics(hub), out);
   },
+  turns: (repoRoot, task, last) => {
+    const hub = new Hub(repoRoot);
+    return hubTurns(turnMetrics(hub, true), execMetrics(hub), task, last);
+  },
+  printTurns,
 };
 
 /**

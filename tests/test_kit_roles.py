@@ -3154,6 +3154,217 @@ class HubMetrics(RolesRepo):
                              (1, "", "ERROR: config hub metrics 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
 
 
+#: config hub turns（r3 第 236 轮）：--json 的顶层键、每回合的键与 totals 的键依次是这几个
+TURNS_KEYS = ["schema_version", "task", "turns", "totals", "truncated"]
+TURN_KEYS = ["turn_id", "session_key", "agent", "started_at", "finished_at", "seconds", "exit_code", "output_ok", "timed_out", "violations",
+             "deliver_refusals", "cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens", "adapter", "model_requested", "models",
+             "binding_profile", "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback"]
+TURNS_TOTAL_KEYS = METRICS_TASK_KEYS[1:]
+#: kit_hub.py metrics --json 每回合的键：turn_metrics 不带 detail 时一个不多
+METRICS_ROW_KEYS = ["task", "agent", "seconds", "cost_usd", "deliver_refusals", "thinking_chars", "thinking_tokens", "prompt_tokens",
+                    "cache_read_tokens", "output_tokens"]
+#: build_turns 里 T072 的回合，按 turn_id（a、b、g 来自 build_metrics，j 到 m 是记录齐全的）
+T072_TURNS = ["20261125T010000Z-a", "20261125T010100Z-b", "20261125T010600Z-g", "20261125T011000Z-j", "20261125T011200Z-k",
+              "20261125T011300Z-l", "20261125T011400Z-m"]
+#: T072 的合计：用时 60.5 + 120.25 + 15 + 90.5 + 600 + 2.25 + 30，花费 a、g、l、m 的 0.25 + 1.0 + 0.125 + 0.5，执行端是账本里的两个 attempt
+T072_TOTALS = {"turns": 7, "seconds": 918.5, "cost_usd": 1.875, "cost_turns": 4, "exec_attempts": 2, "exec_seconds": 2400.0}
+
+
+def stamp(minute, seconds):
+    """回合的起止（照内核的 utc_now 写法）：01:<minute>:00Z 开始，seconds 秒之后结束（都在同一个小时里）。"""
+    end = minute * 60 + int(seconds)
+    return {"started_at": "2026-11-25T01:%02d:00Z" % minute, "finished_at": "2026-11-25T01:%02d:%02dZ" % (end // 60, end % 60)}
+
+
+def build_turns(mailbox):
+    """build_metrics 的九个回合与账本，再加 T072 的五个记录齐全的回合（j 到 m）与 T0721 的一个（任务号只差一位，不算 T072 的）：
+    j 门禁前段交上了（quizs、档位三值都有）；k 审核前段跑满时限、output_error 有字（pi，没有 effort_mapped 这一项，退回过替补）；l 是 JEV
+    阶段的、带花费；m 规划端越权两条（output_error 是 None 照样没交上）、退出 1。"""
+    build_metrics(mailbox)
+    put_turn(mailbox, "gate-sonnet", "20261125T011000Z-j", "T072-3-gate-pre", 90.5, deliver_refusals=0, exit_code=0, timed_out=False,
+             output_error=None, violations=[], adapter="quizs", model_requested="glm-5.3", models=["glm-5.3"], binding_profile="quizs-glm",
+             effort_requested="high", effort_mapped="high", effort_effective="high", usage={"input": 3000, "cacheRead": 2000, "output": 400},
+             **stamp(10, 90.5))
+    put_turn(mailbox, "audit-sonnet", "20261125T011200Z-k", "T072-4-audit-pre", 600.0, exit_code=None, timed_out=True,
+             output_error="这一回合跑满时限", violations=[], adapter="pi", model_requested="MiniMax-M3.1-Flash",
+             models=["minimax/MiniMax-M3.1-Flash"], binding_profile=None, effort_requested="max", effort_effective=None,
+             quizs_fallback="证书过期，退回 pi", **stamp(12, 600))
+    put_turn(mailbox, "jev-judge", "20261125T011300Z-l", "T072-3j-jev", 2.25, 0.125, exit_code=0, timed_out=False, output_error=None,
+             violations=[], **stamp(13, 2.25))
+    put_turn(mailbox, "planner-opus", "20261125T011400Z-m", "T072-1-plan", 30.0, 0.5, exit_code=1, timed_out=False, output_error=None,
+             violations=["写到了工作区之外", "bash 碰了主工作区"], **stamp(14, 30))
+    put_turn(mailbox, "contract-glm", "20261125T011500Z-n", "T0721-2-contract", 5, **stamp(15, 5))
+
+
+class HubTurns(RolesRepo):
+    """r3 第 236 轮：config hub turns 交一个主任务（连同它九个阶段的）或一个阶段的逐回合记录（hub-turns.v1）。每回合的用时、花费与 token
+    出自 kit_hub.turn_metrics（同 config hub metrics），合计同 metrics 的 tasks 一行；只读回合记录与账本，不读配置、不拿锁。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+
+    def turns(self, *argv):
+        """--json 的整份输出：顶层、每回合与 totals 的键都照次序，用时是浮点。"""
+        code, out, err = run_config(["hub", "turns", *argv, "--json"], self.repo)
+        self.assertEqual((code, err), (0, ""), argv)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), TURNS_KEYS)
+        self.assertEqual(payload["schema_version"], "hub-turns.v1")
+        self.assertEqual([list(turn) for turn in payload["turns"]], [TURN_KEYS] * len(payload["turns"]))
+        self.assertEqual(list(payload["totals"]), TURNS_TOTAL_KEYS)
+        for row in payload["turns"] + [payload["totals"]]:
+            self.assertIsInstance(row["seconds"], float, row)
+        self.assertIsInstance(payload["totals"]["exec_seconds"], float)
+        return payload
+
+    def test_an_unregistered_task_answers_empty_without_reading_the_config(self):
+        # 同 hub letters：没登记、没有回合的主任务照答空的，退出 0；配置无效、配置锁被占着也照答，没有信箱时不建
+        self.write({"runtimes": {"pi": {"adapter": "nope"}}})
+        with kit_config.ConfigLock(pd.Repo.discover(str(self.repo))):
+            self.assertEqual(self.turns("--task", "T999"), {
+                "schema_version": "hub-turns.v1", "task": "T999", "turns": [],
+                "totals": {"turns": 0, "seconds": 0.0, "cost_usd": None, "cost_turns": 0, "exec_attempts": 0, "exec_seconds": 0.0},
+                "truncated": False})
+            self.assertEqual(run_config(["hub", "turns", "--task", "T999"], self.repo),
+                             (0, "T999 合计：0 个回合，0.0 分钟，花费未回报；执行端 0 个 attempt，0.0 分钟" + LF, ""))
+        self.assertFalse(self.mailbox.exists())
+        build_turns(self.mailbox)
+        self.assertEqual(self.turns("--task", "T5000")["turns"], [])  # 有别的主任务的回合时也一样
+        self.assertEqual(self.turns("--task", "T5000-3-gate-pre")["totals"]["turns"], 0)
+
+    def test_a_main_task_has_its_own_and_its_stage_turns_in_turn_order(self):
+        build_turns(self.mailbox)
+        payload = self.turns("--task", "T072")
+        self.assertEqual(payload["task"], "T072")
+        # 协调人（session_key 就是 T072）与各阶段的回合按 turn_id 排；T0721 的不算
+        self.assertEqual([turn["turn_id"] for turn in payload["turns"]], T072_TURNS)
+        self.assertEqual(payload["totals"], T072_TOTALS)
+        self.assertIs(payload["truncated"], False)
+        rows = {turn["turn_id"][-1]: turn for turn in payload["turns"]}
+        self.assertEqual(rows["j"], dict(zip(TURN_KEYS, (
+            "20261125T011000Z-j", "T072-3-gate-pre", "gate-sonnet", "2026-11-25T01:10:00Z", "2026-11-25T01:11:30Z", 90.5, 0, True, False, 0,
+            0, None, 5000, 2000, 400, "quizs", "glm-5.3", ["glm-5.3"], "quizs-glm", "high", "high", "high", None))))
+        # 早先的记录没有这些项：照记录给 None，不编
+        self.assertEqual(rows["a"], dict(dict.fromkeys(TURN_KEYS), turn_id="20261125T010000Z-a", session_key="T072", agent="womovie-c8",
+                                         seconds=60.5, deliver_refusals=1, cost_usd=0.25, prompt_tokens=1600, cache_read_tokens=500,
+                                         output_tokens=200))
+        self.assertEqual([rows["k"][key] for key in ("exit_code", "timed_out", "adapter", "models", "binding_profile", "effort_requested",
+                                                    "effort_mapped", "effort_effective", "quizs_fallback")],
+                         [None, True, "pi", ["minimax/MiniMax-M3.1-Flash"], None, "max", None, None, "证书过期，退回 pi"])
+
+    def test_output_ok_and_violations_come_from_the_record(self):
+        build_turns(self.mailbox)
+        rows = {turn["turn_id"][-1]: turn for turn in self.turns("--task", "T072")["turns"]}
+        # output_error 是 None、没有越权才算交上；越权只交条数；记录里没有 output_error、violations 的是 None
+        self.assertEqual([(key, rows[key]["output_ok"], rows[key]["violations"]) for key in "abgjklm"],
+                         [("a", None, None), ("b", None, None), ("g", None, None), ("j", True, 0), ("k", False, 0), ("l", True, 0),
+                          ("m", False, 2)])
+        code, out, _err = run_config(["hub", "turns", "--task", "T072", "--json"], self.repo)
+        self.assertNotIn("写到了工作区之外", out)
+        self.assertNotIn("跑满时限", out)
+
+    def test_the_numbers_are_the_metrics_numbers(self):
+        import kit_hub  # noqa: PLC0415
+        build_turns(self.mailbox)
+        code, out, _err = run_config(["hub", "metrics", "--json"], self.repo)
+        tasks = [row for row in json.loads(out)["tasks"] if row["task"] != "?"]
+        self.assertEqual([row["task"] for row in tasks], ["T072", "T078", "T0721", "T0999", "T999", "T1000"])
+        hub = kit_hub.Hub(self.repo)
+        plain, detailed = kit_hub.turn_metrics(hub), kit_hub.turn_metrics(hub, detail=True)
+        # 带 detail 只多几项、前面各项不变；不带时一个键不多（kit_hub.py metrics --json 照旧）
+        self.assertEqual([{key: row[key] for key in METRICS_ROW_KEYS} for row in detailed], plain)
+        self.assertEqual({tuple(row) for row in plain}, {tuple(METRICS_ROW_KEYS)})
+        metrics_rows = {row["turn_id"]: row for row in detailed}
+        for row in tasks:
+            payload = self.turns("--task", row["task"])
+            # 合计就是 metrics 那个主任务的一行（去掉 task），各回合的用时、花费与 token 就是 turn_metrics 的
+            self.assertEqual(payload["totals"], {key: value for key, value in row.items() if key != "task"}, row["task"])
+            for turn in payload["turns"]:
+                self.assertEqual([turn[key] for key in METRICS_ROW_KEYS[2:5] + METRICS_ROW_KEYS[7:]],
+                                 [metrics_rows[turn["turn_id"]][key] for key in METRICS_ROW_KEYS[2:5] + METRICS_ROW_KEYS[7:]])
+
+    def test_a_stage_subtask_has_only_that_stage(self):
+        build_turns(self.mailbox)
+        gate = self.turns("--task", "T072-3-gate-pre")
+        self.assertEqual((gate["task"], [turn["turn_id"][-1] for turn in gate["turns"]]), ("T072-3-gate-pre", ["b", "j"]))
+        # 执行端的 attempt 记在主任务上：别的阶段是 0 与 0.0，5-exec 才算（它没有工人回合）
+        self.assertEqual(gate["totals"], {"turns": 2, "seconds": 210.75, "cost_usd": None, "cost_turns": 0, "exec_attempts": 0,
+                                          "exec_seconds": 0.0})
+        self.assertEqual(self.turns("--task", "T072-5-exec")["totals"], {"turns": 0, "seconds": 0.0, "cost_usd": None, "cost_turns": 0,
+                                                                         "exec_attempts": 2, "exec_seconds": 2400.0})
+        self.assertEqual([turn["turn_id"][-1] for turn in self.turns("--task", "T072-3j-jev")["turns"]], ["l"])
+        plan = self.turns("--task", "T072-1-plan")
+        self.assertEqual(([turn["turn_id"][-1] for turn in plan["turns"]], plan["totals"]["cost_usd"], plan["totals"]["seconds"]),
+                         (["g", "m"], 1.5, 45.0))
+        self.assertEqual(self.turns("--task", "T072-7-audit-post")["turns"], [])
+
+    def test_last_keeps_the_latest_turns_and_says_truncated(self):
+        build_turns(self.mailbox)
+        payload = self.turns("--task", "T072", "--last", "2")
+        self.assertEqual(([turn["turn_id"] for turn in payload["turns"]], payload["truncated"]), (T072_TURNS[-2:], True))
+        self.assertEqual(payload["totals"], T072_TOTALS)  # 合计照旧数全部
+        for last, truncated in (("6", True), ("7", False), ("007", False), ("1000", False)):
+            payload = self.turns("--task", "T072", "--last", last)
+            self.assertEqual((len(payload["turns"]), payload["truncated"]), (min(int(last), 7), truncated), last)
+        code, out, err = run_config(["hub", "turns", "--task", "T072", "--last", "2"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, LF.join([
+            "## T072",
+            "| 回合 | 阶段 | 工人 | 开始 | 分钟 | 退出码 | 交出 | 超时 | 越权 | 交差退回 | 美元 | 读上下文 token | 其中缓存读 | 输出 token |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| 20261125T011300Z-l | T072-3j-jev | jev-judge | 2026-11-25T01:13:00Z | 0.0 | 0 | 是 | 否 | 0 | 未记 | 0.12 | 未记 | 未记 | 未记 |",
+            "| 20261125T011400Z-m | T072-1-plan | planner-opus | 2026-11-25T01:14:00Z | 0.5 | 1 | 否 | 否 | 2 | 未记 | 0.50 | 未记 | 未记 | 未记 |",
+            "",
+            "T072 合计：7 个回合，15.3 分钟，1.88 美元（回报了花费的 4 个回合）；执行端 2 个 attempt，40.0 分钟（表里只列了最后 2 个回合）", ""]))
+
+    def test_the_text_table_has_a_row_per_turn(self):
+        build_turns(self.mailbox)
+        code, out, err = run_config(["hub", "turns", "--task", "T072"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.split(LF)
+        self.assertEqual(len(lines), 3 + 7 + 3)  # 标题、表头两行、七个回合、空行、合计与末尾的换行
+        self.assertEqual(lines[3], "| 20261125T010000Z-a | T072 | womovie-c8 | - | 1.0 | - | - | - | - | 1 | 0.25 | 0.2 万 | 0.1 万 | 0.0 万 |")
+        self.assertEqual(lines[7], "| 20261125T011200Z-k | T072-4-audit-pre | audit-sonnet | 2026-11-25T01:12:00Z | 10.0 | - | 否 | 是 | 0 "
+                                   "| 未记 | 未回报 | 未记 | 未记 | 未记 |")
+        self.assertEqual(lines[-2], "T072 合计：7 个回合，15.3 分钟，1.88 美元（回报了花费的 4 个回合）；执行端 2 个 attempt，40.0 分钟")
+        # 只有执行端记录的主任务：没有表，合计里有执行端
+        self.assertEqual(run_config(["hub", "turns", "--task", "T078"], self.repo),
+                         (0, "T078 合计：0 个回合，0.0 分钟，花费未回报；执行端 1 个 attempt，5.5 分钟" + LF, ""))
+
+    def test_usage_errors_come_before_the_repository(self):
+        build_turns(self.mailbox)
+        plain = self.work / "plain"
+        plain.mkdir()
+        task_error = "ERROR: 任务号要是 T 加 3 到 6 位数字，或者再接一个阶段（例如 T087-3-gate-pre）：%s" + LF
+        for value in ("T07", "T0721234", "t072", "T072" + LF, "T072-5", "T072-exec", "T072-3-gate-pre-x", "T072-", "T" + chr(0xff10) * 3):
+            for repo in (self.repo, plain):
+                self.assertEqual(run_config(["hub", "turns", "--task", value], repo), (2, "", task_error % value), (value, repo))
+        last_error = "ERROR: --last 要是 1 到 1000 的整数（只写 ASCII 数字）：%s" + LF
+        for value in ("0", "1001", "-1", "1.5", " 5", chr(0xff15)):
+            self.assertEqual(run_config(["hub", "turns", "--task", "T072", "--last", value], plain), (2, "", last_error % value), value)
+        code, out, err = run_config(["hub", "turns", "--task", "T072", "--json"], plain)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("ERROR: 不在 Git 仓库里", err)
+        self.assertEqual(run_config(["hub", "turns", "--json"], self.repo)[0], 2)  # --task 是必填的，argparse 拦下
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(run_config(["hub", "turns", "--task", "T072"], self.repo),
+                             (1, "", "ERROR: config hub turns 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+
+    def test_nothing_in_the_mailbox_is_written(self):
+        build_turns(self.mailbox)
+
+        def snapshot():
+            return sorted((str(path.relative_to(self.mailbox)), path.read_bytes() if path.is_file() else None)
+                          for path in self.mailbox.rglob("*"))
+
+        before = snapshot()
+        self.assertEqual(len([name for name, data in before if data is not None]), 15)  # 十四个 result.json 与账本
+        for argv in (["--task", "T072"], ["--task", "T072", "--json"], ["--task", "T072-3-gate-pre", "--last", "1", "--json"]):
+            self.assertEqual(run_config(["hub", "turns", *argv], self.repo)[0], 0, argv)
+        self.assertEqual(snapshot(), before)
+
+
 # --- config hub reply（r3 第 231 轮，站主回信）--------------------------------------------------------
 
 #: 站主收件箱里的信：(msg-id, 盒子, 发信人, task-id, 类型)；task-id 是 None 的那封头部没有这一行

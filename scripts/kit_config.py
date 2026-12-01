@@ -1715,7 +1715,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_roles_command("cmd_role"))
 
     p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信，"
-                                   "metrics 读各工人、各主任务的回合用量；reply 是站主回一封站主收件箱里的信，stop 停止一个主任务，"
+                                   "metrics 读各工人、各主任务的回合用量，turns 读一个主任务的逐回合记录；reply 是站主回一封站主收件箱里的信，"
+                                   "stop 停止一个主任务，"
                                    "budget 追加主任务的 attempt 预算")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
@@ -1732,6 +1733,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("metrics", help="各工人、各主任务的回合数、用时、花费与 token，执行端的 attempt（r3 第 228 轮）：--json 只交"
                                            "汇总（hub-metrics.v1），文字同 kit_hub.py metrics 的表；只读回合记录与账本，不读配置")
+    q.add_argument("--json", action="store_true")
+    q = actions.add_parser("turns", help="一个主任务的逐回合记录（r3 第 236 轮）：每回合的阶段、工人、起止、用时、退出码、交没交上、越权、"
+                                         "花费与 token（数同 config hub metrics），载体照回合记录；--json 交 hub-turns.v1；只读回合记录与账本，不读配置")
+    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字，连同它九个阶段的回合；也可以给一个阶段，例如 T087-3-gate-pre")
+    q.add_argument("--last", metavar="N", help="只要最后 N 个回合（1 到 1000，仍按时间先后）；合计照旧数全部")
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("reply", help="站主回一封站主收件箱里的信（r3 第 231 轮）：校验与落信同 kit_hub.py send --type 回复，正文经 "
                                          "--body-b64 交；--dry-run --json 预览，--expect-state 带预览给的令牌执行；落信后记审计 .agent/audit/hub.jsonl")

@@ -35,8 +35,11 @@ function getOf(value: PyValue, key: string): PyValue {
   return pyGet(value, key);
 }
 
-/** 每个工人回合一行：主任务、工人、用时、这一回合的花费（第 16 轮之前的 claude 记录按会话依次相减换算回这一回合的）、token 用量。 */
-export function turnMetrics(hub: Hub): PyDict[] {
+/**
+ * 每个工人回合一行：主任务、工人、用时、这一回合的花费（第 16 轮之前的 claude 记录按会话依次相减换算回这一回合的）、token 用量。detail 为真时
+ * （config hub turns，r3 第 236 轮）每行另带 turnDetail 的几项，前面各项照旧：两条命令里同一个回合的用时、花费与 token 出自这同一份。
+ */
+export function turnMetrics(hub: Hub, detail = false): PyDict[] {
   const records: PyValue[] = [];
   for (const path of resultFiles(purePathStr(hub.root, "turns"))) {
     try {
@@ -73,8 +76,29 @@ export function turnMetrics(hub: Hub): PyDict[] {
       ["thinking_chars", pyGet(record, "thinking_chars")], ["thinking_tokens", pyGet(record, "thinking_tokens")],
       ["prompt_tokens", tokens(...USAGE_PROMPT_KEYS)], ["cache_read_tokens", tokens("cacheRead")], ["output_tokens", tokens("output")],
     ]));
+    if (detail) for (const [key, value] of turnDetail(record)) (rows.at(-1) as PyDict).set(key, value);
   }
   return rows;
+}
+
+/**
+ * kit_hub.TURN_DETAIL_KEYS（r3 第 236 轮）：config hub turns 每回合另带的回合记录字段，照记录原名、原值，没有的是 null（第 168 轮之前的记录没有 adapter、
+ * effort_mapped，binding_profile 第 156 轮起才记，quizs_fallback 只在退回替补的回合里有；记录里没有单独的提供方）。
+ */
+const TURN_DETAIL_KEYS = ["turn_id", "session_key", "started_at", "finished_at", "exit_code", "timed_out", "adapter", "model_requested", "models",
+  "binding_profile", "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback"];
+
+/**
+ * kit_hub.turn_detail：一个回合除用量以外的几项。output_ok 照写 turn.finished 时的条件从记录推出（output_error 是 null、没有越权才交上了输出；记录里没有
+ * output_error 时是 null）；violations 只交条数（同 turn.finished，越权的原文不交）。
+ */
+function turnDetail(record: PyDict): [string, PyValue][] {
+  const violations = pyGet(record, "violations");
+  return [
+    ...TURN_DETAIL_KEYS.map((key): [string, PyValue] => [key, pyGet(record, key)]),
+    ["output_ok", record.has("output_error") ? pyGet(record, "output_error") === null && !pyTruthy(violations) : null],
+    ["violations", Array.isArray(violations) ? BigInt(violations.length) : null],
+  ];
 }
 
 /** turns 下两层目录里的 result.json（Python 用两层通配的 glob 找），照 sorted(Path)：逐段比，Windows 上每段先转小写。 */

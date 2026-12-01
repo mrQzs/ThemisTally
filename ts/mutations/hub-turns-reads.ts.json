@@ -1,0 +1,30 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-commands.contract.test.ts",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "-t",
+    "只读的：放回调用当时的快照|读命令",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1200,
+  "mutations": [
+    {
+      "name": "W02 TS 不要明细也带上（kit_hub.py metrics --json 变了）",
+      "file": "ts/packages/hub/src/spend.ts",
+      "old": "export function turnMetrics(hub: Hub, detail = false): PyDict[] {",
+      "new": "export function turnMetrics(hub: Hub, detail = true): PyDict[] {"
+    },
+    {
+      "name": "W27 TS 先找仓库再核用法",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "function hubTurns(env: RolesEnv): number {\n  const task = env.args.task ?? \"\";",
+      "new": "function hubTurns(env: RolesEnv): number {\n  env.open();\n  const task = env.args.task ?? \"\";"
+    }
+  ]
+}

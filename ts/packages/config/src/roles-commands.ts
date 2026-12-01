@@ -15,7 +15,7 @@ import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatche
 import { joinPath } from "./decisions.ts";
 import { HUB_TASK_RE, bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubTaskLetters, hubUnread } from "./roles-binding.ts";
 import {
-  ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_RECIPIENTS, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
+  ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_RECIPIENTS, HUB_STAGES, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
   adapterOf, entries, hubBinding, hubSide, idOk, shownValue,
 } from "./roles-check.ts";
@@ -78,14 +78,18 @@ export interface RolesArgs {
 }
 
 /**
- * config hub metrics（r3 第 228 轮）要的 hub 统计：hub 包依赖 config，config 不能反过来引它，由启动器（@themis/cli）交来 @themis/hub 的
- * HUB_METRICS_SOURCE。repoRoot 是找到的仓库根。
+ * config hub metrics（r3 第 228 轮）与 config hub turns（第 236 轮）要的 hub 统计：hub 包依赖 config，config 不能反过来引它，由启动器（@themis/cli）
+ * 交来 @themis/hub 的 HUB_METRICS_SOURCE。repoRoot 是找到的仓库根。
  */
 export interface HubMetricsSource {
   /** kit_hub.hub_metrics：hub-metrics.v1 的汇总 */
   readonly summary: (repoRoot: string) => PyDict;
   /** kit_hub.print_metrics：kit_hub.py metrics 的文字表 */
   readonly table: (repoRoot: string, out: PyOut) => void;
+  /** kit_hub.hub_turns：hub-turns.v1（task 已核过，last 是 null 或 1 到 1000） */
+  readonly turns: (repoRoot: string, task: string, last: bigint | null) => PyDict;
+  /** kit_hub.print_turns：hub-turns.v1 的文字表 */
+  readonly printTurns: (payload: PyDict, out: PyOut) => void;
 }
 
 export interface RolesEnv {
@@ -93,7 +97,7 @@ export interface RolesEnv {
   readonly out: PyOut;
   /** kit_config._repo 加上 kit 与等锁的秒数。 */
   readonly open: () => WriteContext;
-  /** 只有 config hub metrics 用到；启动器只在这条命令上交来，别的时候是 null */
+  /** 只有 config hub metrics 与 config hub turns 用到；启动器只在这两条命令上交来，别的时候是 null */
   readonly hubMetrics: HubMetricsSource | null;
 }
 
@@ -675,6 +679,26 @@ function hubMetrics(env: RolesEnv): number {
   return EXIT_OK;
 }
 
+/** kit_roles.HUB_TURNS_TASK_RE（r3 第 236 轮）：主任务号，或者主任务号接 - 与一个阶段（HUB_STAGES 的九个，含两个 JEV），整串匹配。 */
+const HUB_TURNS_TASK_RE = new RegExp(`^T[0-9]{3,6}(?:-(?:${HUB_STAGES.map(([stage]) => stage).join("|")}))?$`, "u");
+
+/**
+ * kit_roles._hub_turns（r3 第 236 轮）：一个主任务（连同它九个阶段的）或一个阶段的逐回合记录与合计。逐回合的数照 hub 包的 turnMetrics（与 config hub
+ * metrics 同一份），--json 交 hubTurns，文字照 printTurns；只读回合记录与账本，不读配置、不拿锁。用法错误（任务号、--last）在找仓库之前报。
+ */
+function hubTurns(env: RolesEnv): number {
+  const task = env.args.task ?? "";
+  if (!HUB_TURNS_TASK_RE.test(task)) throw new ConfigError(`任务号要是 T 加 3 到 6 位数字，或者再接一个阶段（例如 T087-3-gate-pre）：${task}`, EXIT_USAGE);
+  const last = env.args.last ?? null;
+  const count = last === null ? null : hubLastArg(last);
+  const repoRoot = env.open().repo.root;
+  if (env.hubMetrics === null) throw new ConfigError("内部错误：启动器没有交来 hub 的回合统计（config hub turns）");
+  const payload = env.hubMetrics.turns(repoRoot, task, count);
+  if (env.args.json) return printJson(env.out, payload);
+  env.hubMetrics.printTurns(payload, env.out);
+  return EXIT_OK;
+}
+
 /** kit_roles._hub_letters_args：先核组合（--task、--to 至少给一个；--unread、--last 要和 --to 一起用），再依次核任务号、收件人、封数，都在找仓库之前。 */
 function hubLettersArgs(args: RolesArgs): { task: string | null; to: string | null; last: bigint | null } {
   const task = args.task ?? null;
@@ -972,6 +996,7 @@ const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "hub status": hubStatus,
   "hub letters": hubLetterList,
   "hub metrics": hubMetrics,
+  "hub turns": hubTurns,
   "hub set": hubSet,
   "hub unset": hubUnset,
   "preset list": presetList,

@@ -99,7 +99,7 @@ function runPlugins(args: PluginsArgs & WriteModeArgs, kit: Kit, lockWait: numbe
 }
 
 /**
- * hubMetrics：config hub metrics 要的 hub 统计（r3 第 228 轮）；hubReply：config hub reply 的落信（第 231 轮）；hubStop、hubBudget：config hub stop
+ * hubMetrics：config hub metrics 与 config hub turns 要的 hub 统计（r3 第 228、236 轮）；hubReply：config hub reply 的落信（第 231 轮）；hubStop、hubBudget：config hub stop
  * 的停止与 config hub budget 的追加预算（第 234 轮）。启动器只在各自那条命令上交来（hub 包依赖 config，这里引不到它）。
  */
 export async function runConfig(

@@ -141,6 +141,10 @@ const lettersCommand = (options: LetterOptions): Command => {
 const hubLetters = (task: string, json = false): Command => lettersCommand({ task, json });
 /** hub metrics（r3 第 228 轮）：只有 --json 一个选项。 */
 const hubMetrics = (json = false): Command => roles(["hub", "metrics"], json ? ["--json"] : [], { json });
+/** hub turns（r3 第 236 轮）：--task 必填，--last 是 argparse 交来的原样字符串（没给是 null）。 */
+const hubTurns = (task: string, options: { last?: string; json?: boolean } = {}): Command =>
+  roles(["hub", "turns"], ["--task", task, ...(options.last !== undefined ? ["--last", options.last] : []), ...(options.json ? ["--json"] : [])],
+    { task, last: options.last ?? null, json: Boolean(options.json) });
 const hubSet = (post: string, profile: string, extra: { fallback?: string } & WriteOptions = {}): Command => {
   const { argv, fields } = flags(extra);
   return roles(["hub", "set"], [post, profile, ...(extra.fallback !== undefined ? ["--fallback", extra.fallback] : []), ...argv], {
@@ -464,15 +468,17 @@ describe("读命令", () => {
     // r3 第 222 轮：hub letters 同 hub status；不在 Git 仓库里而任务号不合规时，先报任务号
     // r3 第 227 轮：--to 也不读配置；不在 Git 仓库里时，用法错误（都不给、收件人不对）先报
     // r3 第 228 轮：hub metrics 也不读配置；没有信箱时是空的汇总
+    // r3 第 236 轮：hub turns 同 hub metrics；不在 Git 仓库里而任务号不合规时，先报任务号
     const reads = [runtimeList(), runtimeList(true), profileShow(), profileShow(null, true), roleShow(), roleShow(true), presetList(), presetList(true),
       hubStatus(), hubStatus(true), hubLetters("T072"), hubLetters("T072", true), lettersCommand({ to: "站主" }), lettersCommand({ to: "站主", json: true }),
-      hubMetrics(), hubMetrics(true)];
+      hubMetrics(), hubMetrics(true), hubTurns("T072"), hubTurns("T072", { json: true })];
     const problems: unknown[] = [];
     for (const [repo, commands] of [
       [empty, reads],
       [invalid, reads],
       [plain, [roleShow(), runtimeAdd("pi", "pi"), roleSet("execution", "x"), presetSave("day"), hubStatus(true), hubLetters("T072", true), hubLetters("T07", true),
-        lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "nobody" }), lettersCommand({ json: true }), hubMetrics(true)]],
+        lettersCommand({ to: "站主", json: true }), lettersCommand({ to: "nobody" }), lettersCommand({ json: true }), hubMetrics(true),
+        hubTurns("T072", { json: true }), hubTurns("T07", { json: true }), hubTurns("T072", { last: "0" })]],
     ] as const) {
       for (const command of commands) {
         const python = shown(run("python", repo, command), repo);
@@ -1222,6 +1228,159 @@ describe("hub metrics（r3 第 228 轮，界面的“用量按工人”）", () 
     expect(config["status"]).toBe(0);
     expect(lfText(String(config["stdout"]))).toBe(lfText(done.stdout));
   });
+});
+
+// --- hub turns（r3 第 236 轮，界面按主任务看各岗位的每一回合）：逐回合的数照 turn_metrics（同 hub metrics），合计同 metrics 的 tasks 一行 -------------
+
+const TURNS_KEYS = ["schema_version", "task", "turns", "totals", "truncated"];
+const TURN_KEYS = ["turn_id", "session_key", "agent", "started_at", "finished_at", "seconds", "exit_code", "output_ok", "timed_out", "violations",
+  "deliver_refusals", "cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens", "adapter", "model_requested", "models", "binding_profile",
+  "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback"];
+const TURNS_TOTAL_KEYS = METRICS_TASK_KEYS.slice(1);
+const TURNS_TASK_ERROR = "ERROR: 任务号要是 T 加 3 到 6 位数字，或者再接一个阶段（例如 T087-3-gate-pre）：";
+const TURNS_LAST_ERROR = "ERROR: --last 要是 1 到 1000 的整数（只写 ASCII 数字）：";
+const T072_TURN_IDS = ["20261125T010000Z-a", "20261125T010100Z-b", "20261125T010600Z-g", "20261125T011000Z-j", "20261125T011200Z-k", "20261125T011300Z-l",
+  "20261125T011400Z-m", "20261125T011600Z-o"];
+
+/**
+ * metricsMailbox 再加 T072 记录齐全的几个回合（起止带小数秒，比较口径不把它们换成 <AT>）与 T0721 的一个（任务号只差一位，不算 T072 的）：j 门禁前段交上了
+ * （quizs、档位三值都有）；k 审核前段跑满时限、output_error 有字（pi，没有 effort_mapped，退回过替补）；l 是 JEV 阶段的、带花费；m 规划端越权两条、退出 1；
+ * o 战后门禁的 violations 不是列表、没有 timed_out、用时 0.2（与 b 的 0.1 一起，浮点相加三边要一样）。
+ */
+function turnsMailbox(repo: string): void {
+  metricsMailbox(repo);
+  const at = (start: string, end: string): Record<string, string> => ({ started_at: `2026-11-25T01:${start}.5Z`, finished_at: `2026-11-25T01:${end}.5Z` });
+  turnRecord(repo, "gate-sonnet", "20261125T011000Z-j", { session_key: "T072-3-gate-pre", wall_seconds: 90.5, deliver_refusals: 0, exit_code: 0, timed_out: false,
+    output_error: null, violations: [], adapter: "quizs", model_requested: "glm-5.3", models: ["glm-5.3"], binding_profile: "quizs-glm", effort_requested: "high",
+    effort_mapped: "high", effort_effective: "high", usage: { input: 3000, cacheRead: 2000, output: 400 }, ...at("10:00", "11:30") });
+  turnRecord(repo, "audit-sonnet", "20261125T011200Z-k", { session_key: "T072-4-audit-pre", wall_seconds: 600, exit_code: null, timed_out: true,
+    output_error: "这一回合跑满时限", violations: [], adapter: "pi", model_requested: "MiniMax-M3.1-Flash", models: ["minimax/MiniMax-M3.1-Flash"],
+    binding_profile: null, effort_requested: "max", effort_effective: null, quizs_fallback: "证书过期，退回 pi", ...at("12:00", "22:00") });
+  turnRecord(repo, "jev-judge", "20261125T011300Z-l", { session_key: "T072-3j-jev", wall_seconds: 2.25, cost_usd: 0.125, exit_code: 0, timed_out: false,
+    output_error: null, violations: [], ...at("13:00", "13:02") });
+  turnRecord(repo, "planner-opus", "20261125T011400Z-m", { session_key: "T072-1-plan", wall_seconds: 30, cost_usd: 0.5, exit_code: 1, timed_out: false,
+    output_error: null, violations: ["写到了工作区之外", "bash 碰了主工作区"], ...at("14:00", "14:30") });
+  turnRecord(repo, "contract-glm", "20261125T011500Z-n", { session_key: "T0721-2-contract", wall_seconds: 5, ...at("15:00", "15:05") });
+  turnRecord(repo, "gate-sonnet", "20261125T011600Z-o", { session_key: "T072-6-gate-post", wall_seconds: 0.2, exit_code: -1, output_error: null,
+    violations: "不是列表", ...at("16:00", "16:00") });
+}
+
+interface TurnsPayload {
+  readonly turns: Record<string, unknown>[];
+  readonly totals: Record<string, unknown>;
+  readonly truncated: unknown;
+}
+const turnsOf = (stdout: string | undefined): TurnsPayload => JSON.parse(stdout ?? "{}") as TurnsPayload;
+const turnIds = (stdout: string | undefined): unknown[] => turnsOf(stdout).turns.map((row) => row["turn_id"]);
+
+/** 顶层、每回合与 totals 的键都照次序。 */
+function turnsShape(stdout: string | undefined): void {
+  expect(Object.keys(JSON.parse(stdout ?? "{}") as Record<string, unknown>), "顶层的键与次序").toEqual(TURNS_KEYS);
+  const { turns, totals } = turnsOf(stdout);
+  expect(turns.map((row) => Object.keys(row)), "turns 每行的键").toEqual(turns.map(() => TURN_KEYS));
+  expect(Object.keys(totals), "totals 的键").toEqual(TURNS_TOTAL_KEYS);
+}
+
+const TURNS_SCENES: readonly LetterScene[] = [
+  {
+    name: "空 hub：没登记的主任务照答空的、退出 0（同 hub letters）；配置无效也照答（不读配置），没有信箱时不建",
+    setup: (repo) => writeFileSync(join(repo, ".agent", "dispatch.config.json"), JSON.stringify({ runtimes: { pi: { adapter: "nope" } } })),
+    commands: [hubTurns("T999", { json: true }), hubTurns("T999"), hubTurns("T999-5-exec", { last: "3", json: true })],
+    expect: ['"schema_version": "hub-turns.v1"', '"turns": []', '"truncated": false', '"exec_seconds": 0.0',
+      `T999 合计：0 个回合，0.0 分钟，花费未回报；执行端 0 个 attempt，0.0 分钟${LF}`],
+    absent: ["配置无效", "ERROR", "## "],
+    check: ([json, , exec]) => {
+      turnsShape(json);
+      expect(turnsOf(json).totals).toEqual({ turns: 0, seconds: 0, cost_usd: null, cost_turns: 0, exec_attempts: 0, exec_seconds: 0 });
+      expect(pick(JSON.parse(exec ?? "{}") as Record<string, unknown>, ["task", "truncated"])).toEqual(["T999-5-exec", false]);
+    },
+  },
+  {
+    name: "主任务：协调人与各阶段的回合按 turn_id 排，任务号只差一位的不算；合计就是 hub metrics 那一行；--last 只交最后几个、合计照旧",
+    setup: turnsMailbox,
+    commands: [hubTurns("T072", { json: true }), hubTurns("T072"), hubTurns("T072", { last: "2", json: true }), hubTurns("T072", { last: "2" }), hubMetrics(true)],
+    expect: ['"truncated": true', '"truncated": false', "## T072", "（表里只列了最后 2 个回合）",
+      "| 20261125T010000Z-a | T072 | womovie-c8 | - | 1.0 | - | - | - | - | 1 | 0.25 | 0.2 万 | 0.1 万 | 0.0 万 |",
+      "| 20261125T011200Z-k | T072-4-audit-pre | audit-sonnet | 2026-11-25T01:12:00.5Z | 10.0 | - | 否 | 是 | 0 | 未记 | 未回报 | 未记 | 未记 | 未记 |",
+      "| 20261125T011400Z-m | T072-1-plan | planner-opus | 2026-11-25T01:14:00.5Z | 0.5 | 1 | 否 | 否 | 2 | 未记 | 0.50 | 未记 | 未记 | 未记 |",
+      "| 20261125T011600Z-o | T072-6-gate-post | gate-sonnet | 2026-11-25T01:16:00.5Z | 0.0 | -1 | 否 | - | - | 未记 | 未回报 | 未记 | 未记 | 未记 |",
+      "T072 合计：8 个回合，13.3 分钟，1.88 美元（回报了花费的 4 个回合）；执行端 2 个 attempt，40.0 分钟"],
+    absent: ["20261125T011500Z-n", "跑满时限", "写到了工作区之外"],
+    check: ([json, , last, , metrics]) => {
+      turnsShape(json);
+      turnsShape(last);
+      const { turns, totals, truncated } = turnsOf(json);
+      expect(turnIds(json)).toEqual(T072_TURN_IDS);
+      expect(truncated).toBe(false);
+      const { task: _task, ...row } = rowOf(metricsOf(metrics).tasks, "task", "T072") ?? ({} as Record<string, unknown>);
+      expect(totals, "合计就是 hub metrics 的 T072 一行").toEqual(row);
+      expect(pick(totals, ["turns", "cost_usd", "cost_turns", "exec_attempts", "exec_seconds"])).toEqual([8, 1.875, 4, 2, 2400]);
+      const byId = (id: string): Record<string, unknown> | undefined => rowOf(turns, "turn_id", `20261125T01${id}`);
+      expect(byId("1000Z-j")).toEqual(Object.fromEntries(TURN_KEYS.map((key, index) => [key, [
+        "20261125T011000Z-j", "T072-3-gate-pre", "gate-sonnet", "2026-11-25T01:10:00.5Z", "2026-11-25T01:11:30.5Z", 90.5, 0, true, false, 0, 0, null, 5000,
+        2000, 400, "quizs", "glm-5.3", ["glm-5.3"], "quizs-glm", "high", "high", "high", null][index]])));
+      expect(pick(byId("1200Z-k"), ["exit_code", "output_ok", "timed_out", "adapter", "models", "binding_profile", "effort_requested", "effort_mapped",
+        "effort_effective", "quizs_fallback"])).toEqual([null, false, true, "pi", ["minimax/MiniMax-M3.1-Flash"], null, "max", null, null, "证书过期，退回 pi"]);
+      expect(pick(byId("1400Z-m"), ["output_ok", "violations", "cost_usd"])).toEqual([false, 2, 0.5]);
+      expect(pick(byId("1600Z-o"), ["exit_code", "output_ok", "timed_out", "violations"])).toEqual([-1, false, null, null]);
+      expect(pick(byId("0000Z-a"), ["started_at", "output_ok", "violations", "adapter", "deliver_refusals", "prompt_tokens"])).toEqual([null, null, null, null, 1, 1600]);
+      expect([turnIds(last), turnsOf(last).truncated, turnsOf(last).totals]).toEqual([T072_TURN_IDS.slice(-2), true, totals]);
+    },
+  },
+  {
+    name: "阶段的子任务只要那一个阶段的；执行端的 attempt 只算进主任务与 5-exec；只有执行端记录的主任务没有表",
+    setup: turnsMailbox,
+    commands: [hubTurns("T072-3-gate-pre", { json: true }), hubTurns("T072-5-exec", { json: true }), hubTurns("T072-5-exec"), hubTurns("T072-3j-jev", { json: true }),
+      hubTurns("T078"), hubTurns("T0721", { json: true }), hubTurns("T1000", { json: true }), hubTurns("T1000", { last: "3", json: true })],
+    expect: [`T072-5-exec 合计：0 个回合，0.0 分钟，花费未回报；执行端 2 个 attempt，40.0 分钟${LF}`,
+      `T078 合计：0 个回合，0.0 分钟，花费未回报；执行端 1 个 attempt，5.5 分钟${LF}`],
+    absent: ["## "],
+    check: ([gate, exec, , jev, , lookalike, open, exact]) => {
+      expect([turnIds(gate), pick(turnsOf(gate).totals, ["turns", "cost_usd", "cost_turns", "exec_attempts", "exec_seconds"])])
+        .toEqual([["20261125T010100Z-b", "20261125T011000Z-j"], [2, null, 0, 0, 0]]);
+      expect([turnIds(exec), pick(turnsOf(exec).totals, ["turns", "exec_attempts", "exec_seconds"])]).toEqual([[], [0, 2, 2400]]);
+      expect([turnIds(jev), pick(turnsOf(jev).totals, ["cost_usd", "cost_turns"])]).toEqual([["20261125T011300Z-l"], [0.125, 1]]);
+      expect(turnIds(lookalike)).toEqual(["20261125T011500Z-n"]);
+      // T1000 的 attempt 没结束，不算；回合有三个（协调人、session_key 就是 T1000 的门禁端、战后门禁）
+      expect([turnIds(open), pick(turnsOf(open).totals, ["turns", "exec_attempts"])])
+        .toEqual([["20261125T010110Z-b2", "20261125T010120Z-b3", "20261125T010200Z-c"], [3, 0]]);
+      // 回合数正好是 N：全交、不算截了
+      expect([turnIds(exact), turnsOf(exact).truncated]).toEqual([turnIds(open), false]);
+    },
+  },
+  {
+    name: "用法错误在找仓库之前报：任务号（少一位、小写、带换行、阶段不全或不对、全角数字）与 --last（0、1001、负数、带空格）",
+    setup: turnsMailbox,
+    commands: [hubTurns("T07"), hubTurns("t072", { json: true }), hubTurns(`T072${LF}`), hubTurns("T072-5"), hubTurns("T072-3-gate-pre-x"),
+      hubTurns(`T${String.fromCodePoint(0xff10, 0xff17, 0xff12)}`), hubTurns("T072", { last: "0" }), hubTurns("T072", { last: "1001" }),
+      hubTurns("T072", { last: "-1", json: true }), hubTurns("T072", { last: " 5" })],
+    exit: 2,
+    expect: [`${TURNS_TASK_ERROR}T07${LF}`, `${TURNS_TASK_ERROR}t072${LF}`, `${TURNS_TASK_ERROR}T072-5${LF}`, `${TURNS_TASK_ERROR}T072-3-gate-pre-x${LF}`,
+      `${TURNS_LAST_ERROR}0${LF}`, `${TURNS_LAST_ERROR}1001${LF}`, `${TURNS_LAST_ERROR}-1${LF}`, `${TURNS_LAST_ERROR} 5${LF}`],
+    absent: ['"schema_version"', "合计："],
+  },
+];
+
+describe("hub turns（r3 第 236 轮，界面按主任务看各岗位的每一回合）", () => {
+  for (const [index, scene] of TURNS_SCENES.entries()) {
+    it(scene.name, () => {
+      const repo = gitRepo(join(ROOT, `hub-turns-${index}`));
+      scene.setup(repo);
+      const before = mailboxSnapshot(repo);
+      const [python, ...others] = RUNNERS.map((runner) => scene.commands.map((command) => ({ command: command.label, ...shown(run(runner, repo, command), repo) })));
+      const steps = python as Record<string, unknown>[];
+      expect(steps.map((step) => step["status"]), "Python 的退出码").toEqual(scene.commands.map(() => scene.exit ?? 0));
+      const text = steps.map((step) => `${String(step["stdout"])}${String(step["stderr"])}`).join(LF).split(CR + LF).join(LF);
+      for (const fragment of scene.expect) expect(text, fragment).toContain(fragment);
+      for (const fragment of scene.absent ?? []) expect(text, `不该有 ${fragment}`).not.toContain(fragment);
+      scene.check?.(steps.map((step) => String(step["stdout"])));
+      for (const [at, other] of others.entries()) {
+        const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
+      }
+      expect(mailboxSnapshot(repo), "四种实现跑完，信箱原样不动").toEqual(before);
+    });
+  }
 });
 
 // --- hub reply（r3 第 231 轮，站主回信）：校验与落信同 kit_hub.py send --type 回复；--dry-run --json 什么也不写；--expect-state 先比令牌；

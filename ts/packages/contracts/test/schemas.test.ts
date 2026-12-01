@@ -81,6 +81,7 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     ["config", "hub", "show", "--json"], ["config", "hub", "set", "contract", "p", "--fallback", "q", "--yes"],
     ["config", "hub", "unset", "audit", "--dry-run", "--json"], ["config", "hub", "status", "--json"],
     ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"], ["config", "hub", "metrics", "--json"],
+    ["config", "hub", "turns", "--task", "T072-3-gate-pre", "--last", "5", "--json"],
     ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
       "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],
@@ -140,6 +141,19 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     }
     const { json: _json, ...without } = base;
     expect(schemaErrors("pyargs-v1", without), "缺 json").not.toEqual([]);
+  });
+
+  it("config hub turns（第 236 轮）：task 是字符串，last 是字符串或 null，json 是布尔；多一个键、缺哪个都不过", () => {
+    const base = { command: ["config", "hub", "turns"], repo: null, task: "T072", last: null, json: true, context: { kit_root: "C:/k", lock_wait_seconds: 5 } };
+    expect(schemaErrors("pyargs-v1", base)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...base, repo: "C:/r", task: "T072-3j-jev", last: "5", json: false })).toEqual([]);
+    for (const [key, value] of [["task", null], ["task", 72], ["last", 5], ["last", false], ["json", "true"], ["to", "站主"]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...base, [key]: value }), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["task", "last", "json"] as const) {
+      const { [key]: _dropped, ...without } = base;
+      expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
   });
 
   it("config hub reply（第 231 轮）：task、reply_to、body_b64 是字符串，rework、carry、expect_state 是字符串或 null，四个开关是布尔；缺哪个都不过", () => {

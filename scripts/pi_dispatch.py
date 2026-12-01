@@ -228,6 +228,7 @@ TS_CONFIG_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
     ("config", "hub", "status"): ("repo", "json"),
     ("config", "hub", "letters"): ("repo", "task", "to", "unread", "last", "json"),
     ("config", "hub", "metrics"): ("repo", "json"),
+    ("config", "hub", "turns"): ("repo", "task", "last", "json"),
     ("config", "hub", "reply"): ("repo", "task", "reply_to", "decision", "no_decision", "rework", "carry", "facts_checked", "body_b64",
                                  "dry_run", "expect_state", "json"),
     ("config", "hub", "stop"): ("repo", "task", "body_b64", "dry_run", "expect_state", "json"),

@@ -8779,9 +8779,10 @@ def pi_usage(usage: Any) -> Any:
     return usage
 
 
-def turn_metrics(hub: Hub) -> List[Dict[str, Any]]:
+def turn_metrics(hub: Hub, detail: bool = False) -> List[Dict[str, Any]]:
     """每个工人回合一行：主任务、工人、用时、这一回合的花费（第 16 轮）与 token 用量。第 16 轮之前的记录里，claude 工人的
-    cost_usd 是会话累计值，按会话依次相减换算回这一回合的。"""
+    cost_usd 是会话累计值，按会话依次相减换算回这一回合的。detail 为真时（config hub turns，r3 第 236 轮）每行另带 turn_detail
+    的几项，前面各项照旧：两条命令里同一个回合的用时、花费与 token 出自这同一份。"""
     records = []
     for path in sorted((hub.root / "turns").glob("*/*/result.json")):
         try:
@@ -8813,7 +8814,25 @@ def turn_metrics(hub: Hub) -> List[Dict[str, Any]]:
                      "deliver_refusals": record.get("deliver_refusals"), "thinking_chars": record.get("thinking_chars"),
                      "thinking_tokens": record.get("thinking_tokens"), "prompt_tokens": tokens(*USAGE_PROMPT_KEYS),
                      "cache_read_tokens": tokens("cacheRead"), "output_tokens": tokens("output")})
+        if detail:
+            rows[-1].update(turn_detail(record))
     return rows
+
+
+#: config hub turns 每回合另带的回合记录字段（r3 第 236 轮），照记录原名、原值，记录里没有的是 None：第 168 轮之前的记录没有 adapter、
+#: effort_mapped，binding_profile 第 156 轮起才记，quizs_fallback 只在退回替补的回合里有。记录里没有单独的提供方（pi 的 models 写成
+#: “提供方/模型”）
+TURN_DETAIL_KEYS = ("turn_id", "session_key", "started_at", "finished_at", "exit_code", "timed_out", "adapter", "model_requested", "models",
+                    "binding_profile", "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback")
+
+
+def turn_detail(record: Dict[str, Any]) -> Dict[str, Any]:
+    """一个回合除用量以外的几项：TURN_DETAIL_KEYS 照记录原样；output_ok 照写 turn.finished 时的条件从记录推出（output_error 是 None、
+    没有越权才交上了输出；记录里没有 output_error 时是 None）；violations 只交条数（同 turn.finished，越权的原文不交）。"""
+    violations = record.get("violations")
+    return dict({key: record.get(key) for key in TURN_DETAIL_KEYS},
+                output_ok=(record.get("output_error") is None and not violations) if "output_error" in record else None,
+                violations=len(violations) if isinstance(violations, list) else None)
 
 
 def recorded_sum(rows: List[Dict[str, Any]], key: str) -> str:
@@ -8983,6 +9002,57 @@ def metrics_task_key(task: Any) -> Tuple[int, int, str]:
     if isinstance(task, str) and HUB_METRICS_TASK_RE.fullmatch(task):
         return 0, int(task[1:]), task
     return 1, 0, str(task)
+
+
+#: config hub turns --json 的输出（r3 第 236 轮，界面按主任务看各岗位的每一回合）
+HUB_TURNS_SCHEMA = "hub-turns.v1"
+#: turns 每行的键：回合与结局，用量（turn_metrics 那一层的值，与 metrics 同一份），载体（turn_detail 照记录原样的几项）
+HUB_TURN_FIELDS = ("turn_id", "session_key", "agent", "started_at", "finished_at", "seconds", "exit_code", "output_ok", "timed_out",
+                   "violations", "deliver_refusals", "cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens", "adapter",
+                   "model_requested", "models", "binding_profile", "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback")
+
+
+def hub_turns(rows: List[Dict[str, Any]], executions: Dict[str, Dict[str, float]], task: str, last: Optional[int]) -> Dict[str, Any]:
+    """hub-turns.v1（r3 第 236 轮）：turn_metrics(detail=True) 里属于 task 的回合。task 是主任务号时连同它九个阶段的（turn_metrics 的
+    task 是它，同 hub_metrics 按主任务分组），是阶段的子任务号时只要 session_key 就是它的；次序照 turn_metrics（turn_id 以回合开始的 UTC
+    时刻开头）。last 给了只交最后 last 个，truncated 说截没截。totals 数全部匹配的回合，口径同 hub_metrics 的 tasks 一行；执行端的
+    attempt 记在主任务上，算进主任务与它的 5-exec，别的阶段是 0 与 0.0。"""
+    main, stage = stage_of(task)
+    mine = [row for row in rows if (row["task"] == main if stage is None else row["session_key"] == task)]
+    entry = executions.get(main) if stage in (None, "5-exec") else None
+    totals = dict(turn_usage(mine), exec_attempts=entry["attempts"] if entry is not None else 0,
+                  exec_seconds=entry["seconds"] if entry is not None else 0.0)
+    shown = mine if last is None else mine[-last:]
+    return {"schema_version": HUB_TURNS_SCHEMA, "task": task, "turns": [{key: row[key] for key in HUB_TURN_FIELDS} for row in shown],
+            "totals": totals, "truncated": last is not None and len(mine) > last}
+
+
+def print_turns(payload: Dict[str, Any]) -> None:
+    """config hub turns 的文字（r3 第 236 轮）：有回合时一张表，每回合一行（分钟、美元与 token 各栏的写法同 print_metrics 的表），
+    最后一行是 totals。"""
+    def shown(value: Any) -> str:
+        return "-" if value is None else str(value)
+
+    def yes(value: Any) -> str:
+        return "是" if value is True else "否" if value is False else "-"
+
+    if payload["turns"]:
+        print("## %s" % payload["task"])
+        print("| 回合 | 阶段 | 工人 | 开始 | 分钟 | 退出码 | 交出 | 超时 | 越权 | 交差退回 | 美元 | 读上下文 token | 其中缓存读 | 输出 token |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+        for turn in payload["turns"]:
+            print("| %s | %s | %s | %s | %.1f | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                shown(turn["turn_id"]), shown(turn["session_key"]), shown(turn["agent"]), shown(turn["started_at"]),
+                turn["seconds"] / 60, shown(turn["exit_code"]), yes(turn["output_ok"]), yes(turn["timed_out"]), shown(turn["violations"]),
+                recorded_sum([turn], "deliver_refusals"), "未回报" if turn["cost_usd"] is None else "%.2f" % turn["cost_usd"],
+                token_sum([turn], "prompt_tokens"), token_sum([turn], "cache_read_tokens"), token_sum([turn], "output_tokens")))
+        print()
+    totals = payload["totals"]
+    cost = ("花费未回报" if totals["cost_usd"] is None
+            else "%.2f 美元（回报了花费的 %d 个回合）" % (totals["cost_usd"], totals["cost_turns"]))
+    print("%s 合计：%d 个回合，%.1f 分钟，%s；执行端 %d 个 attempt，%.1f 分钟%s" % (
+        payload["task"], totals["turns"], totals["seconds"] / 60, cost, totals["exec_attempts"], totals["exec_seconds"] / 60,
+        "（表里只列了最后 %d 个回合）" % len(payload["turns"]) if payload["truncated"] else ""))
 
 
 #: 主任务 runner 因内核代码变了而退出：由 supervisor 用新代码再起（第 20 轮）

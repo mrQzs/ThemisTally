@@ -713,7 +713,7 @@ CONFIG_SAMPLES = [
     ["config", "hub", "show", "--json"], ["config", "hub", "set", "coordinator", "p", "--fallback", "q"],
     ["config", "hub", "unset", "coordinator"], ["config", "hub", "status", "--json"], ["config", "quizs", "providers", "--json"],
     ["config", "quizs", "live"], ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"],
-    ["config", "hub", "metrics", "--json"],
+    ["config", "hub", "metrics", "--json"], ["config", "hub", "turns", "--task", "T072-3-gate-pre", "--last", "5", "--json"],
     ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
      "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],

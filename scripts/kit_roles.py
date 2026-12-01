@@ -1282,7 +1282,7 @@ def _role_set(args: Any) -> int:
 
 def cmd_hub(args: Any) -> int:
     return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset, "status": _hub_status,
-                 "letters": _hub_letter_list, "metrics": _hub_metrics}[args.hub_action], args)
+                 "letters": _hub_letter_list, "metrics": _hub_metrics, "turns": _hub_turns}[args.hub_action], args)
 
 
 def _hub_rows(config: Dict[str, Any], agent_dir: Path) -> List[Dict[str, Any]]:
@@ -2027,6 +2027,36 @@ def _hub_budget_preview(task: str, plan: Dict[str, Any], reason: str) -> Dict[st
     digest = hashlib.sha256(reason.encode("utf-8")).hexdigest()
     return {"task_id": task, "version": plan["version"], "attempts_used": plan["used"], "max_attempts_total": plan["attempts"],
             "max_wall_seconds_total": plan["wall_total"], "chars": len(reason), "sha256_12": digest[:12]}
+
+
+# --- hub turns（一个主任务或一个阶段的逐回合记录，r3 第 236 轮）-------------------------
+
+#: --task 收主任务号（同 HUB_TASK_RE），或者主任务号接 - 与一个阶段（HUB_STAGES 的九个，含两个 JEV），整串匹配
+HUB_TURNS_TASK_RE = re.compile("T[0-9]{3,6}(?:-(?:%s))?" % "|".join(stage for stage, _worker in HUB_STAGES))
+
+
+def _hub_turns(args: Any) -> int:
+    """一个主任务（连同它九个阶段的）或一个阶段的逐回合记录：每回合的用时、结局、花费与 token，以及合计（界面按主任务看各岗位的
+    每一回合）。逐回合的数照 kit_hub 的 turn_metrics（与 config hub metrics 同一份），--json 交 kit_hub.hub_turns，文字照
+    kit_hub.print_turns。只读回合记录与账本，不读配置、不拿锁、不建信箱；没登记、没有回合的主任务同 hub letters 照答空的。用法错误
+    （任务号、--last）在找仓库之前报。"""
+    task = _hub_turns_task(args.task)
+    last = None if args.last is None else _hub_last_arg(args.last)
+    repo = _kc()._repo(args.repo)
+    kh = _kit_hub("config hub turns")
+    hub = kh.Hub(repo.root)
+    payload = kh.hub_turns(kh.turn_metrics(hub, detail=True), kh.exec_metrics(hub), task, last)
+    if args.json:
+        _print_json(payload)
+    else:
+        kh.print_turns(payload)
+    return EXIT_OK
+
+
+def _hub_turns_task(value: str) -> str:
+    if not HUB_TURNS_TASK_RE.fullmatch(value):
+        raise _error("任务号要是 T 加 3 到 6 位数字，或者再接一个阶段（例如 T087-3-gate-pre）：%s" % value, EXIT_USAGE)
+    return value
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------
