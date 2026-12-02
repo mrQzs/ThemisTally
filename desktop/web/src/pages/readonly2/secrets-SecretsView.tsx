@@ -1,7 +1,7 @@
 // 凭据页视图（合同 D01）：四列表格（没有「值」列）、表后一条不可关的 info 说明与「“来源”标签」小节。
 // 只显示每个环境变量在哪一层找到，从不显示值；遮蔽占位用 MaskedValue。
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Button, MaskedValue, isMaskedPlaceholder, Tag, Table, type TableColumn } from '../../components';
+import { Button, Checkbox, MaskedValue, isMaskedPlaceholder, Tag, Table, type TableColumn } from '../../components';
 import { CircleXIcon } from '../../icons';
 import { SecretsIcon } from '../../icons/frame';
 import { DisabledAction } from '../../shell/DisabledAction';
@@ -87,7 +87,8 @@ function shortResult(message: string): string {
 export function SecretsView({ data, reload }: { data: SecretsData; reload?: () => Promise<void> }) {
   const legendId = useId();
   const [enteringName, setEnteringName] = useState<string | null>(null);
-  const [result, setResult] = useState<{ name: string; message: string } | null>(null);
+  const [verifyNext, setVerifyNext] = useState(false);
+  const [result, setResult] = useState<{ name: string; message: string; verifyLine?: string } | null>(null);
   const ctrlRef = useRef<AbortController | null>(null);
 
   // 卸载时给进行中的录入发停止信号：之后 runSecretEntry 不再发请求，本组件也不再 setState。
@@ -96,13 +97,15 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
   const startEntry = (name: string): void => {
     if (enteringName !== null) return;
     setResult(null);
+    const verify = verifyNext;
+    setVerifyNext(false);
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
     setEnteringName(name);
-    void runSecretEntry(name, ctrl.signal).then((outcome) => {
+    void runSecretEntry(name, ctrl.signal, verify).then((outcome) => {
       setEnteringName(null);
       ctrlRef.current = null;
-      setResult({ name, message: outcome.message });
+      setResult({ name, message: outcome.message, verifyLine: outcome.verifyLine });
       // 只在轮询到终态后重取清单（让「来源」列反映新状态）；error 不开窗/非 201 等不重取。
       if (outcome.kind !== 'error') void reload?.();
     });
@@ -153,6 +156,7 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
       <>
         {renderAction(s.name)}
         {result !== null && result.name === s.name ? <span>{shortResult(result.message)}</span> : null}
+        {result !== null && result.name === s.name && result.verifyLine !== undefined ? <div>{result.verifyLine}</div> : null}
       </>
     ),
   }));
@@ -167,6 +171,16 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
         rowHeight={44}
         aria-label="凭据变量"
       />
+      {canStartSecretEntry() ? (
+        <div>
+          <Checkbox
+            checked={verifyNext}
+            onChange={setVerifyNext}
+            disabled={enteringName !== null}
+            label="下一次录入存完验证一次（会联网、会花一点钱，只对决策端的凭据有效）"
+          />
+        </div>
+      ) : null}
       <InfoNote>录入只在单独的一次性页面里进行，值直接存进系统凭据库；这个界面拿不到值。</InfoNote>
       <section className="r2-card" aria-labelledby={legendId}>
         <h2 id={legendId}>“来源”标签</h2>

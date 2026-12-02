@@ -27,14 +27,20 @@ export const SECRET_ENTRY_RECHECK_SECONDS = 30;
 
 /** 录入作业的 argv 登记表（示例名 EXAMPLE_KEY）：不带 --verify、不带 --tty，--timeout 恒为页面时限。 */
 export const SECRET_ENTRY_ARGV: readonly string[] = ["config", "secret", "set", "EXAMPLE_KEY", "--no-browser", "--timeout=600"];
+/** 存完验证一次的 argv 登记表：在基本 argv 末尾加 --verify。 */
+export const SECRET_ENTRY_VERIFY_ARGV: readonly string[] = [...SECRET_ENTRY_ARGV, "--verify"];
+/** 验证说明的投影上限（按 JavaScript 字符串长度，即 UTF-16 码元）。 */
+export const SECRET_ENTRY_VERIFY_TEXT_MAX = 500;
 
 /** 一次性页面地址的形状：127.0.0.1 锚定、端口 1 到 5 位数字、令牌恰好 32 个字符（两头锚定、整串匹配）。 */
 const PAGE_URL_RE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/([A-Za-z0-9_-]{32})$/u;
 /** 端口数值的合法范围。 */
 const PORT_MIN = 1;
 const PORT_MAX = 65535;
-/** set 的 stdout 白名单：只留这几个键里实际出现的（键序照它），内核恒为 null 的那个键丢掉。 */
+/** set 的 stdout 白名单：只留这几个键里实际出现的（键序照它）。 */
 const SET_KEYS: readonly string[] = ["name", "stored", "backend", "error"];
+/** 验证作业才放行的键，排在四个基本键之后。 */
+const VERIFY_SET_KEYS: readonly string[] = ["verified", "verify_note", "verify_error"];
 /** 服务这一侧出错时的一行 ERROR。 */
 const SERVICE_MESSAGES: Readonly<Record<"invalid-json" | "spawn-error" | "output-too-large" | "closing", string>> = {
   "invalid-json": "内核输出不是合法的 JSON",
@@ -83,9 +89,10 @@ function entryResponse(record: JobRecord, url: string | null, status: number): R
   });
 }
 
-/** 录入作业的 argv：位置参数是凭据名，--timeout 恒为页面时限。 */
-function entryArgv(name: string): readonly string[] {
-  return ["config", "secret", "set", name, "--no-browser", `--timeout=${SECRET_ENTRY_PAGE_SECONDS}`];
+/** 录入作业的 argv：位置参数是凭据名，--timeout 恒为页面时限；验证开关只在末尾追加一次。 */
+function entryArgv(name: string, verify: boolean): readonly string[] {
+  const argv = ["config", "secret", "set", name, "--no-browser", `--timeout=${SECRET_ENTRY_PAGE_SECONDS}`];
+  return verify ? [...argv, "--verify"] : argv;
 }
 
 /** 从 stderr 的全文里找第一条合格的握手行：只看完整的行（以 \r?\n 结尾），逐行 JSON.parse，失败就跳过。 */
@@ -111,12 +118,22 @@ function handshakeUrl(text: string): string | null {
   return null;
 }
 
-/** set 的 stdout 白名单投影：只留实际出现的键，不透出 stdout 的其它内容。 */
-function projectSet(parsed: PyValue): Map<string, PyValue> | null {
+/** set 的 stdout 白名单投影：只留实际出现且合格的键，不透出 stdout 的其它内容。 */
+function projectSet(parsed: PyValue, verify: boolean): Map<string, PyValue> | null {
   if (!(parsed instanceof Map)) return null;
   const out = new Map<string, PyValue>();
   for (const key of SET_KEYS) {
     if (parsed.has(key)) out.set(key, parsed.get(key) as PyValue);
+  }
+  if (verify) {
+    for (const key of VERIFY_SET_KEYS) {
+      const value = parsed.get(key);
+      if (key === "verified") {
+        if (value === true || value === false || value === null) out.set(key, value);
+      } else if (typeof value === "string" && value.length > 0 && value.length <= SECRET_ENTRY_VERIFY_TEXT_MAX) {
+        out.set(key, value);
+      }
+    }
   }
   return out;
 }
@@ -207,7 +224,7 @@ async function runEntry(runner: KernelRunner, attempt: EntryAttempt): Promise<vo
       settle(attempt.record, "failed", "invalid-json", serviceErrorEnvelope(attempt.argv, "invalid-json", check, 0), now);
       return;
     }
-    const set = parsed === undefined ? null : projectSet(parsed);
+    const set = parsed === undefined ? null : projectSet(parsed, attempt.argv.at(-1) === "--verify");
     settle(attempt.record, exitCode === 0 ? "succeeded" : "failed", exitCode === 0 ? null : "exit", entryEnvelope(attempt.argv, exitCode, set, check, outcome.stderr, outcome.result.wall_seconds), now);
     return;
   }
@@ -263,11 +280,13 @@ export function secretEntryRoutes(runner: KernelRunner, jobs: JobTable, timeouts
       handle: async (_state, params, input) => {
         const body = input.body;
         if (typeof body !== "object" || body === null || Array.isArray(body)) return badEntry("请求体必须是 JSON 对象");
-        if (Object.keys(body).length > 0) return badEntry("请求体含有未知键");
+        if (Object.keys(body).some((key) => key !== "verify")) return badEntry("请求体含有未知键");
+        const verify = (body as Record<string, unknown>)["verify"];
+        if (verify !== undefined && typeof verify !== "boolean") return badEntry("verify 必须是布尔值");
         const name = params[0] ?? "";
         if (!allowEnvName(name)) return badEntry("凭据名不合法");
         if (!runner.canAccept()) return retryLater("服务繁忙，请稍后重试"); // 执行器收不了：503，不建作业
-        const argv = entryArgv(name);
+        const argv = entryArgv(name, verify === true);
         const record = jobs.create("secret-entry", argv, jobSeconds, Date.now());
         if (record === null) return retryLater("作业表已满，请稍后重试"); // 没有可淘汰的终态作业：503
         let finish: (outcome: EntryFinish) => void = () => {};

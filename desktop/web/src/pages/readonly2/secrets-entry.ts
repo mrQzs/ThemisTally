@@ -1,8 +1,8 @@
 // 凭据录入流程（合同 D01/D02）：真实模式下经服务建一次性录入作业、调宿主开凭据小窗口、轮询作业到终态。
 // 只用 liveClient() 发请求（readonly2 源码守卫：对 api.ts 只许 import type，本文件不从 api 引任何值）；
 // 读法与失败信封照 common-readers.ts 的 searchLogs——建作业/取消 30 秒、查询 15 秒、正文零键 {}；
-// 轮询是单条 setTimeout 链、第一次 1000 毫秒之后。页面不读作业结果里的 data.set 与 data.check，
-// 也不显示任何凭据值；一次性地址只用来调宿主。
+// 轮询是单条 setTimeout 链、第一次 1000 毫秒之后。页面只在本次请求验证且作业成功时读 data.set 的验证结论，
+// 不读 data.check，也不显示任何凭据值；一次性地址只用来调宿主。
 import { liveClient } from '../../live/mode';
 import { isEnvelope } from '../../live/transport';
 import { hostHasSecretWindow, hostOpenSecretWindow } from '../../live/hostSecrets';
@@ -10,6 +10,7 @@ import { hostHasSecretWindow, hostOpenSecretWindow } from '../../live/hostSecret
 export type SecretEntryOutcome = {
   kind: 'succeeded' | 'cancelled' | 'failed' | 'timed_out' | 'error';
   message: string;
+  verifyLine?: string;
 };
 
 // 建作业与取消的时限（秒）——与服务握手同量级；查询的时限照 common-readers.ts 的 pollJob。
@@ -46,10 +47,24 @@ function windowWording(reason: string): string {
   return reason;
 }
 
+// 验证结论只读 data.set：说明文字非空才附在全角冒号后，否则用不带冒号的兜底。
+function verifyLine(envelope: unknown): string {
+  const data = envelope !== null && typeof envelope === 'object' ? (envelope as { data?: unknown }).data : null;
+  const set = data !== null && typeof data === 'object' ? (data as { set?: unknown }).set : null;
+  const values = set !== null && typeof set === 'object' && !Array.isArray(set) ? set as Record<string, unknown> : {};
+  const note = typeof values['verify_note'] === 'string' && values['verify_note'].length > 0 ? values['verify_note'] : null;
+  const error = typeof values['verify_error'] === 'string' && values['verify_error'].length > 0 ? values['verify_error'] : null;
+  if (values['verified'] === true) return '验证通过';
+  if (values['verified'] === false) return error === null ? '验证没过' : '验证没过：' + error;
+  return note === null ? '没有验证' : '没有验证：' + note;
+}
+
 // 终态 → 结果短句：succeeded 已保存、cancelled 已取消；failed/timed_out 取终态信封 messages 第一条，
 // 信封不合法或 messages 为空 → 固定的「录入作业失败」/「录入作业超时」。
-function terminalOutcome(state: string, envelope: unknown): SecretEntryOutcome {
-  if (state === 'succeeded') return { kind: 'succeeded', message: '已保存' };
+function terminalOutcome(state: string, envelope: unknown, verify: boolean): SecretEntryOutcome {
+  if (state === 'succeeded') return verify
+    ? { kind: 'succeeded', message: '已保存', verifyLine: verifyLine(envelope) }
+    : { kind: 'succeeded', message: '已保存' };
   if (state === 'cancelled') return { kind: 'cancelled', message: '已取消' };
   if (state === 'timed_out') {
     return isEnvelope(envelope) && envelope.messages.length > 0
@@ -77,7 +92,7 @@ function readCreateReply(body: unknown): { jobId: string | null; url: string | n
  * 开窗失败或 201 形状不合法（取得到 job.id 时）先取消一次，取消结果一概不管。
  * 停止信号：signal 已 aborted 或收到 abort → 清掉待用的计时器、不再发任何请求，本 Promise 不兑现。
  */
-export function runSecretEntry(name: string, signal?: AbortSignal): Promise<SecretEntryOutcome> {
+export function runSecretEntry(name: string, signal?: AbortSignal, verify?: boolean): Promise<SecretEntryOutcome> {
   return new Promise<SecretEntryOutcome>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
@@ -122,12 +137,12 @@ export function runSecretEntry(name: string, signal?: AbortSignal): Promise<Secr
           timer = setTimeout(() => query(jobId), POLL_INTERVAL_MS);
           return;
         }
-        resolve(terminalOutcome(state, body.envelope));
+        resolve(terminalOutcome(state, body.envelope, verify === true));
       }, (err) => { if (!stopped) resolve({ kind: 'error', message: errorMessage(err) }); });
     };
 
     client
-      .postRaw<unknown>('/api/v1/secrets/' + encodeURIComponent(name) + '/entry', {}, CREATE_TIMEOUT)
+      .postRaw<unknown>('/api/v1/secrets/' + encodeURIComponent(name) + '/entry', verify === true ? { verify: true } : {}, CREATE_TIMEOUT)
       .then((reply) => {
         if (stopped) return;
         if (reply.status !== 201) {

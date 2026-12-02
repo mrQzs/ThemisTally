@@ -127,4 +127,37 @@ describe("真内核的凭据录入（D12）", () => {
     expect(existsSync(stored), `临时凭据库应有 ${stored}`).toBe(true);
     expect(readFileSync(stored, "utf8").trim()).toBe("fake-ui-secret-value-1234");
   });
+
+  it("verify:true 存完只在临时仓库验证：succeeded、verified 为 null、没有探测、command 末尾 --verify", async () => {
+    const running = await open();
+    const entry = await request(running.port, "POST", `/api/v1/secrets/${name}/entry`, postHeaders(), Buffer.from('{"verify":true}'));
+    expect(entry.status).toBe(201);
+    const entryBody = JSON.parse(entry.body.toString("utf8")) as Record<string, unknown>;
+    const job = entryBody["job"] as Record<string, unknown>;
+    const url = new URL(String(entryBody["url"]));
+    const saved = await request(Number(url.port), "POST", url.pathname, [["Content-Type", "application/x-www-form-urlencoded"]], Buffer.from("value=fake-ui-verify-value-1234"));
+    expect(saved.status).toBe(200);
+
+    const deadline = Date.now() + 60_000;
+    let terminal: Record<string, unknown> = job;
+    for (;;) {
+      const polled = await request(running.port, "GET", `/api/v1/jobs/${String(job["id"])}`, [["Cookie", cookie]]);
+      expect(polled.status).toBe(200);
+      terminal = JSON.parse(polled.body.toString("utf8")) as Record<string, unknown>;
+      if (TERMINAL.has(String(terminal["state"]))) break;
+      if (Date.now() > deadline) throw new Error(`作业没到终态：${JSON.stringify(terminal)}`);
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    expect(terminal["state"]).toBe("succeeded");
+    const envelope = terminal["envelope"] as Record<string, unknown>;
+    expect(envelope["command"]).toEqual(["config", "secret", "set", name, "--no-browser", "--timeout=600", "--verify"]);
+    expect((envelope["command"] as string[]).at(-1)).toBe("--verify");
+    const set = (envelope["data"] as Record<string, unknown>)["set"] as Record<string, unknown>;
+    expect(set["verified"]).toBeNull();
+    expect(set["verify_note"]).toContain(name);
+    expect(set["verify_note"]).toContain("没有探测");
+    expect("verify_error" in set).toBe(false);
+    // 临时仓库没有 decisions 配置，内核按 api_key_env 名字不匹配直接跳过探测：没有联网请求。
+    expect(readFileSync(join(xdg, "code-kit", "secrets", name), "utf8").trim()).toBe("fake-ui-verify-value-1234");
+  });
 });

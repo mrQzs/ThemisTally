@@ -202,8 +202,9 @@ ASSUMPTIONS = (
     "外来 Origin 不计限速这些运行时行为由 control-routes.test.ts 钉住",
     "「server.ts 的接线」按 kernelAnsweredRoutes 的赋值表达式里有 secretEntryRoutes( 判（合同 D08 的白盒断言原文）；"
     "extraRoutes 一批同样要并进。这条是过渡断言：将来合并两批构造的那一片（T020 终审非阻断建议）会推翻它",
-    "「set 投影丢 verified」按 strip 注释后 secretentry.ts 里不出现 verified 判（合同写死丢掉恒为 null 的键）；键数随"
-    "内核是否报错而变（error 只在报错时出现），不写死「恰好三个键」，白名单键序由新测试文件的运行时断言钉住",
+    "「set 投影放行验证键」按 strip 注释后 secretentry.ts 里出现带引号的 verified、verify_note、verify_error 判；"
+    "验证作业多放行三个键，非验证作业仍然一个都不放行；键数随内核是否报错而变，不写死「恰好三个键」，"
+    "白名单键序由新测试文件的运行时断言钉住",
     "「重查的信号」静态面查 secretentry.ts 里有 new AbortController（新的、只跟服务关停走的信号）；「不用作业自己"
     "那个信号」是运行时行为（M12），由取消之后 check 仍不为 null 的用例钉住；「先 settle 成 timed_out 再 abort」"
     "静态面查 settle 被 secretentry.ts 引用，次序由 504 用例钉住",
@@ -355,9 +356,9 @@ def _deps_ready():
 
 def test_static_secret_entry_module():
     """D01–D06：新文件 secretentry.ts 导出 secretEntryRoutes(runner, jobs, timeouts)、五个时限常量、
-    SECRET_ENTRY_ARGV（六项、无 --verify/--tty）、握手正则（两头锚定、令牌定长 32）与端口范围 1–65535、
+    SECRET_ENTRY_ARGV（六项、无 --tty；另有七项的验证样例）、握手正则（两头锚定、令牌定长 32）与端口范围 1–65535、
     固定提示、201/502/503/504、timeouts 的两个覆盖键、重查 argv（config secret check，不带 --json）、
-    secretCheckData 投影、data 的 Map 构造、set 白名单投影（无 verified）。"""
+    secretCheckData 投影、data 的 Map 构造、set 白名单投影（验证作业多三个键）。"""
     code = strip_ts_comments(need_file(SECRETENTRY_REL))
     problems = []
     if not re.search(r"export\s+function\s+secretEntryRoutes\s*\(", code):
@@ -385,9 +386,11 @@ def test_static_secret_entry_module():
         block = _block(code, "SECRET_ENTRY_ARGV")
         if not _argv_written(block, *SECRET_ENTRY_ARGV_PARTS):
             problems.append("SECRET_ENTRY_ARGV 应恰好是 " + " ".join(SECRET_ENTRY_ARGV_PARTS))
-    for bad in ("--verify", "--tty"):
+    for bad in ("--tty",):
         if bad in code:
-            problems.append(f"secretentry.ts 不许出现 {bad}（不开放 --verify 与 --tty）")
+            problems.append(f"secretentry.ts 不许出现 {bad}（不开放 --tty）")
+    if "--verify" not in code:
+        problems.append("secretentry.ts 应包含 --verify（存完验证一次）")
     # 握手正则：127.0.0.1 锚定、端口 1–5 位数字、令牌恰好 32 个字符，端口数值再核 1–65535
     for token in ("127\\.0\\.0\\.1", "\\d{1,5}", "[A-Za-z0-9_-]{32}", "65535"):
         if token not in code:
@@ -417,8 +420,9 @@ def test_static_secret_entry_module():
         problems.append("重查的 argv 应是 config secret check <name>")
     if "secretCheckData" not in code:
         problems.append("check 的投影应用 readroutes.ts 的 secretCheckData")
-    if "verified" in code:
-        problems.append("set 的白名单投影应丢掉恒为 null 的 verified")
+    for key in ("verified", "verify_note", "verify_error"):
+        if f'"{key}"' not in code:
+            problems.append(f"set 的白名单投影应有带引号的键「{key}」")
     for key in ("name", "stored", "backend", "error"):
         if f'"{key}"' not in code:
             problems.append(f"set 的白名单投影应有键「{key}」")
