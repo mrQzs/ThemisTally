@@ -352,7 +352,7 @@ T073_COUNT_NEW = (r'r"28\\s*条"', r'r"28\s*条"')
 T073_T042_WANT = ("len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]", "values[-1]")
 #: t073 自己的三条直查与对 t042 的禁含清单（26 系留在禁含清单里）
 T073_DIRECT_WANT = ('"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30]" in runner', '"toHaveLength(25)" in argv',
-                    "条数 25 应改 26", "三处改成 26 条")
+                    "条数 25 应改 26", "三处改成 27 条")
 # t076：条数常量、T042_TAIL、S01 的两处与 S10 的应含清单
 #: t076 的源码里这两条常量是单引号原始字符串（T042_COUNT_NEW = r'r"26\s*条"'），外层的 r'…' 也是记号的一部分
 T076_T042_COUNT_NEW = "T042_COUNT_NEW = r'" + T042_COUNT_NEW + "'"

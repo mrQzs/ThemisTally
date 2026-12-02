@@ -168,9 +168,9 @@ T079_OLD_NOTES = ("// 27 条只读数据路由", "建 27 条读路由", "27 条�
 #: t079:70 现有的 NEW_COUNT_NOTES 第一项没有「// 」前缀（:69 的 OLD_COUNT_NOTES 才有）；兼容性第 10 条只把 26 换成 27、形状不变。
 T079_NEW_NOTES = ("28 条只读数据路由", "建 28 条读路由", "28 条读路由的登记表")
 #: v2（站主裁定）：t073 :659-:664 的三条直查与 :660 的提示语本片不用改（改完仍然成立），所以 t079 的 T073_DIRECT_WANT 只把会失效的
-#: 那一项「三处改成 25 条」推成「三处改成 26 条」（t073 :640 的禁含清单推了一代），其余四项照 t073 的实际内容不动。
+#: 那一项「三处改成 26 条」推成「三处改成 27 条」（t073 :640 的禁含清单推了一代），其余四项照 t073 的实际内容不动。
 T079_DIRECT_WANT = ('"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30]" in runner', '"toHaveLength(25)" in argv',
-                    "条数 25 应改 26", "三处改成 26 条")
+                    "条数 25 应改 26", "三处改成 27 条")
 T073_DIRECT_KEEP = T079_DIRECT_WANT[:4]
 #: t073 的 S11 对 t042 的禁含清单（:640）：25 系推成 26 系；条数正则记号同样非原始、原始两种写法都认（用法同 T073_COUNT_NEW）
 T073_FORBID_COUNT_NEW = (r'r"27\\s*条"', r'r"27\s*条"')
@@ -721,7 +721,7 @@ def test_s04_old_gates_pushed():
             problems.append(f"t079 的 {name} 里不应再有 5 值尾串 {RUNNER_TAIL_5}（应按兼容性一节推一代）")
     direct = _literal_tuple(t079, "T073_DIRECT_WANT")
     if not direct or set(direct) != set(T079_DIRECT_WANT):
-        problems.append("t079 的 T073_DIRECT_WANT 只应把「三处改成 25 条」推成「三处改成 26 条」，其余四项照 t073 的实际内容不动"
+        problems.append("t079 的 T073_DIRECT_WANT 只应把「三处改成 26 条」推成「三处改成 27 条」，其余四项照 t073 的实际内容不动"
                         f"（应是 {T079_DIRECT_WANT}；实际 {direct}）")
     t076_want = _between(t079, "T076_WANT = (", "+ T072_WANT")
     if '"marks_27_in"' not in t076_want or '"marks_26_in"' in t076_want:
