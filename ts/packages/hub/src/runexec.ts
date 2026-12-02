@@ -37,8 +37,8 @@ import { DECISIONS_KEY_ENV, EXIT_BLOCKED, KERNEL, OWNER } from "./constants.ts";
 import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
-  RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt, failedChecksBrief,
-  failureLines, gateClaims, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
+  GATE_COMPAT_FILE, RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt,
+  failedChecksBrief, failureLines, gateClaims, gateCompatReport, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
 } from "./exec.ts";
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
 import { LaneBusy, checkMismatches, checkedInLane, checksSeconds, regressionFloors, withHeavyLane } from "./heavy.ts";
@@ -685,6 +685,12 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
   ]);
   const carried = carryChanges(hub, ts, runDir); // 第 235 轮（候选 #111①）
   if (carried !== null) fields.set("相对接手候选的改动", carried);
+  const compat = gateCompatReport(hub, ts, runDir); // 第 237 轮（候选 #121②）
+  if (compat !== null) {
+    writeTextAtomic(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-5-exec`), GATE_COMPAT_FILE.replace("%s", purePathName(runDir))),
+      `${dumps(compat[1], { ensureAscii: false, indent: 2 })}${LF}`);
+    fields.set("门禁对账", compat[0]);
+  }
   return fields;
 }
 

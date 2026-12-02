@@ -1,0 +1,209 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r237.contract.test.ts",
+    "-t",
+    "第 237 轮：pytest 的场景",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "W01 TS 合同末尾不附对照",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "if (pyTruthy(compat)) text += LF + gateCompatSection(compat);",
+      "new": "if (false) text += LF + gateCompatSection(compat);"
+    },
+    {
+      "name": "W02 TS 照抄带来的旧对照不去掉",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "let text = `${pyRstrip(stripGateCompat(stripDecisions(markup)))}${LF}`;",
+      "new": "let text = `${pyRstrip(stripDecisions(markup))}${LF}`;"
+    },
+    {
+      "name": "W03 TS 不核 gate_compat",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "if (compatProblems.length) return compatProblems;",
+      "new": "if (false) return compatProblems;"
+    },
+    {
+      "name": "W04 TS 本片自己的门禁不退回",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "if (file.startsWith(own)) problems.push(",
+      "new": "if (false) problems.push("
+    },
+    {
+      "name": "W05 TS 跨行只看原值",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "else if (old.includes(LF) || fresh.includes(LF))",
+      "new": "else if (old.includes(LF))"
+    },
+    {
+      "name": "W06 TS 原值等于新值不退回",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "else if (old === fresh) problems.push(",
+      "new": "else if (false) problems.push("
+    },
+    {
+      "name": "W07 TS 附录的 JSON 把中文转义了",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "[key, pyItem(row, key)])), { ensureAscii: false }));",
+      "new": "[key, pyItem(row, key)])), { ensureAscii: true }));"
+    },
+    {
+      "name": "W08 TS 读回认不出代码块的收尾",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "at > opened && pyRstrip(line) === \"```\")",
+      "new": "at > opened && pyRstrip(line) === \"~~~\")"
+    },
+    {
+      "name": "W09 TS 读回跳过读不出来的一行",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "if (error instanceof PyJsonError) return null;",
+      "new": "if (error instanceof PyJsonError) continue;"
+    },
+    {
+      "name": "W10 TS 读回不核四项都是文字",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "if (!(row instanceof Map) || !GATE_COMPAT_KEYS.every((key) => typeof row.get(key) === \"string\")) return null;",
+      "new": "if (!(row instanceof Map)) return null;"
+    },
+    {
+      "name": "W11 TS 未决标注的检查把附录也算上",
+      "file": "ts/packages/hub/src/contract.ts",
+      "old": "const written = stripGateCompat(stripDecisions(readText(md)));",
+      "new": "const written = stripDecisions(readText(md));"
+    },
+    {
+      "name": "W12 TS 同一处取最短的原值",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "old.length > pyStrValue(pyItem(best[1], \"old\")).length)",
+      "new": "old.length < pyStrValue(pyItem(best[1], \"old\")).length)"
+    },
+    {
+      "name": "W13 TS 换成空行的不算删掉",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "if (pyStrip(line) && pyStrip(after)) produced.push([line, after]);",
+      "new": "if (pyStrip(line)) produced.push([line, after]);"
+    },
+    {
+      "name": "W14 TS 不认原值为空的新增条",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "const hit = mine.find(([, row]) => !field(row, \"old\") && pyStrip(field(row, \"new\")) === pyStrip(line));",
+      "new": "const hit = mine.find(() => false);"
+    },
+    {
+      "name": "W15 TS 行数不同时不往后找",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "        for (let at = k; at < produced.length; at += 1) {",
+      "new": "        for (let at = k; at < Math.min(k + 1, produced.length); at += 1) {"
+    },
+    {
+      "name": "W31 TS 单用一条换得上的不算",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "if (after !== fresh && !compatAlone(old, fresh, mine, used)) pairs.push([number, old, fresh]);",
+      "new": "if (after !== fresh) pairs.push([number, old, fresh]);"
+    },
+    {
+      "name": "W16 TS 加上的空行也算",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "else if (pyStrip(line)) added.push([hunk.line + at, line]);",
+      "new": "else added.push([hunk.line + at, line]);"
+    },
+    {
+      "name": "W17 TS 行号不加段内的偏移",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "else if (pyStrip(line)) added.push([hunk.line + at, line]);",
+      "new": "else if (pyStrip(line)) added.push([hunk.line, line]);"
+    },
+    {
+      "name": "W18 TS 两代都在也算没改",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "text.includes(old) && (!fresh || !text.includes(fresh))",
+      "new": "text.includes(old)"
+    },
+    {
+      "name": "W19 TS 改动里用到过也算没改",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "if (!used.has(at) && missing) unchanged.push(",
+      "new": "if (missing) unchanged.push("
+    },
+    {
+      "name": "W20 TS 新增的条不查候选里有没有",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": ": !text.includes(pyStrip(fresh));",
+      "new": ": false;"
+    },
+    {
+      "name": "W21 TS 不去掉本片的门禁",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "`:(exclude)${gatePattern(ts)}`], hub.repo, false);",
+      "new": "`:(exclude)tests/none.py`], hub.repo, false);"
+    },
+    {
+      "name": "W22 TS 白盒也算进旧门禁",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "\"tests/test_gate_*_baseline.py\", `:(exclude)",
+      "new": "\"tests/test_gate_*.py\", `:(exclude)"
+    },
+    {
+      "name": "W23 TS 行号取旧文件的",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "line: spanInt((spans[1] as string[])[0] as string)",
+      "new": "line: spanInt((spans[0] as string[])[0] as string)"
+    },
+    {
+      "name": "W24 TS 没有表也写条数",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "${rows !== null ? `合同的 gate_compat 有 ${rows.length} 条`",
+      "new": "${true ? `合同的 gate_compat 有 ${rows?.length ?? 0} 条`"
+    },
+    {
+      "name": "W25 TS 都对上了也不说",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "if (!unlisted.length && !unchanged.length) lines.push(",
+      "new": "if (false) lines.push("
+    },
+    {
+      "name": "W26 TS 信里少列一处",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "export const GATE_COMPAT_SHOWN = 5;",
+      "new": "export const GATE_COMPAT_SHOWN = 4;"
+    },
+    {
+      "name": "W27 TS 片段不截",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "points.length <= GATE_COMPAT_CLIP ? text :",
+      "new": "true ? text :"
+    },
+    {
+      "name": "W28 TS 证据写到别的阶段目录",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "`${pyStrValue(pyItem(ts, \"task\"))}-5-exec`), GATE_COMPAT_FILE",
+      "new": "`${pyStrValue(pyItem(ts, \"task\"))}-4-exec`), GATE_COMPAT_FILE"
+    },
+    {
+      "name": "W29 TS 交付信没有这一栏",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "fields.set(\"门禁对账\", compat[0]);",
+      "new": "fields.set(\"门禁对帐\", compat[0]);"
+    },
+    {
+      "name": "W32 TS 停止、结项的信也留在 new 里",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "        for (const path of mine) await this.hub.take(path);\n      }",
+      "new": "        for (const path of []) await this.hub.take(path);\n      }"
+    },
+    {
+      "name": "W30 TS 读的不是派遣的那一份合同",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "readText(purePathStr(runDir, \"plan.md\"))",
+      "new": "readText(purePathStr(runDir, \"contract.md\"))"
+    }
+  ]
+}

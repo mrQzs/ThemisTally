@@ -12710,3 +12710,330 @@ def test_a_contract_rework_carries_the_latest_attempt_unless_the_coordinator_say
         "$.letters[0].carry 不符合 ^(attempt-[0-9]{3}|none)$"]
     prompt = (kh.TEMPLATE_DIR / "coordinator.md").read_text(encoding="utf-8")
     assert "**给合同端发返工时，写明执行端带不带上一轮的候选（carry）**" in prompt and "内核默认带上最近那个 attempt" in prompt
+
+
+# ---------------------------------------------------------------------------
+# 第 237 轮：站主回信恢复 blocked 的主任务时协调人不再把信吞掉（候选 #120）；推旧门禁一代时，候选在旧门禁上的改动与合同的 gate_compat
+# 对账（候选 #121②）
+# ---------------------------------------------------------------------------
+
+def blocked_with_a_late_letter(hub):
+    """第 237 轮：T001 停在 blocked（等站主），规划端这时才交来的一封进度信在协调人的 new 里。交回信的文件名。"""
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "blocked"
+    hub.save_state(state)
+    return hub.deliver({"from": "planner-opus", "to": kh.COORDINATOR, "task-id": "T001-1-plan", "in-reply-to": "none", "type": "进度"},
+                       fields(摘要="规划端晚到的进度")) + ".md"
+
+
+def owner_reply(hub, text):
+    """站主照阻塞信的指引回一封“回复”（cmd_send 去掉找仓库那一步）：拿着状态锁投信、把 blocked 改回 active。交回信的文件名。"""
+    args = argparse.Namespace(task="T001", type="回复", reply_to=None, rework=None, carry=None, facts_checked=False, decision=False,
+                              no_decision=True)
+    meta_, body = kh.owner_letter(args, text)
+    return kh.owner_send(hub, args, meta_, body)[0] + ".md"
+
+
+def skipped_letters(hub):
+    events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
+    return [(event["reason"], event["letters"]) for event in events if event["event"] == "coordinator.skipped"]
+
+
+def test_a_letter_for_a_task_that_is_not_active_waits_in_new_until_the_owner_replies(engine_env):
+    # 第 237 轮（候选 #120）：主任务不是进行中时，协调人的信不读（以前读进 cur、记一条跳过，信就没了），留在 new 里；同一个 Engine 不每一步都回来
+    # 再看（parked），站主回信改回 active 时带着一封新信，两封一起办
+    hub = engine_env
+    late = blocked_with_a_late_letter(hub)
+    runner = FakeRunner([({"letters": [], "state": "接着做"}, [])])
+    engine = kh.Engine(hub, runner)
+    assert engine.step() is True
+    assert [path.name for path in hub.unread(kh.COORDINATOR)] == [late] and engine.parked == {late: "T001"}
+    assert skipped_letters(hub) == [("主任务 T001 状态为 blocked", [late])]
+    assert engine.step() is False and len(skipped_letters(hub)) == 1 and runner.calls == []
+    reply = owner_reply(hub, "看过了，接着做")
+    assert hub.load_state()["tasks"]["T001"]["status"] == "active"
+    assert engine.step() is True
+    assert hub.unread(kh.COORDINATOR) == [] and sorted(p.name for p in hub.inbox(kh.COORDINATOR, "cur").glob("*.md")) == sorted([late, reply])
+    assert len(runner.calls) == 1 and "规划端晚到的进度" in runner.calls[0][2] and "看过了，接着做" in runner.calls[0][2]
+    assert len(skipped_letters(hub)) == 1
+    # 别的主任务的信照办：留着的那封排在前面，也不挡它
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "blocked"
+    state["tasks"]["T002"] = dict(make_ts(), task="T002", contract_task="t002-doc")
+    hub.save_state(state)
+    early = hub.deliver({"from": "planner-opus", "to": kh.COORDINATOR, "task-id": "T001-1-plan", "in-reply-to": "none", "type": "进度"},
+                        fields(摘要="又一封晚到的")) + ".md"
+    other = hub.deliver({"from": kh.OWNER, "to": kh.COORDINATOR, "task-id": "T002", "in-reply-to": "none", "type": "任务"},
+                        fields(摘要="T002 的任务")) + ".md"
+    runner.outputs.append(({"letters": [], "state": "T002 开始"}, []))
+    assert engine.step() is True and engine.step() is True and engine.step() is False
+    assert [path.name for path in hub.unread(kh.COORDINATOR)] == [early] and runner.calls[-1][1] == "T002"
+    assert other in [p.name for p in hub.inbox(kh.COORDINATOR, "cur").glob("*.md")] and len(skipped_letters(hub)) == 2
+
+
+def test_the_coordinator_rereads_the_state_under_the_lock_before_skipping(engine_env, monkeypatch):
+    # 第 237 轮（候选 #120）：12-02 02:36Z T089，站主 send 拿着状态锁先投信、再把 blocked 改回 active；在跑的 runner 一秒后用手里的旧状态读到
+    # blocked，把信读掉、跳过，之后再没有信唤醒协调人。注入读状态的钩子：拿着状态锁之前读到的都是 send 存盘之前的旧状态，拿着锁读才是存完的
+    hub = engine_env
+    reply = owner_reply(hub, "看过了，接着做")
+    real = kh.Hub._read_state
+    reads = []
+
+    def load_state(self):
+        data = real(self)
+        reads.append((self.root / ".lock").is_dir())
+        if not reads[-1]:
+            data["tasks"]["T001"]["status"] = "blocked"
+        return kh.HubState(data)
+
+    monkeypatch.setattr(kh.Hub, "load_state", load_state)
+    runner = FakeRunner([({"letters": [], "state": "接着做"}, [])])
+    assert kh.Engine(hub, runner).step() is True
+    assert [p.name for p in hub.inbox(kh.COORDINATOR, "cur").glob("*.md")] == [reply] and len(runner.calls) == 1
+    assert skipped_letters(hub) == [] and reads.count(True) == 1
+
+
+def test_a_coordinator_turn_holding_a_stale_state_still_takes_the_owners_reply(engine_env):
+    # 第 237 轮（候选 #120）：runner 读状态在站主 send 存盘之前（还是 blocked），这封回信已经投进来了：拿这份旧状态调 coordinator_turn，照常办；
+    # 主任务真停着时不读信、留在 new 里
+    hub = engine_env
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "blocked"
+    hub.save_state(state)
+    stale = hub.load_state()
+    reply = owner_reply(hub, "看过了，接着做")
+    runner = FakeRunner([({"letters": [], "state": "接着做"}, [])])
+    kh.Engine(hub, runner).coordinator_turn(stale, hub.unread(kh.COORDINATOR))
+    assert hub.unread(kh.COORDINATOR) == [] and [p.name for p in hub.inbox(kh.COORDINATOR, "cur").glob("*.md")] == [reply]
+    assert len(runner.calls) == 1 and skipped_letters(hub) == []
+    late = blocked_with_a_late_letter(hub)
+    engine = kh.Engine(hub, FakeRunner([]))
+    engine.coordinator_turn(hub.load_state(), hub.unread(kh.COORDINATOR))
+    assert [p.name for p in hub.unread(kh.COORDINATOR)] == [late] and engine.parked == {late: "T001"}
+    assert skipped_letters(hub) == [("主任务 T001 状态为 blocked", [late])]
+    # 停止了的不会再回到进行中：照旧读掉（不一直挂在未读里），也不记进 parked
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "stopped"
+    hub.save_state(state)
+    engine = kh.Engine(hub, FakeRunner([]))
+    engine.coordinator_turn(hub.load_state(), hub.unread(kh.COORDINATOR))
+    assert hub.unread(kh.COORDINATOR) == [] and late in [p.name for p in hub.inbox(kh.COORDINATOR, "cur").glob("*.md")]
+    assert engine.parked == {} and skipped_letters(hub)[-1] == ("主任务 T001 状态为 stopped", [late])
+
+
+def test_a_busy_state_lock_falls_back_to_a_plain_read(engine_env, monkeypatch):
+    # 第 237 轮（候选 #120）：状态锁被别的命令占着（task cleanup 拿着它删 worktree，可能几十秒），等 SETTLED_STATE_WAIT 秒拿不到就照常读：那时投这封
+    # 信的那一次 send 早已存完状态。不能一直等，也不能报错（报错会写阻塞信、信又没读，下一步再来一遍）
+    hub = engine_env
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "blocked"
+    hub.save_state(state)
+    stale = hub.load_state()
+    reply = owner_reply(hub, "看过了，接着做")
+    monkeypatch.setattr(kh, "SETTLED_STATE_WAIT", 0.5)
+    runner = FakeRunner([({"letters": [], "state": "接着做"}, [])])
+    with kh.DirLock(hub.root / ".lock"):
+        began = time.monotonic()
+        kh.Engine(hub, runner).coordinator_turn(stale, hub.unread(kh.COORDINATOR))
+        assert time.monotonic() - began >= 0.5
+    assert [p.name for p in hub.inbox(kh.COORDINATOR, "cur").glob("*.md")] == [reply] and len(runner.calls) == 1
+
+
+BS237, Q237 = chr(92), chr(39)
+GATE_ROWS = [
+    {"file": "tests/test_gate_t072_baseline.py", "test": "test_s01_service_route", "old": 'if text.count("27 条") < 3:',
+     "new": 'if text.count("28 条") < 3:'},
+    {"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "", "new": 'NEXT_ROUTE = "api.hub.turns.get"'},
+    {"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "COUNT = r" + Q237 + 'r"27' + BS237 + 's*条"' + Q237,
+     "new": "COUNT = r" + Q237 + 'r"28' + BS237 + 's*条"' + Q237},
+]
+
+
+def test_the_contract_carries_its_gate_compat_table_at_the_end(tmp_path, monkeypatch):
+    # 第 237 轮（候选 #121②）：推旧门禁一代时合同端另交 gate_compat（文件、用例、原值、新值，一处一行）；内核照原样附在合同末尾（站主决定之前），
+    # 一行一条 JSON，执行端交差后从派遣的那一份合同里读回来对账。照抄上一版带来的旧对照去掉；本片自己的门禁、跨行、原值等于新值的条退回
+    hub = kh.Hub(tmp_path)
+    ts = make_ts()
+    ts["decisions"] = [{"msg": "m1", "text": "照推一代", "at": "2026-12-02T00:00:00Z"}]
+    monkeypatch.setattr(kh, "revalidate_contract", lambda hub_, ts_: [])
+    monkeypatch.setattr(kh, "budget_problems", lambda hub_, ts_: [])
+    plans = tmp_path / ".agent" / "plans"
+    md = LF.join(["# TASK: t001-doc", "", "## Goal", "推一代", ""])
+    assert kh.accept_contract(hub, ts, {"contract_md": md, "gate_compat": GATE_ROWS}) == []
+    first = (plans / "t001-doc.v1.md").read_text(encoding="utf-8")
+    assert kh.contract_gate_compat(first) == GATE_ROWS
+    assert first.index(kh.GATE_COMPAT_HEADING) < first.index(kh.DECISIONS_HEADING) and first.startswith(md + LF + kh.GATE_COMPAT_HEADING)
+    assert (BS237 * 2 + "s*条") in first and first.count(kh.GATE_COMPAT_FENCE) == 1
+    body = first.split(kh.GATE_COMPAT_FENCE + LF, 1)[1].split(LF + "```" + LF, 1)[0].split(LF)
+    assert body == [json.dumps(row, ensure_ascii=False) for row in GATE_ROWS]
+    assert kh.strip_gate_compat(first).count(kh.GATE_COMPAT_HEADING) == 0 and kh.DECISIONS_HEADING in kh.strip_gate_compat(first)
+    # 照抄上一版（带着两节附录）再交：这次没给 gate_compat 就没有这一节，站主决定照旧只有一节
+    assert kh.accept_contract(hub, ts, {"contract_md": first}) == []
+    second = (plans / "t001-doc.v2.md").read_text(encoding="utf-8")
+    assert kh.contract_gate_compat(second) is None and second.count(kh.DECISIONS_HEADING) == 1
+    assert kh.accept_contract(hub, ts, {"contract_md": first, "gate_compat": GATE_ROWS[:1]}) == []
+    third = (plans / "t001-doc.v3.md").read_text(encoding="utf-8")
+    assert kh.contract_gate_compat(third) == GATE_ROWS[:1] and third.count(kh.GATE_COMPAT_HEADING) == 1
+    own = dict(GATE_ROWS[0], file="tests/test_gate_t001_baseline.py")
+    split = dict(GATE_ROWS[0], new="a" + LF + "b")
+    same = dict(GATE_ROWS[0], new=GATE_ROWS[0]["old"])
+    assert kh.accept_contract(hub, ts, {"contract_md": md, "gate_compat": [GATE_ROWS[1], own, split, same]}) == [
+        "gate_compat 第 2 条写的是本片自己的门禁 tests/test_gate_t001_baseline.py：只列要推一代的别的主任务的旧门禁",
+        "gate_compat 第 3 条的原值或新值跨了行：一条只管一行，跨几行的改动拆成每行一条", "gate_compat 第 4 条的原值与新值一样"]
+    assert not (plans / "t001-doc.v4.md").exists() and ts["contract"]["key"] == "t001-doc.v3"
+    # 内核附的对照不算合同端写的：里面的“待确认”不报未决标注，写在正文里照报
+    (plans / "t001-doc.v3.json").write_text(json.dumps({"checks": [], "scope": {}}), encoding="utf-8")
+    (plans / "t001-doc.v3.md").write_text(md + LF + kh.gate_compat_section([dict(GATE_ROWS[0], new="x = 1  # 待确认")]), encoding="utf-8")
+    assert not any("未决标注" in problem for problem in kh.contract_requirements(hub, ts))
+    (plans / "t001-doc.v3.md").write_text(md + "x = 1  # 待确认" + LF, encoding="utf-8")
+    assert any("未决标注" in problem for problem in kh.contract_requirements(hub, ts))
+    # schema：可选，一条四项、门禁文件只认 tests/test_gate_tNNN_baseline.py；提示里写明什么时候给、怎么写
+    schema = kh.role_schema("contract")
+    assert kh.schema_problems(schema) == [] and "gate_compat" not in schema["required"]
+    rows = schema["properties"]["gate_compat"]["items"]
+    assert rows["required"] == ["file", "test", "old", "new"] and rows["properties"]["file"]["pattern"] == "^tests/test_gate_t[0-9]+_baseline[.]py$"
+    assert kh.schema_errors(rows, dict(GATE_ROWS[0], file="tests/test_gate_t072_whitebox.py")) == [
+        "$.file 不符合 ^tests/test_gate_t[0-9]+_baseline[.]py$"]
+    assert kh.schema_errors(rows, dict(GATE_ROWS[0], line=3)) == ["$ 多了 line"]
+    prompt = kh.turn_prompt(hub, ts, "contract-glm", "T001-2-contract", [], tmp_path)
+    assert kh.GATE_COMPAT_NOTE in prompt and '推旧门禁一代时再加 "gate_compat"' in prompt
+
+
+def test_contract_gate_compat_reads_back_only_a_well_formed_table():
+    # 第 237 轮（候选 #121②）：合同末尾那一节由内核写，读回来时代码块要收尾、每一行都是带四项文字的对象，不然当没有（不猜）
+    section = kh.gate_compat_section(GATE_ROWS)
+    text = LF.join(["# TASK: t001-doc", "", "## Goal", "g", ""]) + LF + section + LF + LF.join(["## 站主决定（内核附原文）", "", "> 原文", ""])
+    assert kh.contract_gate_compat(text) == GATE_ROWS and kh.contract_gate_compat("# TASK: t001-doc" + LF) is None
+    assert kh.contract_gate_compat(text.replace(kh.GATE_COMPAT_HEADING, kh.GATE_COMPAT_HEADING + "  ")) == GATE_ROWS
+    assert kh.contract_gate_compat(section.replace(LF + "```" + LF, LF)) is None  # 代码块没收尾
+    assert kh.contract_gate_compat(section.replace('{"file"', '{"file', 1)) is None  # 读不出来的一行
+    assert kh.contract_gate_compat(section.replace(', "test": "test_s01_service_route"', "", 1)) is None  # 少一项
+    assert kh.contract_gate_compat(section.replace('"（模块级）"', "1", 1)) is None  # 不是文字
+    assert kh.contract_gate_compat(section.replace(kh.GATE_COMPAT_FENCE, "```", 1)) is None  # 不是 json 代码块
+    empty = kh.gate_compat_section([])
+    assert kh.contract_gate_compat(empty) == [] and kh.strip_gate_compat(text) == LF.join(
+        ["# TASK: t001-doc", "", "## Goal", "g", "", "## 站主决定（内核附原文）", "", "> 原文", ""])
+
+
+def compat_row(file, old, new, test="t"):
+    return {"file": "tests/test_gate_%s_baseline.py" % file, "test": test, "old": old, "new": new}
+
+
+def compat_hunk(file, line, old, new):
+    return {"file": "tests/test_gate_%s_baseline.py" % file, "line": line, "old": old, "new": new}
+
+
+def test_gate_compat_diffs_pairs_each_gate_change_with_the_table():
+    # 第 237 轮（候选 #121②）：对账的单位是“原值 → 新值”。删掉的行照表换完要等于加上的行；表里原值为空的是新增一行、新值为空的是删掉一行；
+    # 行数不同时按次序往后找；空行不算。表里一次也没用到、候选里还是原值的条才算“没改”（基线里已是新值的不算）
+    rows = [compat_row("t072", 'count("27 条")', 'count("28 条")'), compat_row("t072", '"27 条"', '"28 条"'),
+            compat_row("t080", "MARKS_26 = (1,", ""), compat_row("t080", "2)", ""), compat_row("t080", "", "MARKS_28 = (3,)"),
+            compat_row("t080", "", "NEXT = 4"), compat_row("t080", "x = 1", "x = 2"), compat_row("t080", "y = 1", "y = 2"),
+            compat_row("t072", "never = 1", "never = 2"), compat_row("t072", "done = 1", "done = 2"), compat_row("t080", "", "MISSING = 1"),
+            compat_row("t079", "gone = 0", "gone = 9"), compat_row("t042", '"values[-7]"', '"values[-8]"'),
+            compat_row("t042", '"values[-6]"', '"values[-7]"'), compat_row("t042", "27", "28"), compat_row("t042", "27 条", "27 章"),
+            compat_row("t072", "both = 1", "both = 2"), compat_row("t072", "keep = 1", "keep = 2"),
+            compat_row("t079", '"三处改成 26 条"', '"三处改成 27 条"'), compat_row("t079", "26", "28"), compat_row("t042", "m = 5", "m = 6")]
+    hunks = [compat_hunk("t072", 10, ['    if text.count("27 条") < 3:'], ['    if text.count("28 条") < 3:']),
+             compat_hunk("t072", 20, ["    a = 1", '    msg = "27 条"'], ["    a = 2", '    msg = "28 条"']),
+             compat_hunk("t080", 30, ["MARKS_26 = (1,", "    2)"], ["MARKS_28 = (3,)", "NEXT = 4"]),
+             compat_hunk("t080", 40, ["x = 1", "y = 1"], ["x = 2", "z = 0", "y = 2"]),
+             compat_hunk("t076", 50, [], ["extra = True"]), compat_hunk("t076", 60, [""], []), compat_hunk("t076", 70, ["gone = 1"], []),
+             compat_hunk("t042", 80, ['W = ("values[-7]", "values[-6]")'], ['W = ("values[-8]", "values[-7]")']),
+             # 同一处取最长的原值（27 条，不是 27）；这一行要两条一起换，单用哪一条都对不上
+             compat_hunk("t042", 90, ["k = 27 条; m = 5"], ["k = 27 章; m = 6"]), compat_hunk("t076", 65, [], [""]),
+             compat_hunk("t072", 95, ["keep = 1"], ["keep = 2"]),
+             # 表里的 26 → 28 只管它那一行：一起换会把“应改 26”也换掉，单用前一条就对上了
+             compat_hunk("t079", 100, ['    "条数 25 应改 26", "三处改成 26 条")'], ['    "条数 25 应改 26", "三处改成 27 条")'])]
+    # 候选的 t072 里 both 两代都在（表里这一条不算没改）；keep = 1 另一处还在，可这一条在改动里用到了
+    texts = {"tests/test_gate_t072_baseline.py": LF.join(["never = 1", "done = 2", "both = 1", "both = 2", "keep = 1", ""]),
+             "tests/test_gate_t080_baseline.py": "NEXT = 4" + LF}
+    unlisted, unchanged = kh.gate_compat_diffs(hunks, rows, texts)
+    assert unlisted == [{"file": "tests/test_gate_t072_baseline.py", "line": 20, "old": "a = 1", "new": "a = 2"},
+                        {"file": "tests/test_gate_t080_baseline.py", "line": 41, "old": "", "new": "z = 0"},
+                        {"file": "tests/test_gate_t076_baseline.py", "line": 50, "old": "", "new": "extra = True"},
+                        {"file": "tests/test_gate_t076_baseline.py", "line": 70, "old": "gone = 1", "new": ""}]
+    assert unchanged == [rows[8], rows[10]]
+    # 行数不同、前面那一行对不上：往后找，跳过的删掉的行记成删掉，找不到的加上的行记成新增
+    unlisted, _ = kh.gate_compat_diffs([compat_hunk("t080", 5, ["x = 1", "y = 1", "u = 1"], ["y = 2", "v = 3"])], rows, {})
+    assert unlisted == [{"file": "tests/test_gate_t080_baseline.py", "line": 5, "old": "x = 1", "new": ""},
+                        {"file": "tests/test_gate_t080_baseline.py", "line": 6, "old": "", "new": "v = 3"},
+                        {"file": "tests/test_gate_t080_baseline.py", "line": 5, "old": "u = 1", "new": ""}]
+    assert kh.gate_compat_diffs([], [], {}) == ([], [])
+
+
+LONG237 = "extra = " + Q237 + "x" * 130 + Q237  # 140 个字：信里只显示前 120 个
+
+
+def gate_compat_repo(tmp_path):
+    """第 237 轮（候选 #121②）：基线上有两份旧门禁（t072、t080）、本片门禁与一份白盒；候选改了 t072 两处（一处表里有、一处没有）、t080 两处（新增
+    一行、改一行，表里都有），本片门禁与白盒也动了（不算）。attempt-002 的合同末尾附着 gate_compat（另有一条没改的、一条基线里已是新值的）。
+    交回仓库、hub、ts 与 attempt 目录。"""
+    repo, _head = git_repo(tmp_path)
+    t072 = LF.join(["def test_s01_service_route():", '    if text.count("27 条") < 3:', "        pass", "    done = 2", "    never = 1", ""])
+    t080 = LF.join(["PREV_ROUTE = 1", 'T079 = ("三处改成 26 条",)', ""])
+    for name, text in (("tests/test_gate_t072_baseline.py", t072), ("tests/test_gate_t080_baseline.py", t080),
+                       ("tests/test_gate_t001_baseline.py", "def test_a():" + LF + "    pass" + LF),
+                       ("tests/test_gate_t072_whitebox.py", "x = 1" + LF)):
+        land_on_main(repo, name, text, "基线：" + name)
+    base = kh.git(["rev-parse", "HEAD"], repo).strip()
+    changed = (("tests/test_gate_t072_baseline.py", t072.replace("27 条", "28 条").replace("        pass", "        pass" + LF + "    " + LONG237)),
+               ("tests/test_gate_t080_baseline.py", t080.replace("PREV_ROUTE = 1" + LF, "PREV_ROUTE = 1" + LF + "NEXT_ROUTE = 2" + LF)
+                .replace("26 条", "27 条")),
+               ("tests/test_gate_t001_baseline.py", "def test_a():" + LF + "    assert True" + LF), ("tests/test_gate_t072_whitebox.py", "x = 2" + LF))
+    for name, text in changed:
+        land_on_main(repo, name, text, "候选：" + name)
+    tree = kh.git(["rev-parse", "HEAD^{tree}"], repo).strip()
+    hub = kh.Hub(repo)
+    hub.ensure()
+    ts = locked(kh.new_task_state("T001", "doc", "改文档", base, True))
+    rows = [compat_row("t072", 'if text.count("27 条") < 3:', 'if text.count("28 条") < 3:', "test_s01_service_route"),
+            compat_row("t080", "", "NEXT_ROUTE = 2", "（模块级）"), compat_row("t080", 'T079 = ("三处改成 26 条",)', 'T079 = ("三处改成 27 条",)', "（模块级）"),
+            compat_row("t072", "never = 1", "never = 2", "test_s01_service_route"), compat_row("t072", "done = 1", "done = 2", "test_s01_service_route")]
+    folder = repo / ".agent" / "runs" / "t001-doc" / "attempt-002"
+    folder.mkdir(parents=True)
+    (folder / "plan.md").write_text(LF.join(["# TASK: t001-doc", "", "## Goal", "推一代", ""]) + LF + kh.gate_compat_section(rows), encoding="utf-8")
+    (folder / "candidate.json").write_text(json.dumps({"base": base, "tree": tree}), encoding="utf-8")
+    (folder / "meta.json").write_text(json.dumps({"base_sha": base, "plan_version": 2}), encoding="utf-8")
+    (folder / "state.json").write_text(json.dumps({"state": "NEEDS_REVIEW"}), encoding="utf-8")
+    (folder / "scope.json").write_text(json.dumps({"violations": [], "files": ["tests/test_gate_t072_baseline.py"]}), encoding="utf-8")
+    return repo, hub, ts, folder
+
+
+def test_the_exec_delivery_reconciles_old_gate_changes_with_the_contract_table(tmp_path, monkeypatch):
+    # 第 237 轮（候选 #121②）：12-02 T089 推六份旧门禁一代，合同端手抄的兼容性表连漏几轮（v4→v9），每轮靠一审人工比对。执行端交差（内核 check
+    # 之后、写交付信之前），内核拿候选相对基线在 tests/test_gate_*_baseline.py 上的改动（本片门禁、白盒不算）与派遣的那一份合同末尾的 gate_compat
+    # 对账：多的、少的写进交付信的“门禁对账”一栏，全部另存一份证据。只报告，不挡交付
+    repo, hub, ts, folder = gate_compat_repo(tmp_path)
+    monkeypatch.setattr(kh, "run_pd", lambda hub_, args, timeout=600: (0, "全部检查通过"))
+    letter = kh.finish_exec(hub, ts, folder, 0)
+    base = json.loads((folder / "candidate.json").read_text(encoding="utf-8"))["base"]
+    evidence = ".agent/mailbox/tasks/T001-5-exec/gate-compat-attempt-002.json"
+    assert list(letter)[-1] == "门禁对账" and letter["门禁对账"].split(LF) == [
+        "候选相对基线 %s 在旧门禁上改了 2 个文件、3 段；合同的 gate_compat 有 5 条。" % base[:10],
+        "合同没写的门禁改动 1 处：", "- tests/test_gate_t072_baseline.py:4 （空） → 「extra = " + Q237 + "x" * 111 + "…」",
+        "合同写了、候选没改 1 条：", "- tests/test_gate_t072_baseline.py（test_s01_service_route）「never = 1」 → 「never = 2」",
+        "全部列在 %s。只是报告、不挡交付：哪些改动算放宽旧门禁，由审核端与站主判断。" % evidence]
+    record = json.loads((repo / evidence).read_text(encoding="utf-8"))
+    assert record == {"schema_version": "gate-compat.v1", "attempt": "attempt-002", "base": base, "tree": record["tree"], "table_rows": 5,
+                      "files": ["tests/test_gate_t072_baseline.py", "tests/test_gate_t080_baseline.py"], "hunks": 3, "unlisted_total": 1,
+                      "unlisted": [{"file": "tests/test_gate_t072_baseline.py", "line": 4, "old": "", "new": LONG237}], "unchanged_total": 1,
+                      "unchanged": [compat_row("t072", "never = 1", "never = 2", "test_s01_service_route")]}
+    assert (repo / evidence).read_text(encoding="utf-8") == json.dumps(record, ensure_ascii=False, indent=2) + LF
+    # 合同里没有这一节：改动都算合同没写的
+    (folder / "plan.md").write_text("# TASK: t001-doc" + LF, encoding="utf-8")
+    text, record = kh.gate_compat_report(hub, ts, folder)
+    assert text.split(LF)[:2] == ["候选相对基线 %s 在旧门禁上改了 2 个文件、3 段；合同里没有 gate_compat（推旧门禁的逐条表），改动都算合同没写的。" % base[:10],
+                                  "合同没写的门禁改动 5 处："]
+    assert len(text.split(LF)) == 8 and text.split(LF)[6].startswith("- tests/test_gate_t080_baseline.py:2 「T079 = ")  # 五处都列（GATE_COMPAT_SHOWN）
+    assert record["table_rows"] is None and record["unlisted_total"] == 5 and record["unchanged"] == []
+    # 都对上了；候选在旧门禁上没改、合同也没有这一节时没有这一栏
+    (folder / "plan.md").write_text(kh.gate_compat_section([compat_row("t072", '"27 条"', '"28 条"'), compat_row("t072", "", LONG237),
+                                                            compat_row("t080", "", "NEXT_ROUTE = 2"), compat_row("t080", "26 条", "27 条")]),
+                                    encoding="utf-8")
+    assert kh.gate_compat_report(hub, ts, folder)[0].split(LF)[1] == "对上了：候选在旧门禁上的改动都在表里，表里的每一条候选都改了（或基线里已是新值）。"
+    (folder / "plan.md").write_text("# TASK: t001-doc" + LF, encoding="utf-8")
+    (folder / "candidate.json").write_text(json.dumps({"base": base, "tree": kh.git(["rev-parse", base + "^{tree}"], repo).strip()}), encoding="utf-8")
+    assert kh.gate_compat_report(hub, ts, folder) is None and "门禁对账" not in kh.finish_exec(hub, ts, folder, 0)
+    (folder / "candidate.json").write_text(json.dumps({"tree": record["tree"]}), encoding="utf-8")
+    assert kh.gate_compat_report(hub, ts, folder) is None

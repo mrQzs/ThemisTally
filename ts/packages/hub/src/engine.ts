@@ -18,7 +18,7 @@ import { pathArg } from "@themis/dispatcher/evidence";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { acceptContract, acceptGatePre } from "./accept.ts";
 import {
-  AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
+  AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_BLOCKED, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
   READ_TOOLS, ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
 } from "./constants.ts";
 import { dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
@@ -93,6 +93,29 @@ export const REAL_ENGINE_DEPS: EngineDeps = {
 /** load_state 读出来的（三方合并写），或者用例手搭的字典（整份写）。 */
 export type StateLike = HubState | PyDict;
 
+/** 第 237 轮（候选 #120）：协调人跳过主任务之前等信箱状态锁的秒数。站主的 send 拿着它投信、改状态，不到一秒。 */
+export const SETTLED_STATE_WAIT = 5.0;
+
+/**
+ * kit_hub.settled_state（第 237 轮，候选 #120）：拿着信箱的状态锁（hub.root/.lock）重读 state.json。站主的 send 拿着这把锁先投信、再把主任务
+ * 从 blocked 改回 active：runner 在这两步之间读到的状态是旧的。锁被别的命令占着、SETTLED_STATE_WAIT 秒内拿不到时照常读：那时投这封信的那一次
+ * 早已存完状态。
+ */
+export function settledState(hub: Hub): HubState {
+  let lock: DirLock;
+  try {
+    lock = new DirLock(purePathStr(hub.root, ".lock"), SETTLED_STATE_WAIT).acquire();
+  } catch (error) {
+    if (!(error instanceof HubError) || error.code !== EXIT_BLOCKED) throw error;
+    return hub.loadState();
+  }
+  try {
+    return hub.loadState();
+  } finally {
+    lock.release();
+  }
+}
+
 /** land 用到的那两个方法：用例可以给一个只有这两个方法的假 Engine（4001）。 */
 export interface Landing {
   handlePass(state: StateLike, meta: ReadonlyMap<string, string>): Promise<void>;
@@ -105,6 +128,11 @@ export class Engine implements Landing {
   /** 第 20 轮：每个主任务一个 runner 进程，只办这个主任务的信。 */
   readonly onlyTask: string | null;
   readonly deps: EngineDeps;
+  /**
+   * 第 237 轮（候选 #120）：主任务不是进行中、没读就留在协调人 new 里的信（文件名 → 主任务）。选信时跳过它们，这个主任务来了新信（站主回信
+   * 改回 active 一定带着一封）再连同它们一起办：不然每一步都会回来再看一遍。
+   */
+  readonly parked = new Map<string, string>();
 
   constructor(hub: Hub, runner: EngineRunner | null = null, onlyTask: string | null = null, deps: EngineDeps = REAL_ENGINE_DEPS) {
     this.hub = hub;
@@ -120,7 +148,7 @@ export class Engine implements Landing {
     for (const agent of Object.keys(ROSTER)) {
       let letters = this.hub.unread(agent);
       if (this.onlyTask !== null) letters = letters.filter((path) => letterMain(path) === this.onlyTask);
-      const first = letters[0];
+      const first = letters.find((path) => !this.parked.has(purePathName(path)));
       if (first !== undefined && (best === null || cmpCodePoints(purePathName(first), best[1]) < 0)) best = [agent, purePathName(first), letters];
     }
     if (best === null) return null;
@@ -203,26 +231,36 @@ export class Engine implements Landing {
   }
 
   // -- 协调人（⑤i2） --------------------------------------------------------------------------------------------------------
-  /** 协调人一个回合只处理一个主任务的信（最早那封所属的主任务）；别的主任务的信留在 new 里。 */
-  async coordinatorTurn(state: StateLike, paths: readonly string[]): Promise<void> {
+  /**
+   * 协调人一个回合只处理一个主任务的信（最早那封所属的主任务）；别的主任务的信留在 new 里。第 237 轮（候选 #120）：“最早那封”不算留着没读的
+   * （this.parked）；主任务不是进行中时先拿着状态锁重读一次，还是 blocked 就不读这几封信、留在 new 里，记进 parked（停止、结项的照旧读掉）。
+   */
+  async coordinatorTurn(given: StateLike, paths: readonly string[]): Promise<void> {
+    let state = given;
     const mains = paths.map((path) => stageOf(parseLetter(readText(path))[0].get("task-id") ?? "")[0]);
     if (mains.length === 0) indexError();
-    const main = mains[0] as string | null;
-    const tasks = tasksOf(state);
-    if (main === null || !contains(tasks, main)) {
-      const taken = await this.hub.take(paths[0] as string);
+    const first = Math.max(0, paths.findIndex((path) => !this.parked.has(purePathName(path))));
+    const main = mains[first] as string | null;
+    if (main === null || !contains(tasksOf(state), main)) {
+      const taken = await this.hub.take(paths[first] as string);
       await this.hub.appendEvent("coordinator.skipped", [["reason", "信里没有登记过的主任务"], ["letters", [purePathName(taken)]]]);
       return;
     }
     const mine = paths.filter((_path, index) => mains[index] === main);
     const texts = mine.map((path) => readText(path));
-    for (const path of mine) await this.hub.take(path);
     const names = mine.map((path) => purePathName(path));
-    let ts = pyItem(tasks, main) as PyDict;
+    if (!pyEq(pyGet(pyItem(tasksOf(state), main), "status"), "active")) state = settledState(this.hub);
+    let ts = pyItem(tasksOf(state), main) as PyDict;
     if (!pyEq(pyGet(ts, "status"), "active")) {
       await this.hub.appendEvent("coordinator.skipped", [["reason", `主任务 ${main} 状态为 ${pyStrValue(pyGet(ts, "status"))}`], ["letters", names]]);
+      if (pyEq(pyGet(ts, "status"), "blocked")) {
+        for (const name of names) this.parked.set(name, main);
+      } else { // 停止、结项的不会再回到进行中（只有站主回信能把 blocked 改回 active）：照旧读掉，不一直挂在未读里
+        for (const path of mine) await this.hub.take(path);
+      }
       return;
     }
+    for (const path of mine) await this.hub.take(path);
     let routingNote: string | null = null;
     if (rosterSpec(COORDINATOR).routing === "kernel" && !pyTruthy(pyGet(ts, "coordinator_resume"))) {
       const [routed, note] = await this.route(state, ts, mine, texts);

@@ -6,7 +6,7 @@ import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from
 import { readText } from "@themis/base/fsutil";
 import { PyOSError, pyDecodeUtf8Replace, pyOSErrorOf, pyReadTextReplace } from "@themis/base/pyio";
 import { PyCrash, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyPercentD, pyPlus, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
-import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
+import { PyJsonError, type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { purePathParent, purePathStr } from "@themis/base/pypath";
 import { D, S, W, cmpCodePoints, pyIntParse, pyRegex, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { compilePy } from "@themis/base/pyregex";
@@ -152,6 +152,75 @@ export function decisionsSection(decisions: PyValue): string {
     lines.push(...pySplitlines(pyStrValue(pyItem(item, "text"))).map((line) => pyRstrip(`> ${line}`)), "");
   }
   return `${pyRstrip(lines.join(LF))}${LF}`;
+}
+
+// --- 门禁推代对照（第 237 轮，候选 #121②） ----------------------------------------------------------------------------
+
+/** 合同末尾由内核附上的推旧门禁对照：合同端交差时给的 gate_compat，代码块里一行一条 JSON。 */
+export const GATE_COMPAT_HEADING = "## 门禁推代对照（内核附，合同端交的 gate_compat）";
+export const GATE_COMPAT_FENCE = "```json";
+export const GATE_COMPAT_KEYS: readonly string[] = ["file", "test", "old", "new"];
+export const GATE_COMPAT_LEAD = "合同端逐条列出的推旧门禁改动（门禁文件、用例或函数、原值、新值），一行一条 JSON：字符串照 JSON 转义，两个反斜杠是文件里的一个。"
+  + "执行端照它改；交差后内核拿候选相对基线在旧门禁上的改动与它逐条对账，结果写进交付信（只报告，不挡交付）。";
+
+/** kit_hub.gate_compat_bounds：内核附的门禁推代对照一节在第几行到第几行（不含下一节的标题）；没有时 null。 */
+function gateCompatBounds(lines: readonly string[]): [number, number] | null {
+  const start = lines.findIndex((line) => pyRstrip(line) === GATE_COMPAT_HEADING);
+  if (start < 0) return null;
+  const next = lines.findIndex((line, at) => at > start && (line.startsWith("## ") || line.startsWith(`##${TAB}`)));
+  return [start, next < 0 ? lines.length : next];
+}
+
+/** kit_hub.strip_gate_compat：去掉内核附的门禁推代对照一节：合同端照抄上一版时会带上它，内核的未决标注等检查也不看它。 */
+export function stripGateCompat(value: string): string {
+  const lines = value.split(LF);
+  const bounds = gateCompatBounds(lines);
+  return bounds === null ? value : [...lines.slice(0, bounds[0]), ...lines.slice(bounds[1])].join(LF);
+}
+
+/** kit_hub.gate_compat_section：合同端交的 gate_compat 照原样附在合同末尾，一行一条 JSON（键序 file、test、old、new）。 */
+export function gateCompatSection(rows: PyValue): string {
+  const lines = [GATE_COMPAT_HEADING, "", GATE_COMPAT_LEAD, "", GATE_COMPAT_FENCE];
+  for (const row of pyIter(rows)) lines.push(dumps(new Map(GATE_COMPAT_KEYS.map((key) => [key, pyItem(row, key)])), { ensureAscii: false }));
+  return [...lines, "```", ""].join(LF);
+}
+
+/** kit_hub.gate_compat_problems：合同端交的 gate_compat 在 schema 之外再核的几条：只列别的主任务的旧门禁，一条只管一行，原值与新值不一样。 */
+export function gateCompatProblems(ts: PyDict, rows: PyValue): string[] {
+  const own = `tests/test_gate_${pyStrValue(pyItem(ts, "task")).toLowerCase()}_`;
+  const problems: string[] = [];
+  pyIter(rows).forEach((row, index) => {
+    const [file, old, fresh] = ["file", "old", "new"].map((key) => pyStrValue(pyItem(row, key))) as [string, string, string];
+    if (file.startsWith(own)) problems.push(`gate_compat 第 ${index + 1} 条写的是本片自己的门禁 ${file}：只列要推一代的别的主任务的旧门禁`);
+    else if (old.includes(LF) || fresh.includes(LF)) problems.push(`gate_compat 第 ${index + 1} 条的原值或新值跨了行：一条只管一行，跨几行的改动拆成每行一条`);
+    else if (old === fresh) problems.push(`gate_compat 第 ${index + 1} 条的原值与新值一样`);
+  });
+  return problems;
+}
+
+/** kit_hub.contract_gate_compat：合同末尾内核附的 gate_compat，一条一个 {file, test, old, new}；没有这一节、代码块没收尾或哪一行读不出来时 null。 */
+export function contractGateCompat(value: string): PyDict[] | null {
+  const lines = value.split(LF);
+  const bounds = gateCompatBounds(lines);
+  if (bounds === null) return null;
+  const body = lines.slice(bounds[0] + 1, bounds[1]);
+  const opened = body.findIndex((line) => pyRstrip(line) === GATE_COMPAT_FENCE);
+  const closed = opened < 0 ? -1 : body.findIndex((line, at) => at > opened && pyRstrip(line) === "```");
+  if (closed < 0) return null;
+  const rows: PyDict[] = [];
+  for (const line of body.slice(opened + 1, closed)) {
+    let parsed: PyValue;
+    try {
+      parsed = loads(line);
+    } catch (error) {
+      if (error instanceof PyJsonError) return null;
+      throw error;
+    }
+    const row = parsed;
+    if (!(row instanceof Map) || !GATE_COMPAT_KEYS.every((key) => typeof row.get(key) === "string")) return null;
+    rows.push(new Map(GATE_COMPAT_KEYS.map((key) => [key, row.get(key) as string])));
+  }
+  return rows;
 }
 
 // --- 合同里检查行的写法与外部事实 ------------------------------------------------------------------------------------
@@ -343,7 +412,7 @@ export function contractRequirements(hub: Hub, ts: PyDict): string[] {
     throw error;
   }
   const problems: string[] = [];
-  const written = stripDecisions(readText(md)); // 内核附的站主原文不算合同端写的
+  const written = stripGateCompat(stripDecisions(readText(md))); // 内核附的站主原文与门禁推代对照（第 237 轮）不算合同端写的
   const unparsed = unparsedCheckIds(written);
   if (unparsed.length) {
     problems.push(`Validation commands 里这几行调度器认不出、等于没写：${unparsed.join("、")}。检查编号要是一个大写字母加至少两位数字，例如 G01、R01（DoD 的“证据”里跟着改）`);

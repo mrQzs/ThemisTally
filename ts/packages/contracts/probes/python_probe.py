@@ -1582,6 +1582,15 @@ def op_hub_contract(request):
             value = getattr(kit_hub, fn)(kit_hub.Hub(Path(args[0])), *args[1:])
         elif fn == "carry_changes":  # 第 235 轮：第三个参数是 attempt 目录
             value = kit_hub.carry_changes(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]))
+        elif fn == "contract_gate_compat":  # 第 237 轮的纯函数：合同全文
+            value = kit_hub.contract_gate_compat(args[0])
+        elif fn == "gate_compat_diffs":  # 第 237 轮的纯函数：交回的二元组照列表
+            value = list(kit_hub.gate_compat_diffs(*args))
+        elif fn == "gate_hunks":  # 第 237 轮：第一个参数是仓库
+            value = kit_hub.gate_hunks(kit_hub.Hub(Path(args[0])), *args[1:])
+        elif fn == "gate_compat_report":  # 第 237 轮：第三个参数是 attempt 目录；交回的二元组照列表
+            found = kit_hub.gate_compat_report(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]))
+            value = None if found is None else list(found)
         elif fn in ("interrupted_attempt", "carry_back", "carry_source", "rework_source", "failed_attempt"):  # 交回 Path 或（Path, 原因）
             given = [kit_hub.Hub(Path(args[0]))] + args[1:] if fn in ("interrupted_attempt", "carry_back", "carry_source") else args
             found = getattr(kit_hub, fn)(*given)

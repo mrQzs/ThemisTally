@@ -8,11 +8,11 @@
 import { statSync } from "node:fs";
 import { mtimeUtcSeconds, utcNow } from "@themis/base/clock";
 import { readText } from "@themis/base/fsutil";
-import { PyCrash, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyJoinStrings, pyPercentD, pyPlus, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { PyCrash, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyJoinStrings, pyPercentD, pyPlus, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { pyCaught } from "@themis/base/pyexc";
 import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
-import { S, ci, cmpCodePoints, codePoints, pyLower, pyRegex, pyRstrip, pySplit, pySplitlines, pyStrip } from "@themis/base/pyre";
+import { S, ci, cmpCodePoints, codePoints, pyIntParse, pyLower, pyRegex, pyRstrip, pySplit, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
 import { PySet, hashKey, pyLess } from "@themis/base/pyset";
 import { pyEq } from "@themis/base/pyvalue";
@@ -22,7 +22,7 @@ import { compilePatterns, matches } from "@themis/dispatcher/patterns";
 import { getState } from "@themis/dispatcher/status";
 import { comparePaths } from "./audit.ts";
 import { EXIT_BLOCKED, RETURN_TARGETS } from "./constants.ts";
-import { contractPaths, tailFile } from "./contract.ts";
+import { GATE_COMPAT_KEYS, contractGateCompat, contractPaths, tailFile } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { git } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
@@ -30,6 +30,7 @@ import { budgetUsage } from "./prompt.ts";
 import { gatePattern, relativeTo, returnStages } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
+const CR = String.fromCharCode(13);
 const LF = String.fromCharCode(10);
 const NUL = String.fromCharCode(0);
 const TAB = String.fromCharCode(9);
@@ -423,6 +424,203 @@ export function carryChanges(hub: Hub, ts: PyDict, runDir: string): string | nul
   const outside = paths.filter((path) => !inside(path));
   if (outside.length) text += `${LF}合同 Scope 名单之外的文件：${outside.join("、")}`;
   return text;
+}
+
+/** 第 237 轮（候选 #121②）：交付信的“门禁对账”一栏每一类最多列几处、证据文件每一类最多列几处、片段最多显示几个字。 */
+export const GATE_COMPAT_SHOWN = 5;
+export const GATE_COMPAT_LISTED = 200;
+export const GATE_COMPAT_CLIP = 120;
+/** 对账的证据文件，在执行阶段的信箱目录里（%s 是 attempt 目录名）。 */
+export const GATE_COMPAT_FILE = "gate-compat-%s.json";
+
+/** 候选在旧门禁上的一段改动：文件、新文件里的起始行号、删掉的行与加上的行。 */
+export interface GateHunk {
+  readonly file: string;
+  readonly line: number;
+  readonly old: string[];
+  readonly new: string[];
+}
+
+/**
+ * kit_hub.gate_hunks（第 237 轮，候选 #121②）：候选相对基线在旧门禁上的改动。git diff -U0（不认改名、不管行尾回车），只看 tests/test_gate_*_baseline.py、
+ * 去掉本片的门禁；每一段交回文件、新文件里的起始行号、删掉的行与加上的行（去掉行尾的回车）。
+ */
+export function gateHunks(hub: Hub, ts: PyDict, base: string, tree: string): GateHunk[] {
+  const out = git(["-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--ignore-cr-at-eol", "--no-color", base, tree, "--",
+    "tests/test_gate_*_baseline.py", `:(exclude)${gatePattern(ts)}`], hub.repo, false);
+  const hunks: GateHunk[] = [];
+  let current: string | null = null;
+  let left = [0, 0];
+  const spanInt = (text: string): number => {
+    const value = pyIntParse(text);
+    if (value === null) throw new PyCrash("ValueError", `invalid literal for int() with base 10: ${pyRepr(text)}`);
+    return Number(value);
+  };
+  for (const raw of out.split(LF)) {
+    const line = raw.endsWith(CR) ? raw.slice(0, -1) : raw;
+    if (line.startsWith("diff --git ")) {
+      const at = line.indexOf(" b/");
+      current = at < 0 ? line : line.slice(at + 3);
+      left = [0, 0];
+    } else if (line.startsWith("@@ ") && current !== null) {
+      const spans = line.split(" ").slice(1, 3).map((part) => part.slice(1).split(","));
+      left = spans.map((span) => (span.length > 1 ? spanInt(span[1] as string) : 1));
+      hunks.push({ file: current, line: spanInt((spans[1] as string[])[0] as string), old: [], new: [] });
+    } else if (left[0] && line.startsWith("-")) {
+      (hunks.at(-1) as GateHunk).old.push(line.slice(1));
+      left[0] = (left[0] as number) - 1;
+    } else if (left[1] && line.startsWith("+")) {
+      (hunks.at(-1) as GateHunk).new.push(line.slice(1));
+      left[1] = (left[1] as number) - 1;
+    }
+  }
+  return hunks;
+}
+
+/** kit_hub.compat_replaced：把 text 里各条的原值同时换成新值（从左往右，同一处取最长的原值；原值是空串的不参加），交回（换过的文字，用到了哪几条）。 */
+function compatReplaced(text: string, rows: readonly (readonly [number, PyDict])[]): [string, Set<number>] {
+  const out: string[] = [];
+  const fired = new Set<number>();
+  let at = 0;
+  while (at < text.length) {
+    let best: readonly [number, PyDict] | null = null;
+    for (const item of rows) {
+      const old = pyStrValue(pyItem(item[1], "old"));
+      if (old && text.startsWith(old, at) && (best === null || old.length > pyStrValue(pyItem(best[1], "old")).length)) best = item;
+    }
+    if (best === null) {
+      out.push(text[at] as string);
+      at += 1;
+    } else {
+      out.push(pyStrValue(pyItem(best[1], "new")));
+      fired.add(best[0]);
+      at += pyStrValue(pyItem(best[1], "old")).length;
+    }
+  }
+  return [out.join(""), fired];
+}
+
+/** kit_hub.compat_alone：各条一起换对不上时，只用其中一条换得上也算（表里写的片段只管它那一行）；用到的那一条记进 used。 */
+function compatAlone(old: string, fresh: string, rows: readonly (readonly [number, PyDict])[], used: Set<number>): boolean {
+  for (const [index, row] of rows) {
+    const from = pyStrValue(pyItem(row, "old"));
+    if (from && old.includes(from) && old.split(from).join(pyStrValue(pyItem(row, "new"))) === fresh) {
+      used.add(index);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * kit_hub.gate_compat_diffs（第 237 轮，候选 #121②）：候选在旧门禁上的改动与合同 gate_compat 对账，交回（合同没写的门禁改动，合同写了、候选没改的条）。
+ * 一段改动里，删掉的每一行照这个文件的各条把原值换成新值（换成空行的算删掉了），加上的行里新值等于“原值为空”那几条的算新增的；剩下的两边行数相同
+ * 就逐行比（一起换对不上、单用一条换得上的也算），不同就按次序往后找对得上的：对不上的每一处记一条 {file, line, old, new}（去掉首尾空白，空行不算）。合同的一条，改动里一次也没用到，
+ * 而候选的这个文件里还有原值、没有新值（原值为空的：没有新值），记进第二类。texts 是候选里各个文件的全文（换行规整成 LF）。
+ */
+export function gateCompatDiffs(hunks: readonly GateHunk[], rows: readonly PyDict[], texts: ReadonlyMap<string, string>): [PyDict[], PyDict[]] {
+  const used = new Set<number>();
+  const unlisted: PyDict[] = [];
+  const field = (row: PyDict, key: string): string => pyStrValue(pyItem(row, key));
+  for (const hunk of hunks) {
+    const mine = rows.map((row, at) => [at, row] as const).filter(([, row]) => field(row, "file") === hunk.file);
+    const produced: [string, string][] = [];
+    for (const line of hunk.old) {
+      const [after, fired] = compatReplaced(line, mine);
+      for (const index of fired) used.add(index);
+      if (pyStrip(line) && pyStrip(after)) produced.push([line, after]);
+    }
+    const added: [number, string][] = [];
+    hunk.new.forEach((line, at) => {
+      const hit = mine.find(([, row]) => !field(row, "old") && pyStrip(field(row, "new")) === pyStrip(line));
+      if (hit !== undefined) used.add(hit[0]);
+      else if (pyStrip(line)) added.push([hunk.line + at, line]);
+    });
+    const pairs: [number, string, string][] = [];
+    if (produced.length === added.length) {
+      produced.forEach(([old, after], at) => {
+        const [number, fresh] = added[at] as [number, string];
+        if (after !== fresh && !compatAlone(old, fresh, mine, used)) pairs.push([number, old, fresh]);
+      });
+    } else {
+      let k = 0;
+      for (const [number, fresh] of added) {
+        let match = -1;
+        for (let at = k; at < produced.length; at += 1) {
+          if ((produced[at] as [string, string])[1] === fresh) {
+            match = at;
+            break;
+          }
+        }
+        if (match < 0) {
+          pairs.push([number, "", fresh]);
+          continue;
+        }
+        for (const [old] of produced.slice(k, match)) pairs.push([hunk.line, old, ""]);
+        k = match + 1;
+      }
+      for (const [old] of produced.slice(k)) pairs.push([hunk.line, old, ""]);
+    }
+    for (const [number, old, fresh] of pairs) {
+      unlisted.push(new Map<string, PyValue>([["file", hunk.file], ["line", BigInt(number)], ["old", pyStrip(old)], ["new", pyStrip(fresh)]]));
+    }
+  }
+  const unchanged: PyDict[] = [];
+  rows.forEach((row, at) => {
+    const text = texts.get(field(row, "file")) ?? "";
+    const [old, fresh] = [field(row, "old"), field(row, "new")];
+    const missing = old ? text.includes(old) && (!fresh || !text.includes(fresh)) : !text.includes(pyStrip(fresh));
+    if (!used.has(at) && missing) unchanged.push(new Map<string, PyValue>(GATE_COMPAT_KEYS.map((key) => [key, field(row, key)])));
+  });
+  return [unlisted, unchanged];
+}
+
+function compatClip(text: string): string {
+  if (!text) return "（空）";
+  const points = codePoints(text);
+  return `「${points.length <= GATE_COMPAT_CLIP ? text : `${points.slice(0, GATE_COMPAT_CLIP).join("")}…`}」`;
+}
+
+/**
+ * kit_hub.gate_compat_report（第 237 轮，候选 #121②）：执行端交差时，候选相对基线（candidate.json 的 base 到 tree）在旧门禁上的改动与派遣的那一份合同
+ * （attempt 的 plan.md）末尾的 gate_compat 对账，交回（交付信“门禁对账”一栏的文字，证据文件的内容）。只读：证据文件由 finishExec 写。候选在旧门禁上没改、
+ * 合同也没有 gate_compat，或者候选记录里没有 base、tree 时 null。
+ */
+export function gateCompatReport(hub: Hub, ts: PyDict, runDir: string): [string, PyDict] | null {
+  const candidate = readJson(purePathStr(runDir, "candidate.json"));
+  const [base, tree] = [pyGet(candidate, "base"), pyGet(candidate, "tree")];
+  if (!pyTruthy(base) || !pyTruthy(tree)) return null;
+  const rows = contractGateCompat(readText(purePathStr(runDir, "plan.md")));
+  const hunks = gateHunks(hub, ts, pyStrValue(base), pyStrValue(tree));
+  if (!hunks.length && !(rows !== null && rows.length)) return null;
+  const files = [...new Set((rows ?? []).map((row) => pyStrValue(pyItem(row, "file"))))].sort(cmpCodePoints);
+  const texts = new Map(files.map((name) => [name, git(["show", `${pyStrValue(tree)}:${name}`], hub.repo, false).split(`${CR}${LF}`).join(LF)] as const));
+  const [unlisted, unchanged] = gateCompatDiffs(hunks, rows ?? [], texts);
+  const evidence = relativeTo(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-5-exec`), GATE_COMPAT_FILE.replace("%s", purePathName(runDir))), hub.repo);
+  const changed = [...new Set(hunks.map((hunk) => hunk.file))].sort(cmpCodePoints);
+  const lines = [`候选相对基线 ${codePoints(pyStrValue(base)).slice(0, 10).join("")} 在旧门禁上改了 ${changed.length} 个文件、${hunks.length} 段；`
+    + `${rows !== null ? `合同的 gate_compat 有 ${rows.length} 条` : "合同里没有 gate_compat（推旧门禁的逐条表），改动都算合同没写的"}。`];
+  if (!unlisted.length && !unchanged.length) lines.push("对上了：候选在旧门禁上的改动都在表里，表里的每一条候选都改了（或基线里已是新值）。");
+  if (unlisted.length) {
+    lines.push(`合同没写的门禁改动 ${unlisted.length} 处：`);
+    for (const item of unlisted.slice(0, GATE_COMPAT_SHOWN)) {
+      lines.push(`- ${pyStrValue(pyItem(item, "file"))}:${pyStrValue(pyItem(item, "line"))} ${compatClip(pyStrValue(pyItem(item, "old")))} → ${compatClip(pyStrValue(pyItem(item, "new")))}`);
+    }
+  }
+  if (unchanged.length) {
+    lines.push(`合同写了、候选没改 ${unchanged.length} 条：`);
+    for (const row of unchanged.slice(0, GATE_COMPAT_SHOWN)) {
+      lines.push(`- ${pyStrValue(pyItem(row, "file"))}（${pyStrValue(pyItem(row, "test"))}）${compatClip(pyStrValue(pyItem(row, "old")))} → ${compatClip(pyStrValue(pyItem(row, "new")))}`);
+    }
+  }
+  lines.push(`全部列在 ${evidence}。只是报告、不挡交付：哪些改动算放宽旧门禁，由审核端与站主判断。`);
+  const record = new Map<string, PyValue>([
+    ["schema_version", "gate-compat.v1"], ["attempt", purePathName(runDir)], ["base", base], ["tree", tree],
+    ["table_rows", rows === null ? null : BigInt(rows.length)], ["files", changed], ["hunks", BigInt(hunks.length)],
+    ["unlisted_total", BigInt(unlisted.length)], ["unlisted", unlisted.slice(0, GATE_COMPAT_LISTED)],
+    ["unchanged_total", BigInt(unchanged.length)], ["unchanged", unchanged.slice(0, GATE_COMPAT_LISTED)],
+  ]);
+  return [lines.join(LF), record];
 }
 
 /** 这个候选之后，终审退回执行端时列的阻塞项（门禁热修补之后接着改要照它改）；没有时为空。 */

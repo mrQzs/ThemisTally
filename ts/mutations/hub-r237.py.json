@@ -1,0 +1,278 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "test_a_letter_for_a_task_that_is_not_active_waits_in_new_until_the_owner_replies or test_the_coordinator_rereads_the_state_under_the_lock_before_skipping or test_a_coordinator_turn_holding_a_stale_state_still_takes_the_owners_reply or test_a_busy_state_lock_falls_back_to_a_plain_read or test_the_contract_carries_its_gate_compat_table_at_the_end or test_contract_gate_compat_reads_back_only_a_well_formed_table or test_gate_compat_diffs_pairs_each_gate_change_with_the_table or test_the_exec_delivery_reconciles_old_gate_changes_with_the_contract_table"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "P01 不在状态锁里重读",
+      "file": "scripts/kit_hub.py",
+      "old": "        with DirLock(hub.root / \".lock\", wait_seconds=SETTLED_STATE_WAIT):\n            return hub.load_state()",
+      "new": "        if True:\n            return hub.load_state()"
+    },
+    {
+      "name": "P02 状态锁拿不到就报错",
+      "file": "scripts/kit_hub.py",
+      "old": "        if exc.code != EXIT_BLOCKED:\n            raise\n    return hub.load_state()",
+      "new": "        if True:\n            raise\n    return hub.load_state()"
+    },
+    {
+      "name": "P03 主任务不是进行中时不重读",
+      "file": "scripts/kit_hub.py",
+      "old": "            state = settled_state(self.hub)",
+      "new": "            state = state"
+    },
+    {
+      "name": "P04 blocked 的信跳过时照旧读掉",
+      "file": "scripts/kit_hub.py",
+      "old": "            if ts.get(\"status\") == \"blocked\":",
+      "new": "            if False:"
+    },
+    {
+      "name": "P05 不记下留着的信（每一步回来再看）",
+      "file": "scripts/kit_hub.py",
+      "old": "                self.parked.update((p.name, main) for p in paths)",
+      "new": "                self.parked.clear()"
+    },
+    {
+      "name": "P08 停止、结项的信也留在 new 里",
+      "file": "scripts/kit_hub.py",
+      "old": "                for path in paths:\n                    self.hub.take(path)",
+      "new": "                for path in []:\n                    self.hub.take(path)"
+    },
+    {
+      "name": "P06 选信不跳过留着的",
+      "file": "scripts/kit_hub.py",
+      "old": "            fresh = [p for p in letters if p.name not in self.parked]",
+      "new": "            fresh = letters"
+    },
+    {
+      "name": "P07 回合的主任务按最早那封（算上留着的）",
+      "file": "scripts/kit_hub.py",
+      "old": "        first = next((at for at, path in enumerate(paths) if path.name not in self.parked), 0)",
+      "new": "        first = 0"
+    },
+    {
+      "name": "P10 合同末尾不附对照",
+      "file": "scripts/kit_hub.py",
+      "old": "    if compat:\n        text += LF + gate_compat_section(compat)",
+      "new": "    if False:\n        text += LF + gate_compat_section(compat)"
+    },
+    {
+      "name": "P11 照抄带来的旧对照不去掉",
+      "file": "scripts/kit_hub.py",
+      "old": "    text = strip_gate_compat(strip_decisions(text)).rstrip() + ",
+      "new": "    text = strip_decisions(text).rstrip() + "
+    },
+    {
+      "name": "P12 本片自己的门禁不退回",
+      "file": "scripts/kit_hub.py",
+      "old": "        if row[\"file\"].startswith(own):",
+      "new": "        if False:"
+    },
+    {
+      "name": "P13 跨行只看原值",
+      "file": "scripts/kit_hub.py",
+      "old": "LF in row[\"old\"] or LF in row[\"new\"]",
+      "new": "LF in row[\"old\"]"
+    },
+    {
+      "name": "P14 原值等于新值不退回",
+      "file": "scripts/kit_hub.py",
+      "old": "        elif row[\"old\"] == row[\"new\"]:",
+      "new": "        elif False:"
+    },
+    {
+      "name": "P15 附录的 JSON 把中文转义了",
+      "file": "scripts/kit_hub.py",
+      "old": "json.dumps({key: row[key] for key in GATE_COMPAT_KEYS}, ensure_ascii=False)",
+      "new": "json.dumps({key: row[key] for key in GATE_COMPAT_KEYS}, ensure_ascii=True)"
+    },
+    {
+      "name": "P16 读回认不出代码块的收尾",
+      "file": "scripts/kit_hub.py",
+      "old": "body[at].rstrip() == \"```\"",
+      "new": "body[at].rstrip() == \"~~~\""
+    },
+    {
+      "name": "P17 读回跳过读不出来的一行",
+      "file": "scripts/kit_hub.py",
+      "old": "        except ValueError:\n            return None\n        if not isinstance(row, dict)",
+      "new": "        except ValueError:\n            continue\n        if not isinstance(row, dict)"
+    },
+    {
+      "name": "P18 读回不核四项都是文字",
+      "file": "scripts/kit_hub.py",
+      "old": "if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in GATE_COMPAT_KEYS):",
+      "new": "if not isinstance(row, dict):"
+    },
+    {
+      "name": "P19 未决标注的检查把附录也算上",
+      "file": "scripts/kit_hub.py",
+      "old": "written = strip_gate_compat(strip_decisions(read_text(md)))",
+      "new": "written = strip_decisions(read_text(md))"
+    },
+    {
+      "name": "P20 同一处取最短的原值",
+      "file": "scripts/kit_hub.py",
+      "old": "len(row[\"old\"]) > len(best[1][\"old\"])",
+      "new": "len(row[\"old\"]) < len(best[1][\"old\"])"
+    },
+    {
+      "name": "P21 换成空行的不算删掉",
+      "file": "scripts/kit_hub.py",
+      "old": "            if line.strip() and after.strip():",
+      "new": "            if line.strip():"
+    },
+    {
+      "name": "P22 不认原值为空的新增条",
+      "file": "scripts/kit_hub.py",
+      "old": "            hit = next((index for index, row in mine if not row[\"old\"] and row[\"new\"].strip() == line.strip()), None)",
+      "new": "            hit = None"
+    },
+    {
+      "name": "P23 行数不同时不往后找",
+      "file": "scripts/kit_hub.py",
+      "old": "                match = next((at for at in range(k, len(produced)) if produced[at][1] == new), None)",
+      "new": "                match = k if k < len(produced) and produced[k][1] == new else None"
+    },
+    {
+      "name": "P24 加上的空行也算",
+      "file": "scripts/kit_hub.py",
+      "old": "            elif line.strip():\n                added.append(",
+      "new": "            else:\n                added.append("
+    },
+    {
+      "name": "P32 单用一条换得上的不算",
+      "file": "scripts/kit_hub.py",
+      "old": "                if after != new and not compat_alone(old, new, mine, used):",
+      "new": "                if after != new:"
+    },
+    {
+      "name": "P25 行号不加段内的偏移",
+      "file": "scripts/kit_hub.py",
+      "old": "                added.append((hunk[\"line\"] + at, line))",
+      "new": "                added.append((hunk[\"line\"], line))"
+    },
+    {
+      "name": "P26 两代都在也算没改",
+      "file": "scripts/kit_hub.py",
+      "old": "(not row[\"new\"] or row[\"new\"] not in text)",
+      "new": "(True)"
+    },
+    {
+      "name": "P27 改动里用到过也算没改",
+      "file": "scripts/kit_hub.py",
+      "old": "        if at not in used and (",
+      "new": "        if ("
+    },
+    {
+      "name": "P28 新增的条不查候选里有没有",
+      "file": "scripts/kit_hub.py",
+      "old": "                               else row[\"new\"].strip() not in text):",
+      "new": "                               else False):"
+    },
+    {
+      "name": "P29 不去掉本片的门禁",
+      "file": "scripts/kit_hub.py",
+      "old": "\":(exclude)%s\" % gate_pattern(ts)], hub.repo, check=False)",
+      "new": "\":(exclude)tests/none.py\"], hub.repo, check=False)"
+    },
+    {
+      "name": "P30 白盒也算进旧门禁",
+      "file": "scripts/kit_hub.py",
+      "old": "\"tests/test_gate_*_baseline.py\", \":(exclude)",
+      "new": "\"tests/test_gate_*.py\", \":(exclude)"
+    },
+    {
+      "name": "P31 行号取旧文件的",
+      "file": "scripts/kit_hub.py",
+      "old": "\"line\": int(spans[1][0])",
+      "new": "\"line\": int(spans[0][0])"
+    },
+    {
+      "name": "P34 没有表也写条数",
+      "file": "scripts/kit_hub.py",
+      "old": "\"合同的 gate_compat 有 %d 条\" % len(rows) if rows is not None else",
+      "new": "\"合同的 gate_compat 有 %d 条\" % len(rows or []) if True else"
+    },
+    {
+      "name": "P35 都对上了也不说",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not unlisted and not unchanged:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P36 信里少列一处",
+      "file": "scripts/kit_hub.py",
+      "old": "GATE_COMPAT_SHOWN, GATE_COMPAT_LISTED, GATE_COMPAT_CLIP = 5, 200, 120",
+      "new": "GATE_COMPAT_SHOWN, GATE_COMPAT_LISTED, GATE_COMPAT_CLIP = 4, 200, 120"
+    },
+    {
+      "name": "P37 片段不截",
+      "file": "scripts/kit_hub.py",
+      "old": "(text if len(text) <= GATE_COMPAT_CLIP else text[:GATE_COMPAT_CLIP] + \"…\")",
+      "new": "(text)"
+    },
+    {
+      "name": "P38 证据写到别的阶段目录",
+      "file": "scripts/kit_hub.py",
+      "old": "        write_text_atomic(hub.task_dir(\"%s-5-exec\" % ts[\"task\"]) / (GATE_COMPAT_FILE % run_dir.name),",
+      "new": "        write_text_atomic(hub.task_dir(\"%s-4-exec\" % ts[\"task\"]) / (GATE_COMPAT_FILE % run_dir.name),"
+    },
+    {
+      "name": "P39 交付信没有这一栏",
+      "file": "scripts/kit_hub.py",
+      "old": "        fields[\"门禁对账\"] = compat[0]",
+      "new": "        fields[\"门禁对帐\"] = compat[0]"
+    },
+    {
+      "name": "P40 读的不是派遣的那一份合同",
+      "file": "scripts/kit_hub.py",
+      "old": "    rows = contract_gate_compat(read_text(run_dir / \"plan.md\"))",
+      "new": "    rows = contract_gate_compat(read_text(run_dir / \"contract.md\"))"
+    },
+    {
+      "name": "P41 合同端的提示里没有这一条",
+      "file": "scripts/kit_hub.py",
+      "old": "            parts.append(GATE_COMPAT_NOTE)",
+      "new": "            parts.append(\"\")"
+    },
+    {
+      "name": "P42 交差示例里没有 gate_compat",
+      "file": "scripts/kit_hub.py",
+      "old": "推旧门禁一代时再加 \"gate_compat\": [{\"file\": \"<tests/test_gate_tNNN_baseline.py>\", ",
+      "new": "推旧门禁一代时再加 \"gate_compats\": [{\"file\": \"<tests/test_gate_tNNN_baseline.py>\", "
+    },
+    {
+      "name": "S01 schema 的门禁文件不限",
+      "file": "scripts/hub/schemas/contract.json",
+      "old": "\"pattern\": \"^tests/test_gate_t[0-9]+_baseline[.]py$\"",
+      "new": "\"pattern\": \"^tests/test_gate_\""
+    },
+    {
+      "name": "S02 schema 一条不要求原值",
+      "file": "scripts/hub/schemas/contract.json",
+      "old": "\"required\": [\"file\", \"test\", \"old\", \"new\"]",
+      "new": "\"required\": [\"file\", \"test\", \"new\"]"
+    },
+    {
+      "name": "S03 schema 把 gate_compat 当必填",
+      "file": "scripts/hub/schemas/contract.json",
+      "old": "\"required\": [\"letter\", \"report\", \"state\", \"contract_md\"]",
+      "new": "\"required\": [\"letter\", \"report\", \"state\", \"contract_md\", \"gate_compat\"]"
+    }
+  ]
+}

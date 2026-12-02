@@ -4306,6 +4306,43 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - totals 不带 token：任务书要的是“同 metrics 的 tasks 一行的口径”，tasks 一行没有 token；界面要的话由每回合的 token 自己加，或者下一轮在 totals 后面加 prompt_tokens、output_tokens（同 metrics 的 totals）。
   - output_ok 是从记录推出的，不读账本的 turn.finished：两者在主仓库 1895 个回合上逐个相同，推出的不用多扫一遍 4 MB 的账本、记录在账本缺行时也有值。
 
+### 第 237 轮：协调人跳过不是进行中的主任务之前拿着状态锁重读一次，blocked 的信不读、留在 new 里等站主回信一起办（候选 #120）；推旧门禁一代时合同端另交 gate_compat，内核附在合同末尾，执行端交差后拿候选在旧门禁上的改动与它对账（候选 #121②）
+
+- **起因**：
+  - #120：12-02 02:36:03Z 站主照内核阻塞信的指引 `send T089 --type 回复`。owner_send 拿着信箱的状态锁（.agent/mailbox/.lock）先投信、再把 blocked 改回 active、存盘；一秒后在跑的 T089 runner 在这两步之间读了状态（Engine.step 先选信、后 load_state），读到 blocked，coordinator_turn 把信读进 cur、记 coordinator.skipped。之后状态已是 active，却再没有信唤醒协调人，站主 03:07Z 重发同一封信才恢复。
+  - #121②：T089 推六份旧门禁的“27 系”到 28，用户 12-01 的测试规则只许照合同事先逐条写明的改动照实改。合同端手抄的兼容性表 12-02 一天 v4→v9，位置写错、连漏几处，每轮靠一审人工比对才查出。
+- **#120 改法**（Python 与 TS 两份）：
+  - settled_state（TS 的 settledState）：拿着状态锁重读 state.json。send 拿着同一把锁投信、改状态，锁里读到的一定是它存完的。锁被别的命令占着、SETTLED_STATE_WAIT（5 秒）拿不到时照常读：那时投这封信的 send 早已存完（task cleanup 拿着锁删 worktree，可能几十秒；不兜这一下，HubError 会进 report_step_error，写一封阻塞信、信又没读，下一步再来一遍）。
+  - coordinator_turn：主任务不是 active 时先 settled_state 重读、后面整个回合用重读的那一份；还不是 active 才跳过，记 coordinator.skipped（原因的写法不变）。blocked 的不读信，留在 new 里，文件名记进 Engine.parked；停止、结项的照旧读掉（只有站主回信能把 blocked 改回 active，另外两种不会回来，留着只会一直挂在 status 的未读里）。读信挪到判断之后（以前先读后判）。
+  - next_job 选“最早那封”时跳过 parked 里的；coordinator_turn 的主任务也按第一封不在 parked 里的信定（没登记的照旧只读那一封）。这个主任务来了新信（站主回信改回 active 一定带着一封）就连同留着的一起办；同一个 Engine 不每一步都回来看一遍。parked 只在一个 runner 进程里：新起的 runner 第一步看一次、记一次跳过；supervisor 本来就不给不是进行中的主任务起 runner（tasks_with_work）。
+- **#121② 改法**（Python 与 TS 两份）：
+  - 合同端交差 schema（scripts/hub/schemas/contract.json，两边共用）加可选的 gate_compat：数组，每条 {file（`^tests/test_gate_t[0-9]+_baseline[.]py$`）、test、old、new}。合同端提示的“合同要求”加一条（GATE_COMPAT_NOTE：推旧门禁一代时给，一处改动一条，old 照基线逐字抄这一行、去掉行首缩进，新增一行 old 写空串、删掉一行 new 写空串，跨几行拆开），交差示例（ROLE_EXTRA_OUTPUT）带上它。
+  - accept_contract：schema 之外再核三条（本片自己的门禁、跨行、原值等于新值，gate_compat_problems），不过就退回、不写文件；过了就把合同端写的正文里照抄来的旧对照去掉（strip_gate_compat），在站主决定之前附一节“## 门禁推代对照（内核附，合同端交的 gate_compat）”：一段说明加一个 json 代码块，一行一条 JSON（gate_compat_section）。热修补、重派的升版照复制，派遣的 attempt 里 plan.md 就带着它；contract_requirements 的未决标注、检查行编号只看去掉两节附录的正文。调度器的 derive-json 对附了这一节的合同交出逐字相同的 JSON，validate 不多报（ui/r237_validate_probe.py）。
+  - 不解析现有的兼容性表：T089 的 v5–v9 表里有“→ E1…E7”“照上面那张表逐条替换”“同一句里的 X 改 Y”“marks_new 五条 → E1、E2…”，v5 有 25 格、v9 有 10 格一个“原值 → 新值”都认不出（回放里的启发式读法），可靠不了。结构化字段最小：一个可选的数组，内核只多写一节、读回一节。
+  - 对账（finish_exec，内核 check 之后、交付信写好之前）：gate_compat_report 取 candidate.json 的 base 到 tree，`git diff -U0 --no-renames --ignore-cr-at-eol`，只看 tests/test_gate_*_baseline.py、去掉本片门禁（gate_hunks）；表从派遣的那一份合同（attempt 的 plan.md）读回（contract_gate_compat）。gate_compat_diffs 的单位是“原值 → 新值”：
+    - 一段改动里，删掉的每一行照这个文件的各条把原值同时换成新值（从左往右，同一处取最长的原值），换成空行的算删掉；加上的行里等于“原值为空”那几条的算新增；剩下的两边行数相同就逐行比（一起换对不上、单用一条换得上的也算：表里写的片段只管它那一行），不同就按次序往后找；对不上的每一处记“合同没写的门禁改动”{file, line（新文件的行号）, old, new}，空行不算；
+    - 表里一条在改动里一次也没用到，而候选的这个文件里还有原值、没有新值（原值为空的：没有新值），记“合同写了、候选没改”。返工接着改的 attempt，表里先前 attempt 已经改好的条在它的基线里就是新值，不算没改。
+  - 交付信加一栏“门禁对账”：一行总述（候选相对基线在旧门禁上改了几个文件、几段；合同的 gate_compat 有几条，或“合同里没有 gate_compat…改动都算合同没写的”），两类各列前 5 处（片段超过 120 个字截断），都对上时写“对上了”，最后一行指向证据文件、写明只是报告、不挡交付。全部（每类最多 200 处）另存 .agent/mailbox/tasks/<T>-5-exec/gate-compat-<attempt>.json（gate-compat.v1），各阶段的输入目录都复制得到。候选在旧门禁上没改、合同也没有 gate_compat，或者候选记录里没有 base、tree 时没有这一栏。exec-recheck 也走 finish_exec，照样重算。
+- **测试**：
+  - test_kit_hub 新加 8 条：停着的主任务的信留在 new、第二步不回来、站主回信后两封一起办，别的主任务的信不被留着的挡住（同一个 Engine 跨几步，Python 自己的）；注入读状态的钩子（锁外读到的都是旧的 blocked）时协调人在锁里重读、照常办；拿一份旧状态调 coordinator_turn 照常办，真停着的留着、停止了的照旧读掉；状态锁被占着时等满时限照常读；accept_contract 附上对照（站主决定之前、一行一条 JSON、反斜杠照 JSON 转义）、照抄再交去掉旧对照、四种退回、附录里的“待确认”不报未决标注，schema 与提示；读回只认收了尾、每行四项都是文字的表；对账的各条规则（21 条表、12 段改动，另有一段行数不同、要往后找的）；执行端交差的一栏、证据文件、没有表、都对上、没有改动、候选记录没有 base。
+  - 新契约 hub-r237：pytest 的场景（上面能逐次重放的五条，coordinator_turn 2 次、accept_contract 4 次、finish_exec 2 次，gate_compat_report 4 次、contract_requirements 2 次，contract_gate_compat 12 次、gate_compat_diffs 3 次，Python、Node、Bun 三边重放）；手写场景三条（拿旧状态办站主回信、状态锁的持有者已经不在：接管、用完放掉；持有者活着：三边各等满 5 秒照常读；真的 cmd_run：停着的主任务的信只记一次跳过、留在 new，别的主任务照办，回信改回 active 时连同留着的那封一起办）。
+  - 改了的旧断言：没有。hub-step-scenes 里“不是进行中的主任务跳过”那条只核跳过的原因，照旧过；它的信现在留在 new 里，那条用例没有断言信去了哪里。
+- **回放**（ui/r237_replay.py，T089 的 attempt-001、002、003 的 candidate.json 与合同 v4–v9 的冻结副本，前后哈希不变）：老合同没有 gate_compat，回放里用启发式读出兼容性表（只在回放里，内核不读）、照内核的格式附上，再经 python_probe、Node 与 Bun 的 ts_probe 跑 gate_compat_report，12 对三边逐字节相同。结果（合同没写的 / 合同写了、候选没改）：
+  - attempt-003 对 v9（派遣的那一版）：0 / 0，交付信那一栏写“对上了”。一起换时表里 t079 那条“同一句里的 `26` 改 `28`”会把“应改 26”也换掉，第一遍报了 2 处，加了“单用一条换得上也算”之后是 0。attempt-003 对 v8 也是 0 / 0：它改的那一句在 v8 里作为别的行的片段出现过，对账只比文字、不看位置。
+  - attempt-002（基线是 attempt-001 的候选）：对 v4（没有兼容性一节）143 / 0；对 v5 71 / 0，其中落在后来人工补上的地方：t076 S10 7 处（v5 把位置写成 19–20 行）、t080 :630 一带 2 处与 :650 一带 1 处（v8 补的）、t080 的 T079_DIRECT_WANT 与注释 3 处（v9 补的）；对 v6、v7（v6 是派遣的那一版）29 / 0，对 v8 29 / 2。v6 之后 t080 :630、:650 不再报：那几行的文字在 v6 的表里作为别处的片段出现过。剩下的 29 处多是启发式读不出的格（“→ E1…E7”“照表逐条替换”）与表本身的写法（t076 :900 表写“-2→-3、-1 保留”，候选是插了一个 -8）。
+  - attempt-001（v5 派遣，基线是原来的门禁）：对 v4 92 / 0；对 v5–v8 64 / 83–112。没写的 64 处多是 t042 时限数组那段（v5 写“照上面那张表逐条替换”，读不出）；没改的 83 条是 t076、t079、t080 的表行在候选里还是原值：这一次执行端只推了 t042、t072、t073 的大部分。
+  - 任务书期望“a001、a002 对 v4–v8 报出一审后来人工找到的漏项”：对 v5 报出了（t076 S10、t080 :630/:650、t080 的 T079_DIRECT_WANT）；对 v6–v8 没报出 t079 :799、t080 :630/:650，原因是老表写的是片段，同样的文字在表里别处出现过，只比文字的对账放过了它们。合同端照新提示一行一条写整行时，这类情形少得多，但同一个文件里两行文字相同仍会互相顶替（对账不看行号）。
+- **钉住面**：gate_readers 查过改动的文件：kit_hub.py 由 t083、t086 按名字读（连同 t079、t073、t080、t085 的链），整套门禁在检查里；契约与 schema、TS 源码没有门禁读。在跑的主任务 T091（凭据录入加验证选项）的合同 v1 与门禁 tests/test_gate_t091_baseline.py（它的门禁工作区里）搜 gate_compat、门禁对账、coordinator.skipped、contract_md、kit_hub、hub/src 与各改动文件名：一处也没有。T091 的 Scope 里有 tests/test_gate_t021_baseline.py：它若在本轮落地之后交差，交付信会多一栏“门禁对账”（v1 合同没有 gate_compat，t021 上的改动都会列成合同没写的），只是报告。
+- **变异**：新写 hub-r237.py.json（Python 43 条，跑 test_kit_hub 第 237 轮的 8 条）、hub-r237.ts.json（TS 32 条，契约的 pytest 场景）、hub-r237-scenes.ts.json（TS 7 条，契约的手写场景）与 hub-r237-prompt.ts.json（TS 2 条，hub-prompt 的采样重放），每条规则至少一条：重读在锁里、锁拿不到照常读、不重读、blocked 的读掉、停止的留着、不记 parked、选信与定主任务不跳过 parked；附录不附、旧的不去掉、三种退回、JSON 转义、读回的收尾、坏行、四项、未决标注看附录；对账的最长原值、单用一条、换成空行算删掉、新增条、往后找、空行、行号、两代都在、用到过、新增条查有没有、本片门禁、白盒、新文件行号；信的条数、都对上、五处、120 字、证据位置、栏名、读的 plan.md；提示与交差示例；schema 的门禁文件、原值必填、gate_compat 可选。
+  - 车道里第一遍：py 42/43、ts 31/32、scenes 6/7、prompt 2/2。漏的三条：P20、W12（同一处取最短的原值）——加了“单用一条换得上也算”之后，旧用例那一行单用最长那条就对上了，测不出最长优先；用例改成一行要两条一起换（k = 27 条; m = 5）。E06（TS 选信不跳过 parked）——coordinatorTurn 定主任务时也跳过 parked，只有“只剩留着的信”那一步才分得出，cmd_run 场景原来没有这样的一步；改成第三、四步只剩留着的那封（T001 还停着）、第五步回信才来。另一个车道时段补跑（round237/followup.txt）：P20 1/1（挂在对账规则那条）、W12 1/1（挂在契约的纯函数重放，TS 与当时的结果不同）、手写场景整份 7/7（E06 挂在 cmd_run 场景）。合计 py 43/43、ts 32/32、scenes 7/7、prompt 2/2。
+  - 挨着改动的旧变异单跑：hub-i2.ts N01 C01 C02 C03 X01 5/5（next_job 与协调人回合），hub-r235.py C05、hub-r235.ts V05、hub-r233.py P40 各 1/1。
+  - 挂在哪：py 各条挂在第 237 轮那 8 条上（锁的两条在钩子与锁被占的用例，读信与 parked 在停着的主任务那条，停止的留着在旧状态那条）；scenes 各条挂在对应的手写场景；prompt 两条挂在 hub-prompt 的“记到的顶层调用三边重放逐字相同”（TS 的提示与 Python 不同）。都是退出码 1。
+- **检查**（round237/checks.txt，一个车道时段 15:34:02–16:47:10Z，约 73 分钟；head e3768409，基于 themis-3.0 0c087512，期间末端没动，前后工作区都干净）：锚点 315 份、失效 0；lint_round_checks --changed-from 通过；tsc 0 错；元测试 4 份 22 条；kernel_impl 193；test_kit_hub 497（原有 489 加第 237 轮 8 条）；契约 hub-r237 5、Engine 一组（hub-step、hub-step-scenes、hub-engine、hub-quiesce）23、runner 一组（hub-runner、hub-runner-scenes、hub-turn、hub-heavy-scenes）47、合同一组（hub-contract、hub-contract-flow、hub-contract-repo）40、执行一组（hub-runexec、hub-runexec-scenes、hub-r235、hub-r233）20、提示一组（hub-prompt、hub-shadow）39，都带 --maxWorkers=4 --minWorkers=1；整套门禁基准 tests/test_gate_*_baseline.py 1500 条全过（18 分 27 秒）；回放通过；变异如上。本轮改了 kit_hub.py（t083、t086 按名字读，连同读 t079、t073 的链），都在整套里。车道跑完之后补了两处用例（对账那条多一行要两条一起换的，cmd_run 场景多两步只剩留着的信），另一个车道时段（17:09:15–17:13:28Z）补跑：锚点 315、失效 0；tsc 0 错；第 237 轮 8 条全过；hub-r237 5 条全过；三条漏网变异如上。本节是那之后插进来的，插入之后在车道里单跑读这份文档的 t001。
+- **没做**：
+  - 不解析现有的兼容性表（理由见上）；合同模板 .agents/skills/plan-task/contract-template.md 没加这一项（任务书没要，那是技能的唯一来源）。
+  - 停止、结项的主任务的信照旧读掉，没有留在 new 里（任务书写的是“跳过时不 take”，这里只对 blocked 这样做；要连另外两种也留着，改一行）。
+  - 对账只比“原值 → 新值”的文字，不看用例名与行号；表里的行号写错（T089 v5 的 t076）不影响对账，只要原值对。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

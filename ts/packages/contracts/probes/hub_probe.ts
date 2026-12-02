@@ -60,7 +60,7 @@ import { boundSpec, executorLine, hubBindings } from "@themis/hub/bindings";
 import { isolationEvent, quizsBudgetStop, quizsLiveFiles, quizsUnready } from "@themis/hub/quizs";
 import * as constants from "@themis/hub/constants";
 import {
-  answersQuestion, budgetProblems, contractDigest, contractPaths, contractRequirements, decisionsSection, dodCoverageProblems, externalFactProblems,
+  answersQuestion, budgetProblems, contractDigest, contractGateCompat, contractPaths, contractRequirements, decisionsSection, dodCoverageProblems, externalFactProblems,
   frozenPaths, hollowBaselineProblems, normalizeIdentity, normalizeMarkup, pytestOutcomes, scopeMissingPrefix, stripDecisions, tail, tailFile, unparsedCheckIds, unverifiedFacts,
 } from "@themis/hub/contract";
 import {
@@ -90,7 +90,7 @@ import {
 } from "@themis/hub/taskstate";
 import {
   addModifiedFiles, attemptsLeft, carryBack, carryChanges, carryProblem, carrySource, carryable, checksPassed, crashCancelled, cutOff, emptyCommit, failedAttempt,
-  failedChecksBrief, failureLines, latestCarryable,
+  failedChecksBrief, failureLines, latestCarryable, type GateHunk, gateCompatDiffs, gateCompatReport, gateHunks,
   gateClaims, interruptedAttempt, jevFlag, latestChecks, reportLeftovers, retrySection, reworkCommits, reworkSection, reworkSource, returnedBlockers, unfinishedWhy,
   unreportedGateClaims,
 } from "@themis/hub/exec";
@@ -767,6 +767,23 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
         break;
       case "carry_changes": // 第 235 轮：第三个参数是 attempt 目录
         value = carryChanges(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
+        break;
+      case "contract_gate_compat": // 第 237 轮的纯函数：合同全文
+        value = contractGateCompat(textOf(a));
+        break;
+      case "gate_compat_diffs": { // 第 237 轮的纯函数：每段改动照 GateHunk 建，候选文件的全文是字典
+        const hunks = (a as PyDict[]).map((hunk): GateHunk => ({
+          file: textOf(hunk.get("file")), line: Number(hunk.get("line")), old: hunk.get("old") as string[], new: hunk.get("new") as string[],
+        }));
+        value = gateCompatDiffs(hunks, b as PyDict[], new Map([...dictOf(args[2])].map(([key, text]) => [String(key), textOf(text)])));
+        break;
+      }
+      case "gate_hunks": // 第 237 轮：第一个参数是仓库；每段交回成字典（同 Python）
+        value = gateHunks(new Hub(textOf(a)), dictOf(b), textOf(args[2]), textOf(args[3]))
+          .map((hunk) => new Map<string, PyValue>([["file", hunk.file], ["line", BigInt(hunk.line)], ["old", hunk.old], ["new", hunk.new]]));
+        break;
+      case "gate_compat_report": // 第 237 轮：第三个参数是 attempt 目录
+        value = gateCompatReport(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
         break;
       case "interrupted_attempt": // 交回 Path 或（Path, 原因），同 python_probe.py
         value = interruptedAttempt(new Hub(textOf(a)), dictOf(b));

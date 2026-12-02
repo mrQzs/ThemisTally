@@ -1,0 +1,29 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-prompt.contract.test.ts",
+    "-t",
+    "记到的顶层调用三边重放逐字相同",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "W40 TS 合同端的提示里没有这一条",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "parts.push(GATE_COMPAT_NOTE); // 第 237 轮",
+      "new": "parts.push(\"\"); // 第 237 轮"
+    },
+    {
+      "name": "W41 TS 交差示例里没有 gate_compat",
+      "file": "ts/packages/hub/src/constants.ts",
+      "old": "推旧门禁一代时再加 \"gate_compat\": [{\"file\": \"<tests/test_gate_tNNN_baseline.py>\", ",
+      "new": "推旧门禁一代时再加 \"gate_compats\": [{\"file\": \"<tests/test_gate_tNNN_baseline.py>\", "
+    }
+  ]
+}

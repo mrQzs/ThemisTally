@@ -198,7 +198,8 @@ export const OUTPUT_SPECS: Readonly<Record<string, string>> = {
 /** 各岗位另加的输出要求（逐字进提示词）。 */
 export const ROLE_EXTRA_OUTPUT: Readonly<Record<string, string>> = {
   planner: "另加 \"external_facts\": [{\"fact\": \"<计划依赖的仓库外事实>\", \"source\": \"<出处>\", \"verified\": \"<核实的命令与结果；没核实就写“未核实”>\"}]，没有仓库外事实就写 []",
-  contract: "另加 \"contract_md\": \"<合同 Markdown 全文>\"",
+  contract: '另加 "contract_md": "<合同 Markdown 全文>"；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
+    + '"test": "<用例名或函数名>", "old": "<原值>", "new": "<新值>"}]（见“合同要求”）',
   gate: "战后模式把变异清单写进工作目录根下的 mutation-spec.json：{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}，输出里另加 \"mutation_spec_file\": \"mutation-spec.json\"，不要再把清单抄进输出（内核读的就是这个文件）；commands 里每一条都是检验命令，每条变异缺省要被每一条抓住，某条命令本来就测不到的变异（例如静态检查碰不到的行为改动），在那一条里加 \"expect_missed\": [\"<命令 id>\"]（至少留一条命令抓它，终审会看）；安装依赖这类准备步骤不要放进 commands：mutate 在你的工作目录里原地跑，依赖在你的回合里照合同的 setup 装好就在；交差前在工作目录里把 commands 每条跑一遍、都要退出 0（mutate 的基线就是这一步，缺依赖、cwd 错、路径错都能当场发现）；确实测不出来的等价改写，在那一条里加 \"equivalent\": \"<为什么改了行为也不变>\"（终审会逐条复核），其余每条都必须被抓住；执行端改动的每个非测试文件至少一条变异，确实没法变异的（例如二进制文件）另加 \"unmutated\": [{\"file\": \"<相对路径>\", \"reason\": \"<为什么>\"}]（终审会复核）；候选不满足合同写明的行为时另加 \"candidate_defects\": [{\"test\": \"<红的用例 node id 或函数名>\", \"contract\": \"<合同原文>\", \"where\": \"<候选文件:行>\"}]（这时可以不给 mutation_spec_file）",
   audit: "letter 里最后这三项都要写（在 letter 的花括号里面，不和 report 平级）：\"conclusion\"（结论）: \"通过|返工\"（交付以外的信写“无”）；\"return_to\"（退回）: \"合同端|门禁端|战后门禁|执行端|规划端\"（一审只能退回规划端、合同端、门禁端；几个对象都要改时用“、”隔开，例如 \"合同端、门禁端\"；不是返工写“无”）；\"blockers\"（阻塞项）: \"<逐条列出必须改的问题，只列会导致打回的；退回几个对象时注明每条归谁>\"（不是返工写“无”）",
 };
@@ -210,6 +211,11 @@ export const MIN_ATTEMPTS_LEFT = 2;
 /** 第 233 轮（候选 #112①）：ts 包里跑整套 vitest 的检查要限并发。合同端写 Validation commands 的说明与 GATE_PITFALLS 都用这一句。 */
 export const VITEST_WORKERS_NOTE = "ts 包里跑整套 vitest 的检查，一律带 `--maxWorkers=4 --minWorkers=1`（两个一起给：vitest 2.1.8 只给 max 会 RangeError；"
   + "默认按核数开 worker，每个再起 Python/Node/Bun 子进程，本机 16 核、提交上限 20 GB 跑不下）";
+/** 第 237 轮（候选 #121②）：合同端的“合同要求”里推旧门禁一代时给 gate_compat 的那一条。 */
+export const GATE_COMPAT_NOTE = "- 推旧门禁一代（改别的主任务的 tests/test_gate_*_baseline.py）时，交差输出里另给 gate_compat，一处改动一条：file 写门禁文件，"
+  + "test 写用例名或函数名（模块级的写“（模块级）”），old 照基线上的文件逐字抄这一行（去掉行首缩进），new 写改成的这一行；"
+  + "新增一行 old 写空串，删掉一行 new 写空串，跨几行的改动拆成每行一条。内核把它附在合同末尾，执行端交差后拿候选在旧门禁上的改动"
+  + "与它逐条对账，多的、少的写进交付信（只报告）。不推旧门禁就不给。";
 /** 门禁测试实际撞过的坑（第 52 轮）：开工时交给门禁端自查。 */
 export const GATE_PITFALLS: readonly string[] = [
   "只用已安装版本里有的 API：先在 node_modules 里查。@testing-library/dom 10.4.0 的 fireEvent 没有 hashChange，要写 fireEvent(window, new HashChangeEvent('hashchange'))（T011）。",

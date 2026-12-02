@@ -1,0 +1,59 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r237.contract.test.ts",
+    "-t",
+    "第 237 轮：手写场景",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "E01 TS 不在状态锁里重读",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "lock = new DirLock(purePathStr(hub.root, \".lock\"), SETTLED_STATE_WAIT).acquire();",
+      "new": "return hub.loadState();"
+    },
+    {
+      "name": "E02 TS 状态锁拿不到就报错",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    if (!(error instanceof HubError) || error.code !== EXIT_BLOCKED) throw error;\n    return hub.loadState();",
+      "new": "    throw error;\n    return hub.loadState();"
+    },
+    {
+      "name": "E03 TS 主任务不是进行中时不重读",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "state = settledState(this.hub);",
+      "new": "state = given;"
+    },
+    {
+      "name": "E04 TS blocked 的信跳过时照旧读掉",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "      if (pyEq(pyGet(ts, \"status\"), \"blocked\")) {",
+      "new": "      if (false) {"
+    },
+    {
+      "name": "E05 TS 不记下留着的信（每一步回来再看）",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "for (const name of names) this.parked.set(name, main);",
+      "new": "this.parked.clear();"
+    },
+    {
+      "name": "E06 TS 选信不跳过留着的",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "const first = letters.find((path) => !this.parked.has(purePathName(path)));",
+      "new": "const first = letters[0];"
+    },
+    {
+      "name": "E07 TS 回合的主任务按最早那封（算上留着的）",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "const first = Math.max(0, paths.findIndex((path) => !this.parked.has(purePathName(path))));",
+      "new": "const first = 0;"
+    }
+  ]
+}

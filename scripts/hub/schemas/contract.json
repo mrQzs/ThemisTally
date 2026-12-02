@@ -22,6 +22,21 @@
     },
     "report": {"type": "string", "minLength": 1, "description": "report.md 全文"},
     "state": {"type": "string", "description": "state.md 全文"},
-    "contract_md": {"type": "string", "minLength": 1, "description": "合同 Markdown 全文，第一行是“# TASK: <合同任务名>”"}
+    "contract_md": {"type": "string", "minLength": 1, "description": "合同 Markdown 全文，第一行是“# TASK: <合同任务名>”"},
+    "gate_compat": {
+      "type": "array",
+      "description": "第 237 轮：推旧门禁一代（改别的主任务的 tests/test_gate_*_baseline.py）时逐条列出的改动，一处一行；内核附在合同末尾，执行端交差后拿候选在旧门禁上的改动与它对账。不推旧门禁就不给",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "test", "old", "new"],
+        "properties": {
+          "file": {"type": "string", "pattern": "^tests/test_gate_t[0-9]+_baseline[.]py$"},
+          "test": {"type": "string", "minLength": 1, "description": "用例名或函数名；模块级的写“（模块级）”"},
+          "old": {"type": "string", "description": "基线文件里的这一行，逐字照抄（去掉行首缩进）；新增一行写空串"},
+          "new": {"type": "string", "description": "改成的这一行；删掉一行写空串"}
+        }
+      }
+    }
   }
 }

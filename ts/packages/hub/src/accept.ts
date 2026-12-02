@@ -17,7 +17,7 @@ import { executorLine, hubBindings } from "./bindings.ts";
 import { STAGE_ORDER } from "./constants.ts";
 import {
   budgetProblems, contractDigest, contractPaths, contractRequirements, decisionsSection, hollowBaselineProblems, normalizeIdentity, normalizeMarkup,
-  stripDecisions, tail,
+  gateCompatProblems, gateCompatSection, stripDecisions, stripGateCompat, tail,
 } from "./contract.ts";
 import { type LaneDeps, REAL_LANE_DEPS, baselineMismatches, checkedInLane, checksSeconds } from "./heavy.ts";
 import { git, workspaceStatus } from "./kernel.ts";
@@ -115,6 +115,9 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
   const [version, redraft] = nextContractVersion(ts);
   const header = `# TASK: ${pyStrValue(pyItem(ts, "contract_task"))}`;
   if (pyStrip(pySplitlines(pyLstrip(given))[0] as string) !== header) return [`合同第一行必须是“${header}”`];
+  const compat = pyTruthy(pyGet(output, "gate_compat")) ? pyGet(output, "gate_compat") as PyValue : []; // 第 237 轮（候选 #121②）
+  const compatProblems = gateCompatProblems(ts, compat);
+  if (compatProblems.length) return compatProblems;
   const key = `${pyStrValue(pyItem(ts, "contract_task"))}.v${pyPercentD(version)}`;
   const path = purePathStr(hub.repo, ".agent", "plans", `${key}.md`);
   const json = purePathStr(hub.repo, ".agent", "plans", `${key}.json`);
@@ -133,7 +136,8 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
   if (changed.size) await hub.appendEvent("contract.identity_normalized", [["task", pyItem(ts, "task")], ["key", key], ["written", changed]]);
   const [markup, bold] = normalizeMarkup(identity);
   if (bold) await hub.appendEvent("contract.markup_normalized", [["task", pyItem(ts, "task")], ["key", key], ["lines", bold]]);
-  let text = `${pyRstrip(stripDecisions(markup))}${LF}`;
+  let text = `${pyRstrip(stripGateCompat(stripDecisions(markup)))}${LF}`;
+  if (pyTruthy(compat)) text += LF + gateCompatSection(compat);
   if (pyTruthy(pyGet(ts, "decisions"))) text += LF + decisionsSection(pyItem(ts, "decisions"));
   writeText(path, `${pyRstrip(text)}${LF}`, false);
   // written_version：合同端写的这一版。之后热修补、重派、返工只复制升版，内容不变（carry_source 据此判断旧 attempt 的候选是不是按同一份合同做的）

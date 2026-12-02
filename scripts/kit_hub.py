@@ -3265,7 +3265,7 @@ def contract_requirements(hub: Hub, ts: Dict[str, Any]) -> List[str]:
     except ValueError:
         return ["合同 JSON 读不出来"]
     problems: List[str] = []
-    written = strip_decisions(read_text(md))  # 内核附的站主原文不算合同端写的
+    written = strip_gate_compat(strip_decisions(read_text(md)))  # 内核附的站主原文与门禁推代对照（第 237 轮）不算合同端写的
     unparsed = unparsed_check_ids(written)
     if unparsed:
         # 第 43 轮：T013 的合同端照内核给的范例写了 VG1、VR1，调度器只认一个大写字母加两位数字，两条检查都丢了
@@ -3419,6 +3419,79 @@ def strip_decisions(text: str) -> str:
     return DECISIONS_SECTION_RE.sub("", text)
 
 
+#: 第 237 轮（候选 #121②）：合同末尾由内核附上的推旧门禁对照：合同端交差时给的 gate_compat，代码块里一行一条 JSON
+GATE_COMPAT_HEADING = "## 门禁推代对照（内核附，合同端交的 gate_compat）"
+GATE_COMPAT_FENCE = "```json"
+GATE_COMPAT_KEYS = ("file", "test", "old", "new")
+GATE_COMPAT_LEAD = ("合同端逐条列出的推旧门禁改动（门禁文件、用例或函数、原值、新值），一行一条 JSON：字符串照 JSON 转义，两个反斜杠是文件里的一个。"
+                    "执行端照它改；交差后内核拿候选相对基线在旧门禁上的改动与它逐条对账，结果写进交付信（只报告，不挡交付）。")
+#: 合同端的“合同要求”里那一条
+GATE_COMPAT_NOTE = ("- 推旧门禁一代（改别的主任务的 tests/test_gate_*_baseline.py）时，交差输出里另给 gate_compat，一处改动一条：file 写门禁文件，"
+                    "test 写用例名或函数名（模块级的写“（模块级）”），old 照基线上的文件逐字抄这一行（去掉行首缩进），new 写改成的这一行；"
+                    "新增一行 old 写空串，删掉一行 new 写空串，跨几行的改动拆成每行一条。内核把它附在合同末尾，执行端交差后拿候选在旧门禁上的改动"
+                    "与它逐条对账，多的、少的写进交付信（只报告）。不推旧门禁就不给。")
+
+
+def gate_compat_bounds(lines: List[str]) -> Optional[Tuple[int, int]]:
+    """内核附的门禁推代对照一节在第几行到第几行（不含下一节的标题）；没有时 None。"""
+    start = next((at for at, line in enumerate(lines) if line.rstrip() == GATE_COMPAT_HEADING), None)
+    if start is None:
+        return None
+    end = next((at for at in range(start + 1, len(lines)) if lines[at].startswith(("## ", "##" + chr(9)))), len(lines))
+    return start, end
+
+
+def strip_gate_compat(text: str) -> str:
+    """去掉内核附的门禁推代对照一节（第 237 轮）：合同端照抄上一版时会带上它，内核的未决标注等检查也不看它。"""
+    lines = text.split(LF)
+    bounds = gate_compat_bounds(lines)
+    return text if bounds is None else LF.join(lines[:bounds[0]] + lines[bounds[1]:])
+
+
+def gate_compat_section(rows: Sequence[Dict[str, str]]) -> str:
+    """合同端交的 gate_compat 照原样附在合同末尾（第 237 轮）：执行端照它改，执行端交差后内核从派遣的那一份合同里读回来对账。"""
+    lines = [GATE_COMPAT_HEADING, "", GATE_COMPAT_LEAD, "", GATE_COMPAT_FENCE]
+    lines += [json.dumps({key: row[key] for key in GATE_COMPAT_KEYS}, ensure_ascii=False) for row in rows]
+    return LF.join(lines + ["```", ""])
+
+
+def gate_compat_problems(ts: Dict[str, Any], rows: Sequence[Dict[str, str]]) -> List[str]:
+    """合同端交的 gate_compat 在 schema 之外再核的几条（第 237 轮）：只列别的主任务的旧门禁，一条只管一行，原值与新值不一样。"""
+    own = "tests/test_gate_%s_" % ts["task"].lower()
+    problems: List[str] = []
+    for at, row in enumerate(rows, start=1):
+        if row["file"].startswith(own):
+            problems.append("gate_compat 第 %d 条写的是本片自己的门禁 %s：只列要推一代的别的主任务的旧门禁" % (at, row["file"]))
+        elif LF in row["old"] or LF in row["new"]:
+            problems.append("gate_compat 第 %d 条的原值或新值跨了行：一条只管一行，跨几行的改动拆成每行一条" % at)
+        elif row["old"] == row["new"]:
+            problems.append("gate_compat 第 %d 条的原值与新值一样" % at)
+    return problems
+
+
+def contract_gate_compat(text: str) -> Optional[List[Dict[str, str]]]:
+    """合同末尾内核附的 gate_compat（第 237 轮），一条一个 {file, test, old, new}；合同里没有这一节、代码块没收尾或哪一行读不出来时 None。"""
+    lines = text.split(LF)
+    bounds = gate_compat_bounds(lines)
+    if bounds is None:
+        return None
+    body = lines[bounds[0] + 1:bounds[1]]
+    opened = next((at for at, line in enumerate(body) if line.rstrip() == GATE_COMPAT_FENCE), None)
+    closed = next((at for at in range(opened + 1, len(body)) if body[at].rstrip() == "```"), None) if opened is not None else None
+    if closed is None:
+        return None
+    rows: List[Dict[str, str]] = []
+    for line in body[opened + 1:closed]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in GATE_COMPAT_KEYS):
+            return None
+        rows.append({key: row[key] for key in GATE_COMPAT_KEYS})
+    return rows
+
+
 def decisions_section(decisions: Sequence[Dict[str, Any]]) -> str:
     """站主决定的原文附录（第 50 轮）。T013 的站主答复 Q1 定了待验收卡用 ScaleIcon，规划与合同只写“图标按 Q1”，
     执行端看不到答复，自选了 CircleCheckIcon，终审才退回。原文逐行引用（`> `），调度器与内核的检查都不会把
@@ -3452,6 +3525,10 @@ def accept_contract(hub: Hub, ts: Dict[str, Any], output: Dict[str, Any]) -> Lis
     header = "# TASK: %s" % ts["contract_task"]
     if text.lstrip().splitlines()[0].strip() != header:
         return ["合同第一行必须是“%s”" % header]
+    compat = output.get("gate_compat") or []  # 第 237 轮（候选 #121②）
+    problems = gate_compat_problems(ts, compat)
+    if problems:
+        return problems
     key = "%s.v%d" % (ts["contract_task"], version)
     path = hub.repo / ".agent" / "plans" / (key + ".md")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3471,7 +3548,9 @@ def accept_contract(hub: Hub, ts: Dict[str, Any], output: Dict[str, Any]) -> Lis
     text, bold = normalize_markup(text)
     if bold:
         hub.append_event("contract.markup_normalized", task=ts["task"], key=key, lines=bold)
-    text = strip_decisions(text).rstrip() + "\n"
+    text = strip_gate_compat(strip_decisions(text)).rstrip() + "\n"
+    if compat:
+        text += LF + gate_compat_section(compat)
     if ts.get("decisions"):
         text += "\n" + decisions_section(ts["decisions"])
     path.write_text(text.rstrip() + "\n", encoding="utf-8", newline="\n")
@@ -4402,6 +4481,159 @@ def carry_changes(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> Optional[str]:
     return text
 
 
+#: 第 237 轮（候选 #121②）：交付信的“门禁对账”一栏每一类最多列几处、证据文件每一类最多列几处、片段最多显示几个字
+GATE_COMPAT_SHOWN, GATE_COMPAT_LISTED, GATE_COMPAT_CLIP = 5, 200, 120
+#: 对账的证据文件，在执行阶段的信箱目录里（%s 是 attempt 目录名）
+GATE_COMPAT_FILE = "gate-compat-%s.json"
+
+
+def gate_hunks(hub: Hub, ts: Dict[str, Any], base: str, tree: str) -> List[Dict[str, Any]]:
+    """第 237 轮（候选 #121②）：候选相对基线在旧门禁上的改动。git diff -U0（不认改名、不管行尾回车），只看 tests/test_gate_*_baseline.py、
+    去掉本片的门禁；每一段交回文件、新文件里的起始行号、删掉的行与加上的行（去掉行尾的回车）。"""
+    out = git(["-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--ignore-cr-at-eol", "--no-color", base, tree, "--",
+               "tests/test_gate_*_baseline.py", ":(exclude)%s" % gate_pattern(ts)], hub.repo, check=False)
+    hunks: List[Dict[str, Any]] = []
+    current: Optional[str] = None
+    left = [0, 0]
+    for line in out.split(LF):
+        line = line[:-1] if line.endswith(chr(13)) else line
+        if line.startswith("diff --git "):
+            current, left = line.split(" b/", 1)[-1], [0, 0]
+        elif line.startswith("@@ ") and current is not None:
+            spans = [part[1:].split(",") for part in line.split(" ")[1:3]]
+            left = [int(span[1]) if len(span) > 1 else 1 for span in spans]
+            hunks.append({"file": current, "line": int(spans[1][0]), "old": [], "new": []})
+        elif left[0] and line.startswith("-"):
+            hunks[-1]["old"].append(line[1:])
+            left[0] -= 1
+        elif left[1] and line.startswith("+"):
+            hunks[-1]["new"].append(line[1:])
+            left[1] -= 1
+    return hunks
+
+
+def compat_replaced(text: str, rows: Sequence[Tuple[int, Dict[str, str]]]) -> Tuple[str, Set[int]]:
+    """把 text 里各条的原值同时换成新值（从左往右，同一处取最长的原值；原值是空串的不参加），交回（换过的文字，用到了哪几条）。"""
+    out: List[str] = []
+    fired: Set[int] = set()
+    at = 0
+    while at < len(text):
+        best: Optional[Tuple[int, Dict[str, str]]] = None
+        for index, row in rows:
+            if row["old"] and text.startswith(row["old"], at) and (best is None or len(row["old"]) > len(best[1]["old"])):
+                best = (index, row)
+        if best is None:
+            out.append(text[at])
+            at += 1
+        else:
+            out.append(best[1]["new"])
+            fired.add(best[0])
+            at += len(best[1]["old"])
+    return "".join(out), fired
+
+
+def compat_alone(old: str, new: str, rows: Sequence[Tuple[int, Dict[str, str]]], used: Set[int]) -> bool:
+    """各条一起换对不上时，只用其中一条换得上也算（表里写的片段只管它那一行，别处同样的片段不该跟着换）；用到的那一条记进 used。"""
+    for index, row in rows:
+        if row["old"] and row["old"] in old and old.replace(row["old"], row["new"]) == new:
+            used.add(index)
+            return True
+    return False
+
+
+def gate_compat_diffs(hunks: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, str]],
+                      texts: Dict[str, str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """第 237 轮（候选 #121②）：候选在旧门禁上的改动与合同 gate_compat 对账，交回（合同没写的门禁改动，合同写了、候选没改的条）。
+    - 一段改动里，删掉的每一行照这个文件的各条把原值换成新值（换成空行的算删掉了），加上的行里新值等于“原值为空”那几条的算新增的；
+      剩下的两边行数相同就逐行比（一起换对不上、单用一条换得上的也算），不同就按次序往后找对得上的：对不上的每一处记一条
+      {file, line, old, new}（去掉首尾空白，空行不算）；
+    - 合同的一条，改动里一次也没用到，而候选的这个文件里还有原值、没有新值（原值为空的：没有新值），记进第二类。texts 是候选里各个文件的
+      全文（换行规整成 LF）：返工接着改的 attempt，表里先前的 attempt 已经改好的条，在它的基线里就是新值，不算没改。"""
+    used: Set[int] = set()
+    unlisted: List[Dict[str, Any]] = []
+    for hunk in hunks:
+        mine = [(at, row) for at, row in enumerate(rows) if row["file"] == hunk["file"]]
+        produced: List[Tuple[str, str]] = []
+        for line in hunk["old"]:
+            after, fired = compat_replaced(line, mine)
+            used |= fired
+            if line.strip() and after.strip():
+                produced.append((line, after))
+        added: List[Tuple[int, str]] = []
+        for at, line in enumerate(hunk["new"]):
+            hit = next((index for index, row in mine if not row["old"] and row["new"].strip() == line.strip()), None)
+            if hit is not None:
+                used.add(hit)
+            elif line.strip():
+                added.append((hunk["line"] + at, line))
+        pairs: List[Tuple[int, str, str]] = []
+        if len(produced) == len(added):
+            for (old, after), (number, new) in zip(produced, added):
+                if after != new and not compat_alone(old, new, mine, used):
+                    pairs.append((number, old, new))
+        else:
+            k = 0
+            for number, new in added:
+                match = next((at for at in range(k, len(produced)) if produced[at][1] == new), None)
+                if match is None:
+                    pairs.append((number, "", new))
+                    continue
+                pairs += [(hunk["line"], old, "") for old, _after in produced[k:match]]
+                k = match + 1
+            pairs += [(hunk["line"], old, "") for old, _after in produced[k:]]
+        unlisted += [{"file": hunk["file"], "line": number, "old": old.strip(), "new": new.strip()} for number, old, new in pairs]
+    unchanged: List[Dict[str, str]] = []
+    for at, row in enumerate(rows):
+        text = texts.get(row["file"], "")
+        if at not in used and (row["old"] in text and (not row["new"] or row["new"] not in text) if row["old"]
+                               else row["new"].strip() not in text):
+            unchanged.append({key: row[key] for key in GATE_COMPAT_KEYS})
+    return unlisted, unchanged
+
+
+def compat_clip(text: str) -> str:
+    return "「%s」" % (text if len(text) <= GATE_COMPAT_CLIP else text[:GATE_COMPAT_CLIP] + "…") if text else "（空）"
+
+
+def gate_compat_report(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """第 237 轮（候选 #121②）：执行端交差时，候选相对基线（candidate.json 的 base 到 tree）在旧门禁上的改动与派遣的那一份合同（attempt 的
+    plan.md）末尾的 gate_compat 对账，交回（交付信“门禁对账”一栏的文字，证据文件的内容）。只读：证据文件由 finish_exec 写。候选在旧门禁上
+    没改、合同也没有 gate_compat，或者候选记录里没有 base、tree 时 None。只是报告：哪些改动算放宽旧门禁，留给审核端与站主判断。
+    12-02 T089 推六份旧门禁一代，合同端手抄的兼容性表连漏几轮（v4→v9），每轮都靠一审人工比对才查出来。"""
+    candidate = json.loads(read_text(run_dir / "candidate.json") or "{}")
+    base, tree = candidate.get("base"), candidate.get("tree")
+    if not base or not tree:
+        return None
+    rows = contract_gate_compat(read_text(run_dir / "plan.md"))
+    hunks = gate_hunks(hub, ts, str(base), str(tree))
+    if not hunks and not rows:
+        return None
+    files = sorted({row["file"] for row in rows or []})
+    texts = {name: git(["show", "%s:%s" % (tree, name)], hub.repo, check=False).replace(chr(13) + LF, LF) for name in files}
+    unlisted, unchanged = gate_compat_diffs(hunks, rows or [], texts)
+    evidence = (hub.task_dir("%s-5-exec" % ts["task"]) / (GATE_COMPAT_FILE % run_dir.name)).relative_to(hub.repo).as_posix()
+    changed = sorted({hunk["file"] for hunk in hunks})
+    lines = ["候选相对基线 %s 在旧门禁上改了 %d 个文件、%d 段；%s。" % (
+        str(base)[:10], len(changed), len(hunks),
+        "合同的 gate_compat 有 %d 条" % len(rows) if rows is not None else "合同里没有 gate_compat（推旧门禁的逐条表），改动都算合同没写的")]
+    if not unlisted and not unchanged:
+        lines.append("对上了：候选在旧门禁上的改动都在表里，表里的每一条候选都改了（或基线里已是新值）。")
+    if unlisted:
+        lines.append("合同没写的门禁改动 %d 处：" % len(unlisted))
+        lines += ["- %s:%d %s → %s" % (item["file"], item["line"], compat_clip(item["old"]), compat_clip(item["new"]))
+                  for item in unlisted[:GATE_COMPAT_SHOWN]]
+    if unchanged:
+        lines.append("合同写了、候选没改 %d 条：" % len(unchanged))
+        lines += ["- %s（%s）%s → %s" % (row["file"], row["test"], compat_clip(row["old"]), compat_clip(row["new"]))
+                  for row in unchanged[:GATE_COMPAT_SHOWN]]
+    lines.append("全部列在 %s。只是报告、不挡交付：哪些改动算放宽旧门禁，由审核端与站主判断。" % evidence)
+    record = {"schema_version": "gate-compat.v1", "attempt": run_dir.name, "base": base, "tree": tree,
+              "table_rows": None if rows is None else len(rows), "files": changed, "hunks": len(hunks),
+              "unlisted_total": len(unlisted), "unlisted": unlisted[:GATE_COMPAT_LISTED],
+              "unchanged_total": len(unchanged), "unchanged": unchanged[:GATE_COMPAT_LISTED]}
+    return LF.join(lines), record
+
+
 def rebase_candidate(hub: Hub, ts: Dict[str, Any], previous: Path, base: str) -> Tuple[Optional[str], str]:
     """候选建在旧的基准测试上（门禁热修补之后）：在当前基准测试上重放它，返回（返工提交, 问题）。
     branch --rework 的父提交是 attempt 自己的基线，那里还是旧的基准测试，执行端会对着旧测试改。
@@ -5051,6 +5283,11 @@ def finish_exec(hub: Hub, ts: Dict[str, Any], run_dir: Path, run_code: Optional[
     carried = carry_changes(hub, ts, run_dir)  # 第 235 轮（候选 #111①）
     if carried is not None:
         fields["相对接手候选的改动"] = carried
+    compat = gate_compat_report(hub, ts, run_dir)  # 第 237 轮（候选 #121②）
+    if compat is not None:
+        write_text_atomic(hub.task_dir("%s-5-exec" % ts["task"]) / (GATE_COMPAT_FILE % run_dir.name),
+                          json.dumps(compat[1], ensure_ascii=False, indent=2) + LF)
+        fields["门禁对账"] = compat[0]
     return fields
 
 
@@ -6556,7 +6793,8 @@ def output_spec(role: str) -> str:
 ROLE_EXTRA_OUTPUT = {
     "planner": '另加 "external_facts": [{"fact": "<计划依赖的仓库外事实>", "source": "<出处>", '
                '"verified": "<核实的命令与结果；没核实就写“未核实”>"}]，没有仓库外事实就写 []',
-    "contract": '另加 "contract_md": "<合同 Markdown 全文>"',
+    "contract": '另加 "contract_md": "<合同 Markdown 全文>"；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
+                '"test": "<用例名或函数名>", "old": "<原值>", "new": "<新值>"}]（见“合同要求”）',
     "gate": '战后模式把变异清单写进工作目录根下的 mutation-spec.json：{"commands": [{"id": "W1", "argv": '
             '["python", "-m", "pytest", "<文件>", "-q"]}], "mutations": [{"name": "…", "file": "<相对路径>", '
             '"old": "<原文片段>", "new": "<改坏后的片段>"}]}，输出里另加 "mutation_spec_file": "mutation-spec.json"，'
@@ -6969,6 +7207,7 @@ def turn_prompt(hub: Hub, ts: Dict[str, Any], agent: str, task_id: str, letters:
                           ts["contract_task"], used["attempts_started"], used["wall_seconds_used"],
                           MIN_ATTEMPTS_LEFT, MIN_ATTEMPTS_LEFT),
                       "- 格式照 .agents/skills/plan-task/contract-template.md 与 contract-guide.md（在工作目录里，先读）。"]
+            parts.append(GATE_COMPAT_NOTE)  # 第 237 轮（候选 #121②）
         if role == "planner":
             parts += transitional_section(workspace)
         if role == "gate":
@@ -7432,11 +7671,31 @@ def runner_may_idle_exit(hub: Hub, task: Optional[str]) -> bool:
     return task is not None or not letters_held(hub)
 
 
+#: 第 237 轮（候选 #120）：协调人跳过主任务之前等信箱状态锁的秒数。站主的 send 拿着它投信、改状态，不到一秒
+SETTLED_STATE_WAIT = 5.0
+
+
+def settled_state(hub: Hub) -> "HubState":
+    """第 237 轮（候选 #120）：拿着信箱的状态锁（hub.root/.lock）重读 state.json。站主的 send 拿着这把锁先投信、再把主任务从 blocked 改回
+    active：runner 在这两步之间读到的状态是旧的（12-02 T089：读到 blocked，把站主的回信读掉、跳过，主任务就停住了）。锁被别的命令占着、
+    SETTLED_STATE_WAIT 秒内拿不到时照常读：那时投这封信的那一次早已存完状态（task cleanup 拿着锁删 worktree，可能要几十秒）。"""
+    try:
+        with DirLock(hub.root / ".lock", wait_seconds=SETTLED_STATE_WAIT):
+            return hub.load_state()
+    except HubError as exc:
+        if exc.code != EXIT_BLOCKED:
+            raise
+    return hub.load_state()
+
+
 class Engine:
     def __init__(self, hub: Hub, runner: Optional[TurnRunner] = None, only_task: Optional[str] = None) -> None:
         self.hub = hub
         self.runner = runner or TurnRunner(hub)
         self.only_task = only_task  # 第 20 轮：每个主任务一个 runner 进程，只办这个主任务的信
+        #: 第 237 轮（候选 #120）：主任务不是进行中、没读就留在协调人 new 里的信（文件名 → 主任务）。选信时跳过它们，这个主任务来了新信
+        #: （站主回信改回 active 一定带着一封）再连同它们一起办：不然每一步都会回来再看一遍
+        self.parked: Dict[str, str] = {}
 
     # -- 选下一件事 -------------------------------------------------------------
     def next_job(self) -> Optional[Tuple[str, List[Path]]]:
@@ -7445,8 +7704,9 @@ class Engine:
             letters = self.hub.unread(agent)
             if self.only_task is not None:
                 letters = [p for p in letters if letter_main(p) == self.only_task]
-            if letters and (best is None or letters[0].name < best[1]):
-                best = (agent, letters[0].name, letters)
+            fresh = [p for p in letters if p.name not in self.parked]
+            if fresh and (best is None or fresh[0].name < best[1]):
+                best = (agent, fresh[0].name, letters)
         if best is None:
             return None
         agent, _first, letters = best
@@ -7518,22 +7778,32 @@ class Engine:
 
     # -- 协调人 ---------------------------------------------------------------
     def coordinator_turn(self, state: Dict[str, Any], paths: List[Path]) -> None:
-        """协调人一个回合只处理一个主任务的信（最早那封所属的主任务）；别的主任务的信留在 new 里。"""
+        """协调人一个回合只处理一个主任务的信（最早那封所属的主任务）；别的主任务的信留在 new 里。
+        第 237 轮（候选 #120）：“最早那封”不算留着没读的（self.parked）；主任务不是进行中时先拿着状态锁重读一次，还是 blocked 就不读这几封信、
+        留在 new 里，记进 parked（停止、结项的照旧读掉）。"""
         mains = [stage_of(parse_letter(read_text(p))[0].get("task-id", ""))[0] for p in paths]
-        main = mains[0]
+        first = next((at for at, path in enumerate(paths) if path.name not in self.parked), 0)
+        main = mains[first]
         if main is None or main not in state["tasks"]:
-            taken = self.hub.take(paths[0])
+            taken = self.hub.take(paths[first])
             self.hub.append_event("coordinator.skipped", reason="信里没有登记过的主任务", letters=[taken.name])
             return
         paths = [p for p, m in zip(paths, mains) if m == main]
         texts = [read_text(p) for p in paths]
-        for path in paths:
-            self.hub.take(path)
+        if state["tasks"][main].get("status") != "active":
+            state = settled_state(self.hub)
         ts = state["tasks"][main]
         if ts.get("status") != "active":
             self.hub.append_event("coordinator.skipped", reason="主任务 %s 状态为 %s" % (main, ts.get("status")),
                                   letters=[p.name for p in paths])
+            if ts.get("status") == "blocked":
+                self.parked.update((p.name, main) for p in paths)
+            else:  # 停止、结项的不会再回到进行中（只有站主回信能把 blocked 改回 active）：照旧读掉，不一直挂在未读里
+                for path in paths:
+                    self.hub.take(path)
             return
+        for path in paths:
+            self.hub.take(path)
         routing_note = None
         if ROSTER[COORDINATOR].get("routing") == "kernel" and not ts.get("coordinator_resume"):
             routed, routing_note = self.route(state, ts, paths, texts)
