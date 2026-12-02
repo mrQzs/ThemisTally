@@ -159,6 +159,17 @@ describe('正文、计数与预览', () => {
     expect(d.querySelector('.hs-dialog__preview')).toBeNull();
     expect(hasConfirm(d)).toBe(false);
   });
+
+  it('预览失败且 messages 为空时显示固定原因，正文保留，可再次预览', async () => {
+    previewOk = false;
+    previewData = null;
+    previewMessages = [];
+    const d = await preview();
+    expect(text(d.querySelector('.hs-dialog__error'))).toBe('预览没有成功，内核没有给出原因，请重读七端与信箱核对');
+    expect(area().value).toBe('请停止');
+    expect(d.querySelector('.hs-dialog__preview')).toBeNull();
+    expect(hasConfirm(d)).toBe(false);
+  });
 });
 
 describe('确认与失败', () => {

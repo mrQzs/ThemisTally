@@ -1,6 +1,6 @@
 // 七端与信箱纯函数（合同第 12 步 / B6）：未读行的拼法、主任务的分组与排序、阶段与主任务状态的中文与色调、
 // 阶段格的无障碍名称。不碰 DOM、不引计时器；从 ../../api 只 import type，形状由视图 import 这些函数渲染。
-import type { HubLetter, HubStatusStage, HubStatusTask } from '../../api';
+import { type HubBudgetReceipt, type HubLetter, type HubStatusStage, type HubStatusTask } from '../../api';
 import { hubPostName } from './roles-logic';
 
 /** 阶段格的色调：六个取值加 none（留空，给 null 状态用）。 */
@@ -349,4 +349,42 @@ export function hubTaskBusy(messages: readonly string[]): string[] {
     return [...messages, '稍后再试'];
   }
   return [...messages];
+}
+
+// --- 追加主任务预算（本片）--------------------------------------------------------------------------------------------------
+
+export const HUB_BUDGET_MAX_ATTEMPTS = 20;
+export const HUB_BUDGET_MAX_CHARS = 2000;
+
+/** 新的 attempt 上限：只认 1–20 的十进制整数串，前导零可以。 */
+export function hubBudgetAttempts(raw: string): number | null {
+  if (!/^[0-9]+$/u.test(raw)) return null;
+  const value = Number(raw);
+  return value >= 1 && value <= HUB_BUDGET_MAX_ATTEMPTS ? value : null;
+}
+
+/** 预览里的前后对照；现在是 null 时写长破折号。 */
+export function hubBudgetPair(pair: [number | null, number]): string {
+  return `${pair[0] ?? '—'} → ${pair[1]}`;
+}
+
+/** 累计墙钟：整小时与剩下的整分钟。 */
+export function hubWallText(seconds: number | null): string {
+  if (seconds === null) return '—';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return `${hours} 小时 ${minutes} 分`;
+}
+
+/** 执行端正在办才提示稍后再试；runner 那句内核原文已经带过了。 */
+export function hubBudgetBusy(messages: readonly string[]): boolean {
+  return messages.some((message) => message.includes('正在办') && !message.includes('稍后再试'));
+}
+
+/** 追加之后页首那一行：回执三项齐全时带上合同、上限与审计。 */
+export function hubBudgetDoneLine(task: string, receipt: HubBudgetReceipt): string {
+  if (receipt.contract !== null && receipt.attempts !== null && receipt.audit !== null) {
+    return `已追加 ${task} 的预算（合同 ${receipt.contract}，上限 ${receipt.attempts} 次，审计 ${receipt.audit}）`;
+  }
+  return `已追加 ${task} 的预算`;
 }

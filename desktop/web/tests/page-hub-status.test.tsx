@@ -36,6 +36,39 @@ const stopClient = {
   },
 } as unknown as LiveClient;
 
+const BUDGET_PREVIEW = {
+  task_id: 'T072',
+  version: [3, 4],
+  attempts_used: 3,
+  max_attempts_total: [5, 8],
+  max_wall_seconds_total: [21600, 32400],
+  chars: 2,
+  sha256_12: '0a1b2c3d4e5f',
+};
+
+const budgetClient = {
+  post(path: string, _body: unknown): Promise<{ status: number; body: unknown }> {
+    if (path === '/api/v1/preview') {
+      return Promise.resolve({
+        status: 200,
+        body: {
+          ok: true, exit_code: 0,
+          data: { preview: { preview: BUDGET_PREVIEW, notes: [] }, confirmation: 'cf-budget-1' },
+          output: [], messages: [], command: [], elapsed_ms: 1,
+        },
+      });
+    }
+    return Promise.resolve({
+      status: 200,
+      body: {
+        ok: true, exit_code: 0, data: null,
+        output: JSON.stringify({ contract: 'K-budget', attempts: 8, audit: 'Y-budget', notes: [] }, null, 2).split('\n'),
+        messages: [], command: [], elapsed_ms: 1,
+      },
+    });
+  },
+} as unknown as LiveClient;
+
 beforeEach(() => {
   location.hash = '#/overview?mock=data';
 });
@@ -305,6 +338,63 @@ describe('七端与信箱的停止入口', () => {
   it('停止按钮的 Enter 不被行吃掉', () => {
     const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={async () => {}} />);
     const button = container.querySelector('button[aria-label="停止 T072"]') as HTMLButtonElement;
+    expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+  });
+});
+
+describe('七端与信箱的追加预算入口', () => {
+  it('active 与 blocked 的行有追加预算，stopped 与展开后的 done 没有', () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={async () => {}} />);
+    const budget = (taskNo: string) => container.querySelector(`tbody tr[data-task="${taskNo}"] button[aria-label="给 ${taskNo} 追加预算"]`);
+    expect(text(budget('T072'))).toBe('追加预算…');
+    expect(text(budget('T071'))).toBe('追加预算…');
+    expect(budget('T068')).toBeNull();
+    fireEvent.click(Array.from(container.querySelectorAll('button')).find((item) => text(item).startsWith('已结项')) as HTMLButtonElement);
+    expect(budget('T069')).toBeNull();
+  });
+
+  it('点追加预算打开标题逐字「追加预算：T072」的对话框，焦点在数字框', async () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={async () => {}} />);
+    fireEvent.click(container.querySelector('button[aria-label="给 T072 追加预算"]') as HTMLButtonElement);
+    await flush();
+    expect(text(document.querySelector('.tt-dialog__title'))).toBe('追加预算：T072');
+    expect(document.activeElement).toBe(document.querySelector('[role="dialog"] input'));
+  });
+
+  it('完整链路成功后 reload 一次、页首显示已追加、焦点落在任务号按钮', async () => {
+    setLiveClientForTests(budgetClient);
+    const reload = vi.fn(async () => {});
+    const { container, rerender } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={reload} />);
+    fireEvent.click(container.querySelector('button[aria-label="给 T072 追加预算"]') as HTMLButtonElement);
+    await flush();
+    const d = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.change(d.querySelector('input') as HTMLInputElement, { target: { value: '8' } });
+    fireEvent.change(d.querySelector('textarea') as HTMLTextAreaElement, { target: { value: '理由' } });
+    fireEvent.click(Array.from(d.querySelectorAll('button')).find((item) => text(item) === '预览') as HTMLButtonElement);
+    await flush();
+    fireEvent.click(Array.from(d.querySelectorAll('button')).find((item) => text(item) === '确认追加') as HTMLButtonElement);
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(text(container.querySelector('.hub-task-done'))).toBe('已追加 T072 的预算（合同 K-budget，上限 8 次，审计 Y-budget）');
+    const next = { ...HUB_STATUS_DATA, unread: { ...HUB_STATUS_DATA.unread } };
+    rerender(<HubStatusView data={next} getLetters={lettersReader} getInbox={inboxReader} reload={reload} />);
+    await flush();
+    const taskButton = container.querySelector('tbody tr[data-task="T072"] button.hub-task-button');
+    expect(document.activeElement).toBe(taskButton);
+  });
+
+  it('行内第一枚 button 仍是任务号按钮，查看按钮个数不变', () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={async () => {}} />);
+    const row = container.querySelector('tbody tr[data-task="T072"]') as HTMLElement;
+    expect(row.querySelector('button')).toBe(row.querySelector('button.hub-task-button'));
+    expect(row.querySelector('button')?.getAttribute('aria-label')).toBe('查看 T072 的信件');
+    expect(container.querySelectorAll('button[aria-label^="查看 "]')).toHaveLength(3);
+  });
+
+  it('追加预算按钮的 Enter 不被行吃掉', () => {
+    const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={async () => {}} />);
+    const button = container.querySelector('button[aria-label="给 T072 追加预算"]') as HTMLButtonElement;
     expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
   });
 });

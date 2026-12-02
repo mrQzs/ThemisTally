@@ -22,7 +22,7 @@
 - S07 / D12、D14：三份新用例文件在位、四份用例没有 skip / only / todo；page-hub-status.test.tsx 既有 18 条的标题都在、加了「停止」的用例。
 - S08 / D11：联网词（整词）与三份文件的子串扫描。
 - S09 / D10：src/mock 的 JSON 仍 14 份、src/pages 顶层仍 10 个 *Page.tsx、依赖仍是基线那几样。
-- transitional：本片行内只有一枚 [停止…]（T088 加 [追加预算…] 之前成立）。
+- transitional：test_transitional_row_has_only_the_stop_button 已由 T088 的合同退役，原因是 T088 在 .hub-task-ops 里加了第二枚 [追加预算…]。
 
 行为面（哪些行有按钮、DOM 次序、焦点、reload 的次数、各失败分支的表现、请求正文与时限的逐字）由执行端的包内用例（V01、V03）与战后白盒测试背书：
 这一回合 desktop/web 下没有 node_modules，装不了依赖，本文件不起 Vitest、不用 ``pipeline`` 夹具。
@@ -979,15 +979,3 @@ def test_s09_compatibility_counts():
     declared = set(pkg.get("dependencies", {})) | set(pkg.get("devDependencies", {}))
     missing = [name for name in PKG_DEPS if name not in declared]
     assert not missing, f"desktop/web/package.json 的既有依赖不该被删：{missing}"
-
-
-def test_transitional_row_has_only_the_stop_button():
-    """T088（追加预算）会在 .hub-task-ops 里加第二枚 [追加预算…] 并推翻本条：T088 开工的合同落地之前退役本用例。
-    本片（87a）只做「停止」：行内只有一枚 [停止…]——span.hub-task-ops 里恰一枚 Button，视图里没有「追加预算」。"""
-    need_file(DIALOG_REL)
-    text = read_rel(VIEW_REL)
-    code = strip_ts_comments(text)
-    span = _tag_block(code, OPS_SPAN_WANT, "</span>")
-    assert span, '任务格应有 <span className="hub-task-ops">'
-    assert span.count("<Button") == 1, "本片行内只有一枚 [停止…]（.hub-task-ops 里恰一枚 Button）"
-    assert "追加预算" not in text, "「追加预算」归 T088：本片的视图里不该出现它"

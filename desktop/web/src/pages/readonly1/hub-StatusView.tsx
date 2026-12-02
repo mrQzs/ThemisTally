@@ -6,11 +6,13 @@
 // 组件，从 ../../api 只 import type。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Drawer, EmptyState, Table, type TableColumn } from '../../components';
-import type { HubReplyReceipt, HubStatusData, HubStatusTask } from '../../api';
+import type { HubBudgetReceipt, HubReplyReceipt, HubStatusData, HubStatusTask } from '../../api';
+import { HubBudgetDialog } from '../../writes/HubBudgetDialog';
 import { HubStopDialog } from '../../writes/HubStopDialog';
 import { HubLettersDrawer, type HubLettersReader } from './hub-LettersDrawer';
 import { HubInboxDrawer, type HubInboxReader } from './hub-InboxDrawer';
 import {
+  hubBudgetDoneLine,
   hubDoneTasks,
   hubInboxButtonLabel,
   hubOpenTasks,
@@ -60,8 +62,8 @@ function stageCells(task: HubStatusTask) {
   });
 }
 
-/** 任务号那一格：任务号按钮在前；进行中或阻塞的主任务才在后面带一枚 [停止…]。 */
-function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void): ReactNode {
+/** 任务号那一格：任务号按钮在前；进行中或阻塞的主任务才在后面带停止与追加预算入口。 */
+function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void, onBudget: (taskNo: string) => void): ReactNode {
   const taskNo = task.task;
   if (taskNo === null) return '—';
   if (!TASK_NO_RE.test(taskNo)) return taskNo;
@@ -93,16 +95,27 @@ function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop:
           >
             停止…
           </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`给 ${taskNo} 追加预算`}
+            onClick={() => onBudget(taskNo)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.stopPropagation();
+            }}
+          >
+            追加预算…
+          </Button>
         </span>
       )}
     </>
   );
 }
 
-function toRows(tasks: readonly HubStatusTask[], onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void): HubRow[] {
+function toRows(tasks: readonly HubStatusTask[], onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void, onBudget: (taskNo: string) => void): HubRow[] {
   return tasks.map((task, index) => ({
     key: `${task.task ?? 'none'}#${index}`,
-    任务: taskCell(task, onOpen, onStop),
+    任务: taskCell(task, onOpen, onStop, onBudget),
     标题: task.title ?? '—',
     状态: hubTaskStatusText(task.status),
     阶段: stageCells(task),
@@ -115,14 +128,16 @@ function HubTaskTable({
   tasks,
   onOpen,
   onStop,
+  onBudget,
 }: {
   label: string;
   tasks: readonly HubStatusTask[];
   onOpen: (taskNo: string) => void;
   onStop: (taskNo: string) => void;
+  onBudget: (taskNo: string) => void;
 }) {
   // rows 换新数组时 Table 会把表内焦点挪到行：用 useMemo 包住，重渲染时不换
-  const rows = useMemo(() => toRows(tasks, onOpen, onStop), [tasks, onOpen, onStop]);
+  const rows = useMemo(() => toRows(tasks, onOpen, onStop, onBudget), [tasks, onOpen, onStop, onBudget]);
   return (
     <Table
       aria-label={label}
@@ -150,6 +165,8 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
   const [openInbox, setOpenInbox] = useState(false);
   const [stopTask, setStopTask] = useState<string | null>(null);
   const [stopDone, setStopDone] = useState<string | null>(null);
+  const [budgetTask, setBudgetTask] = useState<string | null>(null);
+  const [budgetDone, setBudgetDone] = useState<string | null>(null);
   const [focusTask, setFocusTask] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const openTaskRef = useRef<string | null>(null);
@@ -200,6 +217,24 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
     reload();
   }, [data, reload, stopTask]);
 
+  const openBudget = useCallback((taskNo: string) => {
+    setBudgetTask(taskNo);
+  }, []);
+
+  const closeBudget = useCallback(() => {
+    setBudgetTask(null);
+  }, []);
+
+  const budgetSent = useCallback((receipt: HubBudgetReceipt) => {
+    const taskNo = budgetTask;
+    if (taskNo === null) return;
+    setBudgetTask(null);
+    setBudgetDone(hubBudgetDoneLine(taskNo, receipt));
+    sentDataRef.current = data;
+    setFocusTask(taskNo);
+    reload();
+  }, [budgetTask, data, reload]);
+
   // 对话框卸载会把焦点还给入口；等重读换新 data 之后，再把焦点交给那一行的任务号按钮。
   useEffect(() => {
     if (focusTask === null || data === sentDataRef.current) return;
@@ -228,22 +263,24 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
         站主收件箱
       </Button>
       {stopDone !== null && <p className="hub-task-done">{stopDone}</p>}
+      {budgetDone !== null && <p className="hub-task-done">{budgetDone}</p>}
       {data.tasks.length === 0 ? (
         <EmptyState title={EMPTY_TITLE} />
       ) : (
         <>
-          <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} onStop={openStop} />
+          <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} onStop={openStop} onBudget={openBudget} />
           {done.length > 0 && (
             <div className="hub__done">
               <Button variant="secondary" size="sm" aria-expanded={showDone} onClick={() => setShowDone((value) => !value)}>
                 已结项 {done.length} 个
               </Button>
-              {showDone && <HubTaskTable label="已结项的主任务" tasks={done} onOpen={openLetters} onStop={openStop} />}
+              {showDone && <HubTaskTable label="已结项的主任务" tasks={done} onOpen={openLetters} onStop={openStop} onBudget={openBudget} />}
             </div>
           )}
         </>
       )}
       {stopTask !== null && <HubStopDialog task={stopTask} onClose={closeStop} onSent={stopSent} />}
+      {budgetTask !== null && <HubBudgetDialog task={budgetTask} onClose={closeBudget} onDone={budgetSent} />}
       {openTask !== null && (
         <Drawer open onClose={closeLetters} title={openTitle === null ? openTask : `${openTask} ${openTitle}`}>
           <HubLettersDrawer key={openTask} task={openTask} title={openTitle} load={getLetters} />

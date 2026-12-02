@@ -44,6 +44,7 @@ import {
 import { mockCancelJob, mockGetJob, mockStartJob } from './mock/jobs';
 import { mockHubReplyPreview, mockHubReplySend } from './mock/hub-reply';
 import { mockHubStopPreview, mockHubStopSend } from './mock/hub-task-ops';
+import { mockHubBudgetPreview, mockHubBudgetSend } from './mock/hub-budget';
 import { liveClient } from './live/mode';
 import { isEnvelope } from './live/transport';
 import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history-entries';
@@ -1428,4 +1429,108 @@ export function sendHubStop(args: HubStopArgs, confirmation: string): Promise<Ht
     );
   }
   return mockHubStopSend(args, confirmation);
+}
+
+// ---- 追加主任务预算（本片三个函数，不进 WriteAction 联合）----------------------------------------------------------------
+// 预览与停止一样打 /api/v1/preview，确认打 /api/v1/hub/tasks/<任务号>/budget；服务把内核那一层放在
+// data.preview.preview，notes 在 data.preview.notes，确认号在 data.confirmation。回执仍由内核 --json 的多行 stdout 拼出来。
+export interface HubBudgetArgs {
+  task: string;
+  attempts: number;
+  reason: string;
+}
+
+export interface HubBudgetPreview {
+  task_id: string;
+  version: [number, number];
+  attempts_used: number;
+  max_attempts_total: [number | null, number];
+  max_wall_seconds_total: [number | null, number];
+  chars: number;
+  sha256_12: string;
+}
+
+export interface HubBudgetPreviewData {
+  preview: HubBudgetPreview;
+  notes: string[];
+  confirmation: string;
+}
+
+export interface HubBudgetReceipt {
+  contract: string | null;
+  attempts: number | null;
+  audit: string | null;
+}
+
+function isHubBudgetPreview(value: unknown): value is HubBudgetPreview {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Record<string, unknown>;
+  const pair = (item: unknown, firstNullable: boolean): boolean => {
+    if (!Array.isArray(item) || item.length !== 2) return false;
+    const first = item[0];
+    return (typeof first === 'number' || (firstNullable && first === null)) && typeof item[1] === 'number';
+  };
+  return typeof row.task_id === 'string'
+    && pair(row.version, false)
+    && typeof row.attempts_used === 'number'
+    && pair(row.max_attempts_total, true)
+    && pair(row.max_wall_seconds_total, true)
+    && typeof row.chars === 'number'
+    && typeof row.sha256_12 === 'string';
+}
+
+export function previewHubBudget(args: HubBudgetArgs): Promise<HttpReply<HubBudgetPreviewData>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .post<unknown>('/api/v1/preview', { action: 'hub.budget', args: { task: args.task, attempts: args.attempts, reason: args.reason } }, PREVIEW_TIMEOUT_SECONDS)
+      .then((reply) => {
+        const row = reply.body.data as { preview?: { preview?: unknown; notes?: unknown }; confirmation?: unknown } | null;
+        const inner = row?.preview?.preview;
+        const notes = row?.preview?.notes;
+        const confirmationText = row?.confirmation;
+        if (reply.status !== 200 || !reply.body.ok || !isHubBudgetPreview(inner) || typeof confirmationText !== 'string') {
+          return { status: reply.status, body: { ...reply.body, data: null } };
+        }
+        return {
+          status: reply.status,
+          body: {
+            ...reply.body,
+            data: {
+              preview: inner,
+              notes: Array.isArray(notes) ? notes as string[] : [],
+              confirmation: confirmationText,
+            },
+          },
+        };
+      });
+  }
+  return mockHubBudgetPreview(args);
+}
+
+export function sendHubBudget(args: HubBudgetArgs, confirmation: string): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<null>(
+      '/api/v1/hub/tasks/' + encodeURIComponent(args.task) + '/budget',
+      { task: args.task, attempts: args.attempts, reason: args.reason, confirmation },
+      WRITE_TIMEOUT_SECONDS
+    );
+  }
+  return mockHubBudgetSend(args, confirmation);
+}
+
+export function parseHubBudgetReceipt(output: readonly string[]): HubBudgetReceipt {
+  let row: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(output.join('\n'));
+    if (typeof parsed === 'object' && parsed !== null) row = parsed as Record<string, unknown>;
+  } catch {
+    row = null;
+  }
+  return {
+    contract: typeof row?.contract === 'string' ? row.contract : null,
+    attempts: typeof row?.attempts === 'number' && Number.isInteger(row.attempts) ? row.attempts : null,
+    audit: typeof row?.audit === 'string' ? row.audit : null,
+  };
 }

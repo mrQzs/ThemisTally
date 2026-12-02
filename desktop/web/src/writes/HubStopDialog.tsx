@@ -13,6 +13,7 @@ import './hub-stop-dialog.css';
 
 const UNKNOWN_MESSAGE = '结果未知，请重读七端与信箱核对';
 const STALE_MESSAGE = '预览之后这封信或任务的状态变了，请重新预览';
+const NO_REASON_MESSAGE = '预览没有成功，内核没有给出原因，请重读七端与信箱核对';
 
 function previewRows(data: HubStopPreviewData): { label: string; value: string }[] {
   const preview = data.preview;
@@ -46,7 +47,7 @@ export function HubStopDialog({ task, onClose, onSent }: { task: string; onClose
           return;
         }
         setPreview(null);
-        setErrors(reply.body.messages);
+        setErrors(reply.body.messages.length > 0 ? reply.body.messages : [NO_REASON_MESSAGE]);
       },
       () => {
         setBusy('none');
