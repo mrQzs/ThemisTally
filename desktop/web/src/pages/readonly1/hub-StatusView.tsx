@@ -10,6 +10,7 @@ import type { HubBudgetReceipt, HubReplyReceipt, HubStatusData, HubStatusTask } 
 import { HubBudgetDialog } from '../../writes/HubBudgetDialog';
 import { HubStopDialog } from '../../writes/HubStopDialog';
 import { HubLettersDrawer, type HubLettersReader } from './hub-LettersDrawer';
+import { HubTurnsSwitch } from './hub-TurnsPanel';
 import { HubInboxDrawer, type HubInboxReader } from './hub-InboxDrawer';
 import {
   hubBudgetDoneLine,
@@ -283,7 +284,9 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
       {budgetTask !== null && <HubBudgetDialog task={budgetTask} onClose={closeBudget} onDone={budgetSent} />}
       {openTask !== null && (
         <Drawer open onClose={closeLetters} title={openTitle === null ? openTask : `${openTask} ${openTitle}`}>
-          <HubLettersDrawer key={openTask} task={openTask} title={openTitle} load={getLetters} />
+          <HubTurnsSwitch key={openTask} task={openTask}>
+            <HubLettersDrawer key={openTask} task={openTask} title={openTitle} load={getLetters} />
+          </HubTurnsSwitch>
         </Drawer>
       )}
       {openInbox && (

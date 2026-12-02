@@ -197,6 +197,28 @@ describe('七端与信箱视图', () => {
     expect(document.activeElement, '关抽屉后焦点还给那枚按钮').toBe(button);
   });
 
+  it('任务号抽屉切到回合：截断表格、合计与焦点归还', async () => {
+    const { container } = render(<HubStatusPage />);
+    await flush();
+    const button = container.querySelector('button[aria-label="查看 T072 的信件"]') as HTMLButtonElement;
+    fireEvent.click(button);
+    await flush();
+    const drawer = document.querySelector('[role="dialog"]') as HTMLElement;
+    const group = drawer.querySelector('[role="radiogroup"]') as HTMLElement;
+    expect(group.getAttribute('aria-label')).toBe('信件与回合');
+    expect(document.activeElement).toBe(Array.from(group.querySelectorAll('button')).find((item) => text(item) === '信件'));
+    expect(drawer.querySelector('table[aria-label="T072 的回合"]')).toBeNull();
+    fireEvent.click(Array.from(group.querySelectorAll('button')).find((item) => text(item) === '回合') as HTMLButtonElement);
+    await flush();
+    const table = drawer.querySelector('table[aria-label="T072 的回合"]') as HTMLTableElement;
+    expect(table).not.toBeNull();
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(text(drawer.querySelector('.hub-turns__summary'))).toBe('5 个回合 · 1.6 分钟 · $0.50（2 个回合回报了花费） · 执行端 1 个 attempt');
+    expect(text(drawer.querySelector('.hub-turns__note'))).toBe('只显示最后 200 个回合');
+    fireEvent.click(drawer.querySelector('button[aria-label="关闭（Esc）"]') as HTMLButtonElement);
+    expect(document.activeElement).toBe(button);
+  });
+
   it('任务号按钮上的 Enter 不被行吃掉', async () => {
     const { container } = render(<HubStatusView data={HUB_STATUS_DATA} getLetters={lettersReader} getInbox={inboxReader} reload={async () => {}} />);
     const row = container.querySelector('tbody tr[data-task="T072"]') as HTMLElement;
