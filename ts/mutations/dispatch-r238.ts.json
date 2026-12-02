@@ -1,0 +1,234 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/doctor-smoke.contract.test.ts",
+    "packages/contracts/test/decisions-commands.contract.test.ts",
+    "-t",
+    "第 238 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "T01 TS --dry-run 不带 --json 也放行",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (args.dry_run === true && args.json !== true) throw",
+      "new": "if (false) throw"
+    },
+    {
+      "name": "T02 TS --dry-run 带 --out 也放行",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (args.dry_run === true && pyTruthy(args.out)) throw",
+      "new": "if (false) throw"
+    },
+    {
+      "name": "T03 TS --dry-run 照样起 pi",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "    out.print(dumps(redactObj(smokePlan(args)), { ensureAscii: false, indent: 2 }));\n    return EXIT_OK;",
+      "new": "    void smokePlan;"
+    },
+    {
+      "name": "T04 TS 最长秒数只算一步",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "BigInt(STEPS.length) * (timeout > 0n ? timeout : 0n)",
+      "new": "(timeout > 0n ? timeout : 0n)"
+    },
+    {
+      "name": "T05 TS --timeout 0 也算有时限",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "timeout !== 0n ? BigInt(STEPS.length)",
+      "new": "true ? BigInt(STEPS.length)"
+    },
+    {
+      "name": "T06 TS 负的时限照乘",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "(timeout > 0n ? timeout : 0n) : null",
+      "new": "timeout : null"
+    },
+    {
+      "name": "T07 TS 凭据变量名不看 adapter",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "runtime.get(\"adapter\") !== \"pi\" || !Array.isArray(listed)",
+      "new": "!Array.isArray(listed)"
+    },
+    {
+      "name": "T08 TS 凭据变量名不去重",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (typeof name === \"string\" && !names.includes(name)) names.push(name);",
+      "new": "if (typeof name === \"string\") names.push(name);"
+    },
+    {
+      "name": "T09 TS 凭据变量名不看模型",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (!matched || !(runtime instanceof Map)",
+      "new": "if (!(runtime instanceof Map)"
+    },
+    {
+      "name": "T10 TS 找不到仓库就报错",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "    if (error instanceof DispatchError) return [];",
+      "new": "    if (error instanceof TypeError) return [];"
+    },
+    {
+      "name": "T12 TS 超时写成退出码",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "result.get(\"timed_out\") === true ? ",
+      "new": "false ? "
+    },
+    {
+      "name": "T13 TS 不收事件流的问题",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "  reasons.push(...(pyGet(summary, \"problems\") as string[]));",
+      "new": "  reasons.push();"
+    },
+    {
+      "name": "T14 TS 回复不对不写原因",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (!finalText.includes(\"PI_SMOKE_OK\")) reasons.push(",
+      "new": "if (false) reasons.push("
+    },
+    {
+      "name": "T15 TS 内容不对也写成没写出",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "content === null ? \"没有写出 smoke.txt\"",
+      "new": "true ? \"没有写出 smoke.txt\""
+    },
+    {
+      "name": "T16 TS 工具出错不写原因",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (toolErrors !== 0n) reasons.push(",
+      "new": "if (false) reasons.push("
+    },
+    {
+      "name": "T17 TS 只看写工具",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "  for (const tool of [\"write\", \"read\"]) {",
+      "new": "  for (const tool of [\"write\"]) {"
+    },
+    {
+      "name": "T18 TS 四项都是 0 也算回报了 token",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "const reported = [\"input\", \"output\", \"cacheRead\", \"cacheWrite\"].some((key) => pyTruthy(use(key)));",
+      "new": "const reported = true;"
+    },
+    {
+      "name": "T19 TS 提示 token 不算缓存读写",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "pySum([use(\"input\"), use(\"cacheRead\"), use(\"cacheWrite\")])",
+      "new": "use(\"input\")"
+    },
+    {
+      "name": "T20 TS 合计只加第一步",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "const known = steps.map((step) =>",
+      "new": "const known = steps.slice(0, 1).map((step) =>"
+    },
+    {
+      "name": "T21 TS 一步都没回报时合计是 0",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "if (known.length === 0) return null;",
+      "new": "if (known.length === 0) return 0n;"
+    },
+    {
+      "name": "T22 TS 删了也交 workspace",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "[\"workspace\", ok && !args.keep ? null : (report.get(\"workspace\") ?? null)]",
+      "new": "[\"workspace\", report.get(\"workspace\") ?? null]"
+    },
+    {
+      "name": "T23 TS --json 也交旧报告",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "const document = args.json === true ? smokeDocument(args, report, results) : report;",
+      "new": "const document = report;"
+    },
+    {
+      "name": "T24 TS 退出码写反",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "BigInt(ok ? EXIT_OK : EXIT_FAIL)",
+      "new": "BigInt(ok ? EXIT_FAIL : EXIT_OK)"
+    },
+    {
+      "name": "T25 TS 合计用时只算第一步",
+      "file": "ts/packages/dispatcher/src/smoke.ts",
+      "old": "pyRound(pySum(steps.map((step) => step.get(\"wall_seconds\") ?? null)), 3)",
+      "new": "pyRound(pySum(steps.slice(0, 1).map((step) => step.get(\"wall_seconds\") ?? null)), 3)"
+    },
+    {
+      "name": "U02 TS 判断不进行",
+      "file": "ts/packages/dispatcher/src/status.ts",
+      "old": "row.set(\"assessment\", found[0]);",
+      "new": "row.set(\"assessment\", null);"
+    },
+    {
+      "name": "U03 TS 决策没开时没有这个键",
+      "file": "ts/packages/dispatcher/src/status.ts",
+      "old": "      row.set(\"assessment\", null);\n      const session = sessions === null",
+      "new": "      const session = sessions === null"
+    },
+    {
+      "name": "U04 TS 读数写死",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "readings = new Map(READINGS.map((name) => [name, pyFloatOf(pyItem(pyItem(answers, name), \"noul\"))]));",
+      "new": "readings = new Map(READINGS.map((name) => [name, 0.5]));"
+    },
+    {
+      "name": "U05 TS 事实压过模型时不记 overridden",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "      overridden = true;",
+      "new": "      overridden = false;"
+    },
+    {
+      "name": "U06 TS 有答案时也交 reason",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "[\"reason\", readings !== null ? null : (result.get(\"reason\") ?? null)]",
+      "new": "[\"reason\", result.get(\"reason\") ?? null]"
+    },
+    {
+      "name": "U07 TS alert 不进结构",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "      alert = true;",
+      "new": "      alert = false;"
+    },
+    {
+      "name": "U08 TS status 写死",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "[\"status\", result.get(\"status\") ?? null]",
+      "new": "[\"status\", \"answered\"]"
+    },
+    {
+      "name": "U09 TS 静默秒数不进结构",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "[\"seconds_since_new_event\", BigInt(health.quiet)]",
+      "new": "[\"seconds_since_new_event\", 0n]"
+    },
+    {
+      "name": "U10 TS 没意见时置信度给 0",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "let confidenceShown: number | null = null;",
+      "new": "let confidenceShown: number | null = 0;"
+    },
+    {
+      "name": "U11 TS mode 写死",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "[\"mode\", session.mode]",
+      "new": "[\"mode\", \"on\"]"
+    },
+    {
+      "name": "U12 TS 尾部重复写死",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "[\"output_is_repeating\", health.repeating]",
+      "new": "[\"output_is_repeating\", true]"
+    },
+    {
+      "name": "U13 TS 读数换了次序",
+      "file": "ts/packages/dispatcher/src/run-health.ts",
+      "old": "const READINGS = [\"progressing\", \"blocked\", \"looping\", \"done\"];",
+      "new": "const READINGS = [\"blocked\", \"progressing\", \"looping\", \"done\"];"
+    }
+  ]
+}

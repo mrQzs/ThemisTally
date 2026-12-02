@@ -1,0 +1,236 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "tests/test_desktop_cli.py",
+    "-k",
+    "test_status_json_assess_puts_the_judgement_into_the_running_row or test_status_json_assess_without_an_opinion_and_with_facts_over_the_model or test_smoke_json_reports_each_step_and_the_totals or test_smoke_json_names_why_a_step_failed or test_smoke_json_names_each_failed_check_of_the_tools_step or test_smoke_dry_run_json_names_the_plan_without_running_pi or test_smoke_dry_run_usage_errors_come_first"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "D01 --dry-run 不带 --json 也放行",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if args.dry_run and not args.json:",
+      "new": "    if False:"
+    },
+    {
+      "name": "D02 --dry-run 带 --out 也放行",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if args.dry_run and args.out:",
+      "new": "    if False:"
+    },
+    {
+      "name": "D03 --dry-run 照样起 pi",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        print(json.dumps(redact_obj(smoke_plan(args)), ensure_ascii=False, indent=2))\n        return EXIT_OK",
+      "new": "        pass"
+    },
+    {
+      "name": "D04 最长秒数只算一步",
+      "file": "scripts/pi_dispatch.py",
+      "old": "max_seconds = len(SMOKE_STEPS) * max(args.timeout, 0) if args.timeout else None",
+      "new": "max_seconds = max(args.timeout, 0) if args.timeout else None"
+    },
+    {
+      "name": "D05 --timeout 0 也算有时限",
+      "file": "scripts/pi_dispatch.py",
+      "old": "max_seconds = len(SMOKE_STEPS) * max(args.timeout, 0) if args.timeout else None",
+      "new": "max_seconds = len(SMOKE_STEPS) * max(args.timeout, 0)"
+    },
+    {
+      "name": "D06 负的时限照乘",
+      "file": "scripts/pi_dispatch.py",
+      "old": "len(SMOKE_STEPS) * max(args.timeout, 0) if",
+      "new": "len(SMOKE_STEPS) * args.timeout if"
+    },
+    {
+      "name": "D07 凭据变量名不看 adapter",
+      "file": "scripts/pi_dispatch.py",
+      "old": "runtime.get(\"adapter\") != \"pi\" or not isinstance(listed, list)",
+      "new": "not isinstance(listed, list)"
+    },
+    {
+      "name": "D08 凭据变量名不去重",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if isinstance(name, str) and name not in names:",
+      "new": "if isinstance(name, str):"
+    },
+    {
+      "name": "D09 凭据变量名不看模型",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if not matched or not isinstance(runtime, dict)",
+      "new": "if not isinstance(runtime, dict)"
+    },
+    {
+      "name": "D10 找不到仓库就报错",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    except DispatchError:\n        return []\n    profiles = config.get(\"profiles\")",
+      "new": "    except OSError:\n        return []\n    profiles = config.get(\"profiles\")"
+    },
+    {
+      "name": "D11 起不来也不照 spawn_error 原文",
+      "file": "scripts/pi_dispatch.py",
+      "old": "reasons.append(result[\"spawn_error\"] or (",
+      "new": "reasons.append(("
+    },
+    {
+      "name": "D12 超时写成退出码",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"超时（--timeout %d 秒）\" % timeout if result[\"timed_out\"]",
+      "new": "\"超时（--timeout %d 秒）\" % timeout if False"
+    },
+    {
+      "name": "D13 不收事件流的问题",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    reasons.extend(summary[\"problems\"])",
+      "new": "    reasons.extend([])"
+    },
+    {
+      "name": "D14 回复不对不写原因",
+      "file": "scripts/pi_dispatch.py",
+      "old": "            reasons.append(\"回复里没有 PI_SMOKE_OK\")",
+      "new": "            pass"
+    },
+    {
+      "name": "D15 内容不对也写成没写出",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"没有写出 smoke.txt\" if content is None else",
+      "new": "\"没有写出 smoke.txt\" if True else"
+    },
+    {
+      "name": "D16 工具出错不写原因",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if summary[\"tool_errors\"] != 0:",
+      "new": "    if False:"
+    },
+    {
+      "name": "D17 只看写工具",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    for tool in (\"write\", \"read\"):",
+      "new": "    for tool in (\"write\",):"
+    },
+    {
+      "name": "D18 四项都是 0 也算回报了 token",
+      "file": "scripts/pi_dispatch.py",
+      "old": "reported = any(usage[key] for key in (\"input\", \"output\", \"cacheRead\", \"cacheWrite\"))",
+      "new": "reported = True"
+    },
+    {
+      "name": "D20 合计只加第一步",
+      "file": "scripts/pi_dispatch.py",
+      "old": "known = [step[key] for step in steps if step[key] is not None]",
+      "new": "known = [step[key] for step in steps[:1] if step[key] is not None]"
+    },
+    {
+      "name": "D21 一步都没回报时合计是 0",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if not known:\n            return None",
+      "new": "        if not known:\n            return 0"
+    },
+    {
+      "name": "D22 删了也交 workspace",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"workspace\": None if report[\"ok\"] and not args.keep else report[\"workspace\"]",
+      "new": "\"workspace\": report[\"workspace\"]"
+    },
+    {
+      "name": "D23 --json 也交旧报告",
+      "file": "scripts/pi_dispatch.py",
+      "old": "document = smoke_document(args, report, steps) if args.json else report",
+      "new": "document = report"
+    },
+    {
+      "name": "D24 退出码写反",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"exit_code\": EXIT_OK if report[\"ok\"] else EXIT_FAIL",
+      "new": "\"exit_code\": EXIT_FAIL if report[\"ok\"] else EXIT_OK"
+    },
+    {
+      "name": "D25 合计用时只算第一步",
+      "file": "scripts/pi_dispatch.py",
+      "old": "round(sum(step[\"wall_seconds\"] for step in steps), 3)",
+      "new": "round(steps[0][\"wall_seconds\"], 3)"
+    },
+    {
+      "name": "A01 --json 时还在 JSON 后面另打判断",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        print(json.dumps(rows, ensure_ascii=False, indent=2))\n        return EXIT_OK",
+      "new": "        print(json.dumps(rows, ensure_ascii=False, indent=2))\n        for line in assessments:\n            print(line)\n        return EXIT_OK"
+    },
+    {
+      "name": "A02 判断不进行",
+      "file": "scripts/pi_dispatch.py",
+      "old": "                    row[\"assessment\"] = found[0]",
+      "new": "                    row[\"assessment\"] = None"
+    },
+    {
+      "name": "A03 决策没开时没有这个键",
+      "file": "scripts/pi_dispatch.py",
+      "old": "                row[\"assessment\"] = None\n                session = decisions_session(",
+      "new": "                session = decisions_session("
+    },
+    {
+      "name": "A04 读数写死",
+      "file": "scripts/pi_dispatch.py",
+      "old": "readings = {name: float(answers[name][\"noul\"]) for name in",
+      "new": "readings = {name: 0.0 for name in"
+    },
+    {
+      "name": "A05 事实压过模型时不记 overridden",
+      "file": "scripts/pi_dispatch.py",
+      "old": "            overridden = True",
+      "new": "            overridden = False"
+    },
+    {
+      "name": "A06 有答案时也交 reason",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"reason\": None if readings is not None else result.get(\"reason\")",
+      "new": "\"reason\": result.get(\"reason\")"
+    },
+    {
+      "name": "A07 alert 不进结构",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"overridden\": overridden, \"alert\": alert}",
+      "new": "\"overridden\": overridden, \"alert\": False}"
+    },
+    {
+      "name": "A08 status 写死",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"status\": result.get(\"status\"),",
+      "new": "\"status\": \"answered\","
+    },
+    {
+      "name": "A09 静默秒数不进结构",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"seconds_since_new_event\": health[\"quiet\"],",
+      "new": "\"seconds_since_new_event\": 0,"
+    },
+    {
+      "name": "A10 尾部重复写死",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"output_is_repeating\": health[\"repeating\"],",
+      "new": "\"output_is_repeating\": True,"
+    },
+    {
+      "name": "A11 没意见时置信度给 0",
+      "file": "scripts/pi_dispatch.py",
+      "old": "readings, confidence, overridden = None, None, False",
+      "new": "readings, confidence, overridden = None, 0.0, False"
+    },
+    {
+      "name": "A12 mode 写死",
+      "file": "scripts/pi_dispatch.py",
+      "old": "assessment = {\"mode\": session.mode,",
+      "new": "assessment = {\"mode\": \"on\","
+    }
+  ]
+}

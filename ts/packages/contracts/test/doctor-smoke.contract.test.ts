@@ -6,6 +6,7 @@
 //   - kit 的布局、安装记录、决策模块缺失、问题清单经过链接：拷一份 kit（scripts 与 plugins），Python 直接跑拷贝里的
 //     pi_dispatch.py（KIT_ROOT 才是拷贝），TS 的 context.kit_root 给同一个目录。
 //   - smoke：pi 是本文件写的 smoke_pi.py（PI_DISPATCH_PI_CMD），按 SMOKE_SCENARIO 演各种失败；临时目录指向各自的空目录。
+//     第 238 轮的 --json、--dry-run --json 另成一组：四边照旧逐字比，每一边的输出另按 JSON 读、过 smoke-v1。
 //   - 路径、时间、用时、mkdtemp 的随机后缀与探测的延迟换成占位符；崩溃只比退出码。不写转义序列。
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
@@ -16,6 +17,7 @@ import { fileSecretStore } from "./endpoint-fixtures.ts";
 import { dirOf, installFakeCli } from "./fake-cli.ts";
 import { type CliRun, REPO as KIT, runDispatcherLauncherCli, runPythonCli, runTsCli } from "./harness.ts";
 import { LF, RUNNERS, type Runner, git, newRepo, normalize, put, removeCreated, snapshotDir, tempDir } from "./repo-fixtures.ts";
+import { schemaErrors } from "./schemas.ts";
 
 const children: ChildProcess[] = [];
 afterAll(() => {
@@ -475,6 +477,9 @@ put(join(SMOKE_PI, ".."), "smoke_pi.py", [
   "else:",
   '    reply = os.environ.get("SMOKE_REPLY", "PI_SMOKE_OK")',
   'usage = {"input": 10, "output": 2, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 12, "cost": {"total": 0.00001}}',
+  "# cache（第 238 轮）：回报了缓存读写的 token",
+  'if scenario == "cache":',
+  '    usage.update(cacheRead=5, cacheWrite=3, totalTokens=20)',
   'model = "other-model" if scenario == "othermodel" else opt("--model")',
   'message = {"role": "assistant", "content": [{"type": "text", "text": reply}], "provider": opt("--provider"), "model": model,',
   '           "stopReason": "stop", "usage": usage}',
@@ -505,6 +510,15 @@ interface SmokeCase {
   readonly text?: string | readonly string[];
   readonly absent?: readonly string[];
   readonly crash?: boolean;
+  /** 第 238 轮：带 --json、--dry-run。 */
+  readonly json?: boolean;
+  readonly dryRun?: boolean;
+  /** 第 238 轮：仓库里的 .agent/dispatch.config.json。 */
+  readonly config?: unknown;
+  /** 第 238 轮：--repo 是一个不在 Git 仓库里的空目录。 */
+  readonly plain?: boolean;
+  /** 第 238 轮：每一边的标准输出（路径换成占位、用时不抹）按 JSON 读、过 smoke-v1 之后再看的几项。 */
+  readonly check?: (doc: Record<string, unknown>) => void;
 }
 
 // 凭据写成裸的 sk- 令牌：就地换成占位，后面的字符留着。先脱敏再截与先截再脱敏，截出来的 500 个码点不同
@@ -547,10 +561,14 @@ function runSmoke(runner: Runner, repo: string, item: SmokeCase): CliRun {
   const thinking = item.thinking ?? "high";
   const timeout = item.timeout ?? 300;
   const argv = ["--repo", repo, "smoke", "--provider", provider, "--model", model, "--thinking", thinking, "--timeout", String(timeout),
-    ...(item.out === undefined ? [] : ["--out", item.out]), ...(item.keep ? ["--keep"] : [])];
+    ...(item.out === undefined ? [] : ["--out", item.out]), ...(item.keep ? ["--keep"] : []), ...(item.json ? ["--json"] : []),
+    ...(item.dryRun ? ["--dry-run"] : [])];
   if (runner === "python") return runPythonCli(argv, repo);
   if (runner === "launcher") return runDispatcherLauncherCli(argv, repo);
-  const pyargs = { command: ["smoke"], repo, provider, model, thinking, timeout, out: item.out ?? null, keep: item.keep ?? false };
+  const pyargs = {
+    command: ["smoke"], repo, provider, model, thinking, timeout, out: item.out ?? null, keep: item.keep ?? false, json: item.json ?? false,
+    dry_run: item.dryRun ?? false,
+  };
   return runTsCli(runner, pyargs, repo);
 }
 
@@ -563,8 +581,10 @@ function leftovers(tmp: string, paths: Record<string, string>): Record<string, s
 }
 
 function smokeCase(item: SmokeCase): void {
+  const raws: string[] = [];
   const results = RUNNERS.map((runner) => {
-    const { repo } = newRepo(`smoke-${runner}`);
+    const repo = item.plain ? realpathSync.native(tempDir(`smoke-plain-${runner}`)) : newRepo(`smoke-${runner}`).repo;
+    if (item.config !== undefined) put(repo, ".agent/dispatch.config.json", json(item.config));
     const tmp = realpathSync.native(tempDir(`smoke-tmp-${runner}`));
     const paths = { "<REPO>": repo, "<TMP>": tmp };
     const env = {
@@ -572,6 +592,7 @@ function smokeCase(item: SmokeCase): void {
       TMPDIR: tmp, TEMP: tmp, TMP: tmp, SMOKE_REPLY: undefined, SMOKE_VERSION: undefined, SMOKE_EXIT: undefined, ...item.env,
     };
     const result = withEnv(env, () => runSmoke(runner, repo, item));
+    raws.push(normalize(result.stdout.toString("utf8"), paths));
     const stderr = result.stderr.toString("utf8");
     const out = item.out === undefined ? null : readOrNull(join(repo, ...item.out.split("/")));
     return {
@@ -591,8 +612,105 @@ function smokeCase(item: SmokeCase): void {
   for (const wanted of typeof item.text === "string" ? [item.text] : item.text ?? []) expect(first.stdout + first.stderr).toContain(wanted);
   for (const unwanted of item.absent ?? []) expect(first.stdout + first.stderr).not.toContain(unwanted);
   if (item.out !== undefined && item.status === 0) expect(first.out).toBe(textMode(first.stdout));
+  // 用时在上面抹掉了才比得了：每一边自己的标准输出都按 JSON 读、过 smoke-v1、再看那几项（合计用时照它自己的两步算）
+  for (const [index, raw] of raws.entries()) {
+    if (item.check === undefined) break;
+    const doc = JSON.parse(raw) as Record<string, unknown>;
+    expect(schemaErrors("smoke-v1", doc), `${RUNNERS[index]} 过 smoke-v1`).toEqual([]);
+    item.check(doc);
+  }
 }
 
 describe("smoke", () => {
   for (const item of SMOKE) it(item.label, () => smokeCase(item), 240_000);
+});
+
+// --- smoke --json 与 --dry-run（第 238 轮，D4 第 2 项：界面里起冒烟）-------------------------------------------------
+
+type Step = Record<string, unknown>;
+const stepsOf = (doc: Record<string, unknown>): Step[] => doc["steps"] as Step[];
+const reasonsOf = (doc: Record<string, unknown>): unknown[] => stepsOf(doc).map((step) => step["reasons"]);
+const pick = (doc: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => Object.fromEntries(keys.map((key) => [key, doc[key]]));
+const USAGE = ["cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens"];
+const PLAN = { schema_version: "smoke.v1", dry_run: true, provider: "step", model: "step-5", thinking: "high", timeout: 300, steps: ["no_tools", "tools"] };
+/** 配置里四个档案：这个模型的 pi 档案两个（凭据变量去重、照档案的次序），quizs 档案与别的模型的不算。 */
+const PROFILE = { runtime: "pi", model: { provider: "step", id: "step-5" }, credential_env: ["STEP_API_KEY", "STEP_API_KEY", "OTHER"] };
+const PROFILES = {
+  runtimes: { pi: { adapter: "pi" }, qz: { adapter: "quizs" } },
+  profiles: { a: PROFILE, b: { ...PROFILE, runtime: "qz", credential_env: ["QZ_KEY"] }, c: { ...PROFILE, model: { provider: "step", id: "step-9" }, credential_env: ["NOPE"] },
+    d: { ...PROFILE, credential_env: ["THIRD", "OTHER"] } },
+};
+const failedAt = (step: number, reasons: readonly string[]) => (doc: Record<string, unknown>): void => {
+  expect(pick(doc, ["ok", "exit_code"])).toEqual({ ok: false, exit_code: 1 });
+  expect(String(doc["workspace"]).startsWith("<TMP>")).toBe(true);
+  expect(reasonsOf(doc)).toEqual([...Array.from({ length: step }, () => []), reasons]);
+};
+
+const SMOKE_R238: SmokeCase[] = [
+  { label: "--json：两步都过，合计只加回报了的步，临时目录删掉、workspace 是 null", status: 0, json: true, left: 0, check: (doc) => {
+    expect(pick(doc, ["schema_version", "dry_run", "provider", "model", "thinking", "timeout", "pi_version", "ok", "exit_code", "workspace", ...USAGE])).toEqual({
+      schema_version: "smoke.v1", dry_run: false, provider: "step", model: "step-5", thinking: "high", timeout: 300, pi_version: "0.87.0", ok: true,
+      exit_code: 0, workspace: null, cost_usd: 2e-5, prompt_tokens: 20, cache_read_tokens: 0, output_tokens: 4,
+    });
+    expect(stepsOf(doc).map((step) => pick(step, ["name", "ok", "exit_code", "timed_out", "reasons", ...USAGE]))).toEqual(["no_tools", "tools"].map((name) => ({
+      name, ok: true, exit_code: 0, timed_out: false, reasons: [], cost_usd: 1e-5, prompt_tokens: 10, cache_read_tokens: 0, output_tokens: 2,
+    })));
+    const walls = stepsOf(doc).map((step) => step["wall_seconds"] as number);
+    expect(doc["wall_seconds"]).toBe(Math.round((walls[0] as number + (walls[1] as number)) * 1000) / 1000);
+  } },
+  { label: "--json：缓存读写的 token 算进提示，缓存读另列一项", status: 0, json: true, scenario: "cache", left: 0, check: (doc) => {
+    expect(pick(doc, USAGE)).toEqual({ cost_usd: 2e-5, prompt_tokens: 36, cache_read_tokens: 10, output_tokens: 4 });
+    expect(stepsOf(doc).map((step) => pick(step, USAGE))).toEqual([0, 1].map(() => ({ cost_usd: 1e-5, prompt_tokens: 18, cache_read_tokens: 5, output_tokens: 2 })));
+  } },
+  { label: "--json --keep：workspace 是留下的临时目录", status: 0, json: true, keep: true, left: 1,
+    check: (doc) => expect(String(doc["workspace"])).toMatch(/^<TMP>.pi-smoke-[a-z0-9_]{8}$/u) },
+  { label: "--json --out 写到 _env：文件与标准输出相同", status: 0, json: true, out: ".agent/runs/_env/smoke.json", left: 0, check: () => undefined },
+  { label: "--json：回复里没有 PI_SMOKE_OK，第一步就停", status: 1, json: true, env: { SMOKE_REPLY: "hello" }, left: 1,
+    check: failedAt(0, ["回复里没有 PI_SMOKE_OK"]) },
+  { label: "--json：模型从未回复：先是退出码，再是事件流的问题原文，最后是这一步的判定；没回报的花费与 token 是 null", status: 1, json: true, scenario: "nostart", left: 1,
+    check: (doc) => {
+      const [reasons] = reasonsOf(doc) as string[][];
+      expect([reasons?.[0], reasons?.at(-1), reasons?.includes("事件流为空")]).toEqual(["pi 退出码 1", "回复里没有 PI_SMOKE_OK", true]);
+      expect([pick(doc, USAGE), pick(stepsOf(doc)[0] as Step, USAGE)]).toEqual([0, 1].map(() => Object.fromEntries(USAGE.map((key) => [key, null]))));
+    } },
+  { label: "--json：smoke.txt 内容不对", status: 1, json: true, scenario: "wrongtext", left: 1, check: failedAt(1, ["smoke.txt 的内容不是 PI_TOOL_OK"]) },
+  { label: "--json：没有读回", status: 1, json: true, scenario: "noread", left: 1, check: failedAt(1, ["没有调用 read 工具"]) },
+  { label: "--json：写工具报错", status: 1, json: true, scenario: "toolerror", left: 1, check: failedAt(1, ["工具调用出错 1 次"]) },
+  { label: "--json：没有写：smoke.txt 不在、也没调用写工具", status: 1, json: true, scenario: "nowrite", left: 1,
+    check: failedAt(1, ["没有写出 smoke.txt", "没有调用 write 工具"]) },
+  { label: "--json：smoke.txt 对了却没调用写工具", status: 1, json: true, scenario: "nowritecall", left: 1, check: failedAt(1, ["没有调用 write 工具"]) },
+  { label: "--json：退出码不是 0", status: 1, json: true, env: { SMOKE_EXIT: "3" }, left: 1, check: failedAt(0, ["pi 退出码 3"]) },
+  { label: "--json：实际模型不同：事件流的问题照原文", status: 1, json: true, scenario: "othermodel", left: 1,
+    check: (doc) => {
+      const first = String((reasonsOf(doc)[0] as string[])[0]);
+      expect([first.startsWith("实际模型 "), first.includes("other-model"), first.endsWith(" 与要求 step/step-5 不一致或缺失")]).toEqual([true, true, true]);
+    } },
+  { label: "--json：挂住：原因是超时", status: 1, json: true, scenario: "hang", timeout: 1, left: 1, check: (doc) => {
+    expect((reasonsOf(doc)[0] as string[])[0]).toBe("超时（--timeout 1 秒）");
+    expect((stepsOf(doc)[0] as Step)["timed_out"]).toBe(true);
+  } },
+  // --dry-run：不起 pi、不建临时目录（left 0）
+  { label: "--dry-run --json：将要跑什么与“会联网、会花钱，最长 N 秒”", status: 0, json: true, dryRun: true, left: 0,
+    check: (doc) => expect(doc).toEqual({ ...PLAN, credential_env: [], max_seconds: 600, notice: "会联网、会花钱，最长 600 秒" }) },
+  { label: "--dry-run --json：凭据变量名取这个模型的 pi 档案（去重、照次序），quizs 档案与别的模型的不算", status: 0, json: true, dryRun: true, left: 0,
+    config: PROFILES, timeout: 45, check: (doc) => expect(pick(doc, ["timeout", "credential_env", "max_seconds", "notice"])).toEqual({
+      timeout: 45, credential_env: ["STEP_API_KEY", "OTHER", "THIRD"], max_seconds: 90, notice: "会联网、会花钱，最长 90 秒" }) },
+  { label: "--dry-run --json：不在 Git 仓库里照样答（真跑不要仓库），凭据变量名是空的", status: 0, json: true, dryRun: true, left: 0, plain: true,
+    config: PROFILES, check: (doc) => expect(doc).toEqual({ ...PLAN, credential_env: [], max_seconds: 600, notice: "会联网、会花钱，最长 600 秒" }) },
+  { label: "--dry-run --json --timeout 0：不限时", status: 0, json: true, dryRun: true, left: 0, timeout: 0,
+    check: (doc) => expect(pick(doc, ["max_seconds", "notice"])).toEqual({ max_seconds: null, notice: "会联网、会花钱，不限时" }) },
+  { label: "--dry-run --json --timeout -5：一开跑就超时，最长 0 秒", status: 0, json: true, dryRun: true, left: 0, timeout: -5,
+    check: (doc) => expect(pick(doc, ["max_seconds", "notice"])).toEqual({ max_seconds: 0, notice: "会联网、会花钱，最长 0 秒" }) },
+  { label: "--dry-run 不带 --json：用法错误", status: 2, dryRun: true, left: 0, text: "ERROR: --dry-run 只输出 JSON：加 --json" },
+  { label: "--dry-run 不带 --json、--out 也写错：先报 --dry-run", status: 2, dryRun: true, out: ".agent/plans/smoke.json", left: 0,
+    text: "ERROR: --dry-run 只输出 JSON：加 --json" },
+  { label: "--dry-run --json --out：不写文件", status: 2, json: true, dryRun: true, out: ".agent/runs/_env/smoke.json", left: 0,
+    text: "ERROR: --dry-run 与 --out 不能一起用" },
+  { label: "--dry-run --json、provider 不合法：照真跑报", status: 2, json: true, dryRun: true, provider: "a b", left: 0, text: "无效的 provider：a b" },
+  { label: "--dry-run --json、PI_DISPATCH_PI_CMD 写错：照真跑报", status: 2, json: true, dryRun: true, left: 0,
+    env: { PI_DISPATCH_PI_CMD: JSON.stringify(["", 1]) }, text: "PI_DISPATCH_PI_CMD 必须是 JSON 字符串数组或单个可执行文件路径" },
+];
+
+describe("第 238 轮：smoke --json 与 --dry-run", () => {
+  for (const item of SMOKE_R238) it(item.label, () => smokeCase(item), 240_000);
 });

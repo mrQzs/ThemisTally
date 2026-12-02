@@ -1,0 +1,53 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-commands-scenes.contract.test.ts",
+    "-t",
+    "第 238 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1500,
+  "mutations": [
+    {
+      "name": "V01 TS 停止信不核对主任务",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (owner.kind !== \"停止\") return;",
+      "new": "  if (true) return;"
+    },
+    {
+      "name": "V02 TS 已结项的照停",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "if (pyEq(status, \"done\") || pyEq(status, \"stopped\")) throw new HubError(",
+      "new": "if (pyEq(status, \"stopped\")) throw new HubError("
+    },
+    {
+      "name": "V03 TS 已停止的照停",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "if (pyEq(status, \"done\") || pyEq(status, \"stopped\")) throw new HubError(",
+      "new": "if (pyEq(status, \"done\")) throw new HubError("
+    },
+    {
+      "name": "V04 TS 没登记的照投",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (!(ts instanceof Map)) throw new HubError(`没有登记主任务 ${owner.task}`, EXIT_USAGE);",
+      "new": "  if (!(ts instanceof Map)) return;"
+    },
+    {
+      "name": "V05 TS 拒收的退出码不是 2",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "主任务 ${owner.task} 已${pyEq(status, \"done\") ? \"结项\" : \"停止\"}`, EXIT_USAGE);",
+      "new": "主任务 ${owner.task} 已${pyEq(status, \"done\") ? \"结项\" : \"停止\"}`, EXIT_FAIL);"
+    },
+    {
+      "name": "V06 TS send 不在状态锁里核对",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "{ check: (_state, ts) => refuseStop(owner, ts) }",
+      "new": "{}"
+    }
+  ]
+}

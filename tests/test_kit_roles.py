@@ -4001,6 +4001,32 @@ class HubStop(HubOwnerBase):
         for flags in ([], ["--dry-run", "--json"]):
             self.assertEqual(self.stop("再停一次", *flags), (2, "", "ERROR: 主任务 T001 已停止" + LF))
 
+    def test_send_stop_refuses_the_same_tasks_in_the_same_words(self):
+        """第 238 轮（候选 #116）：kit_hub.py send --type 停止 对没登记、已结项、已停止的主任务同 config hub stop 一样拒收，退出码、stdout、
+        stderr 逐字相同，一封也不落、什么都不改（已结项的不再被改成 stopped）；阶段任务号不是登记的主任务，同样拒收。"""
+        import kit_hub as kh  # noqa: PLC0415
+        build_reply(self.repo)
+        self.edit_state(lambda tasks: tasks["T002"].update(status="done"))
+        body = self.work / "stop.md"
+        body.write_bytes("停一下".encode("utf-8"))
+
+        def send(task):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = kh.main(["--repo", str(self.repo), "send", task, "--type", "停止", "--file", str(body)])
+            return code, out.getvalue(), err.getvalue()
+
+        before = self.snapshot()
+        for task in ("T003", "T002"):
+            self.assertEqual(send(task), self.stop("停一下", task=task), task)
+            self.assertEqual(send(task)[0], 2, task)
+        self.assertEqual(send("T001-1-plan"), (2, "", "ERROR: 没有登记主任务 T001-1-plan" + LF))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(send("T001")[0], 0)
+        self.assertEqual(send("T001"), self.stop("停一下"))
+        self.assertEqual(send("T001"), (2, "", "ERROR: 主任务 T001 已停止" + LF))
+        self.assertEqual(self.state()["tasks"]["T002"]["status"], "done")
+
     def test_usage_errors_come_in_order_before_the_repository(self):
         good = b64("停一下")
         token = "v1;task=" + "1" * 64

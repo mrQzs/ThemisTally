@@ -79,16 +79,16 @@
       "new": "elapsed - lastAssessed >= 0) {"
     },
     {
-      "name": "T01 --json 时不打判断",
+      "name": "T01 --json 时还在 JSON 后面另打判断（第 238 轮反过来）",
       "file": "ts/packages/dispatcher/src/status.ts",
-      "old": "    out.print(dumps(rows, { ensureAscii: false, indent: 2 }));\n    for (const line of assessments) out.print(line);\n",
-      "new": "    out.print(dumps(rows, { ensureAscii: false, indent: 2 }));\n"
+      "old": "    out.print(dumps(rows, { ensureAscii: false, indent: 2 }));\n    return EXIT_OK;",
+      "new": "    out.print(dumps(rows, { ensureAscii: false, indent: 2 }));\n    for (const line of assessments) out.print(line);\n    return EXIT_OK;"
     },
     {
       "name": "T02 判断行不带 attempt",
       "file": "ts/packages/dispatcher/src/status.ts",
-      "old": "        if (line) assessments.push(`${pyStrValue(row.get(\"attempt\") as PyValue)}：${line}`);",
-      "new": "        if (line) assessments.push(line);"
+      "old": "        assessments.push(`${pyStrValue(row.get(\"attempt\") as PyValue)}：${found[1]}`);",
+      "new": "        assessments.push(found[1]);"
     }
   ]
 }

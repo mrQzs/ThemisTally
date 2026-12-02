@@ -11,7 +11,7 @@ import { executorClass } from "./executor.ts";
 import { repoConfig } from "./kernel-config.ts";
 import { attemptAdapter } from "./metrics.ts";
 import { DispatchError, EXIT_OK, EXIT_USAGE, Repo, readJsonOr } from "./repo.ts";
-import { type SessionFactory, assessRun } from "./run-health.ts";
+import { type SessionFactory, runHealthAssessment } from "./run-health.ts";
 
 export const TASK_ID_RE = pyRegex(`^[a-z0-9][a-z0-9-]{0,63}${PY_END}`);
 export const ATTEMPT_DIR_RE = pyRegex(`^attempt-(?<n>${D}{3,})${PY_END}`);
@@ -372,10 +372,13 @@ export async function cmdStatus(args: StatusArgs, out: PyOut, sessions: SessionF
     row.set("events_ok", liveText(facts, attemptAdapter(attempt)));
     row.set("live", facts);
     if (args.assess) {
+      // 第 238 轮：判断也记进这一行的 assessment（--json 只交它，不另打文字）；决策没开、事件文件读不了时是 null
+      row.set("assessment", null);
       const session = sessions === null ? null : sessions(repoConfig(repo), repo.agentDir, path.join(attempt, DECISIONS_RECORD), "run-health");
-      if (session !== null) {
-        const line = await assessRun(attempt, session, {});
-        if (line) assessments.push(`${pyStrValue(row.get("attempt") as PyValue)}：${line}`);
+      const found = session !== null ? await runHealthAssessment(attempt, session, {}) : null;
+      if (found !== null) {
+        row.set("assessment", found[0]);
+        assessments.push(`${pyStrValue(row.get("attempt") as PyValue)}：${found[1]}`);
       }
     }
   }
@@ -386,7 +389,6 @@ export async function cmdStatus(args: StatusArgs, out: PyOut, sessions: SessionF
   }
   if (args.json) {
     out.print(dumps(rows, { ensureAscii: false, indent: 2 }));
-    for (const line of assessments) out.print(line);
     return EXIT_OK;
   }
   if (rows.length === 0) {

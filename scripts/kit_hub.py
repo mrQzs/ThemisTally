@@ -8848,9 +8848,20 @@ def cmd_send(args: argparse.Namespace) -> int:
     hub = Hub(find_repo(args.repo))
     text = Path(args.file).read_text(encoding="utf-8") if args.file != "-" else sys.stdin.read()
     meta, fields = owner_letter(args, text)
-    msg, decision, deferred = owner_send(hub, args, meta, fields)
+    msg, decision, deferred = owner_send(hub, args, meta, fields, check=lambda _state, ts: refuse_stop(args, ts))
     owner_sent(msg, decision, getattr(args, "carry", None), deferred)
     return EXIT_OK
+
+
+def refuse_stop(args: Any, ts: Any) -> None:
+    """send --type 停止 只发给进行中（active、blocked）的主任务（第 238 轮，候选 #116）：没登记的、已结项的、已停止的拒收，说法与退出码
+    同 config hub stop（kit_roles._hub_stop_target，它在自己的 check 里报）。在信箱的状态锁里、落信之前核对：已结项的不再被改成 stopped。"""
+    if args.type != "停止":
+        return
+    if not isinstance(ts, dict):
+        raise HubError("没有登记主任务 %s" % args.task, EXIT_USAGE)
+    if ts.get("status") in ("done", "stopped"):
+        raise HubError("主任务 %s 已%s" % (args.task, "结项" if ts.get("status") == "done" else "停止"), EXIT_USAGE)
 
 
 def owner_letter(args: Any, text: str) -> Tuple[Dict[str, str], Dict[str, str]]:

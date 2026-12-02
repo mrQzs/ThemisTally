@@ -579,9 +579,21 @@ export async function cmdTaskCleanup(args: CommandArgs, out: CommandOut = new Py
 export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), stdin: () => string = readStdin): Promise<number> {
   const hub = new Hub(findRepo(optional(args, "repo")));
   const body = text(args, "file") !== "-" ? pyReadText(text(args, "file")) : stdin();
-  const sent = await ownerSend(hub, ownerLetter(args, body));
+  const owner = ownerLetter(args, body);
+  const sent = await ownerSend(hub, owner, { check: (_state, ts) => refuseStop(owner, ts) });
   printOwnerSent(out, sent.msg as string, sent.decision, sent.carry, sent.deferred);
   return EXIT_OK;
+}
+
+/**
+ * kit_hub.refuse_stop（第 238 轮，候选 #116）：send --type 停止 只发给进行中（active、blocked）的主任务，没登记的、已结项的、已停止的拒收，说法与
+ * 退出码同 config hub stop（stopTarget，它在自己的 check 里报）。在信箱的状态锁里、落信之前核对：已结项的不再被改成 stopped。
+ */
+function refuseStop(owner: OwnerLetter, ts: PyValue): void {
+  if (owner.kind !== "停止") return;
+  if (!(ts instanceof Map)) throw new HubError(`没有登记主任务 ${owner.task}`, EXIT_USAGE);
+  const status = ts.get("status") ?? null;
+  if (pyEq(status, "done") || pyEq(status, "stopped")) throw new HubError(`主任务 ${owner.task} 已${pyEq(status, "done") ? "结项" : "停止"}`, EXIT_USAGE);
 }
 
 /** 站主的一封信：命令行的取值与校验过的信头、正文栏目（ownerLetter 交出，ownerSend 落信）。 */

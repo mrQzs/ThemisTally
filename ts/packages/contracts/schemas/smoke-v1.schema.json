@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://themis-tally.invalid/schemas/smoke-v1.schema.json",
+  "title": "pi_dispatch smoke --json（第 238 轮）：dry_run 为真是 --dry-run --json 交的将要跑什么（不起 pi、不花钱），为假是跑完的结果（跑了的每一步与合计）",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "dry_run",
+        "provider",
+        "model",
+        "thinking",
+        "timeout",
+        "steps",
+        "credential_env",
+        "max_seconds",
+        "notice"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "smoke.v1"
+        },
+        "dry_run": {
+          "const": true
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "thinking": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "no_tools",
+              "tools"
+            ]
+          }
+        },
+        "credential_env": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "max_seconds": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notice": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "dry_run",
+        "provider",
+        "model",
+        "thinking",
+        "timeout",
+        "pi_version",
+        "ok",
+        "exit_code",
+        "wall_seconds",
+        "cost_usd",
+        "prompt_tokens",
+        "cache_read_tokens",
+        "output_tokens",
+        "steps",
+        "workspace"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "smoke.v1"
+        },
+        "dry_run": {
+          "const": false
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "thinking": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer"
+        },
+        "pi_version": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            1
+          ]
+        },
+        "wall_seconds": {
+          "type": "number"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prompt_tokens": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "ok",
+              "wall_seconds",
+              "exit_code",
+              "timed_out",
+              "reasons",
+              "cost_usd",
+              "prompt_tokens",
+              "cache_read_tokens",
+              "output_tokens"
+            ],
+            "properties": {
+              "name": {
+                "enum": [
+                  "no_tools",
+                  "tools"
+                ]
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "wall_seconds": {
+                "type": "number"
+              },
+              "exit_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "timed_out": {
+                "type": "boolean"
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "cost_usd": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "prompt_tokens": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cache_read_tokens": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "output_tokens": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

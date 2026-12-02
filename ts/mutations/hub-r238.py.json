@@ -1,0 +1,56 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "tests/test_kit_roles.py",
+    "-k",
+    "test_send_stop_refuses_the_same_tasks_in_the_same_words"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "S01 停止信不核对主任务",
+      "file": "scripts/kit_hub.py",
+      "old": "    if args.type != \"停止\":\n        return",
+      "new": "    if True:\n        return"
+    },
+    {
+      "name": "S02 已结项的照停",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ts.get(\"status\") in (\"done\", \"stopped\"):\n        raise HubError(\"主任务 %s 已%s\" % (args.task,",
+      "new": "    if ts.get(\"status\") in (\"stopped\",):\n        raise HubError(\"主任务 %s 已%s\" % (args.task,"
+    },
+    {
+      "name": "S03 已停止的照停",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ts.get(\"status\") in (\"done\", \"stopped\"):\n        raise HubError(\"主任务 %s 已%s\" % (args.task,",
+      "new": "    if ts.get(\"status\") in (\"done\",):\n        raise HubError(\"主任务 %s 已%s\" % (args.task,"
+    },
+    {
+      "name": "S04 没登记的照投",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not isinstance(ts, dict):\n        raise HubError(\"没有登记主任务 %s\" % args.task, EXIT_USAGE)",
+      "new": "    if False:\n        raise HubError(\"没有登记主任务 %s\" % args.task, EXIT_USAGE)"
+    },
+    {
+      "name": "S05 拒收的退出码不是 2",
+      "file": "scripts/kit_hub.py",
+      "old": "\"结项\" if ts.get(\"status\") == \"done\" else \"停止\"), EXIT_USAGE)",
+      "new": "\"结项\" if ts.get(\"status\") == \"done\" else \"停止\"), EXIT_FAIL)"
+    },
+    {
+      "name": "S06 send 不在状态锁里核对",
+      "file": "scripts/kit_hub.py",
+      "old": "check=lambda _state, ts: refuse_stop(args, ts))",
+      "new": "check=None)"
+    }
+  ]
+}

@@ -69,8 +69,8 @@
     {
       "name": "S10 前面失败了就不读 smoke.txt",
       "file": "ts/packages/dispatcher/src/smoke.ts",
-      "old": "    const passed = stepPassed(name, workspace, summary, finalText);\n    const ok = result.get(\"exit_code\") === 0n && summary.get(\"ok\") === true && passed;",
-      "new": "    const ok = result.get(\"exit_code\") === 0n && summary.get(\"ok\") === true && stepPassed(name, workspace, summary, finalText);"
+      "old": "    const content = name === \"no_tools\" ? null : smokeContent(workspace);",
+      "new": "    const content = name === \"no_tools\" || result.get(\"exit_code\") !== 0n || summary.get(\"ok\") !== true ? null : smokeContent(workspace);"
     },
     {
       "name": "S11 失败了也接着跑",

@@ -284,6 +284,25 @@ describe("第 ⑤j1 片：变异补的场景（手写，各条 it 的标题里�
     expect([returned(states[2]), failure(states[3])[0]]).toEqual([0n, "HubError"]);
   }, 600_000);
 
+  // 第 238 轮（候选 #116）：说法同 config hub stop（kit_roles._hub_stop_target）；以前已结项的会被改成 stopped
+  it("第 238 轮：send --type 停止 拒收没登记、已结项、已停止的主任务（阶段任务号也算没登记），一封不落、状态不改；blocked 的照停", () => {
+    const stop = (sc: Scene, taskId: string) => ({
+      ...flow("cmd_send", sc, [{ repo: sc.repo, command: "send", task: taskId, type: "停止", file: "-", reply_to: null, rework: null, facts_checked: false,
+        decision: false, no_decision: false }]),
+      stdin: "这一片不做了",
+    });
+    const done = stateScene((ts) => void ts.set("status", "done"));
+    const stopped = stateScene((ts) => void ts.set("status", "stopped"));
+    const blocked = stateScene((ts) => void ts.set("status", "blocked").set("coordinator_rejections", 1n));
+    const [absent, stage] = [stateScene(), stateScene()];
+    const states = agreeFlow([stop(done, "T001"), stop(stopped, "T001"), stop(absent, "T009"), stop(stage, "T001-1-plan"), stop(blocked, "T001")]);
+    expect(states.slice(0, 4).map((state) => failure(state).map(String))).toEqual([
+      ["HubError", "主任务 T001 已结项"], ["HubError", "主任务 T001 已停止"], ["HubError", "没有登记主任务 T009"], ["HubError", "没有登记主任务 T001-1-plan"],
+    ]);
+    expect(states.slice(0, 4).map((state) => Object.keys(written(state)))).toEqual([[], [], [], []]);
+    expect([returned(states[4]), stateAfter(states[4])["T001"]?.["status"], lettersTo(states[4], COORDINATOR).length]).toEqual([0n, "stopped", 1]);
+  }, 600_000);
+
   it("exec-recheck：check --fresh 没过时打印未通过、退出码 1（J74）", () => {
     const runDir = (repo: string): string => join(repo, ".agent", "runs", "t001-doc", "attempt-002");
     const sc = stateScene((ts, repo) => {

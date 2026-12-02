@@ -50,6 +50,60 @@ describe("契约 Schema 在 strict 下能编译", () => {
     }
   });
 
+  it("status-v1（第 238 轮）：assessment 可以不写、可以是 null；是对象时十个键都要有、不多收，读数四个、置信度是数或 null", () => {
+    const judged = {
+      mode: "shadow", seconds_since_new_event: 12, output_is_repeating: false, status: "answered", reason: null,
+      readings: { progressing: 0.8, blocked: 0.125, looping: 0.05, done: 0.2 }, action: "collect", confidence: 0.71, overridden: false, alert: false,
+    };
+    const silent = { ...judged, status: "no_opinion", reason: "http_500", readings: null, confidence: null, action: "keep_waiting" };
+    expect(schemaErrors("status-v1", [statusRow, { ...statusRow, assessment: null }, { ...statusRow, assessment: judged }, { ...statusRow, assessment: silent }])).toEqual([]);
+    for (const key of Object.keys(judged)) {
+      const { [key as keyof typeof judged]: _dropped, ...without } = judged;
+      expect(schemaErrors("status-v1", [{ ...statusRow, assessment: without }]), `缺 ${key}`).not.toEqual([]);
+    }
+    for (const [key, value] of [["seconds_since_new_event", -1], ["seconds_since_new_event", 1.5], ["output_is_repeating", "否"], ["reason", 5], ["confidence", "0.7"],
+      ["readings", { progressing: 0.8 }], ["readings", { ...judged.readings, extra: 1 }], ["alert", null], ["extra", 1]] as const) {
+      expect(schemaErrors("status-v1", [{ ...statusRow, assessment: { ...judged, [key]: value } }]), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    expect(schemaErrors("status-v1", [{ ...statusRow, assessment: "建议 collect" }])).not.toEqual([]);
+  });
+
+  it("smoke（第 238 轮）：启动器参数的 json、dry_run 是布尔、都要有；smoke-v1 的两种形状（dry_run 定哪一种），多键少键与混用的不过", () => {
+    const context = { kit_root: "C:/k", kernel_impl: { readonly: "ts", config: "ts", dispatcher: "ts", hub: "ts" }, platform: "p", python: "3", machine: "m" };
+    const args = { command: ["smoke"], repo: null, provider: "p", model: "m", thinking: "high", timeout: 300, out: null, keep: false, json: true, dry_run: true, context };
+    expect(schemaErrors("pyargs-v1", args)).toEqual([]);
+    for (const [key, value] of [["json", "true"], ["json", null], ["dry_run", 1], ["dry_run", null]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...args, [key]: value }), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["json", "dry_run"] as const) {
+      const { [key]: _dropped, ...without } = args;
+      expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+    const plan = {
+      schema_version: "smoke.v1", dry_run: true, provider: "p", model: "m", thinking: "high", timeout: 300, steps: ["no_tools", "tools"], credential_env: ["K"],
+      max_seconds: 600, notice: "会联网、会花钱，最长 600 秒",
+    };
+    const step = { name: "no_tools", ok: false, wall_seconds: 1.5, exit_code: 1, timed_out: false, reasons: ["pi 退出码 1"], cost_usd: null, prompt_tokens: null,
+      cache_read_tokens: null, output_tokens: null };
+    const done = {
+      schema_version: "smoke.v1", dry_run: false, provider: "p", model: "m", thinking: "high", timeout: 300, pi_version: "0.87.0", ok: false, exit_code: 1,
+      wall_seconds: 1.5, cost_usd: null, prompt_tokens: null, cache_read_tokens: null, output_tokens: null, steps: [step], workspace: "C:/t/pi-smoke-x",
+    };
+    expect(schemaErrors("smoke-v1", plan)).toEqual([]);
+    expect(schemaErrors("smoke-v1", { ...plan, max_seconds: null, credential_env: [] })).toEqual([]);
+    expect(schemaErrors("smoke-v1", done)).toEqual([]);
+    expect(schemaErrors("smoke-v1", { ...done, ok: true, exit_code: 0, workspace: null, cost_usd: 2e-5, steps: [{ ...step, ok: true, reasons: [], exit_code: 0 }] })).toEqual([]);
+    for (const bad of [{ ...plan, dry_run: false }, { ...done, dry_run: true }, { ...plan, steps: [step] }, { ...plan, extra: 1 }, { ...done, exit_code: 2 },
+      { ...done, steps: [] }, { ...done, steps: [{ ...step, name: "third" }] }, { ...done, steps: [{ ...step, reasons: "pi 退出码 1" }] },
+      { ...plan, credential_env: [1] }, { ...plan, schema_version: "smoke.v2" }, { ...plan, max_seconds: -1 }]) {
+      expect(schemaErrors("smoke-v1", bad), JSON.stringify(bad).slice(0, 200)).not.toEqual([]);
+    }
+    for (const key of Object.keys(done)) {
+      const { [key as keyof typeof done]: _dropped, ...without } = done;
+      expect(schemaErrors("smoke-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+  });
+
   it("启动器参数：合法的过、多键少键与类型不对的不过", () => {
     expect(schemaErrors("pyargs-v1", { command: ["status"], repo: null, task_id: null, json: true })).toEqual([]);
     expect(schemaErrors("pyargs-v1", { command: ["logs", "show"], repo: "C:/r", target: "a", json: false })).toEqual([]);
@@ -207,6 +261,7 @@ describe("pyargs-v1 与第 ④ 步的切换", () => {
   const SAMPLES = [
     ["doctor"], ["doctor", "--provider", "p", "--model", "m", "--thinking", "high", "--out", "o.json", "--probe-decisions"],
     ["smoke", "--provider", "p", "--model", "m"], ["smoke", "--provider", "p", "--model", "m", "--thinking", "low", "--timeout", "9", "--out", "o", "--keep"],
+    ["smoke", "--provider", "p", "--model", "m", "--json", "--dry-run"],
     ["validate", "t.v1"], ["derive-json", "t.v1"], ["derive-json", "t.v1", "--title", "T", "--force", "--print"],
     ["baseline", "t.v1"], ["baseline", "t.v1", "--only", "V01", "--keep-workspace"], ["prepare", "t.v1"],
     ["run", "t"], ["run", "t", "--timeout", "5"], ["collect", "t"], ["collect", "t", "--recover"],

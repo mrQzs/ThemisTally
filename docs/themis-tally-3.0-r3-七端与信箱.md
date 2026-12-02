@@ -4343,6 +4343,53 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - 停止、结项的主任务的信照旧读掉，没有留在 new 里（任务书写的是“跳过时不 take”，这里只对 blocked 这样做；要连另外两种也留着，改一行）。
   - 对账只比“原值 → 新值”的文字，不看用例名与行号；表里的行号写错（T089 v5 的 t076）不影响对账，只要原值对。
 
+### 第 238 轮：smoke --json 交 smoke.v1、smoke --dry-run --json 只交将要跑什么；status --json --assess 把运行健康判断收进运行中那一行的 assessment；send --type 停止 同 config hub stop 拒收没登记、已结项、已停止的主任务（路线图 D4 第 2、3 项的内核一半，候选 #116）
+
+- **起因**：
+  - D4 第 2 项“界面里起冒烟”：smoke 只打一份给人看的报告（JSON，但没有 schema、没有合计，失败的原因多半要从 final_text 与 problems 里猜，有几种失败报告里根本没写原因），也没有不花钱的预览，界面的确认框拿不到“会跑什么、多久”。
+  - D4 第 3 项“界面里看运行健康”：status --json --assess 先打 JSON、再接 assess 的文字，服务按 JSON 解析会失败。
+  - #116：kit_hub.py send T --type 停止 不看主任务在不在、结没结项，已结项的会被改成 stopped；第 234 轮的 config hub stop 在锁里自己拒这三种。
+- **smoke 改法**（Python 与 TS 两份，Python、Node、Bun 与启动器逐字相同）：
+  - 两步挪成模块常量 SMOKE_STEPS（TS 本来就是 STEPS）；不带 --json 时报告一个字不变（回放里新旧内核逐字比过）。
+  - --json 交 smoke.v1（pi_dispatch.smoke_document、TS 的 smokeDocument）：schema_version、dry_run false、provider、model、thinking、timeout、pi_version、ok、exit_code（0 或 1，与进程的退出码相同）、wall_seconds（跑了的几步相加，三位小数）、cost_usd、prompt_tokens、cache_read_tokens、output_tokens、steps、workspace（留下的临时目录：没过或 --keep；删了是 null）。--out 写的就是打出来的这一份。
+  - steps 只列跑了的（没过就停，后面的不列），每一步：name、ok、wall_seconds、exit_code、timed_out、reasons、cost_usd、prompt_tokens、cache_read_tokens、output_tokens。
+  - reasons（smoke_reasons）正好是这一步判失败的那几条，过了的一步是空的：退出码不是 0 时一条（起不来照 spawn_error 原文；超时写“超时（--timeout N 秒）”；其余“pi 退出码 N”），再照原文接 summarize_events 的 problems，最后是这一步自己的判定（“回复里没有 PI_SMOKE_OK”“没有写出 smoke.txt”“smoke.txt 的内容不是 PI_TOOL_OK”“工具调用出错 N 次”“没有调用 write/read 工具”）。以前后几种在报告里一个字都没有（12-02 的 MiniMax-M3.1-Flash 那次 tools 没过，报告里 problems 是空的）。
+  - 花费照 summarize_events（Pi 按模型目录价格估算，没回报是 null）；token 同 config hub turns 的三项（提示 = input + cacheRead + cacheWrite），四项都是 0 算没回报、三项都是 null；合计只加回报了的步，一步都没回报是 null（同 metrics 的“没回报不计”）。为了让一步失败时说得出 smoke.txt 是没写还是写错，TS 的 smoke.txt 改在判定之前读一次（照 Python，读的时候照旧不看前面是否已经失败），不读第二次。
+  - --dry-run（只和 --json 一起给，不能带 --out；两条都在 --out 的位置、pi 命令与模型名的校验之前报，说法照 config hub reply）：不起 pi、不建临时目录，交 schema_version、dry_run true、provider、model、thinking、timeout、steps（两步的名字）、credential_env、max_seconds、notice。其余校验同真跑。
+    - max_seconds = 两步 × --timeout（0 是不限时，照 run_supervised，交 null；负数是一开跑就超时，交 0），不算 pi --version 与超时之后结束进程树的宽限；notice 是“会联网、会花钱，最长 N 秒”（不限时写“不限时”）。
+    - credential_env（smoke_credential_env）：dispatch.config.json 里模型就是 --provider/--model、runtime 的 adapter 是 pi 的档案写明的 credential_env，照档案的次序、去重，只交名字。smoke 自己不读配置、把环境原样交给 pi，pi 按提供方自己找凭据（它的 models.json 内核不读，A0），这里交的是 TT 知道的那一份；真跑不要仓库，所以找不到仓库、配置读不了时交空的、不报错。本机的档案都没写 credential_env，交的是空的。
+  - 转交名单（pi_dispatch.TS_DISPATCHER_COMMANDS）、pyargs-v1 的 smoke 一支加 json、dry_run；新 schema contracts/schemas/smoke-v1.schema.json（两种形状，dry_run 定哪一种）。
+- **status --assess 改法**（Python 与 TS 两份）：
+  - assess_run 的全部挪进 run_health_assessment（TS 的 runHealthAssessment），交回（结构化的判断, 文字），assess_run 只取文字，wait --assess 照旧；文字一个字不变（旧变异锚点照旧在原样的行上）。
+  - cmd_status 带 --assess 时运行中的每一行另有 assessment：mode、seconds_since_new_event、output_is_repeating、status（answered / no_opinion）、reason（没意见时的原文，有答案时 null）、readings（四个读数，没意见时 null）、action（最后的建议）、confidence（没意见时 null）、overridden（静默超过 stall_seconds、事实压过模型的 keep_waiting）、alert（on 模式会提示）。决策没开、run-health 没启用、事件文件读不了时是 null；不带 --assess 没有这个键；键在 live 后面、carrier 前面。
+  - 带 --json 时只打 JSON，不再在后面另打判断的文字；不带 --json 时表格与判断的文字照旧。status-v1 加可选的 assessment（null 或十个键的对象）。
+- **#116 改法**（Python 与 TS 两份）：cmd_send（TS 的 cmdSend）给 owner_send 传 check（refuse_stop / refuseStop）：--type 停止 时没登记的（含阶段任务号）、已结项的、已停止的拒收，说法“没有登记主任务 T”“主任务 T 已结项”“主任务 T 已停止”与退出码 2 同 config hub stop；在信箱的状态锁里、落信之前核对，一封不落、状态不改。没放进 owner_send：config hub stop 自己的 _hub_stop_target 在它的 check 里先报，放进 owner_send 会让第 234 轮那两条变异（S03、S04、T03、T04）变成等价的、再也抓不住。
+- **测试**：
+  - test_desktop_cli 新加 7 条（status --json --assess 的两条，进程内、决策会话用替身；smoke 的五条，pi 是 tests/stub_pi.py，起不来、超时与 tools 那一步写错没读另用现写的小 pi：stub_pi.py 钉了哈希、只会都对）；test_kit_roles 的 HubStop 加 1 条（send 与 hub stop 同一个夹具上逐字比拒收）。
+  - 契约：doctor-smoke 加“第 238 轮：smoke --json 与 --dry-run”一组（24 条，四边逐字比之外每一边的输出另按 JSON 读、过 smoke-v1；smoke_pi.py 加 cache 场景，回报缓存读写的 token）；decisions-commands 加“第 238 轮：status --json --assess”一组（7 条，每一边的输出按 JSON 读、过 status-v1）；hub-commands-scenes 加第 238 轮一条；schemas.test 加两条、调度器转交样例加一条。
+  - 需求性改的旧断言（用户 12-01 的测试规则，逐条列出）：
+    - ts/packages/contracts/test/decisions-commands.contract.test.ts，“status --assess --json”：text “建议 collect（置信度 0.71）” → text `"action": "collect"`、absent “决策（run-health”，另核输出按 JSON 读得出、第一行的 assessment 是 collect / 0.71。原因：任务书要求 --json 时判断收进 JSON、不再另打文字。
+    - ts/mutations/assess-b4b.ts.json，T01：“--json 时不打判断”（去掉 JSON 后面打判断的那一行）→ 改名“--json 时还在 JSON 后面另打判断（第 238 轮反过来）”，变异改成把那一行加回去。原因同上：它守的那条要求这一轮有意去掉了。
+    - 只重新锚定、意思不变：assess-b4b.ts.json T02（判断行不带 attempt）、smoke-b7d.ts.json S10（前面失败了就不读 smoke.txt：锚到 TS 读 smoke.txt 的那一行）。ui/r238_reanchor.py。
+- **回放**（ui/r238_replay.py，主仓库的冻结副本 round238/frozen：信箱状态、_env 的 8 份 smoke 记录、配置、最新的两个 pi 与两个 Quizs attempt、末端 4714b449；前后哈希不变；不调用模型）：
+  - smoke：每份记录照它的回复、模型、usage、花费与退出码做成一个回放用的 pi（tools 那一步写、读 smoke.txt；记录里没过的那份 MiniMax-M3.1-Flash，照环境记录“read 在写盘之前执行报 ENOENT”演成读工具报错）。8 份都是：旧内核 4714b449 与本轮的报告逐字相同（时刻、用时、临时目录名抹掉）；回放出的报告与记录相同（ok、退出码、usage、花费的数与状态、模型、problems、回复）；smoke.v1 与同一次的报告逐步对得上；启动器、Node、Bun 的 --json 与 --dry-run --json 与 Python 逐字相同（48/48）。没过的那份 smoke.v1 的 reasons 是 [[], ["工具调用出错 1 次"]]，当时的报告里没有这一句。配置拷进去的 dry-run 交的 credential_env 都是空的（本机档案没写）。
+  - status --assess：4 个冻结的 attempt（2 个 pi、2 个 Quizs）标成 RUNNING，决策指到本地的替身端点（固定答 keep_waiting 0.71）：旧新内核的 --assess 文字与 --json 相同（秒数抹掉）；--json --assess 整份是一个 JSON 数组，4 行的 assessment 都与同一次的文字说的一样（建议、置信度、读数、压没压过模型；3 行的事件早就不动了，事实压过模型），去掉 assessment 就是不带 --assess 的那一行；启动器、Node、Bun 与 Python 相同（3/3）。
+  - #116：冻结的 93 个主任务（active 2、done 90、stopped 1）。抽 9 个（两个 active、一个 stopped、4 个 done、没登记的 T99999、阶段号 T001-1-plan）各在新的副本上：本轮的 send 拒收 done、stopped、没登记与阶段号，退出码 2、stderr 与 config hub stop 逐字相同（阶段号 hub stop 先报任务号格式，不比），一封不落、状态不变；active 的照停；旧内核把这 7 个都收下了，done 的被改成 stopped；启动器、Node、Bun 与 Python 相同。全部 91 个 done、stopped 在同一个副本上逐个 send，91 个都拒收、副本一字不变。
+- **钉住面**：gate_readers 查过改动的文件：pi_dispatch.py、kit_hub.py 由 t083、t086 按名字读（连同 t079、t080、t085 的链），status.ts 由 t072 的链读，r3 文档由 t001 读（t072 等读 t001），整套门禁在检查里；smoke.ts、run-health.ts、commands.ts、schema 没有门禁读。服务（ts/packages/ui）只跑 status --json（不带 --assess），t017 钉的是 status --json 的信封与 argv，不受影响；没有谁钉 smoke 的输出或 send 停止的行为（hub-commands 的采样重放照跑）。
+- **变异**：新写 dispatch-r238.py.json（Python 36 条，跑 test_desktop_cli 第 238 轮的 7 条）、dispatch-r238-cache.py.json（Python 1 条：提示 token 不算缓存读写；tests/stub_pi.py 钉了哈希、不回报缓存 token，跑 doctor-smoke 的 cache 那一条，它也看 Python 那一边自己的 JSON）、dispatch-r238.ts.json（TS 36 条，doctor-smoke 与 decisions-commands 的第 238 轮两组）、hub-r238.py.json（Python 6 条，test_kit_roles 的 send 停止那条）、hub-r238.ts.json（TS 6 条，hub-commands-scenes 的第 238 轮那条），每条规则至少一条：--dry-run 的两条规矩、不起 pi、最长秒数（一步、0、负数）、凭据变量名（adapter、去重、模型、没有仓库）、原因（spawn_error、超时、退出码、problems、回复、没写与写错、工具错误、读写两样）、token 没回报与缓存、合计（只加第一步、没回报是 0、用时）、workspace、--json 选哪一份、退出码、assessment 的每个字段与 null、#116 的三种拒收与退出码、check 不传。
+  - 车道里第一遍：dispatch-r238.py 33/36、cache 1/1、ts 36/36、hub-r238.py 6/6、hub-r238.ts 6/6。漏的三条 D15、D16、D17（写错的内容写成“没写出”、工具错误不写原因、只看写工具）：pytest 没有 tools 那一步没过的用例（stub_pi.py 只会都对；契约里有，但 Python 的清单跑的是 pytest）。test_desktop_cli 补了一条现写小 pi 的用例之后，另一个车道时段补跑 3/3、整份 36/36（round238/followup.txt）。
+  - 挨着改动的旧变异单跑：assess-b4b.ts T01（反过来的那条）T02 R05 R06 R08 5/5，smoke-b7d.ts S10 S17 S18 3/3，hub-j1.ts J73（停止信把主任务标 stopped）1/1。
+  - 挂在哪：抽看过 TS 的 T03（dry-run 照样起 pi）挂在“--dry-run --json：将要跑什么”，T20（合计只加第一步）挂在“两步都过”，status 那几条挂在第 238 轮 status 一组；Python 的挂在对应的 test_desktop_cli 用例（静默秒数那条挂在“至少 4999”）。都是退出码 1。
+- **检查**（round238/checks.txt，一个车道时段 20:25:16–21:52:57Z，约 88 分钟；在没提交的工作区上跑（基于 themis-3.0 4714b449，改动 16 个文件、新加 6 个），期间末端没动，跑完工作区与开跑时相同）：锚点 320 份、失效 0；lint_round_checks --changed-from 通过；tsc 0 错；元测试 4 份 24 条；kernel_impl 193、test_desktop_cli 29、test_kit_roles 186、test_kit_hub 497、test_dispatch 54、test_kit_v300 20；契约 doctor-smoke 94、decisions-commands 31、readonly 96、hub-commands-scenes 与 hub-commands 28；整套门禁 1509 全过；回放通过。补跑（round238/followup.txt，21:56:40–21:58:07Z）：锚点、元测试 24、test_desktop_cli 30、D15–D17 3/3、dispatch-r238.py 36/36。r3 节插入之后单跑 t001。
+- **错题本 #44**：在跑的主任务 T092（日志检索的进度、取消；合同 v1，执行与检查在跑）与新登记的 T093（命中跳行，--after T092）：都只改 desktop/web，合同写明不改内核与 scripts/；不调 smoke、status --assess、send，门禁也没有钉这三样的输出。结论：不受影响。
+- **没做**：
+  - 服务的路由与界面（另开 hub 任务）；AGENTS.md 的 Codex 沙箱清单仍把 smoke 写成“联网调用执行模型”，--dry-run 不联网，没改（任务书不许改 AGENTS.md）；.claude/settings.example.json 没给 smoke --dry-run 单独放行（权限配置不在本轮）。
+  - credential_env 只读配置档案；pi 自己的 models.json 不读（里面可能就是凭据），本机档案都没写，所以交的是空的。
+  - --timeout 0 与负数照旧不拒，只在 dry-run 里照实说（不限时、最长 0 秒）；max_seconds 不含宽限与 pi --version。
+  - 没跑的那一步不列进 steps（界面要显示“没跑”就照 dry-run 的步骤名补）；合计花费有一步是 partial 时照加（Pi 的估算下界）。
+  - #116：阶段任务号（T001-1-plan）的停止信现在也拒（“没有登记主任务 T001-1-plan”）；以前照投、主任务不变，协调人收到一封停止阶段的信。要站主定是不是这样。
+  - hub-commands 采样契约的用例名单没加新用例：send 停止由 hub-commands-scenes 的手写场景三边比、test_kit_roles 与 hub stop 逐字比。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

@@ -2,6 +2,7 @@
 // 的逻辑（连续提示、输出打转）。Python 与 TS（Node、Bun）跑同一场景，比退出码、输出、发给端点的请求与决策记录。
 // 决策端点是单独进程的替身（probes/fake_endpoint.mjs）：被测命令照常用同步的 spawnSync 起。只用假 key（环境变量
 // THEMIS_CONTRACT_DECISIONS_KEY），不碰凭据库；事件文件的修改时间放到将来，“静默秒数”恒为 0，要测静默的那条另外抹掉数字。
+// 第 238 轮：status --json --assess 的判断收进运行中那一行的 assessment（另一组，输出按 JSON 读、过 status-v1）。
 import { existsSync, readFileSync, utimesSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KEY_NAME, type Reply, startEndpoint } from "./endpoint-fixtures.ts";
 import { IMPLS, runBatch } from "./harness.ts";
 import { CONTEXT, LF, RUNNERS, type Runner, newRepo, put, removeCreated, runCommand, shownOf, tempDir } from "./repo-fixtures.ts";
+import { schemaErrors } from "./schemas.ts";
 
 const PROBES = resolve(dirname(fileURLToPath(import.meta.url)), "..", "probes");
 const REPO_ROOT = resolve(PROBES, "..", "..", "..", "..");
@@ -118,10 +120,13 @@ interface Scenario {
   readonly absent?: string;
   /** 发给端点的请求里要有的片段（照比较口径换过数字）。 */
   readonly requests?: readonly string[];
+  /** 第 238 轮：每一边自己的标准输出（数字不抹）再看几项（status --json --assess 按 JSON 读）。 */
+  readonly check?: (stdout: string) => void;
 }
 
 async function runScenario(scenario: Scenario): Promise<void> {
   const results = [];
+  const raws: string[] = [];
   for (const runner of RUNNERS as readonly Runner[]) {
     const endpoint = await startEndpoint(scenario.replies);
     try {
@@ -130,6 +135,7 @@ async function runScenario(scenario: Scenario): Promise<void> {
       const runDir = runningAttempt(repo, scenario.attempt);
       const result = runCommand(runner, repo, scenario.argv, { ...scenario.args, context: CONTEXT }, repo);
       const shown = shownOf(result, { "<REPO>": repo });
+      raws.push(shown.stdout);
       const record = join(runDir, "decisions.jsonl");
       // 有 run-started、静默很久时，运行秒数、静默秒数每秒都变：live 那列的秒数与 state 的哈希另外抹掉（state 本身在 requests 里比）
       const changing = scenario.attempt?.started || scenario.attempt?.quietOld || scenario.attempt?.quizs === "quiet";
@@ -151,6 +157,7 @@ async function runScenario(scenario: Scenario): Promise<void> {
   if (scenario.text) expect(first.stdout + first.stderr).toContain(scenario.text);
   if (scenario.absent) expect(first.stdout + first.stderr).not.toContain(scenario.absent);
   for (const piece of scenario.requests ?? []) expect(first.requests).toContain(piece);
+  for (const raw of raws) scenario.check?.(raw);
 }
 
 const status = (label: string, replies: readonly Reply[], json: boolean, expected: Partial<Scenario> = {}): Scenario => ({
@@ -169,7 +176,11 @@ const wait = (label: string, replies: readonly Reply[], expected: Partial<Scenar
 
 const ASSESS: Scenario[] = [
   status("status --assess：有答案", [healthReply()], false, { text: "决策（run-health, shadow）：推进 0.80 · 被挡 0.12 · 打转 0.05 · 完成 0.20 · 建议 keep_waiting（置信度 0.66）" }),
-  status("status --assess --json", [healthReply("collect", 0.71)], true, { text: "建议 collect（置信度 0.71）" }),
+  // 第 238 轮改：判断收进运行中那一行的 assessment，--json 时不再在 JSON 后面另打文字（以前 text 是“建议 collect（置信度 0.71）”）
+  status("status --assess --json", [healthReply("collect", 0.71)], true, {
+    text: '"action": "collect"', absent: "决策（run-health",
+    check: (stdout) => expect((JSON.parse(stdout) as Record<string, unknown>[])[0]?.["assessment"]).toMatchObject({ action: "collect", confidence: 0.71 }),
+  }),
   status("status --assess：端点回 500，重试一次之后无意见", [FAILING], false, { text: "无意见（http_500），只按活动信号 · 静默 <N> 秒 · 重复 否 · 建议 keep_waiting" }),
   status("status --assess：模式 off 不问", [healthReply()], false, { config: { mode: "off" }, text: "RUNNING", absent: "决策（run-health" }),
   status("status --assess：run-health 没启用", [healthReply()], false, { config: { points: ["report-screen"] }, absent: "决策（run-health" }),
@@ -195,6 +206,57 @@ const ASSESS: Scenario[] = [
 
 describe("wait --assess 与 status --assess", () => {
   for (const scenario of ASSESS) it(scenario.label, () => runScenario(scenario), 120_000);
+});
+
+// 第 238 轮（D4 第 3 项：界面里看运行健康）：status --json --assess 的整份输出就是 status-v1 的数组，判断在运行中那一行的 assessment 里
+// （决策没开、run-health 没启用时是 null），不另打文字。每一边自己的输出都看：静默秒数事件文件改在将来的是 0，静默很久的至少 4999
+const ROW_KEYS = ["mode", "seconds_since_new_event", "output_is_repeating", "status", "reason", "readings", "action", "confidence", "overridden", "alert"];
+const READINGS = { progressing: 0.8, blocked: 0.125, looping: 0.05, done: 0.2 };
+const assessment = (expected: Record<string, unknown> | null, quiet = false) => (stdout: string): void => {
+  const rows = JSON.parse(stdout) as Record<string, unknown>[];
+  expect(schemaErrors("status-v1", rows), "过 status-v1").toEqual([]);
+  const row = rows[0] as Record<string, unknown>;
+  expect(Object.keys(row).filter((key) => key !== "carrier").slice(-2)).toEqual(["live", "assessment"]); // carrier 照旧在最后
+  if (expected === null) {
+    expect(row["assessment"]).toBeNull();
+    return;
+  }
+  const found = row["assessment"] as Record<string, unknown>;
+  expect(Object.keys(found)).toEqual(ROW_KEYS);
+  const seconds = found["seconds_since_new_event"] as number;
+  expect({ ...found, seconds_since_new_event: quiet ? seconds >= 4999 : seconds })
+    .toEqual({ seconds_since_new_event: quiet ? true : 0, output_is_repeating: false, ...expected });
+};
+
+const ASSESS_JSON: Scenario[] = [
+  status("有答案：四个读数、建议与置信度，shadow 不提示", [healthReply("collect", 0.71)], true, {
+    absent: "决策（run-health",
+    check: assessment({ mode: "shadow", status: "answered", reason: null, readings: READINGS, action: "collect", confidence: 0.71, overridden: false, alert: false }),
+  }),
+  status("on 模式、置信度达到阈值：alert", [healthReply("prepare_next_contract", 0.9)], true, {
+    config: { mode: "on" }, absent: "决策模型提示",
+    check: assessment({ mode: "on", status: "answered", reason: null, readings: READINGS, action: "prepare_next_contract", confidence: 0.9, overridden: false, alert: true }),
+  }),
+  status("端点回 500：no_opinion，原因照原文，没有读数与置信度，只按活动信号", [FAILING], true, {
+    check: assessment({ mode: "shadow", status: "no_opinion", reason: "http_500", readings: null, action: "keep_waiting", confidence: null, overridden: false, alert: false }),
+  }),
+  status("静默很久、模型说 keep_waiting：事实压过模型", [healthReply()], true, {
+    attempt: { quietOld: true },
+    check: assessment({ mode: "shadow", status: "answered", reason: null, readings: READINGS, action: "prepare_next_contract", confidence: 0.66, overridden: true, alert: false }, true),
+  }),
+  status("Quizs：最后一个非心跳事件在 5000 秒之前：照它算静默", [healthReply()], true, {
+    attempt: { quizs: "quiet" },
+    check: (stdout) => {
+      assessment({ mode: "shadow", status: "answered", reason: null, readings: READINGS, action: "prepare_next_contract", confidence: 0.66, overridden: true, alert: false }, true)(stdout);
+      expect((JSON.parse(stdout) as Record<string, unknown>[])[0]?.["carrier"]).toBe("quizs");
+    },
+  }),
+  status("模式 off：assessment 是 null", [healthReply()], true, { config: { mode: "off" }, check: assessment(null) }),
+  status("run-health 没启用：assessment 是 null", [healthReply()], true, { config: { points: ["report-screen"] }, check: assessment(null) }),
+];
+
+describe("第 238 轮：status --json --assess", () => {
+  for (const scenario of ASSESS_JSON) it(scenario.label, () => runScenario(scenario), 120_000);
 });
 
 /** 同一个 tracker 连问几次（探针直接调 assess_run）：连续 alert_after 次相同建议才提示；尾部输出不变三次算打转。 */

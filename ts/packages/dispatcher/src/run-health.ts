@@ -18,6 +18,8 @@ import { strptimeUtc } from "./status.ts";
 const DECISIONS_TAIL_CHARS = 3000;
 const DECISIONS_TAIL_BYTES = 262144;
 const RUN_HEALTH_ACTIONS = ["keep_waiting", "prepare_next_contract", "collect"];
+/** run-health 的四个读数（第 238 轮：assessment 的 readings 照这个次序）。 */
+const READINGS = ["progressing", "blocked", "looping", "done"];
 const LF = String.fromCharCode(10);
 /** 纪元时刻在 parseIsoUtc 的刻度上（0001-01-01 起的微秒数）。 */
 const EPOCH_MICROS = parseIsoUtc("1970-01-01T00:00:00Z") as bigint;
@@ -199,14 +201,21 @@ function quizsHealthParts(events: readonly PyDict[], texts: string[], tools: PyD
 /** thresholds.get(name, fallback)：问题清单里的阈值都已是 float。 */
 const threshold = (battery: AssessBattery, name: string, fallback: number): number => pyFloatOf(battery.thresholds.get(name) ?? fallback);
 
-/**
- * assess_run：一次运行健康判断，返回要打印的文字（可能两行），从不停止运行。代码先算免费能算的事实（多久没有新事件、
- * 尾部是否重复），模型只判它判不了的；静默超过 stall_seconds 时即使模型说 keep_waiting 也建议准备下一版合同。连续
- * alert_after 次相同的非 keep_waiting 建议，或一次置信度达到 action 阈值的建议，才算提示（on 模式）。
- */
+/** assess_run：一次运行健康判断，返回要打印的文字（可能两行）；事件文件读不了时是空串。从不停止运行。判断见 runHealthAssessment。 */
 export async function assessRun(runDir: string, session: DecisionSession, tracker: HealthTracker): Promise<string> {
+  const found = await runHealthAssessment(runDir, session, tracker);
+  return found !== null ? found[1] : "";
+}
+
+/**
+ * run_health_assessment：一次运行健康判断，交回（结构化的判断, 要打印的文字）；事件文件读不了时是 null。从不停止运行。代码先算免费能算的
+ * 事实（多久没有新事件、尾部是否重复），模型只判它判不了的；静默超过 stall_seconds 时即使模型说 keep_waiting 也建议准备下一版合同。连续
+ * alert_after 次相同的非 keep_waiting 建议，或一次置信度达到 action 阈值的建议，才算提示（on 模式）。结构化的那份（第 238 轮，status --json
+ * --assess 每个运行中的 attempt 的 assessment）与文字出自同一次判断。
+ */
+export async function runHealthAssessment(runDir: string, session: DecisionSession, tracker: HealthTracker): Promise<[PyDict, string] | null> {
   const health = runHealthState(runDir, tracker);
-  if (health === null) return "";
+  if (health === null) return null;
   tracker.fingerprint = health.fingerprint;
   tracker.seen = health.seen;
   tracker.ticks = (tracker.ticks ?? 0) + 1;
@@ -217,6 +226,9 @@ export async function assessRun(runDir: string, session: DecisionSession, tracke
   let strong = false;
   let action: string;
   let line: string;
+  let readings: PyDict | null = null;
+  let confidenceShown: number | null = null;
+  let overridden = false;
   if (result.get("status") !== "answered") {
     action = health.repeating || health.quiet >= stall ? "prepare_next_contract" : "keep_waiting";
     line = `决策（run-health, ${session.mode}）：无意见（${String(result.get("reason") ?? "None")}），只按活动信号 · 静默 ${health.quiet} 秒 · ` +
@@ -227,11 +239,14 @@ export async function assessRun(runDir: string, session: DecisionSession, tracke
     action = pyItem(chosen, "choice") as string;
     const confidence = pyFloatOf(pyItem(chosen, "confidence"));
     strong = confidence >= threshold(battery, "action", 0.7);
+    confidenceShown = confidence;
     let note = "";
     if (health.quiet >= stall && action === "keep_waiting") {
       action = "prepare_next_contract";
       note = `；${health.quiet} 秒没有新事件，事实优先于模型`;
+      overridden = true;
     }
+    readings = new Map(READINGS.map((name) => [name, pyFloatOf(pyItem(pyItem(answers, name), "noul"))]));
     const noul = (name: string): string => pyFixed(pyFloatOf(pyItem(pyItem(answers, name), "noul")), 2);
     line = `决策（run-health, ${session.mode}）：推进 ${noul("progressing")} · 被挡 ${noul("blocked")} · 打转 ${noul("looping")} · ` +
       `完成 ${noul("done")} · 建议 ${action}（置信度 ${pyFixed(confidence, 2)}）${note}`;
@@ -240,14 +255,21 @@ export async function assessRun(runDir: string, session: DecisionSession, tracke
   for (const key of RUN_HEALTH_ACTIONS) streak.set(key, action === key ? (streak.get(key) ?? 0) + 1 : 0);
   tracker.streak = streak;
   const alertAfter = Number(pyIntOf(battery.thresholds.get("alert_after") ?? 2n, "int()"));
+  let alert = false;
   if (action !== "keep_waiting") {
     const count = streak.get(action);
     if (count === undefined) throw new PyCrash("KeyError", `'${action}'`);
     if ((count >= alertAfter || strong) && session.mode === "on") {
+      alert = true;
       line += `${LF}决策模型提示：建议 ${action}（连续 ${count} 次）。运行不会被停止；可以开始准备下一步，结论仍以证据为准`;
     }
   }
-  return line;
+  const assessment = new Map<string, PyValue>([
+    ["mode", session.mode], ["seconds_since_new_event", BigInt(health.quiet)], ["output_is_repeating", health.repeating],
+    ["status", result.get("status") ?? null], ["reason", readings !== null ? null : (result.get("reason") ?? null)], ["readings", readings],
+    ["action", action], ["confidence", confidenceShown], ["overridden", overridden], ["alert", alert],
+  ]);
+  return [assessment, line];
 }
 
 /** decisions_records_of：一个 attempt 的全部决策记录，attempt 目录的 decisions.jsonl 加每轮 mutations/NN/ 的。 */

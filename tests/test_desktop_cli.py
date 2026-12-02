@@ -6,6 +6,8 @@
 - `logs search` 只在脱敏之后的文本里搜，并有 `--json`（r3-B1；U14c）；
 - `status --json` 给运行中的 attempt 补 `live`，不改 `events_ok`（D7；U9 的命令行一半）；
 - `status --json` 每行的 `effort_requested` 与 `effort_effective`，以及 collect 记下的 `assistant_thinking_levels`（D11，第 224 轮）；
+- `status --json --assess` 把运行健康判断收进运行中那一行的 `assessment`，不另打文字（D4 第 3 项的内核一半，第 238 轮）；
+- `smoke --json` 交 smoke.v1、`smoke --dry-run --json` 只交将要跑什么（D4 第 2 项的内核一半，第 238 轮；pi 是 tests/stub_pi.py）；
 - `config validate --json`。
 
 夹具都在 pytest 的 tmp_path 里现场生成；凭据一律是虚构的测试值。命令在进程内调用；只有测耗时的那一条在子进程里跑，
@@ -19,6 +21,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -632,3 +636,210 @@ def test_config_validate_json(tmp_path):
     assert code == 1
     data = json.loads(out)
     assert data["valid"] is False and data["errors"] and "n" * 24 not in out
+
+
+# ---------------------------------------------------------------------------
+# status --json --assess（D4 第 3 项，第 238 轮）
+# ---------------------------------------------------------------------------
+
+class HealthSession:
+    """决策会话的替身：status --assess 只用 mode、batteries 的阈值与 ask；ask 照给定的结果交回（真的端点由 ts 的 decisions-commands
+    契约四边跑）。"""
+
+    def __init__(self, mode, result):
+        self.mode = mode
+        self.batteries = {"run-health": {"thresholds": {"stall_seconds": 180, "action": 0.7, "alert_after": 2}}}
+        self.result = result
+        self.asked = 0
+
+    def ask(self, battery, state, context=None):
+        self.asked += 1
+        return dict(self.result)
+
+
+def health_answer(choice, confidence):
+    readings = {"progressing": 0.8, "blocked": 0.125, "looping": 0.05, "done": 0.2}
+    answers = {name: {"type": "noul", "noul": value} for name, value in readings.items()}
+    answers["action"] = {"type": "choice", "choice": choice, "confidence": confidence}
+    return {"status": "answered", "reason": "", "answers": answers}
+
+
+def health_attempts(repo, quiet=False):
+    """task-a 在跑（事件里有一段 assistant 文本与一次工具调用；quiet 时事件文件 5000 秒没改过），task-b 已结束。"""
+    running = attempt_dir(repo, "task-a", 1, state="RUNNING")
+    events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "正在跑测试。"}]}},
+              {"type": "tool_execution_end", "toolName": "bash", "isError": False}]
+    (running / "events.jsonl").write_text("".join(json.dumps(event, ensure_ascii=False) + chr(10) for event in events), encoding="utf-8")
+    when = time.time() + (-5000 if quiet else 3600)
+    os.utime(running / "events.jsonl", (when, when))
+    attempt_dir(repo, "task-b", 1, state="NEEDS_REVIEW")
+
+
+def assessed(repo, monkeypatch, session, *extra):
+    monkeypatch.setattr(pd, "decisions_session", lambda config, agent_dir, record, point: session)
+    return status_out(repo, "--assess", *extra)
+
+
+def test_status_json_assess_puts_the_judgement_into_the_running_row(tmp_path, monkeypatch):
+    """--json 时整份输出就是 status-v1 的数组（以前在 JSON 后面另打判断的文字，按 JSON 读会失败）：运行中的那一行多一个 assessment，
+    已结束的行没有这个键；不带 --json 时表格与判断的文字照旧，两边出自同一次判断。"""
+    repo = make_repo(tmp_path)
+    health_attempts(repo)
+    session = HealthSession("on", health_answer("collect", 0.9))
+    rows = {row["attempt"].split("/")[0]: row for row in json.loads(assessed(repo, monkeypatch, session, "--json"))}
+    assert rows["task-a"]["assessment"] == {
+        "mode": "on", "seconds_since_new_event": 0, "output_is_repeating": False, "status": "answered", "reason": None,
+        "readings": {"progressing": 0.8, "blocked": 0.125, "looping": 0.05, "done": 0.2}, "action": "collect", "confidence": 0.9,
+        "overridden": False, "alert": True}  # 置信度 0.9 达到 action 阈值 0.7，on 模式提示
+    assert list(rows["task-a"])[-2:] == ["live", "assessment"] and "assessment" not in rows["task-b"]
+    text = assessed(repo, monkeypatch, session)
+    assert text.splitlines()[-2:] == [
+        "task-a/attempt-001：决策（run-health, on）：推进 0.80 · 被挡 0.12 · 打转 0.05 · 完成 0.20 · 建议 collect（置信度 0.90）",
+        "决策模型提示：建议 collect（连续 1 次）。运行不会被停止；可以开始准备下一步，结论仍以证据为准"]
+    assert session.asked == 2
+    assert "assessment" not in json.loads(status_out(repo, "--json"))[0]  # 不带 --assess 不问、没有这个键
+
+
+def test_status_json_assess_without_an_opinion_and_with_facts_over_the_model(tmp_path, monkeypatch):
+    """端点没意见：status 是 no_opinion、reason 照原文，没有读数与置信度，只按活动信号建议；静默超过 stall_seconds 时模型说
+    keep_waiting 也改成 prepare_next_contract（overridden），shadow 模式不提示；决策没开（会话是 None）时 assessment 是 null、不问。"""
+    repo = make_repo(tmp_path)
+    health_attempts(repo)
+    row = json.loads(assessed(repo, monkeypatch, HealthSession("shadow", {"status": "no_opinion", "reason": "http_500"}), "--json"))[0]
+    assert row["assessment"] == {
+        "mode": "shadow", "seconds_since_new_event": 0, "output_is_repeating": False, "status": "no_opinion", "reason": "http_500",
+        "readings": None, "action": "keep_waiting", "confidence": None, "overridden": False, "alert": False}
+    quiet = make_repo(tmp_path / "quiet")
+    health_attempts(quiet, quiet=True)
+    found = json.loads(assessed(quiet, monkeypatch, HealthSession("shadow", health_answer("keep_waiting", 0.66)), "--json"))[0]["assessment"]
+    assert found["seconds_since_new_event"] >= 4999
+    assert {key: found[key] for key in ("status", "action", "confidence", "overridden", "alert")} == {
+        "status": "answered", "action": "prepare_next_contract", "confidence": 0.66, "overridden": True, "alert": False}
+    assert json.loads(assessed(repo, monkeypatch, None, "--json"))[0]["assessment"] is None
+    assert "决策" not in assessed(repo, monkeypatch, None)
+
+
+# ---------------------------------------------------------------------------
+# smoke --json 与 smoke --dry-run --json（D4 第 2 项，第 238 轮）
+# ---------------------------------------------------------------------------
+
+STUB_PI = ROOT / "tests" / "stub_pi.py"
+
+
+def smoke(repo, monkeypatch, tmp_path, *extra, scenario="ok", pi=None):
+    """进程内跑 smoke：pi 缺省是 tests/stub_pi.py（不调用模型），临时目录放进 tmp_path/tmp。"""
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    monkeypatch.setenv("PI_DISPATCH_PI_CMD", json.dumps(pi or [sys.executable, str(STUB_PI)]))
+    monkeypatch.setenv("STUB_SCENARIO", scenario)
+    return run(lambda argv, repo: pd.main(["--repo", repo] + argv), ["smoke", "--provider", "step", "--model", "step-5-preview"] + list(extra), repo)
+
+
+def test_smoke_json_reports_each_step_and_the_totals(tmp_path, monkeypatch):
+    """smoke.v1：每一步的通过与否、用时、退出码、原因（过了是空的）、花费与三项 token，合计只加回报了的步；都过了临时目录删掉、
+    workspace 是 null。不带 --json 的报告照旧。"""
+    repo = make_repo(tmp_path)
+    code, out, err = smoke(repo, monkeypatch, tmp_path, "--json")
+    assert (code, err) == (0, ""), out
+    data = json.loads(out)
+    steps = data.pop("steps")
+    assert data.pop("wall_seconds") == round(sum(step["wall_seconds"] for step in steps), 3)
+    assert data == {"schema_version": "smoke.v1", "dry_run": False, "provider": "step", "model": "step-5-preview", "thinking": "high",
+                    "timeout": 300, "pi_version": "0.87.0", "ok": True, "exit_code": 0, "cost_usd": 2e-05, "prompt_tokens": 20,
+                    "cache_read_tokens": 0, "output_tokens": 4, "workspace": None}
+    for step in steps:
+        assert step.pop("wall_seconds") >= 0
+    assert steps == [dict(name=name, ok=True, exit_code=0, timed_out=False, reasons=[], cost_usd=1e-05, prompt_tokens=10,
+                          cache_read_tokens=0, output_tokens=2) for name in ("no_tools", "tools")]
+    assert list((tmp_path / "tmp").iterdir()) == []
+    code, out, _err = smoke(repo, monkeypatch, tmp_path)
+    assert code == 0 and list(json.loads(out)) == ["at", "executor", "pi_version", "workspace", "steps", "ok"]
+
+
+def test_smoke_json_names_why_a_step_failed(tmp_path, monkeypatch):
+    """pi 起来就退出（startfail）：退出码 1，只有第一步、原因先是退出码、再是事件流的问题原文、最后是这一步自己的判定；没有回报的
+    花费与 token 都是 null；临时目录留着，workspace 指着它。"""
+    repo = make_repo(tmp_path)
+    code, out, _err = smoke(repo, monkeypatch, tmp_path, "--json", scenario="startfail")
+    data = json.loads(out)
+    assert (code, data["ok"], data["exit_code"]) == (1, False, 1)
+    [step] = data["steps"]
+    assert step["reasons"][0] == "pi 退出码 1" and step["reasons"][-1] == "回复里没有 PI_SMOKE_OK"
+    assert "没有观察到完整的结束事件（agent_settled / agent_end）" in step["reasons"]
+    assert [data[key] for key in ("cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens")] == [None] * 4
+    assert [step[key] for key in ("cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens")] == [None] * 4
+    assert Path(data["workspace"]).parent == tmp_path / "tmp" and Path(data["workspace"]).is_dir()
+    # 起不来：进程那一条照 spawn_error 原文；超过 --timeout：写超时，不写退出码
+    code, out, _err = smoke(repo, monkeypatch, tmp_path, "--json", pi=[str(tmp_path / "no-such-pi.exe")])
+    [step] = json.loads(out)["steps"]
+    assert code == 1 and step["exit_code"] is None and step["reasons"][0].startswith("FileNotFoundError: ")
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text(chr(10).join(["import sys", "import time", "if '--version' in sys.argv:", "    sys.exit(print('0.87.0'))", "time.sleep(60)", ""]),
+                       encoding="utf-8")
+    code, out, _err = smoke(repo, monkeypatch, tmp_path, "--json", "--timeout", "1", pi=[sys.executable, str(sleeper)])
+    [step] = json.loads(out)["steps"]
+    assert (code, step["timed_out"], step["reasons"][0]) == (1, True, "超时（--timeout 1 秒）")
+
+
+def test_smoke_json_names_each_failed_check_of_the_tools_step(tmp_path, monkeypatch):
+    """tools 那一步写错了内容、写工具报错、没有读回（这里的 pi 现写，tests/stub_pi.py 钉了哈希、只会都对）：第一步照常过，第二步的原因
+    照判定的次序各一条。"""
+    repo = make_repo(tmp_path)
+    pi = tmp_path / "bad_tools_pi.py"
+    pi.write_text(chr(10).join([
+        "import json", "import sys", "from pathlib import Path", "args = sys.argv[1:]",
+        "if '--version' in args:", "    sys.exit(print('0.87.0'))",
+        "def emit(obj):", "    print(json.dumps(obj), flush=True)",
+        "tools = 'smoke.txt' in args[-1]", "emit({'type': 'agent_start'})",
+        "if tools:", "    Path('smoke.txt').write_text('PI_TOOL_NO', encoding='utf-8')",
+        "    emit({'type': 'tool_execution_start', 'toolCallId': 'w', 'toolName': 'write', 'args': {'path': 'smoke.txt'}})",
+        "    emit({'type': 'tool_execution_end', 'toolCallId': 'w', 'toolName': 'write', 'result': {}, 'isError': True})",
+        "message = {'role': 'assistant', 'content': [{'type': 'text', 'text': 'DONE' if tools else 'PI_SMOKE_OK'}], 'stopReason': 'stop',",
+        "           'provider': args[args.index('--provider') + 1], 'model': args[args.index('--model') + 1],",
+        "           'usage': {'input': 1, 'output': 1, 'cacheRead': 0, 'cacheWrite': 0, 'totalTokens': 2}}",
+        "emit({'type': 'message_end', 'message': message})", "emit({'type': 'agent_end', 'messages': [], 'willRetry': False})",
+        "emit({'type': 'agent_settled'})", ""]), encoding="utf-8")
+    code, out, _err = smoke(repo, monkeypatch, tmp_path, "--json", pi=[sys.executable, str(pi)])
+    data = json.loads(out)
+    assert code == 1 and [step["ok"] for step in data["steps"]] == [True, False]
+    assert [step["reasons"] for step in data["steps"]] == [[], ["smoke.txt 的内容不是 PI_TOOL_OK", "工具调用出错 1 次", "没有调用 read 工具"]]
+
+
+def test_smoke_dry_run_json_names_the_plan_without_running_pi(tmp_path, monkeypatch):
+    """--dry-run --json 不起 pi（这里的 pi 一起来就留个记号）、不建临时目录：交模型、档位、时限、两步的名字、配置里这个模型的 pi
+    档案写明的凭据变量名（去重、只交名字；quizs 档案与别的模型的不算）与“会联网、会花钱，最长 N 秒”。"""
+    repo = make_repo(tmp_path)
+    marker = tmp_path / "pi-started"
+    pi = tmp_path / "pi.py"
+    pi.write_text("from pathlib import Path" + chr(10) + "Path(%r).write_text('x')" % str(marker) + chr(10), encoding="utf-8")
+    profile = {"runtime": "pi", "model": {"provider": "step", "id": "step-5-preview"}, "credential_env": ["STEP_API_KEY", "STEP_API_KEY", "OTHER"]}
+    config = {"runtimes": {"pi": {"adapter": "pi"}, "qz": {"adapter": "quizs"}},
+              "profiles": {"a": profile, "b": dict(profile, runtime="qz", credential_env=["QZ_KEY"]),
+                           "c": dict(profile, model={"provider": "step", "id": "step-5"}, credential_env=["NOPE"]),
+                           "d": dict(profile, credential_env=["THIRD", "OTHER"])}}
+    (repo / ".agent" / "dispatch.config.json").write_text(json.dumps(config), encoding="utf-8")
+    code, out, err = smoke(repo, monkeypatch, tmp_path, "--dry-run", "--json", "--timeout", "90", pi=[sys.executable, str(pi)])
+    assert (code, err) == (0, ""), out
+    assert json.loads(out) == {"schema_version": "smoke.v1", "dry_run": True, "provider": "step", "model": "step-5-preview",
+                               "thinking": "high", "timeout": 90, "steps": ["no_tools", "tools"],
+                               "credential_env": ["STEP_API_KEY", "OTHER", "THIRD"], "max_seconds": 180, "notice": "会联网、会花钱，最长 180 秒"}
+    assert not marker.exists() and list((tmp_path / "tmp").iterdir()) == []
+    for timeout, shown, notice in (("0", None, "会联网、会花钱，不限时"), ("-5", 0, "会联网、会花钱，最长 0 秒")):
+        data = json.loads(smoke(repo, monkeypatch, tmp_path, "--dry-run", "--json", "--timeout", timeout)[1])
+        assert (data["max_seconds"], data["notice"]) == (shown, notice)
+    plain = tmp_path / "plain"  # 不在 Git 仓库里：真跑不要仓库，dry-run 照样答，凭据变量名是空的
+    plain.mkdir()
+    code, out, _err = smoke(plain, monkeypatch, tmp_path, "--dry-run", "--json")
+    assert code == 0 and json.loads(out)["credential_env"] == []
+
+
+def test_smoke_dry_run_usage_errors_come_first(tmp_path, monkeypatch):
+    """--dry-run 只输出 JSON、不写文件，两条都在 --out 的位置、pi 命令与模型名的校验之前报；其余校验同真跑。"""
+    repo = make_repo(tmp_path)
+    cases = [(["--dry-run"], "--dry-run 只输出 JSON：加 --json"),
+             (["--dry-run", "--out", ".agent/plans/x.json"], "--dry-run 只输出 JSON：加 --json"),
+             (["--dry-run", "--json", "--out", ".agent/runs/_env/smoke.json"], "--dry-run 与 --out 不能一起用"),
+             (["--dry-run", "--json", "--thinking", "ultra"], "无效的思考级别：ultra")]
+    for extra, message in cases:
+        assert smoke(repo, monkeypatch, tmp_path, *extra) == (2, "", "ERROR: %s" % message + chr(10)), extra
+    assert not (repo / ".agent" / "runs" / "_env").exists()

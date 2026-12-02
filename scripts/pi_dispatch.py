@@ -259,7 +259,7 @@ CONFIG_ACTION_DESTS = (("runtime", "runtime_action"), ("profile", "profile_actio
 #: config、logs、plugins、ui 各走各的名单。tests/test_kernel_impl.py 核对每条的键与 argparse 的 Namespace 一致。
 TS_DISPATCHER_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
     ("doctor",): ("repo", "provider", "model", "thinking", "out", "probe_decisions"),
-    ("smoke",): ("repo", "provider", "model", "thinking", "timeout", "out", "keep"),
+    ("smoke",): ("repo", "provider", "model", "thinking", "timeout", "out", "keep", "json", "dry_run"),
     ("validate",): ("repo", "plan_key"),
     ("derive-json",): ("repo", "plan_key", "title", "force", "print_only"),
     ("baseline",): ("repo", "plan_key", "only", "keep_workspace"),
@@ -5662,21 +5662,30 @@ def _quizs_health_parts(events: List[Dict[str, Any]], texts: List[str], tools: L
 
 
 def assess_run(run_dir: Path, session, tracker: Dict[str, Any]) -> str:
-    """D3：一次运行健康判断，返回要打印的文字（可能两行）。永远不停止运行。
+    """D3：一次运行健康判断，返回要打印的文字（可能两行）；事件文件读不了时是空串。永远不停止运行。判断见 run_health_assessment。"""
+    found = run_health_assessment(run_dir, session, tracker)
+    return found[1] if found is not None else ""
+
+
+def run_health_assessment(run_dir: Path, session, tracker: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], str]]:
+    """D3：一次运行健康判断，交回（结构化的判断, 要打印的文字）；事件文件读不了时是 None。永远不停止运行。
 
     代码先算免费能算的事实（没有新事件多久、尾部是否重复），模型只判它判不了的；事实优先于模型：
     静默超过 stall_seconds 时即使模型说 keep_waiting 也建议准备下一版合同。无意见时只按事实。
     连续 alert_after 次相同的非 keep_waiting 建议，或一次置信度达到 action 阈值的建议，才算提示（on 模式）。
+    结构化的那份（第 238 轮，status --json --assess 每个运行中的 attempt 的 assessment）与文字出自同一次判断：模式、静默秒数、
+    尾部是否重复、决策的 status 与无意见的原因、四个读数、最后的建议与置信度、事实有没有压过模型、会不会提示。
     """
     health = _run_health_state(run_dir, tracker)
     if health is None:
-        return ""
+        return None
     tracker.update(fingerprint=health["fingerprint"], seen=health["seen"], ticks=tracker.get("ticks", 0) + 1)
     battery = session.batteries["run-health"]
     thresholds = battery["thresholds"]
     stall = thresholds.get("stall_seconds", 180)
     result = session.ask(battery, health["state"], {"tick": tracker["ticks"], "quiet_seconds": health["quiet"]})
     strong = False
+    readings, confidence, overridden = None, None, False
     if result.get("status") != "answered":
         action = "prepare_next_contract" if (health["repeating"] or health["quiet"] >= stall) else "keep_waiting"
         line = "决策（run-health, %s）：无意见（%s），只按活动信号 · 静默 %d 秒 · 重复 %s · 建议 %s" % (
@@ -5689,6 +5698,8 @@ def assess_run(run_dir: Path, session, tracker: Dict[str, Any]) -> str:
         note = ""
         if health["quiet"] >= stall and action == "keep_waiting":
             action, note = "prepare_next_contract", "；%d 秒没有新事件，事实优先于模型" % health["quiet"]
+            overridden = True
+        readings = {name: float(answers[name]["noul"]) for name in ("progressing", "blocked", "looping", "done")}
         line = "决策（run-health, %s）：推进 %.2f · 被挡 %.2f · 打转 %.2f · 完成 %.2f · 建议 %s（置信度 %.2f）%s" % (
             session.mode, float(answers["progressing"]["noul"]), float(answers["blocked"]["noul"]),
             float(answers["looping"]["noul"]), float(answers["done"]["noul"]), action, confidence, note)
@@ -5697,10 +5708,14 @@ def assess_run(run_dir: Path, session, tracker: Dict[str, Any]) -> str:
         streak[key] = streak.get(key, 0) + 1 if action == key else 0
     tracker["streak"] = streak
     alert_after = int(thresholds.get("alert_after", 2))
-    if action != "keep_waiting" and (streak[action] >= alert_after or strong) and session.mode == "on":
+    alert = action != "keep_waiting" and (streak[action] >= alert_after or strong) and session.mode == "on"
+    if alert:
         line += "\n决策模型提示：建议 %s（连续 %d 次）。运行不会被停止；可以开始准备下一步，结论仍以证据为准" % (
             action, streak[action])
-    return line
+    assessment = {"mode": session.mode, "seconds_since_new_event": health["quiet"], "output_is_repeating": health["repeating"],
+                  "status": result.get("status"), "reason": None if readings is not None else result.get("reason"),
+                  "readings": readings, "action": action, "confidence": confidence, "overridden": overridden, "alert": alert}
+    return assessment, line
 
 
 def decisions_records_of(run_dir: Path) -> List[Dict[str, Any]]:
@@ -9112,11 +9127,13 @@ def cmd_status(args: argparse.Namespace) -> int:
             row["events_ok"] = _live_text(facts, attempt_adapter(attempt))  # 现有字段照旧（文本形式）
             row["live"] = facts  # 3.0 桌面端 D7：同一份事实的结构化版本，只有运行中的行有
             if getattr(args, "assess", False):
+                # 第 238 轮：判断也记进这一行的 assessment（--json 只交它，不另打文字）；决策没开、事件文件读不了时是 null
+                row["assessment"] = None
                 session = decisions_session(repo.config(), repo.agent_dir, attempt / DECISIONS_RECORD, "run-health")
-                if session is not None:
-                    line = assess_run(attempt, session, {})
-                    if line:
-                        assessments.append("%s：%s" % (row["attempt"], line))
+                found = run_health_assessment(attempt, session, {}) if session is not None else None
+                if found is not None:
+                    row["assessment"] = found[0]
+                    assessments.append("%s：%s" % (row["attempt"], found[1]))
     # 第 215 轮（执行端迁 Quizs 阶段 D7）：执行载体是 Quizs 的 attempt 在行末标出 carrier（live 里数的是心跳，界面要分得出）；
     # 绑定在 prepare 时就记下了，还没 run 的也认得出。pi 的行没有这个键
     for row, attempt in zip(rows, attempts):
@@ -9124,8 +9141,6 @@ def cmd_status(args: argparse.Namespace) -> int:
             row["carrier"] = "quizs"
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
-        for line in assessments:
-            print(line)
         return EXIT_OK
     if not rows:
         print("没有 attempt 记录。")
@@ -9831,7 +9846,18 @@ def fnmatch_path(name: str, pattern: str) -> bool:
     return glob_regex(pattern, False).fullmatch(name) is not None
 
 
+#: smoke 的两步：先做无工具的一问一答，再在临时目录里写一个文件并读回（第 238 轮挪出 cmd_smoke：--dry-run 要列出步骤名）
+SMOKE_STEPS = (
+    ("no_tools", ["--no-tools", "Reply with exactly PI_SMOKE_OK and nothing else."]),
+    ("tools", ["--tools", "read,write", "Use the write tool to create a file named smoke.txt whose entire "
+                                        "content is PI_TOOL_OK. Then use the read tool to read it back. "
+                                        "Finally reply with DONE."]),
+)
+SMOKE_SCHEMA = "smoke.v1"
+
+
 def cmd_smoke(args: argparse.Namespace) -> int:
+    smoke_mode(args)
     out_path = safe_output_path(args)
     pi_cmd = resolve_pi_command()
     executor = {"provider": args.provider, "model": args.model, "thinking": args.thinking}
@@ -9840,22 +9866,20 @@ def cmd_smoke(args: argparse.Namespace) -> int:
             raise DispatchError("无效的 %s：%s" % (field, executor[field]), EXIT_USAGE)
     if args.thinking not in FALLBACK_THINKING_LEVELS:
         raise DispatchError("无效的思考级别：%s" % args.thinking, EXIT_USAGE)
+    if args.dry_run:
+        print(json.dumps(redact_obj(smoke_plan(args)), ensure_ascii=False, indent=2))
+        return EXIT_OK
     version_text = run_capture(pi_cmd + ["--version"], timeout=60)[1]
     expects_settled = _expects_settled(version_text)
     base_flags = ["--provider", args.provider, "--model", args.model, "--thinking", args.thinking,
                   "--no-session"] + RESOURCE_FLAGS + ["--no-context-files", "--mode", "json"]
     workspace = Path(tempfile.mkdtemp(prefix="pi-smoke-"))
     env, _removed = child_env({})
-    steps = [
-        ("no_tools", ["--no-tools", "Reply with exactly PI_SMOKE_OK and nothing else."]),
-        ("tools", ["--tools", "read,write", "Use the write tool to create a file named smoke.txt whose entire "
-                                            "content is PI_TOOL_OK. Then use the read tool to read it back. "
-                                            "Finally reply with DONE."]),
-    ]
     report: Dict[str, Any] = {"at": utc_now(), "executor": executor, "pi_version": version_text.strip(),
                               "workspace": str(workspace), "steps": []}
+    steps: List[Dict[str, Any]] = []
     all_ok = True
-    for name, extra in steps:
+    for name, extra in SMOKE_STEPS:
         cmd = pi_cmd + base_flags + extra
         ensure_argv_safe(cmd)
         events_path = workspace / ("%s.events.jsonl" % name)
@@ -9865,6 +9889,7 @@ def cmd_smoke(args: argparse.Namespace) -> int:
         summary, final_text = summarize_events(events_path, workspace, executor, stderr_path,
                                                expects_settled=expects_settled)
         ok = result["exit_code"] == 0 and summary["ok"]
+        content = None
         if name == "no_tools":
             ok = ok and "PI_SMOKE_OK" in final_text
         else:
@@ -9881,16 +9906,112 @@ def cmd_smoke(args: argparse.Namespace) -> int:
                                 "provider_thinking_levels": summary["provider_thinking_levels"],
                                 "thinking_evidence": summary["thinking_evidence"],
                                 "usage": summary["usage"], "cost": summary["cost"]})
+        steps.append(smoke_step(name, ok, result, summary, smoke_reasons(name, result, summary, final_text, content, args.timeout)))
         if not ok:
             break
     report["ok"] = all_ok
-    text = json.dumps(redact_obj(report), ensure_ascii=False, indent=2)
+    document = smoke_document(args, report, steps) if args.json else report
+    text = json.dumps(redact_obj(document), ensure_ascii=False, indent=2)
     if out_path is not None:
         out_path.write_text(text + "\n", encoding="utf-8")
     print(text)
     if all_ok and not args.keep:
         shutil.rmtree(str(workspace), ignore_errors=True)
     return EXIT_OK if all_ok else EXIT_FAIL
+
+
+def smoke_mode(args: argparse.Namespace) -> None:
+    """--dry-run 的两条规矩（第 238 轮，照 config hub reply 的说法）：只输出 JSON；不写文件。在找仓库、找 pi 之前报。"""
+    if args.dry_run and not args.json:
+        raise DispatchError("--dry-run 只输出 JSON：加 --json", EXIT_USAGE)
+    if args.dry_run and args.out:
+        raise DispatchError("--dry-run 与 --out 不能一起用", EXIT_USAGE)
+
+
+def smoke_plan(args: argparse.Namespace) -> Dict[str, Any]:
+    """smoke --dry-run --json（第 238 轮，界面的确认框用）：将要跑什么，不起 pi、不建临时目录、不花钱。max_seconds 只算两步各自的
+    --timeout（0 是不限时，照 run_supervised；负数是一开跑就超时），不算 pi --version 与超时之后结束进程树的宽限。"""
+    max_seconds = len(SMOKE_STEPS) * max(args.timeout, 0) if args.timeout else None
+    notice = "会联网、会花钱，%s" % ("最长 %d 秒" % max_seconds if max_seconds is not None else "不限时")
+    return {"schema_version": SMOKE_SCHEMA, "dry_run": True, "provider": args.provider, "model": args.model,
+            "thinking": args.thinking, "timeout": args.timeout, "steps": [name for name, _extra in SMOKE_STEPS],
+            "credential_env": smoke_credential_env(args), "max_seconds": max_seconds, "notice": notice}
+
+
+def smoke_credential_env(args: argparse.Namespace) -> List[str]:
+    """dry-run 交的凭据变量名（只有名字）：dispatch.config.json 里模型就是 --provider/--model、runtime 的 adapter 是 pi 的档案写明的
+    credential_env，照档案在配置里的次序、去重。smoke 自己不读配置，把环境原样交给 pi，pi 按提供方自己找凭据（它的 models.json
+    内核不读）：这里交的是 TT 知道的那一份。真跑不要仓库，所以找不到仓库、配置读不了时交空的，不报错。"""
+    try:
+        config = Repo.discover(args.repo).config()
+    except DispatchError:
+        return []
+    profiles = config.get("profiles") if isinstance(config.get("profiles"), dict) else {}
+    runtimes = config.get("runtimes") if isinstance(config.get("runtimes"), dict) else {}
+    names: List[str] = []
+    for spec in profiles.values():
+        if not isinstance(spec, dict) or not isinstance(spec.get("model"), dict) or not isinstance(spec.get("runtime"), str):
+            continue
+        runtime = runtimes.get(spec["runtime"])
+        matched = (spec["model"].get("provider"), spec["model"].get("id")) == (args.provider, args.model)
+        listed = spec.get("credential_env")
+        if not matched or not isinstance(runtime, dict) or runtime.get("adapter") != "pi" or not isinstance(listed, list):
+            continue
+        for name in listed:
+            if isinstance(name, str) and name not in names:
+                names.append(name)
+    return names
+
+
+def smoke_reasons(name: str, result: Dict[str, Any], summary: Dict[str, Any], final_text: str, content: Optional[str],
+                  timeout: int) -> List[str]:
+    """一步没过的原因（smoke.v1 的 reasons）：正好是这一步判失败的那几条，过了的一步是空的。进程那一条只在退出码不是 0 时有（起不来照
+    spawn_error 原文，超时，其余写退出码）；事件流的问题照 summarize_events 的原文；再是这一步自己的判定。"""
+    reasons: List[str] = []
+    if result["exit_code"] != 0:
+        reasons.append(result["spawn_error"] or ("超时（--timeout %d 秒）" % timeout if result["timed_out"]
+                                                 else "pi 退出码 %s" % result["exit_code"]))
+    reasons.extend(summary["problems"])
+    if name == "no_tools":
+        if "PI_SMOKE_OK" not in final_text:
+            reasons.append("回复里没有 PI_SMOKE_OK")
+        return reasons
+    if content != "PI_TOOL_OK":
+        reasons.append("没有写出 smoke.txt" if content is None else "smoke.txt 的内容不是 PI_TOOL_OK")
+    if summary["tool_errors"] != 0:
+        reasons.append("工具调用出错 %d 次" % summary["tool_errors"])
+    for tool in ("write", "read"):
+        if summary["tool_calls"].get(tool, 0) < 1:
+            reasons.append("没有调用 %s 工具" % tool)
+    return reasons
+
+
+def smoke_step(name: str, ok: bool, result: Dict[str, Any], summary: Dict[str, Any], reasons: List[str]) -> Dict[str, Any]:
+    """smoke.v1 的一步：花费照 summarize_events（Pi 按模型目录价格估算，没回报是 None）；token 同 config hub turns 的三项（提示
+    = input + cacheRead + cacheWrite），四项都是 0 算没回报、都是 None。"""
+    usage = summary["usage"]
+    reported = any(usage[key] for key in ("input", "output", "cacheRead", "cacheWrite"))
+    return {"name": name, "ok": ok, "wall_seconds": result["wall_seconds"], "exit_code": result["exit_code"],
+            "timed_out": result["timed_out"], "reasons": reasons, "cost_usd": summary["cost"]["total"],
+            "prompt_tokens": sum((usage["input"], usage["cacheRead"], usage["cacheWrite"])) if reported else None,
+            "cache_read_tokens": usage["cacheRead"] if reported else None, "output_tokens": usage["output"] if reported else None}
+
+
+def smoke_document(args: argparse.Namespace, report: Dict[str, Any], steps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """smoke --json 交的 smoke.v1（第 238 轮，界面里起冒烟）：跑了的每一步（没过就停，后面的不列）与合计。合计的花费与 token 只加
+    回报了的步，一步都没回报是 None（同 config hub metrics 的“没回报不计”）；workspace 是留下的临时目录（没过或 --keep），删了是 None。"""
+    def total(key: str, digits: Optional[int] = None) -> Any:
+        known = [step[key] for step in steps if step[key] is not None]
+        if not known:
+            return None
+        return round(sum(known), digits) if digits is not None else sum(known)
+
+    return {"schema_version": SMOKE_SCHEMA, "dry_run": False, "provider": args.provider, "model": args.model, "thinking": args.thinking,
+            "timeout": args.timeout, "pi_version": report["pi_version"], "ok": report["ok"],
+            "exit_code": EXIT_OK if report["ok"] else EXIT_FAIL, "wall_seconds": round(sum(step["wall_seconds"] for step in steps), 3),
+            "cost_usd": total("cost_usd", 6), "prompt_tokens": total("prompt_tokens"), "cache_read_tokens": total("cache_read_tokens"),
+            "output_tokens": total("output_tokens"), "steps": steps,
+            "workspace": None if report["ok"] and not args.keep else report["workspace"]}
 
 
 # ---------------------------------------------------------------------------
@@ -9920,6 +10041,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=300)
     p.add_argument("--out")
     p.add_argument("--keep", action="store_true", help="保留临时目录")
+    p.add_argument("--json", action="store_true", help="结果交 smoke.v1（每一步的结果、合计的用时、花费与 token；第 238 轮）")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只交将要跑什么（不起 pi、不调用模型、不花钱），要和 --json 一起给，不能带 --out（第 238 轮）")
     p.set_defaults(func=cmd_smoke)
 
     p = sub.add_parser("validate", help="校验 .agent/plans/<plan-key>.md 与 .json")
