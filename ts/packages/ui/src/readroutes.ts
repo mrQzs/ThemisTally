@@ -1,4 +1,4 @@
-// 27 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
+// 28 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
 // 会话（T17），查询参数与路径参数在起子进程之前校验，不合格回 400。命令行是 [python, kernel, "--repo", repo, ...argv]
 // （组装在 kernel.ts），argv 是列表、不经 shell；选项的值一律写成 --opt=值；所有位置参数都由正则保证不以 - 开头。
 // 响应先过 redactJson，再按路由登记的白名单做约束校验（redaction.ts）；file 路由给界面的是随机不透明句柄，内核
@@ -26,6 +26,8 @@ import {
   HUB_LETTERS_ALLOW,
   HUB_METRICS_ALLOW,
   HUB_ROLES_ALLOW,
+  HUB_TURNS_ALLOW,
+  hubTurnsData,
   PLUGINS_VERIFY_ALLOW,
   HUB_STATUS_ALLOW,
   PROFILES_ALLOW,
@@ -127,6 +129,8 @@ export const READ_ROUTE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.plugins.verify.id": ["plugins", "verify", "example-plugin", "--json"],
   "api.hub.inbox.get": ["config", "hub", "letters", "--to=站主", "--last=200", "--json"],
   "api.hub.metrics.get": ["config", "hub", "metrics", "--json"],
+  "api.hub.turns.get": ["config", "hub", "turns", "--task=T072", "--json"],
+  "api.hub.turns.get.last": ["config", "hub", "turns", "--task=T072", "--last=20", "--json"],
 };
 
 /**
@@ -467,7 +471,7 @@ function withHandle(state: ReadRoutesState, task: string, attempt: string, path:
 }
 
 /**
- * 建 27 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
+ * 建 28 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
  * （路由名 → 秒），CLI 与环境变量碰不到。
  */
 export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
@@ -719,15 +723,48 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         return jsonRoute(state, ["config", "hub", "metrics", "--json"], at("api.hub.metrics.get", DEFAULT_TIMEOUT), input, HUB_METRICS_ALLOW);
       },
     },
+    {
+      name: "api.hub.turns.get",
+      method: "GET",
+      pattern: exact("/api/v1/hub/turns"),
+      handle: async (_state, _params, input) => {
+        const params = new URL(input.request.url).searchParams;
+        if ([...params.keys()].some((key) => key !== "task" && key !== "last")) return badParam("参数不合格（只接受 task 与 last）");
+        const tasks = params.getAll("task");
+        const task = tasks[0] ?? "";
+        if (tasks.length !== 1 || !/^T[0-9]{3,6}$/u.test(task)) return badParam("任务号不合法");
+        const lasts = params.getAll("last");
+        const last = lasts[0] ?? "";
+        if (lasts.length > 1 || (lasts.length === 1 && !/^[1-9][0-9]{0,3}$/u.test(last))) return badParam("last 参数不合格（1 到 1000 的整数）");
+        if (lasts.length === 1 && Number(last) > 1000) return badParam("last 参数不合格（1 到 1000 的整数）");
+        const argv = ["config", "hub", "turns", `--task=${task}`, ...(lasts.length === 1 ? [`--last=${last}`] : []), "--json"];
+        const timeoutSeconds = at("api.hub.turns.get", DEFAULT_TIMEOUT);
+        const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
+        if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
+        const parsed = parseJsonData(outcome.stdout);
+        if (parsed === undefined && outcome.result.exit_code === 0) return errorResponse(500, "内核输出不是合法的 JSON");
+        return completedResponse({
+          argv,
+          exitCode: outcome.result.exit_code,
+          wallSeconds: outcome.result.wall_seconds,
+          stdout: outcome.stdout,
+          stderr: outcome.stderr,
+          json: false,
+          synthetic: parsed === undefined ? null : hubTurnsData(parsed),
+          allow: HUB_TURNS_ALLOW,
+        });
+      },
+    },
   ];
 }
 
 /**
- * 27 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
+ * 28 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
  * （追加在表末）：GET /api/v1/hub/roles → config hub show --json，时限 30 秒（DEFAULT_TIMEOUT）。后面两条是本片加的
  * Quizs 读路由（第 21、22 两条）：GET /api/v1/quizs/providers → config quizs providers --json（60 秒）与
- * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub inbox 读路由（第 26 条）：GET /api/v1/hub/inbox[?unread=1] → config hub letters --to=站主 --last=200 [--unread] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub metrics 读路由（第 27 条）：GET /api/v1/hub/metrics → config hub metrics --json，时限 30 秒（DEFAULT_TIMEOUT）。
+ * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub inbox 读路由（第 26 条）：GET /api/v1/hub/inbox[?unread=1] → config hub letters --to=站主 --last=200 [--unread] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub metrics 读路由（第 27 条）：GET /api/v1/hub/metrics → config hub metrics --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub turns 读路由（第 28 条）：GET /api/v1/hub/turns?task=<T>[&last=<N>] → config hub turns --task=<T> [--last=<N>] --json，时限 30 秒（DEFAULT_TIMEOUT）。
  */
+// Quizs 两条读路由的 argv 与时限见上。
 export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.meta.get", path: "/api/v1/meta", timeoutSeconds: META_TIMEOUT },
   { name: "api.status.get", path: "/api/v1/status", timeoutSeconds: DEFAULT_TIMEOUT },
@@ -756,4 +793,5 @@ export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.plugins.verify", path: "/api/v1/plugins-verify", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.hub.inbox.get", path: "/api/v1/hub/inbox", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.hub.metrics.get", path: "/api/v1/hub/metrics", timeoutSeconds: DEFAULT_TIMEOUT },
+  { name: "api.hub.turns.get", path: "/api/v1/hub/turns?task=T072", timeoutSeconds: DEFAULT_TIMEOUT },
 ];

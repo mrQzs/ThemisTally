@@ -52,6 +52,7 @@ import { PLUGIN_SHOWS, type PluginShowData } from './mock/readonly2-plugin-show'
 import { HUB_ROLES_POSTS } from './mock/hub-roles';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
 import { EMPTY_HUB_METRICS, HUB_METRICS_DATA } from './mock/hub-metrics';
+import { EMPTY_HUB_TURNS, HUB_TURNS_DATA, HUB_TURNS_TRUNCATED } from './mock/hub-turns';
 import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
 import { EMPTY_HUB_INBOX, HUB_INBOX_DATA, HUB_INBOX_UNREAD } from './mock/hub-inbox';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
@@ -323,6 +324,51 @@ export interface HubMetricsData {
   agents: HubMetricsAgent[];
   tasks: HubMetricsTask[];
   totals: HubMetricsTotals;
+}
+
+// 一个回合（GET /api/v1/hub/turns 的 data.turns[]）：内核每行给齐 23 个键；旧记录缺的项是 null。
+export interface HubTurn {
+  turn_id: string;
+  session_key: string | null;
+  agent: string;
+  started_at: string | null;
+  finished_at: string | null;
+  seconds: number;
+  exit_code: number | null;
+  output_ok: boolean | null;
+  timed_out: boolean | null;
+  violations: number | null;
+  deliver_refusals: number | null;
+  cost_usd: number | null;
+  prompt_tokens: number | null;
+  cache_read_tokens: number | null;
+  output_tokens: number | null;
+  adapter: string | null;
+  model_requested: string | null;
+  models: string[] | null;
+  binding_profile: string | null;
+  effort_requested: string | null;
+  effort_mapped: string | null;
+  effort_effective: string | null;
+  quizs_fallback: string | null;
+}
+
+// 一个主任务全部回合的合计；last 只截 turns，不改 totals。
+export interface HubTurnsTotals {
+  turns: number;
+  seconds: number;
+  cost_usd: number | null;
+  cost_turns: number;
+  exec_attempts: number;
+  exec_seconds: number;
+}
+
+export interface HubTurnsData {
+  schema_version: string;
+  task: string;
+  turns: HubTurn[];
+  totals: HubTurnsTotals;
+  truncated: boolean;
 }
 
 // 七端与信箱一封信（GET /api/v1/hub/letters/<T> 的 data.letters[]）：内核 _hub_letter 交出的十个键。at、from、to、
@@ -825,6 +871,16 @@ export function getHubMetrics(): Promise<Envelope<HubMetricsData>> {
   if (client) return client.get<HubMetricsData>('/api/v1/hub/metrics', undefined, 30);
   return read(['config', 'hub', 'metrics', '--json'], (mode) =>
     okEnvelope(['config', 'hub', 'metrics', '--json'], mode === 'empty' ? clone(EMPTY_HUB_METRICS) : clone(HUB_METRICS_DATA)),
+  );
+}
+
+// 一个主任务的回合：真实模式 GET /api/v1/hub/turns（30 秒），last 只截行、totals 仍数全部；信封原样透传。
+export function getHubTurns(task: string, last?: number): Promise<Envelope<HubTurnsData>> {
+  const client = liveClient();
+  if (client) return client.get<HubTurnsData>('/api/v1/hub/turns', { task, last: last === undefined ? undefined : String(last) }, 30);
+  const command = ['config', 'hub', 'turns', `--task=${task}`, ...(last === undefined ? [] : [`--last=${last}`]), '--json'];
+  return read(command, (mode) =>
+    okEnvelope(command, mode === 'empty' ? clone(EMPTY_HUB_TURNS) : clone(last === undefined ? HUB_TURNS_DATA : HUB_TURNS_TRUNCATED)),
   );
 }
 

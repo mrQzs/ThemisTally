@@ -515,6 +515,100 @@ export function allowHubMetricsCost(value: PyValue): boolean {
  * task 复用 allowHubLetterTaskId：它放行 null 与带阶段后缀的写法、不放行「?」——「?」只在 session_key 不合
  * ^(T\d{3,6})-阶段$ 时出现（坏记录或旧记录），出现时白名单把那个叶子换成 <redacted>，那一行的数字照常显示。
  */
+/** 回合号是 utc_compact 加 4 位十六进制；站主核实的 1910 个回合全是这个形状，null 不放行。 */
+export function allowHubTurnsId(value: PyValue): boolean {
+  return typeof value === "string" && /^[0-9]{8}T[0-9]{12}Z-[0-9a-f]{4}$/u.test(value);
+}
+
+/** 会话键：旧记录可能缺，给 null；主任务号与阶段写法都放行，且不能像凭据。 */
+export function allowHubTurnsSessionKey(value: PyValue): boolean {
+  if (value === null) return true;
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value) && !tokenShaped(value);
+}
+
+/** POSIX 退出码可能是负数；pyjson 把 Python 的 int 解析成 bigint，所以两种整数都接。 */
+export function allowHubTurnsExitCode(value: PyValue): boolean {
+  if (value === null) return true;
+  if (typeof value === "bigint") return true;
+  return typeof value === "number" && Number.isInteger(value);
+}
+
+/** output_ok 与 timed_out 在旧记录里可能缺，那时内核给 null。 */
+export function allowNullableBool(value: PyValue): boolean {
+  return value === null || typeof value === "boolean";
+}
+
+/** truncated 在内核里恒为布尔，不接受 null。 */
+export function allowHubTurnsBool(value: PyValue): boolean {
+  return typeof value === "boolean";
+}
+
+/** adapter 是执行载体名，不是岗位绑定名，不能复用含 claude-code 的 HUB_ADAPTER_ENUM。 */
+export const HUB_TURNS_ADAPTER_ENUM = allowEnum("claude", "pi", "quizs", "dispatcher", "jev", null);
+
+const HUB_TURNS_TOP_KEYS = ["schema_version", "task", "turns", "totals", "truncated"] as const;
+const HUB_TURNS_ROW_KEYS = ["turn_id", "session_key", "agent", "started_at", "finished_at", "seconds", "exit_code", "output_ok", "timed_out", "violations", "deliver_refusals", "cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens", "adapter", "model_requested", "models", "binding_profile", "effort_requested", "effort_mapped", "effort_effective", "quizs_fallback"] as const;
+const HUB_TURNS_TOTALS_KEYS = ["turns", "seconds", "cost_usd", "cost_turns", "exec_attempts", "exec_seconds"] as const;
+
+/** 32 条叶子路径：顶层三项、每行 23 项、totals 六项；容器本身不登记，否则不会走到叶子。 */
+export const HUB_TURNS_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-turns.v1")],
+  [["task"], allowHubTaskId],
+  [["truncated"], allowHubTurnsBool],
+  [["turns", "*", "turn_id"], allowHubTurnsId],
+  [["turns", "*", "session_key"], allowHubTurnsSessionKey],
+  [["turns", "*", "agent"], allowHubMetricsAgent],
+  [["turns", "*", "started_at"], allowIsoSecondUtc],
+  [["turns", "*", "finished_at"], allowIsoSecondUtc],
+  [["turns", "*", "seconds"], allowHubMetricsSeconds],
+  [["turns", "*", "exit_code"], allowHubTurnsExitCode],
+  [["turns", "*", "output_ok"], allowNullableBool],
+  [["turns", "*", "timed_out"], allowNullableBool],
+  [["turns", "*", "violations"], allowNonNegativeInt],
+  [["turns", "*", "deliver_refusals"], allowNonNegativeInt],
+  [["turns", "*", "cost_usd"], allowHubMetricsCost],
+  [["turns", "*", "prompt_tokens"], allowNonNegativeInt],
+  [["turns", "*", "cache_read_tokens"], allowNonNegativeInt],
+  [["turns", "*", "output_tokens"], allowNonNegativeInt],
+  [["turns", "*", "adapter"], HUB_TURNS_ADAPTER_ENUM],
+  [["turns", "*", "model_requested"], allowBindingName],
+  [["turns", "*", "models", "*"], allowBindingName],
+  [["turns", "*", "binding_profile"], allowNullableId],
+  [["turns", "*", "effort_requested"], allowEffortLevels],
+  [["turns", "*", "effort_mapped"], allowEffortLevels],
+  [["turns", "*", "effort_effective"], allowEffortLevels],
+  [["turns", "*", "quizs_fallback"], allowNullablePreviewText],
+  [["totals", "turns"], allowHubMetricsCount],
+  [["totals", "seconds"], allowHubMetricsSeconds],
+  [["totals", "cost_usd"], allowHubMetricsCost],
+  [["totals", "cost_turns"], allowHubMetricsCount],
+  [["totals", "exec_attempts"], allowHubMetricsCount],
+  [["totals", "exec_seconds"], allowHubMetricsSeconds],
+];
+
+function projectKeys(value: PyValue, keys: readonly string[]): Map<string, PyValue> | null {
+  if (!(value instanceof Map)) return null;
+  const out = new Map<string, PyValue>();
+  for (const key of keys) if (value.has(key)) out.set(key, value.get(key) as PyValue);
+  return out;
+}
+
+/** 先投影拦下内核多给的键，再交给 completedResponse 的 synthetic + 白名单；缺键不补 null。 */
+export function hubTurnsData(parsed: PyValue): PyValue {
+  const top = projectKeys(parsed, HUB_TURNS_TOP_KEYS);
+  if (top === null) return parsed;
+  const turns = top.get("turns");
+  if (Array.isArray(turns)) {
+    top.set("turns", turns.flatMap((row) => {
+      const projected = projectKeys(row, HUB_TURNS_ROW_KEYS);
+      return projected === null ? [] : [projected];
+    }));
+  }
+  const totals = projectKeys(top.get("totals") ?? null, HUB_TURNS_TOTALS_KEYS);
+  if (totals !== null) top.set("totals", totals);
+  return top;
+}
+
 export const HUB_METRICS_ALLOW: AllowList = [
   [["schema_version"], allowEnum("hub-metrics.v1")],
   [["agents", "*", "agent"], allowHubMetricsAgent],
