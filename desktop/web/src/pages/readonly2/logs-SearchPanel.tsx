@@ -4,11 +4,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button, Select, TextField } from '../../components';
 import type { Envelope, UsageData } from '../../api';
 import type { SearchData } from '../../mock/readonly2-search';
+import { liveClient } from '../../live/mode';
 import { taskOptions } from './logs-logic';
 import { SearchResults, type SearchState } from './logs-SearchResults';
 import './logs-styles.css';
 
-export type SearchLogsReader = (q: string, task: string | null, max: number) => Promise<Envelope<SearchData>>;
+export type SearchJob = { cancel: () => Promise<boolean> };
+export type SearchLogsReader = (q: string, task: string | null, max: number, onJob?: (job: SearchJob) => void) => Promise<Envelope<SearchData>>;
 
 const EMPTY_Q = '先输入要检索的内容';
 const BAD_MAX = '最多条数必须是不小于 1 的整数';
@@ -28,16 +30,28 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
   const [qError, setQError] = useState<string | undefined>(undefined);
   const [maxError, setMaxError] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [state, setState] = useState<SearchState>({ kind: 'idle' });
   const reqRef = useRef(0);
   const mountedRef = useRef(true);
+  const [job, setJob] = useState<SearchJob | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // 卸载后不再写状态。挂载时要复位：开发版 StrictMode 把挂载效应跑两遍（setup → cleanup → setup），
+  function stopTimer(): void {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }
+
+  // 卸载后不再写状态、不再涨秒数。挂载时要复位：开发版 StrictMode 把挂载效应跑两遍（setup → cleanup → setup），
   // 只在清理时置 false 的话，检索的回应到了也不写状态（写法同 PageFrame.tsx、useWriteFlow.ts）。
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      stopTimer();
     };
   }, []);
 
@@ -51,10 +65,27 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
     setMaxError(maxBad ? BAD_MAX : undefined);
     if (qBad || maxBad || maxValue === null) return;
     const my = (reqRef.current += 1);
+    stopTimer();
+    setJob(null);
+    setCancelling(false);
+    setElapsed(0);
     setPending(true);
-    searchLogs(trimmed, task || null, maxValue)
+    const t0 = Date.now();
+    timerRef.current = setInterval(() => {
+      if (mountedRef.current) setElapsed(Math.floor((Date.now() - t0) / 1000));
+    }, 1000);
+    const onJob = (job: SearchJob): void => {
+      if (!mountedRef.current || my !== reqRef.current) return;
+      setJob(job);
+    };
+    const request = liveClient() !== null
+      ? searchLogs(trimmed, task || null, maxValue, onJob)
+      : searchLogs(trimmed, task || null, maxValue);
+    request
       .then((env) => {
         if (!mountedRef.current || my !== reqRef.current) return;
+        stopTimer();
+        setJob(null);
         setPending(false);
         if (env.ok && env.data) {
           setState({ kind: 'ok', q: trimmed, max: maxValue, data: env.data });
@@ -64,9 +95,35 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
       })
       .catch(() => {
         if (!mountedRef.current || my !== reqRef.current) return;
+        stopTimer();
+        setJob(null);
         setPending(false);
         setState({ kind: 'error', command: [], exit_code: 2, messages: [] });
       });
+  };
+
+  const onCancel = (): void => {
+    const activeJob = job;
+    if (!activeJob || !pending || cancelling) return;
+    const my = reqRef.current;
+    setCancelling(true);
+    activeJob.cancel().then((cancelled) => {
+      if (!mountedRef.current || my !== reqRef.current) return;
+      if (!cancelled) {
+        setCancelling(false);
+        return;
+      }
+      reqRef.current += 1;
+      stopTimer();
+      setJob(null);
+      setCancelling(false);
+      setPending(false);
+      setElapsed(0);
+      setState({ kind: 'cancelled' });
+    }, () => {
+      if (!mountedRef.current || my !== reqRef.current) return;
+      setCancelling(false);
+    });
   };
 
   return (
@@ -104,6 +161,17 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
           检索
         </Button>
       </form>
+      {pending && (
+        <div className="r2-search__progress">
+          <span className="r2-search__progress-text">检索中…</span>
+          <span className="r2-search__progress-time">已用 {elapsed} 秒</span>
+          {job !== null && (
+            <Button type="button" variant="secondary" size="sm" loading={cancelling} loadingText="正在取消…" onClick={onCancel}>
+              取消
+            </Button>
+          )}
+        </div>
+      )}
       <SearchResults state={state} />
     </div>
   );

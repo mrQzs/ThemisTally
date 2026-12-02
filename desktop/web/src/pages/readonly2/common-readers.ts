@@ -3,8 +3,9 @@
 // exit_code 2、data null 与报错原文；empty 时检索返回空 matches；data 与 offline 返回深拷贝；夹具之外的参数
 // 返回 ok false、exit_code 2 与「ERROR 夹具里没有这份数据：…」。getHistoryEntry 与 getPlugin 已并入 api.ts，
 // 这里按原样转出，页面仍从本文件引入这三个函数。真实模式（liveClient() 不为 null）下 searchLogs 不落
-// 夹具：建一个服务的 search 作业，每 1000 毫秒查一次，终态交回作业的信封。
+// 夹具：建一个服务的 search 作业，交给界面取消句柄，每 1000 毫秒查一次，终态交回作业的信封。
 import type { Envelope } from '../../api';
+import type { SearchJob } from './logs-SearchPanel';
 import { liveClient, type LiveClient } from '../../live/mode';
 import { isEnvelope } from '../../live/transport';
 import { currentMock, type MockMode } from '../../mock/scenario';
@@ -118,14 +119,18 @@ function pollJob(client: LiveClient, path: string, command: string[]): Promise<E
 }
 
 /** logs search <q> [--task <task>] --max <max>：在全部证据里检索正则表达式。 */
-export function searchLogs(q: string, task: string | null, max: number): Promise<Envelope<SearchData>> {
+export function searchLogs(q: string, task: string | null, max: number, onJob?: (job: SearchJob) => void): Promise<Envelope<SearchData>> {
   const command = searchCommand(q, task, max);
   const client = liveClient();
-  // 真实模式：检索是服务那边的 search 作业——建作业，201 之后每 1000 毫秒查一次，终态交回作业的信封。
+  // 真实模式：检索是服务那边的 search 作业——建作业，201 之后交出取消句柄，每 1000 毫秒查一次，终态交回作业的信封。
   if (client) {
     return client.postRaw<unknown>('/api/v1/jobs', jobBody(q, task, max), 15).then((reply) => {
       if (reply.status !== 201) return failureEnvelope(command, replyMessages(reply.status, reply.body));
       const id = (reply.body as { id?: unknown }).id;
+      const cancel = (): Promise<boolean> => client
+        .postRaw<unknown>('/api/v1/jobs/' + encodeURIComponent(String(id)) + '/cancel', {}, 30)
+        .then((reply) => reply.status === 200);
+      onJob?.({ cancel });
       return pollJob(client, '/api/v1/jobs/' + encodeURIComponent(String(id)), command);
     });
   }

@@ -1,6 +1,7 @@
 // 日志与用量页自测（合同 D02、D03）：检索表单与校验、提交与只认最后一次、结果区与高亮；用量三块与两张表。
 import { cleanup, fireEvent, render, act } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLiveClientForTests, type LiveClient } from '../src/live/mode';
 import { LogsView } from '../src/pages/readonly2/logs-LogsView';
 import type { UsageData } from '../src/api';
 import type { SearchData } from '../src/mock/readonly2-search';
@@ -180,6 +181,84 @@ describe('日志与用量：检索表单与校验', () => {
     await act(async () => { (first as Promise<unknown>); });
     expect(text(panel())).toContain('BBB-NEW');
   });
+});
+
+describe('日志与用量：检索进度与取消', () => {
+  beforeEach(() => {
+    setLiveClientForTests({} as LiveClient);
+  });
+  afterEach(() => setLiveClientForTests(undefined));
+
+  function pendingSearch(cancel: () => Promise<boolean>) {
+    let resolve!: (v: unknown) => void;
+    const result = new Promise((r) => { resolve = r; });
+    const reader = vi.fn((_q: string, _task: string | null, _max: number, onJob?: (job: { cancel: () => Promise<boolean> }) => void) => {
+      onJob?.({ cancel });
+      return result;
+    });
+    return { reader, resolve };
+  }
+
+  it('真实模式传第四参：进度卡逐字文案，句柄到达后出现取消，点击后转圈', async () => {
+    let finishCancel!: (value: boolean) => void;
+    const { reader } = pendingSearch(() => new Promise((r) => { finishCancel = r; }));
+    await mountLogs(USAGE, reader);
+    setValue(qBox(), 'q1');
+    await submit();
+    expect(reader).toHaveBeenCalledWith('q1', null, 50, expect.any(Function));
+    const progress = panel().querySelector('.r2-search__progress') as HTMLElement;
+    expect(text(progress.querySelector('.r2-search__progress-text'))).toBe('检索中…');
+    expect(text(progress.querySelector('.r2-search__progress-time'))).toBe('已用 0 秒');
+    expect(progress.querySelector('pre')).toBeNull();
+    expect(text(progress.querySelector('button'))).toBe('取消');
+    fireEvent.click(progress.querySelector('button') as HTMLElement);
+    expect(text(progress.querySelector('button'))).toBe('正在取消…');
+    expect(progress.querySelector('button')?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { finishCancel(true); });
+    expect(text(panel())).toContain('已取消');
+    expect(panel().querySelector('.r2-search__progress')).toBeNull();
+  });
+
+  it('取消 200：作废迟到结果，检索按钮复位；已取消态没有 pre、按钮或说明', async () => {
+    const { reader, resolve } = pendingSearch(() => Promise.resolve(true));
+    await mountLogs(USAGE, reader);
+    setValue(qBox(), 'q1');
+    await submit();
+    const btn = Array.from(panel().querySelectorAll('button')).find((b) => text(b) === '取消') as HTMLElement;
+    fireEvent.click(btn);
+    await settle();
+    await act(async () => { resolve({ ok: false, exit_code: null, data: null, output: [], messages: ['ERROR: 检索作业已取消'], command: [], elapsed_ms: 0 }); });
+    const results = panel().querySelector('.r2-results') as HTMLElement;
+    expect(text(results.querySelector('.r2-results__head'))).toBe('结果');
+    expect(text(results.querySelector('.r2-results__hint'))).toBe('已取消');
+    expect(results.querySelector('pre')).toBeNull();
+    expect(results.querySelector('button')).toBeNull();
+    expect(text(results)).not.toContain('摘录取自脱敏之后的文本');
+    expect(text(submitBtn())).toBe('检索');
+    expect(submitBtn().disabled).toBe(false);
+  });
+
+  for (const outcome of ['false', 'reject'] as const) {
+    it(`取消${outcome}：照常等结果，不显示已取消或错误块`, async () => {
+      const cancel = outcome === 'false' ? () => Promise.resolve(false) : () => Promise.reject(new Error('断线'));
+      const { reader, resolve } = pendingSearch(cancel);
+      await mountLogs(USAGE, reader);
+      setValue(qBox(), 'q1');
+      await submit();
+      const btn = Array.from(panel().querySelectorAll('button')).find((b) => text(b) === '取消') as HTMLElement;
+      fireEvent.click(btn);
+      await settle();
+      expect(text(btn)).toBe('取消');
+      expect(btn.disabled).toBe(false);
+      expect(panel().querySelector('.r2-search__progress')).not.toBeNull();
+      expect(text(panel())).not.toContain('已取消');
+      expect(panel().querySelector('pre')).toBeNull();
+      await act(async () => { resolve(ok(RESULT)); });
+      expect(text(panel())).toContain('first logs_cat here');
+      expect(text(panel())).not.toContain('已取消');
+      expect(panel().querySelector('pre')).toBeNull();
+    });
+  }
 });
 
 describe('日志与用量：结果区', () => {

@@ -13,6 +13,7 @@ interface RawReply {
 
 interface Scenario {
   create?: RawReply | Error;
+  cancel?: RawReply | Error;
   polls?: Array<RawReply | Error>;
 }
 
@@ -37,7 +38,7 @@ const fakeClient = {
   },
   postRaw(path: string, body: unknown, timeoutSeconds?: number): Promise<RawReply> {
     log.postRaw.push({ path, body, timeout: timeoutSeconds });
-    return next(scenario.create);
+    return next(path.endsWith('/cancel') ? scenario.cancel : scenario.create);
   },
   getRaw(path: string, query?: unknown, timeoutSeconds?: number): Promise<RawReply> {
     log.getRaw.push({ path, query, timeout: timeoutSeconds });
@@ -379,6 +380,56 @@ describe('searchLogs 真实模式：断线往外抛', () => {
     await expect(searchLogs('q1', null, 3)).rejects.toThrow('建作业断线');
     expect(log.getRaw.length).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('searchLogs 真实模式：作业取消句柄', () => {
+  it('201 之后恰好回调一次；取消 POST 的路径、空正文与时限固定，200 兑现 true', async () => {
+    inject({
+      create: { status: 201, body: jobOf('running', null) },
+      cancel: { status: 200, body: {} },
+      polls: [{ status: 200, body: jobOf('cancelled', null) }],
+    });
+    const onJob = vi.fn();
+    const pending = searchLogs('q1', null, 3, onJob);
+    await drain();
+    expect(onJob).toHaveBeenCalledTimes(1);
+    const job = onJob.mock.calls[0][0] as { cancel: () => Promise<boolean> };
+    expect(Object.keys(job)).toEqual(['cancel']);
+    await expect(job.cancel()).resolves.toBe(true);
+    expect(log.postRaw).toEqual([
+      { path: '/api/v1/jobs', body: { kind: 'search', pattern: 'q1', max: 3 }, timeout: 15 },
+      { path: '/api/v1/jobs/j1/cancel', body: {}, timeout: 30 },
+    ]);
+    expect(log.getRaw).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await pending).messages).toEqual(['ERROR: 检索作业已取消']);
+  });
+
+  it('409 兑现 false；拿不到回应时 reject，不改写为 false', async () => {
+    inject({ create: { status: 201, body: jobOf('running', null) }, cancel: { status: 409, body: {} } });
+    const onJob = vi.fn();
+    void searchLogs('q1', null, 3, onJob);
+    await drain();
+    const first = onJob.mock.calls[0][0] as { cancel: () => Promise<boolean> };
+    await expect(first.cancel()).resolves.toBe(false);
+    scenario.cancel = new Error('取消断线');
+    await expect(first.cancel()).rejects.toThrow('取消断线');
+  });
+
+  it('不传回调时不发取消；非 201 与夹具分支都不回调', async () => {
+    inject({ create: { status: 201, body: jobOf('running', null) } });
+    void searchLogs('q1', null, 3);
+    await drain();
+    expect(log.postRaw).toHaveLength(1);
+    inject({ create: { status: 400, body: {} } });
+    const onJob = vi.fn();
+    await searchLogs('q1', null, 3, onJob);
+    expect(onJob).not.toHaveBeenCalled();
+    setLiveClientForTests(undefined);
+    await searchLogs('logs[_ ]cat', null, 3, onJob);
+    expect(onJob).not.toHaveBeenCalled();
   });
 });
 

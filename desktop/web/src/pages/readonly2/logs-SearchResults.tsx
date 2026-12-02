@@ -6,6 +6,7 @@ import './logs-styles.css';
 
 export type SearchState =
   | { kind: 'idle' }
+  | { kind: 'cancelled' }
   | { kind: 'error'; command: string[]; exit_code: number | null; messages: string[] }
   | { kind: 'ok'; q: string; max: number; data: SearchData };
 
@@ -39,6 +40,17 @@ export function SearchResults({ state }: { state: SearchState }) {
           <span className="r2-results__title">结果</span>
         </div>
         <p className="r2-results__hint">{HINT}</p>
+      </div>
+    );
+  }
+
+  if (state.kind === 'cancelled') {
+    return (
+      <div className="r2-results">
+        <div className="r2-results__head">
+          <span className="r2-results__title">结果</span>
+        </div>
+        <p className="r2-results__hint">已取消</p>
       </div>
     );
   }

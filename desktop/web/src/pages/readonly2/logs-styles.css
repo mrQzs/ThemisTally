@@ -30,6 +30,27 @@
   gap: var(--tt-space-4);
 }
 
+/* 检索进度卡。 */
+.r2-search__progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tt-space-3);
+  padding: var(--tt-space-3) var(--tt-space-4);
+  background: var(--tt-surface-1);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-lg);
+}
+.r2-search__progress-text {
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+.r2-search__progress-time {
+  margin-left: auto;
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-2);
+}
+
 /* 检索结果卡。 */
 .r2-results {
   background: var(--tt-surface-1);
