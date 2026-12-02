@@ -1,0 +1,422 @@
+{
+  "schema_version": 1,
+  "task_id": "t088-desktop-hub-budget-ui",
+  "plan_version": 2,
+  "title": "站主操作台 D2b（界面，二）：七端与信箱页主任务行加 [追加预算…]（对话框：预览、确认号、并发保护）",
+  "repository": "ThemisTally",
+  "base_sha": "92df0083db5a28e7e1af20200475b5e840091df0",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/readonly1/hub-logic.ts",
+      "desktop/web/src/pages/readonly1/hub-StatusView.tsx",
+      "desktop/web/src/writes/HubStopDialog.tsx",
+      "desktop/web/tests/hub-stop-dialog.test.tsx",
+      "desktop/web/tests/page-hub-status.test.tsx",
+      "tests/test_gate_t087_baseline.py",
+      "desktop/web/src/mock/hub-budget.ts",
+      "desktop/web/src/writes/HubBudgetDialog.tsx",
+      "desktop/web/src/writes/hub-budget-dialog.css"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/mock/hub-budget.ts",
+      "desktop/web/src/writes/HubBudgetDialog.tsx",
+      "desktop/web/src/writes/hub-budget-dialog.css",
+      "desktop/web/tests/hub-budget-api.test.ts",
+      "desktop/web/tests/hub-budget-logic.test.ts",
+      "desktop/web/tests/hub-budget-dialog.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t088_*.py",
+      "scripts/**",
+      "ts/**",
+      "desktop/web/src/live/**",
+      "desktop/web/tests/live-api.test.ts",
+      "desktop/web/tests/roles-hub-logic.test.ts",
+      "desktop/web/tests/roles-hub-turns.test.ts",
+      "desktop/web/src/mock/quizs.ts",
+      "desktop/web/src/mock/hub-roles.ts",
+      "desktop/web/src/mock/hub-inbox.ts",
+      "desktop/web/src/mock/hub-letters.ts",
+      "desktop/web/src/mock/hub-status.ts",
+      "desktop/web/src/mock/hub-reply.ts",
+      "desktop/web/src/mock/hub-task-ops.ts",
+      "desktop/web/src/mock/writes.ts",
+      "desktop/web/src/pages/readonly1/hub-LettersDrawer.tsx",
+      "desktop/web/src/pages/readonly1/hub-InboxDrawer.tsx",
+      "desktop/web/src/pages/readonly1/roles-logic.ts",
+      "desktop/web/src/pages/readonly1/roles-styles.css",
+      "desktop/web/src/pages/readonly1/hub-styles.css",
+      "desktop/web/src/pages/HubStatusPage.tsx",
+      "desktop/web/src/writes/HubReplyDialog.tsx",
+      "desktop/web/src/writes/hub-reply-dialog.css",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t088_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 5160,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "tsc --noEmit"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1",
+        "tests/hub-budget-dialog.test.tsx",
+        "tests/hub-budget-api.test.ts",
+        "tests/hub-budget-logic.test.ts"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1",
+        "tests/hub-stop-dialog.test.tsx"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "active 与 blocked 的行在 T087 的 .hub-task-ops 槽里有第二枚 [追加预算…]（可见文字逐字「追加预算…」、aria-label 逐字「给 <任务号> 追加预算」、在 [停止…] 之后），stopped、done 与不合形状的任务号没有；行内第一枚 button 仍是任务号按钮",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "不给不能追加的任务开入口，也不挤掉既有的任务号按钮与 [停止…]"
+    },
+    {
+      "id": "D02",
+      "text": "新上限与理由的输入校验逐值正确（hubBudgetAttempts 只认 1–20 的十进制整数串；理由按去首尾空白后的 1–2000 码点；不合法时 [预览] 禁用）",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "不合法的上限与超长的理由进不了内核"
+    },
+    {
+      "id": "D03",
+      "text": "先 [预览] 拿到内核预览、notes 与确认号，预览列出五行（合同版本、已用 attempt、attempt 上限、累计墙钟、理由字数）并照原文列出 notes，之后才出现 [确认追加]；预览之后改任一栏就清掉预览",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "确认之前看得到将要发生什么"
+    },
+    {
+      "id": "D04",
+      "text": "409 且 exit_code 是 4 时提示逐字「预览之后主任务或合同变了，请重新预览」并保留已填的两栏",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "并发变化时不丢站主填的上限与理由"
+    },
+    {
+      "id": "D05",
+      "text": "409 且 exit_code 是 3 且原文含「正在办」时显示原文并加逐字「稍后再试」；其它失败照内核原文；连接中断显示逐字「结果未知，请重读七端与信箱核对」且不轮询",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "忙的时候说得清为什么没成，也不把结果说成确定"
+    },
+    {
+      "id": "D06",
+      "text": "预览映射不出（或确认失败）且内核回的 messages 为空时，两个对话框都显示逐字「预览没有成功，内核没有给出原因，请重读七端与信箱核对」",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "出了错一定有话说，不让界面一片空白"
+    },
+    {
+      "id": "D07",
+      "text": "确认成功后关框、页面重读（reload 被调用一次）、页首显示逐字「已追加 <任务号> 的预算（合同 K，上限 N 次，审计 Y）」（回执缺项时退回逐字「已追加 <任务号> 的预算」）、焦点最终落在那一行的任务号按钮上",
+      "evidence": [
+        "V03",
+        "V01"
+      ],
+      "intent": "站主知道预算已经追加了，键盘也还停在那条主任务上"
+    },
+    {
+      "id": "D08",
+      "text": "请求逐字正确——预览 POST /api/v1/preview、正文 {action: 'hub.budget', args: {task, attempts, reason}}、时限 30 秒；确认 POST /api/v1/hub/tasks/<任务号>/budget、正文 {task, attempts, reason, confirmation}、时限 90 秒；回执解析取 contract、attempts、audit；live-api.test.ts 一个字没改",
+      "evidence": [
+        "V03",
+        "scope"
+      ],
+      "intent": "路由与入参名错了，服务会 400"
+    },
+    {
+      "id": "D09",
+      "text": "夹具三种情景（stale 回 409 与 exit_code 4、exit3 回 409 与 exit_code 3、其余成功）与成功 output 可解析出 contract、attempts、audit",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "界面那几条分支在夹具模式下也能演示"
+    },
+    {
+      "id": "D10",
+      "text": "纯函数逐值正确（hubBudgetAttempts、hubBudgetPair、hubWallText、hubBudgetBusy、hubBudgetDoneLine、HUB_BUDGET_MAX_ATTEMPTS、HUB_BUDGET_MAX_CHARS）",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "能不能追加与成功文案不靠界面里现写的判断"
+    },
+    {
+      "id": "D11",
+      "text": "既有门禁一条不推翻——R01 里 t001–t087 的门禁全过；唯一被退役的是站主授权的那一条过渡断言（tests/test_gate_t087_baseline.py 的 test_transitional_row_has_only_the_stop_button，984–993 行），退役后该文件其余断言一条不动；api.ts 的既有读函数、文件头与既有导出一个没改；src/mock 的 JSON 仍恰好 14 份；*Page.tsx 仍恰好 10 个；没有新依赖",
+      "evidence": [
+        "R01",
+        "G01"
+      ],
+      "intent": "不推翻旧门禁钉住的东西"
+    },
+    {
+      "id": "D12",
+      "text": "desktop/web/src 下（src/live 除外）没有整词 fetch、XMLHttpRequest、EventSource、WebSocket，本片三份新源码文件连子串也没有；新样式只用设计令牌、除 0 与 1px 外的 px 所在行带出处注释；视图仍只 import ./hub-styles.css，对话框只 import 自己那份 css",
+      "evidence": [
+        "G01",
+        "R01"
+      ],
+      "intent": "界面上不出现网络接口名，样式与既有页面同一套"
+    },
+    {
+      "id": "D13",
+      "text": "前端全量用例与 tsc 过；新用例没有 skip/only/todo；既有用例一条不删不弱化（只加用例）",
+      "evidence": [
+        "V01",
+        "V02"
+      ],
+      "intent": "这一片自己站得住"
+    },
+    {
+      "id": "D14",
+      "text": "所有修改都在允许集合内",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D15",
+      "text": "没有删除、跳过或弱化既有测试（唯一删除的是站主授权退役的那一条过渡断言，退役范围与理由写在本合同第 10 条）",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 16200,
+    "cost_budget": null
+  }
+}
