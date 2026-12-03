@@ -84,7 +84,7 @@ async function preview(runner: KernelRunner, argv: readonly string[], seconds: n
   const outcome = await runner.run(argv, seconds, new AbortController().signal);
   if (outcome.kind === "completed") {
     const parsed = parseJsonData(outcome.stdout);
-    const data = parsed === undefined ? null : redactJson(smokePreviewData(parsed), SMOKE_PREVIEW_ALLOW);
+    const data = outcome.result.exit_code !== 0 || parsed === undefined ? null : redactJson(smokePreviewData(parsed), SMOKE_PREVIEW_ALLOW);
     const envelope = jsonEnvelope({
       ok: outcome.result.exit_code === 0,
       exitCode: outcome.result.exit_code,

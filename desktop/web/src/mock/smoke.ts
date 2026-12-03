@@ -11,8 +11,8 @@ function result(params: SmokeParams): Record<string, unknown> {
     schema_version: 'smoke.v1', dry_run: false, provider: params.provider, model: params.model,
     thinking: params.thinking, timeout: params.timeout, pi_version: '0.0.0-mock', ok: true,
     exit_code: 0, wall_seconds: 1, cost_usd: 0.01, prompt_tokens: 10, cache_read_tokens: 0,
-    output_tokens: 5, workspace: null,
-    steps: ['no_tools', 'tools'].map((name) => ({ name, ok: true, wall_seconds: 0.5, exit_code: 0, timed_out: false, reasons: [], cost_usd: 0.005, prompt_tokens: 5, cache_read_tokens: 0, output_tokens: 2 })),
+    output_tokens: 5,
+    steps: ['no_tools', 'tools'].map((name) => ({ name, ok: true, wall_seconds: 0.5, exit_code: 0, timed_out: false, reasons: [], cost_usd: 0.005, prompt_tokens: 5, cache_read_tokens: 0, output_tokens: 2 })), workspace: null,
   };
 }
 

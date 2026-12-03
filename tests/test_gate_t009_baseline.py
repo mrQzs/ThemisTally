@@ -2514,7 +2514,7 @@ describe('D08 profile 表', () => {
     expect(textOf(rows[2]['被引用']), '没有人引用').toBe('—');
     rows.forEach((row) => {
       const ops = qa(row['操作'], 'button');
-      expect(ops.map(textOf)).toEqual(['编辑', '删除']);
+      expect(ops.map(textOf)).toEqual(['编辑', '删除', '冒烟…']);
       // [删除] 不再断言禁用：T022 的 B 片接上 profile 删除（站主按 T022 规划报告 §16.3 R12 退役）
       // [编辑] 同样不再断言禁用：T024 接上 profile 编辑（站主按 T024 规划报告 §7.1 退役）
       ops.forEach((b) => {
@@ -2965,7 +2965,7 @@ describe('D11 写入口全部禁用', () => {
     await mountApp('#/roles');
     expect(frame().getAttribute('data-page-state')).toBe('data');
     // 站主按 T044 规划报告 §5 为 T045（七端岗位的改绑定、恢复缺省）放宽（2026-11-15）
-    expect(outsideWhitelist(['切换…', '使用', '删除…', '删除', '新建 profile', '编辑', '改绑定…', '恢复缺省…', '更改…', '保存当前为方案…'])).toEqual([]);
+    expect(outsideWhitelist(['切换…', '使用', '删除…', '删除', '新建 profile', '编辑', '改绑定…', '恢复缺省…', '更改…', '保存当前为方案…', '冒烟…'])).toEqual([]);
     expect(disabledButtons().length).toBeGreaterThan(0);
   });
 

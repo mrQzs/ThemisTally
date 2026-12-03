@@ -118,6 +118,19 @@ describe("smoke 路由", () => {
     expect(data).not.toHaveProperty("extra");
   });
 
+  it("预览内核退出非 0 时即使有 JSON 也回 ok=false、data=null，并保留 ERROR/WARN 原文", async () => {
+    started = await start();
+    process.env["FAKE_SMOKE_EXIT"] = "1";
+    process.env["FAKE_SMOKE_STDERR"] = "WARN: 预览警告原文\nERROR: 预览失败原文\n普通行不透出";
+    const response = await started.post("/api/v1/smoke/preview", PARAMS);
+    expect(response.status).toBe(200);
+    const envelope = await body(response);
+    expect(envelope.ok).toBe(false);
+    expect(envelope.exit_code).toBe(1);
+    expect(envelope.data).toBeNull();
+    expect(envelope.messages).toEqual(["WARN: 预览警告原文", "ERROR: 预览失败原文"]);
+  });
+
   it("真跑 201 八键；退出 1 时 failed/exit，data 仍是十六键 smoke.v1", async () => {
     started = await start();
     process.env["FAKE_SMOKE_EXIT"] = "1";

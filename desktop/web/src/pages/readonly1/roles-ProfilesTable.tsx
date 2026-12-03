@@ -74,9 +74,6 @@ export function ProfilesTable({ profiles, roles, reload }: ProfilesTableProps) {
       被引用: profileRefs(roles, p.id),
       操作: (
         <>
-          {typeof p.provider === 'string' && p.provider !== '' && p.provider !== '<redacted>' && typeof p.model === 'string' && p.model !== '' && p.model !== '<redacted>' && (
-            <SmokeAction provider={p.provider} model={p.model} thinking={thinking} />
-          )}
           <EditProfileAction profile={p} reload={reload} />
           <Button
             variant="ghost"
@@ -85,6 +82,9 @@ export function ProfilesTable({ profiles, roles, reload }: ProfilesTableProps) {
           >
             删除
           </Button>
+          {typeof p.provider === 'string' && p.provider !== '' && p.provider !== '<redacted>' && typeof p.model === 'string' && p.model !== '' && p.model !== '<redacted>' && (
+            <SmokeAction provider={p.provider} model={p.model} thinking={thinking} />
+          )}
         </>
       ),
     };

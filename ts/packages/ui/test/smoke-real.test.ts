@@ -12,7 +12,6 @@ import { REPO_ROOT, TS_ROOT } from "./harness.ts";
 
 const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
 const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
-const probe = spawnSync("pi", ["--version"], { encoding: "utf8" });
 let dir = "";
 let runner: KernelRunner | null = null;
 afterEach(async () => {
@@ -23,7 +22,7 @@ afterEach(async () => {
 });
 
 describe("真内核 smoke 预览（只 dry-run）", () => {
-  it("两步、max_seconds=2×timeout、notice 含会联网会花钱；缺 pi 时只核对固定错误", async () => {
+  it("两步、max_seconds=2×timeout、notice 含会联网会花钱", async () => {
     dir = mkdtempSync(join(tmpdir(), "themis-smoke-real-"));
     runner = new KernelRunner({ repo: TS_ROOT, python: PYTHON, kernel: KERNEL });
     const app = createApp({ port: 1, assets: dir, controlToken: "t".repeat(43), extraRoutes: smokeRoutes(runner, new JobTable()) });
@@ -37,12 +36,6 @@ describe("真内核 smoke 预览（只 dry-run）", () => {
     expect(response.status).toBe(200);
     const envelope = await response.json() as { ok: boolean; data: { steps: string[]; max_seconds: number; notice: string } | null; messages: string[]; command: string[] };
     expect(envelope.command).toContain("--dry-run");
-    if (probe.error !== undefined || probe.status !== 0) {
-      expect(envelope.ok).toBe(false);
-      expect(envelope.data).toBeNull();
-      expect(envelope.messages.join("\n")).toContain("找不到 pi");
-      return;
-    }
     expect(envelope.ok).toBe(true);
     expect(envelope.data?.steps).toEqual(["no_tools", "tools"]);
     expect(envelope.data?.max_seconds).toBe(14);

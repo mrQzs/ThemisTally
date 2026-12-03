@@ -656,7 +656,6 @@ export const SMOKE_RESULT_ALLOW: AllowList = [
   [["prompt_tokens"], SMOKE_INT_NULLABLE],
   [["cache_read_tokens"], SMOKE_INT_NULLABLE],
   [["output_tokens"], SMOKE_INT_NULLABLE],
-  [["workspace"], allowEnum(null)],
   [["steps", "*", "name"], SMOKE_NAME],
   [["steps", "*", "ok"], allowEnum(true, false)],
   [["steps", "*", "wall_seconds"], allowSmokeSeconds],
@@ -666,6 +665,7 @@ export const SMOKE_RESULT_ALLOW: AllowList = [
   [["steps", "*", "prompt_tokens"], SMOKE_INT_NULLABLE],
   [["steps", "*", "cache_read_tokens"], SMOKE_INT_NULLABLE],
   [["steps", "*", "output_tokens"], SMOKE_INT_NULLABLE],
+  [["workspace"], allowEnum(null)],
 ];
 
 const SMOKE_PREVIEW_KEYS = ["schema_version", "dry_run", "provider", "model", "thinking", "timeout", "steps", "credential_env", "max_seconds", "notice"];
