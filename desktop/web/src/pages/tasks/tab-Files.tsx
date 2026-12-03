@@ -73,12 +73,17 @@ export function TabFiles({ task, attempt, evidence, skippedLinks, attemptFailure
   );
   const file = useFilePages(read);
   const targetLine = open === initialFileLine?.file ? initialFileLine.line : null;
-  const autoRead = useRef<{ file: string | null; attempted: boolean }>({ file: open, attempted: false });
+  const autoRead = useRef<{ file: string | null; pageCount: number }>({ file: open, pageCount: -1 });
   useEffect(() => {
-    if (autoRead.current.file !== open) autoRead.current = { file: open, attempted: false };
-    if (targetLine == null || file.status !== 'data' || !file.hasMore || file.loadingMore || autoRead.current.attempted) return;
+    // 换文件后的首帧还带着旧文件的页；等新文件自己的第一页到达后续读。
+    if (autoRead.current.file !== open) {
+      autoRead.current = { file: open, pageCount: -1 };
+      return;
+    }
+    if (targetLine == null || file.status !== 'data' || !file.hasMore || file.loadingMore) return;
+    if (file.pages.length === autoRead.current.pageCount) return;
+    autoRead.current.pageCount = file.pages.length;
     if (pagesToLines(file.pages).some((line) => line.n === targetLine)) return;
-    autoRead.current.attempted = true;
     file.loadMore();
   }, [open, targetLine, file.status, file.pages, file.hasMore, file.loadingMore, file.loadMore]);
   // 换文件：清掉上一次的复制结果与查看器上方的失败说明。

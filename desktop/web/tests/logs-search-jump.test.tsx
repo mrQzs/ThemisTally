@@ -132,6 +132,32 @@ describe('全部文件跳行', () => {
     expect(text(targets()[0])).toBe('2二');
   });
 
+  it('目标在第三页时继续续读到目标行并高亮', async () => {
+    hoisted.read.mockImplementation((_t: string, _a: string, _p: string, cursor?: string) =>
+      Promise.resolve(cursor == null ? file('一\n', false, 'c1') : cursor === 'c1' ? file('二\n', false, 'c2') : file('三')));
+    await mountFiles('tab=files&file=x.md&line=3');
+    expect(hoisted.read.mock.calls.map((call) => call[3])).toEqual([undefined, 'c1', 'c2']);
+    expect(text(targets()[0])).toBe('3三');
+  });
+
+  it('点别的多页文件再点回，会等新第一页到达并再次续读高亮', async () => {
+    hoisted.read.mockImplementation((_t: string, _a: string, path: string, cursor?: string) =>
+      Promise.resolve(cursor == null ? file(`${path} 一\n`, false, 'next') : file(`${path} 二`)));
+    await mountFiles();
+    expect(text(targets()[0])).toBe('2x.md 二');
+    const rows = document.querySelectorAll('tbody tr');
+    fireEvent.click(rows[1]);
+    await settle();
+    expect(text(document.querySelector('.tt-viewer__title'))).toBe('other.md');
+    expect(targets()).toHaveLength(0);
+    fireEvent.click(rows[0]);
+    await settle();
+    expect(hoisted.read.mock.calls.map((call) => [call[2], call[3]])).toEqual([
+      ['x.md', undefined], ['x.md', 'next'], ['other.md', undefined], ['x.md', undefined], ['x.md', 'next'],
+    ]);
+    expect(text(targets()[0])).toBe('2x.md 二');
+  });
+
   it('越界与首读失败不高亮，续读失败后不再自动重试', async () => {
     hoisted.read.mockResolvedValue(file('一'));
     await mountFiles('tab=files&file=x.md&line=9');
