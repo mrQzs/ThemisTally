@@ -609,6 +609,34 @@ export function hubTurnsData(parsed: PyValue): PyValue {
   return top;
 }
 
+export const HUB_METRICS_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-metrics.v1")],
+  [["agents", "*", "agent"], allowHubMetricsAgent],
+  [["agents", "*", "turns"], allowHubMetricsCount],
+  [["agents", "*", "seconds"], allowHubMetricsSeconds],
+  [["agents", "*", "cost_usd"], allowHubMetricsCost],
+  [["agents", "*", "cost_turns"], allowHubMetricsCount],
+  [["agents", "*", "deliver_refusals"], allowNonNegativeInt],
+  [["agents", "*", "prompt_tokens"], allowNonNegativeInt],
+  [["agents", "*", "cache_read_tokens"], allowNonNegativeInt],
+  [["agents", "*", "output_tokens"], allowNonNegativeInt],
+  [["tasks", "*", "task"], allowHubLetterTaskId],
+  [["tasks", "*", "turns"], allowHubMetricsCount],
+  [["tasks", "*", "seconds"], allowHubMetricsSeconds],
+  [["tasks", "*", "cost_usd"], allowHubMetricsCost],
+  [["tasks", "*", "cost_turns"], allowHubMetricsCount],
+  [["tasks", "*", "exec_attempts"], allowHubMetricsCount],
+  [["tasks", "*", "exec_seconds"], allowHubMetricsSeconds],
+  [["totals", "turns"], allowHubMetricsCount],
+  [["totals", "seconds"], allowHubMetricsSeconds],
+  [["totals", "cost_usd"], allowHubMetricsCost],
+  [["totals", "cost_turns"], allowHubMetricsCount],
+  [["totals", "prompt_tokens"], allowNonNegativeInt],
+  [["totals", "output_tokens"], allowNonNegativeInt],
+  [["totals", "exec_attempts"], allowHubMetricsCount],
+  [["totals", "exec_seconds"], allowHubMetricsSeconds],
+];
+
 /** smoke 的两类白名单共用校验器。 */
 const SMOKE_THINKING = allowEnum("off", "minimal", "low", "medium", "high", "xhigh", "max");
 const SMOKE_NAME = allowEnum("no_tools", "tools");
@@ -678,31 +706,3 @@ export function smokePreviewData(parsed: PyValue): PyValue {
 export function smokeResultData(parsed: PyValue): PyValue {
   return projectKeys(parsed, SMOKE_RESULT_KEYS) ?? parsed;
 }
-
-export const HUB_METRICS_ALLOW: AllowList = [
-  [["schema_version"], allowEnum("hub-metrics.v1")],
-  [["agents", "*", "agent"], allowHubMetricsAgent],
-  [["agents", "*", "turns"], allowHubMetricsCount],
-  [["agents", "*", "seconds"], allowHubMetricsSeconds],
-  [["agents", "*", "cost_usd"], allowHubMetricsCost],
-  [["agents", "*", "cost_turns"], allowHubMetricsCount],
-  [["agents", "*", "deliver_refusals"], allowNonNegativeInt],
-  [["agents", "*", "prompt_tokens"], allowNonNegativeInt],
-  [["agents", "*", "cache_read_tokens"], allowNonNegativeInt],
-  [["agents", "*", "output_tokens"], allowNonNegativeInt],
-  [["tasks", "*", "task"], allowHubLetterTaskId],
-  [["tasks", "*", "turns"], allowHubMetricsCount],
-  [["tasks", "*", "seconds"], allowHubMetricsSeconds],
-  [["tasks", "*", "cost_usd"], allowHubMetricsCost],
-  [["tasks", "*", "cost_turns"], allowHubMetricsCount],
-  [["tasks", "*", "exec_attempts"], allowHubMetricsCount],
-  [["tasks", "*", "exec_seconds"], allowHubMetricsSeconds],
-  [["totals", "turns"], allowHubMetricsCount],
-  [["totals", "seconds"], allowHubMetricsSeconds],
-  [["totals", "cost_usd"], allowHubMetricsCost],
-  [["totals", "cost_turns"], allowHubMetricsCount],
-  [["totals", "prompt_tokens"], allowNonNegativeInt],
-  [["totals", "output_tokens"], allowNonNegativeInt],
-  [["totals", "exec_attempts"], allowHubMetricsCount],
-  [["totals", "exec_seconds"], allowHubMetricsSeconds],
-];
