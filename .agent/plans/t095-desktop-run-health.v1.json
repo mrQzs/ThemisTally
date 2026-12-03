@@ -1,0 +1,547 @@
+{
+  "schema_version": 1,
+  "task_id": "t095-desktop-run-health",
+  "plan_version": 1,
+  "title": "运行健康判断上界面（D4 第 3 项）：在跑的 attempt 显示 status --assess 的判断",
+  "repository": "ThemisTally",
+  "base_sha": "cec6a9f1fd420c893900bafa73f5ad237c39f489",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/test/argv-templates.test.ts",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/tasks/AttemptDetailView.tsx"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/test/status-assess-routes.test.ts",
+      "desktop/web/src/components/RunAssessmentPanel.tsx",
+      "desktop/web/src/components/RunAssessmentPanel.css",
+      "desktop/web/src/mock/run-assessment.ts",
+      "desktop/web/tests/tasks-run-assessment.test.tsx",
+      "desktop/web/tests/api-run-assessment.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t095_*.py",
+      "scripts/**",
+      "ts/packages/dispatcher/**",
+      "ts/packages/contracts/**",
+      "ts/packages/ui/README.md",
+      "desktop/web/src/mock/status.json",
+      "desktop/web/src/mock/tasks-*.ts",
+      "desktop/web/src/pages/tasks/tasks-data.ts",
+      "desktop/web/src/pages/tasks/TaskListView.tsx",
+      "desktop/web/src/pages/tasks/tasks-detail.css",
+      "desktop/web/src/pages/readonly1/**",
+      "desktop/web/src/shellpages/**",
+      "desktop/web/tests/shell-app.test.tsx",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "ts/package.json",
+      "ts/bun.lock",
+      "desktop/web/src/components/ActorTag.tsx",
+      "desktop/web/src/components/Banner.css",
+      "desktop/web/src/components/Banner.tsx",
+      "desktop/web/src/components/Breadcrumb.css",
+      "desktop/web/src/components/Breadcrumb.tsx",
+      "desktop/web/src/components/Button.css",
+      "desktop/web/src/components/Button.tsx",
+      "desktop/web/src/components/Card.css",
+      "desktop/web/src/components/Card.tsx",
+      "desktop/web/src/components/Checkbox.css",
+      "desktop/web/src/components/Checkbox.tsx",
+      "desktop/web/src/components/CommandLine.css",
+      "desktop/web/src/components/CommandLine.tsx",
+      "desktop/web/src/components/ConnectionPill.css",
+      "desktop/web/src/components/ConnectionPill.tsx",
+      "desktop/web/src/components/CopyNote.css",
+      "desktop/web/src/components/CopyNote.tsx",
+      "desktop/web/src/components/Dialog.css",
+      "desktop/web/src/components/Dialog.tsx",
+      "desktop/web/src/components/DiffView.css",
+      "desktop/web/src/components/DiffView.tsx",
+      "desktop/web/src/components/Drawer.css",
+      "desktop/web/src/components/Drawer.tsx",
+      "desktop/web/src/components/EffortPair.css",
+      "desktop/web/src/components/EffortPair.tsx",
+      "desktop/web/src/components/EmptyState.css",
+      "desktop/web/src/components/EmptyState.tsx",
+      "desktop/web/src/components/IconButton.css",
+      "desktop/web/src/components/IconButton.tsx",
+      "desktop/web/src/components/KeyValueList.css",
+      "desktop/web/src/components/KeyValueList.tsx",
+      "desktop/web/src/components/LogFollow.css",
+      "desktop/web/src/components/LogFollow.tsx",
+      "desktop/web/src/components/MaskedValue.css",
+      "desktop/web/src/components/MaskedValue.tsx",
+      "desktop/web/src/components/Menu.css",
+      "desktop/web/src/components/Menu.tsx",
+      "desktop/web/src/components/NextStep.css",
+      "desktop/web/src/components/NextStep.tsx",
+      "desktop/web/src/components/RelativeTime.tsx",
+      "desktop/web/src/components/SafeMarkdown.css",
+      "desktop/web/src/components/SafeMarkdown.tsx",
+      "desktop/web/src/components/SegmentedControl.css",
+      "desktop/web/src/components/SegmentedControl.tsx",
+      "desktop/web/src/components/Select.css",
+      "desktop/web/src/components/Select.tsx",
+      "desktop/web/src/components/Skeleton.css",
+      "desktop/web/src/components/Skeleton.tsx",
+      "desktop/web/src/components/StatusTag.css",
+      "desktop/web/src/components/StatusTag.tsx",
+      "desktop/web/src/components/Switch.css",
+      "desktop/web/src/components/Switch.tsx",
+      "desktop/web/src/components/Table.css",
+      "desktop/web/src/components/Table.tsx",
+      "desktop/web/src/components/Tabs.css",
+      "desktop/web/src/components/Tabs.tsx",
+      "desktop/web/src/components/Tag.css",
+      "desktop/web/src/components/Tag.tsx",
+      "desktop/web/src/components/TextField.css",
+      "desktop/web/src/components/TextField.tsx",
+      "desktop/web/src/components/TextViewer.css",
+      "desktop/web/src/components/TextViewer.tsx",
+      "desktop/web/src/components/Toast.css",
+      "desktop/web/src/components/Toast.tsx",
+      "desktop/web/src/components/Tooltip.css",
+      "desktop/web/src/components/Tooltip.tsx",
+      "desktop/web/src/components/actionTitle.ts",
+      "desktop/web/src/components/copyText.ts",
+      "desktop/web/src/components/diff/parseDiff.ts",
+      "desktop/web/src/components/diff/splitPairs.ts",
+      "desktop/web/src/components/evidence/ansi.ts",
+      "desktop/web/src/components/evidence/markdown.ts",
+      "desktop/web/src/components/evidence/viewerLines.ts",
+      "desktop/web/src/components/field/useFieldA11y.tsx",
+      "desktop/web/src/components/field/useToggle.tsx",
+      "desktop/web/src/components/index.ts",
+      "desktop/web/src/components/overlay/MountLayer.tsx",
+      "desktop/web/src/components/overlay/focusable.ts",
+      "desktop/web/src/components/overlay/useOverlayFocus.ts"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t095_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "tests/test_gate_t088_baseline.py",
+        "tests/test_gate_t089_baseline.py",
+        "tests/test_gate_t090_baseline.py",
+        "tests/test_gate_t091_baseline.py",
+        "tests/test_gate_t092_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 5460,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/status-assess-routes.test.ts",
+        "packages/ui/test/argv-templates.test.ts",
+        "packages/ui/test/routes-auth.test.ts",
+        "packages/ui/test/kernel-runner.test.ts",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\\\s+[1-9]\\\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^\\\\s*$"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\\\s+[1-9]\\\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1",
+        "tests/tasks-run-assessment.test.tsx",
+        "tests/api-run-assessment.test.ts"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\\\s+[1-9]\\\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "tsc --noEmit"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "服务有一条显式的判断入口：`GET /api/v1/status?assess=<task>/<attempt-NNN>` 的 argv 逐字是 `[\"status\",\"<task>/<attempt>\",\"--json\",\"--assess\"]`；**缺省不带参数时 argv 仍恰是 `[\"status\",\"--json\"]`**、时限键仍是 `api.status.get`、信封与 SSE 逐字节一致",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "判断会花钱，只在用户点了之后才发生"
+    },
+    {
+      "id": "D02",
+      "text": "坏值（空串、缺 `/`、两个 `/`、坏任务号、坏 attempt、两个 `assess`、以 `-` 开头）在起子进程之前回 400，提示逐字，runner 调用 0 次",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "服务不合法的输入不会变成子进程"
+    },
+    {
+      "id": "D03",
+      "text": "判断的响应先投影再过白名单：多出的键在行、assessment、readings 三层都被拦下，不合规的值变成 `<redacted>`，null 与缺键各自原样；assessment 的十个键与 readings 的四个读数按合同登记",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "界面上只有内核真的那几个字段"
+    },
+    {
+      "id": "D04",
+      "text": "assess 分支的结局映射齐全：退出 0 出 200 信封、退出 0 但 stdout 不是 JSON 出 500「内核输出不是合法的 JSON」、退出非 0 出 ok 为假的 200 信封、超时出 504 且 command 是 assess 的 argv；时限用单独的键 `api.status.assess`（120 秒），不复用 `api.status.get`",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "接口的每种结局都有确定的形状"
+    },
+    {
+      "id": "D05",
+      "text": "`STATUS_ASSESS_ARGV` 另立一张表，不并进 `READ_ROUTE_ARGV`；`READ_ROUTE_SPECS` 仍 28 条、`READ_ROUTE_ARGV` 仍 28 条、`VALUELESS_FLAGS` 仍只有 `--version` 与 `--json`",
+      "evidence": [
+        "V01",
+        "V02",
+        "R01",
+        "G01"
+      ],
+      "intent": "不推翻六份旧门禁钉住的「正好 28 条」"
+    },
+    {
+      "id": "D06",
+      "text": "前端有 `getRunAssessment(task, attempt)`：真实模式 GET `/api/v1/status`、查询 `{ assess: '<task>/<attempt>' }`、时限 120，桩模式走 read() 并给夹具；`getStatus()` 一字不改（仍无查询参数、30 秒）",
+      "evidence": [
+        "V04",
+        "V05",
+        "V03",
+        "G01"
+      ],
+      "intent": "读判断的入口是显式的，不影响既有的总览与任务页取数"
+    },
+    {
+      "id": "D07",
+      "text": "详情页里只有 `state === 'RUNNING'` 的 attempt 有「判断一下」按钮；其余状态没有；按钮在 `.tasks-detail__head` 之后、`.tasks-detail__meta` 之前，不在 `.tasks-detail__next` 里、不用 NextStep",
+      "evidence": [
+        "V04",
+        "V03",
+        "R01"
+      ],
+      "intent": "不在跑就没有可判断的东西，也不占「下一步」那一块"
+    },
+    {
+      "id": "D08",
+      "text": "确认提示逐字「会调用决策模型、花一点钱」，确认前与取消后请求数都是 0，确认后恰好请求一次；再点一次要重新确认",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "花钱的动作有明确的知情与同意"
+    },
+    {
+      "id": "D09",
+      "text": "四种显示逐字：answered（秒数没有新事件、尾部是否重复、建议动作、置信度 0.71）、no_opinion（原因原文）、assessment 为 null（「决策没开或读不到事件」）、行里没有 assessment（「这个 attempt 已经不在运行」）；出错时（「没能取到判断」+ 内核报错原文）",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "界面上说得清是哪种情况"
+    },
+    {
+      "id": "D10",
+      "text": "被事实压过与提醒各有醒目的一行（逐字「事实压过了模型」「决策模型建议注意」），不弹窗、不弹 Toast；readings 四个读数不显示",
+      "evidence": [
+        "V04",
+        "R01"
+      ],
+      "intent": "提醒看得见但不打断，四个读数是内部的数"
+    },
+    {
+      "id": "D11",
+      "text": "不轮询：拿到结果后推进假计时器，请求数不增",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "每次判断都花钱，不能自动反复问"
+    },
+    {
+      "id": "D12",
+      "text": "`desktop/web/src/pages/tasks/` 的文件集仍是那 23 个（t011 S1）、`desktop/web/src/mock` 的 JSON 仍恰好 14 份、`desktop/web/src/pages` 顶层仍恰好 10 个 `*Page.tsx`、新增样式只用 `--tt-*` 令牌、src 下不出现整词 fetch/XMLHttpRequest/EventSource/WebSocket",
+      "evidence": [
+        "R01",
+        "G01"
+      ],
+      "intent": "不推翻既有门禁钉住的东西"
+    },
+    {
+      "id": "D13",
+      "text": "`desktop/web/src/pages/tasks/AttemptDetailView.tsx` 除加渲染以外一字不改；`desktop/web/src/api.ts` 里 `getStatus()` 与其余既有读函数一字不改；`ts/packages/ui/src/readroutes.ts` 里 `READ_ROUTE_SPECS` / `READ_ROUTE_ARGV` / `FOLLOW_ARGV` / `HUB_INBOX_ARGV` / `VALUELESS_FLAGS` / `api.status.get` 的 handler 一字不改",
+      "evidence": [
+        "R01",
+        "V05",
+        "G01",
+        "scope"
+      ],
+      "intent": "既有接口与门禁都不因本片变样"
+    },
+    {
+      "id": "D14",
+      "text": "既有测试一个都没删、没改名、没放宽；本片没有改任何旧门禁文件；新用例没有 skip/only/todo",
+      "evidence": [
+        "V01",
+        "V03",
+        "V04",
+        "R01",
+        "review"
+      ],
+      "intent": "这一片自己站得住，也不弱化既有测试"
+    },
+    {
+      "id": "D15",
+      "text": "所有修改都在允许集合内",
+      "evidence": [
+        "scope"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 10800,
+    "cost_budget": null
+  }
+}
