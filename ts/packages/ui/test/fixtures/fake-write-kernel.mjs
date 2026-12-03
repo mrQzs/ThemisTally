@@ -87,6 +87,8 @@ SUBACTIONS.hub.reply = "hub.reply";
 // 而 deriveAction 要把 `config hub stop` / `config hub budget` 推成 hub.stop / hub.budget（预览的 action 与请求逐字相同）。
 SUBACTIONS.hub.stop = "hub.stop";
 SUBACTIONS.hub.budget = "hub.budget";
+SUBACTIONS.hub.recheck = "hub.recheck";
+SUBACTIONS.hub.sweep = "hub.sweep";
 
 /** 由预览 argv 推导 action（plugins enable|disable → plugin.enable|disable；config rollback → config.rollback；其余查 SUBACTIONS）。 */
 function deriveAction(items) {
@@ -113,6 +115,12 @@ function stateFor(action, items) {
   if (action === "hub.budget") {
     return `v1;task=${hex64("task:hub.budget")};contract=${hex64("contract:hub.budget")}`;
   }
+  if (action === "hub.recheck") {
+    return `v1;task=${hex64("task:hub.recheck")};attempt=${hex64("attempt:hub.recheck")}`;
+  }
+  if (action === "hub.sweep") {
+    return `v1;sweep=${hex64("sweep:hub.sweep")}`;
+  }
   const twoSegments = action === "runtime.remove" || (action === "runtime.add" && items.some((part) => part.startsWith("--command=")));
   return twoSegments ? `v1;config=${config};local=${hex64(`local:${action}`)}` : `v1;config=${config}`;
 }
@@ -132,6 +140,25 @@ if (argv.includes("--dry-run")) {
     if (action === "role.set") {
       // role.set 仍用合同 §2.1 写死的默认预览（S14 的放行/被遮断言对着它）
       process.stdout.write(`${DEFAULT_PREVIEW}\n`);
+    } else if (action === "hub.recheck") {
+      process.stdout.write(`${JSON.stringify({
+        dry_run: true, action, needs_yes: false, notes: [], state: stateFor(action, argv),
+        preview: {
+          task_id: "T097", attempt: "attempt-001", stage: "5-exec", interrupted: false,
+          attempt_state: "failed", run_exit: 1,
+          last_check: { check_ok: false, check_exit: 1, status: "failed", scope_violations: 0 },
+          heavy_lane: true, lane_holder: null,
+        },
+      })}\n`);
+    } else if (action === "hub.sweep") {
+      process.stdout.write(`${JSON.stringify({
+        dry_run: true, action, needs_yes: false, notes: [], state: stateFor(action, argv),
+        preview: {
+          head: "a".repeat(40),
+          last: { head: "b".repeat(40), at: "2026-11-27T12:00:00Z", exit: 0, passed: true, flaky: [], gates: 2 },
+          running: false, pending: false,
+        },
+      })}\n`);
     } else {
       process.stdout.write(`${JSON.stringify({
         dry_run: true, action, changed: true,
@@ -156,6 +183,18 @@ const plan = process.env["FAKE_WRITE_PLAN"] ?? "ok";
 if (plan === "busy") {
   // 内核报「执行端或 runner 正在办」：退出 3（EXIT_BLOCKED），stdout 空，stderr 一行原文（hub.stop 与 hub.budget 的 409 就是这一行）
   process.stderr.write("ERROR: T086 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）\n");
+  process.exit(3);
+}
+if (plan === "check-fail") {
+  process.stdout.write(`${JSON.stringify({
+    task_id: "T097", attempt: "attempt-001", check_ok: number("FAKE_KERNEL_EXIT") === 0, status: number("FAKE_KERNEL_EXIT") === 0 ? "passed" : "failed",
+    check_exit: 1, scope_violations: 0, audit: "demo-audit", notes: ["demo check failed"],
+  })}\n`);
+  if (number("FAKE_KERNEL_EXIT") === 0) process.exit(0);
+  process.exit(1);
+}
+if (plan === "recheck-busy") {
+  process.stderr.write("ERROR: T097 的执行端正在办：等它交付再重新核验（这时确认会被拒绝，稍后再试）\n");
   process.exit(3);
 }
 if (plan === "stale") {

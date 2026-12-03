@@ -1,9 +1,9 @@
 // 写配置的预览、确认号与操作终态（桌面端设计第 7 版 §5.3、D6/D13）：POST /api/v1/preview 起基础 argv 加 --dry-run
 // --json 跑内核预览，核对 dry_run/action/state/needs_yes，拿掉 state 令牌、过 PREVIEW_ALLOW 脱敏，签发 43 位确认号；
-// 17 条写路由（role set、preset use|save|remove、config rollback、plugins enable|disable、profile add|edit|remove、
-// runtime add|remove、hub set、hub unset、hub reply、hub stop、hub budget）用同一个 validateWriteArgs 与 buildWriteArgv，执行是基础
-// 加 --expect-state=<state>（hub reply/stop/budget 三个 action 另补 --json，其余不带），needs_yes 为真才加 --yes；
-// 退出 4 转 409 的 stale，hub.stop 与 hub.budget 的退出 3 也转 409（内核报正在办或没校验过，稍后再试），结果落进操作表。
+// 18 条写路由（role set、preset use|save|remove、config rollback、plugins enable|disable、profile add|edit|remove、
+// runtime add|remove、hub set、hub unset、hub reply、hub stop、hub budget、hub recheck、hub sweep）用同一个 validateWriteArgs 与 buildWriteArgv，执行是基础
+// 加 --expect-state=<state>（hub reply/stop/budget/sweep 四个 action 另补 --json，其余不带），needs_yes 为真才加 --yes；
+// 退出 4 转 409 的 stale，hub.stop、hub.budget 与 hub.sweep 的退出 3 也转 409（内核报正在办或没校验过，稍后再试），结果落进操作表。
 // OPEN_WRITE_COMMAND_PATHS 与 NOT_OPEN_WRITE_COMMANDS 显式列出开放与不开放的写命令（U4）。
 // 与读路由、jobRoutes 对称，另建一批、不并进 readRoutes()。服务只校验形状，组合规则交给内核；提示固定、不回显请求里的值。
 import { allowEnvName, redactJson, TASK_ID_RE } from "@themis/base/secrets";
@@ -38,7 +38,7 @@ import {
 
 /** 预览的时限（秒）。 */
 export const PREVIEW_TIMEOUT = 30;
-/** 17 条写路由共用的时限（秒）。 */
+/** 18 条写路由共用的时限（秒）。 */
 export const WRITE_TIMEOUT = 90;
 
 /** history 编号的形状（内核的 HISTORY_N_RE）：1 到 9 位数字，不以 0 开头。 */
@@ -53,8 +53,14 @@ const HUB_REPLY_STATE_RE = /^v1;letter=(?:[0-9a-f]{64}|absent);replies=(?:[0-9a-
 const HUB_STOP_STATE_RE = /^v1;task=(?:[0-9a-f]{64}|absent)$/u;
 /** hub.budget 的 state 令牌形状（scripts/kit_roles.py:1902 的 HUB_BUDGET_STATE_RE；内核那份没有锚点，服务侧写带锚点的版本）：v1;task=…;contract=…，主任务的状态与合同键两段。 */
 const HUB_BUDGET_STATE_RE = /^v1;task=(?:[0-9a-f]{64}|absent);contract=(?:[0-9a-f]{64}|absent)$/u;
+/** hub.recheck 的 state 令牌形状（scripts/kit_roles.py:2038 的 HUB_RECHECK_STATE_RE；服务侧带锚点）。 */
+const HUB_RECHECK_STATE_RE = /^v1;task=(?:[0-9a-f]{64}|absent);attempt=(?:[0-9a-f]{64}|absent)$/u;
+/** hub.sweep 的 state 令牌形状（scripts/kit_roles.py:2044 的 HUB_SWEEP_STATE_RE；服务侧带锚点）。 */
+const HUB_SWEEP_STATE_RE = /^v1;sweep=[0-9a-f]{64}$/u;
 /** 主任务号（scripts/kit_roles.py 的 HUB_TASK_RE）：T 加 3 到 6 位 ASCII 数字（base 的 TASK_ID_RE 是小写 slug，不能拿来当主任务号）。 */
 const HUB_TASK_RE = /^T[0-9]{3,6}$/u;
+/** attempt 编号（scripts/kit_roles.py:2040 的 HUB_ATTEMPT_RE）。 */
+const HUB_ATTEMPT_RE = /^attempt-[0-9]{3}$/u;
 /** 信件编号（msg_id）：与 redaction.ts 的 LETTER_MSG_ID_RE 同一份，那个常量没有导出，这里照抄 scripts/kit_hub.py:896–898 的 new_msg_id 形状。 */
 const LETTER_MSG_ID_RE = /^[0-9]{8}T[0-9]{12}Z-(?:owner|kernel|womovie-c8|planner-opus|contract-glm|gate-sonnet|jev-judge|audit-sonnet|exec-step)-[0-9a-f]{6}$/u;
 /** --rework 的七个阶段后缀（scripts/kit_hub.py 的 STAGE_ORDER 去掉 JEV 的 3j-jev、6j-jev；内核 owner_letter 只认这七个）。 */
@@ -87,7 +93,7 @@ interface WriteActionSpec {
   readonly optional: readonly string[];
 }
 
-/** 17 个写 action 与各自参数的形状。profile/runtime 的路径参数与正文同名键合并后校验（路径参数压正文）。 */
+/** 19 个写 action 与各自参数的形状。profile/runtime 的路径参数与正文同名键合并后校验（路径参数压正文）。 */
 export const WRITE_ACTIONS: Readonly<Record<string, WriteActionSpec>> = {
   "role.set": { required: ["role", "target"], optional: ["host", "cadence_seconds"] },
   "preset.use": { required: ["name"], optional: [] },
@@ -106,10 +112,12 @@ export const WRITE_ACTIONS: Readonly<Record<string, WriteActionSpec>> = {
   "hub.reply": { required: ["task", "reply_to", "text"], optional: ["decision", "rework"] },
   "hub.stop": { required: ["task", "text"], optional: [] },
   "hub.budget": { required: ["task", "attempts", "reason"], optional: [] },
+  "hub.recheck": { required: ["task"], optional: ["attempt"] },
+  "hub.sweep": { required: [], optional: [] },
 };
 
 /**
- * 17 条写命令的示例 argv（18 条示例：role.set 保留两行，其余各一行；填示例值：role=execution、target=manual 与
+ * 19 条写命令的示例 argv（20 条示例：role.set 保留两行，其余各一行；填示例值：role=execution、target=manual 与
  * demo-profile、preset=demo-preset、number=1、插件 id=example-plugin、权限=demo-permission、runtime=demo-runtime、
  * adapter=pi、model=demo-provider/demo-model、岗位=coordinator、profile=demo-profile、fallback=demo-fallback、
  * 主任务号=T083、被回的信=…planner-opus-abcdef、正文 demo reply body 的 base64=ZGVtbyByZXBseSBib2R5），供真内核与替身用例逐条过内核解析器，写法照 READ_ROUTE_ARGV。位置参数
@@ -134,10 +142,12 @@ export const WRITE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "hub.reply": ["config", "hub", "reply", "--task=T083", "--reply-to=20261127T120000000000Z-planner-opus-abcdef", "--body-b64=ZGVtbyByZXBseSBib2R5"],
   "hub.stop": ["config", "hub", "stop", "--task=T086", "--body-b64=ZGVtbyBzdG9wIGJvZHk="],
   "hub.budget": ["config", "hub", "budget", "--task=T086", "--attempts=5", "--reason-b64=ZGVtbyBidWRnZXQgcmVhc29u"],
+  "hub.recheck": ["config", "hub", "recheck", "--task=T097", "--attempt=attempt-001"],
+  "hub.sweep": ["config", "hub", "sweep"],
 };
 
 /**
- * U4：开放给界面的写命令路径，恰好 17 条，每条一个字符串；与内核里带 --dry-run 的写命令集合逐条相等
+ * U4：开放给界面的写命令路径，恰好 19 条，每条一个字符串；与内核里带 --dry-run 的写命令集合逐条相等
  * （write-argv.test.ts 的 W2 用 kit_config/kit_plugins 的 build_parser 递归枚举核对）。
  */
 export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
@@ -158,6 +168,8 @@ export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
   "config hub reply",
   "config hub stop",
   "config hub budget",
+  "config hub recheck",
+  "config hub sweep",
 ];
 
 /**
@@ -167,11 +179,10 @@ export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
  * 与 HUB_BUDGET_STATE_RE）。内核再加可预览的写命令时照旧会被 W2 拦下来，要么给它做路由，
  * 要么在这里写明等哪一片。write-argv.test.ts 的 W2 核对“开放的加上这里的 = 内核里带 --dry-run 的写命令”。
  * config hub stop、config hub budget 已挪进开放集合（r3 第 234 轮，D2b）。
- * config hub recheck、config hub sweep（r3 第 239 轮，站主重新核验 attempt、手动触发站主回归）：路由与界面是 D2c 的下一片；
- * 令牌分别是 v1;task=…;attempt=… 与 v1;sweep=…（scripts/kit_roles.py 的 HUB_RECHECK_STATE_RE、HUB_SWEEP_STATE_RE），
- * 接路由时另核。recheck 同 exec-recheck 要在重活车道里跑 check --fresh（排队加检查可能几十分钟），路由宜走作业而不是一次请求。
+ * config hub recheck、config hub sweep 已挪进开放集合（r3 第 239 轮，D2c）。recheck 的确认走作业、sweep 走写路由，
+ * 两条命令的令牌分别是 v1;task=…;attempt=… 与 v1;sweep=…（scripts/kit_roles.py 的 HUB_RECHECK_STATE_RE、HUB_SWEEP_STATE_RE）。
  */
-export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = ["config hub recheck", "config hub sweep"];
+export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = [];
 
 /** U4：显式不开放的写命令，每条带一句理由；命令路径都不在 OPEN_WRITE_COMMAND_PATHS 里，也都被内核解析器拒绝。 */
 export const NOT_OPEN_WRITE_COMMANDS: readonly { readonly path: readonly string[]; readonly reason: string }[] = [
@@ -284,6 +295,7 @@ function validValue(key: string, value: unknown): boolean {
   if (key === "post") return typeof value === "string" && (HUB_POSTS as readonly string[]).includes(value);
   if (key === "fallback") return typeof value === "string" && TASK_ID_RE.test(value);
   if (key === "task") return typeof value === "string" && HUB_TASK_RE.test(value);
+  if (key === "attempt") return typeof value === "string" && HUB_ATTEMPT_RE.test(value);
   if (key === "reply_to") return typeof value === "string" && LETTER_MSG_ID_RE.test(value);
   if (key === "text") return validReplyText(value);
   if (key === "attempts") return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 20;
@@ -299,7 +311,7 @@ function validValue(key: string, value: unknown): boolean {
 }
 
 /**
- * 预览与 17 条写路由共用的同一个校验函数：正文不是对象 → 400「请求体必须是 JSON 对象」；action 不在登记表里 →
+ * 预览与 18 条写路由共用的同一个校验函数：正文不是对象 → 400「请求体必须是 JSON 对象」；action 不在登记表里 →
  * 400「action 不合法」；args 有未知键 → 400「参数含有未知键」；缺必填键 → 400「参数缺少必填键」；某个值不合格 →
  * 400「<键> 不合法」。提示固定、不回显请求里的值，不合格时不起子进程。
  */
@@ -412,6 +424,13 @@ export function buildWriteArgv(action: string, args: Record<string, unknown>): r
         `--attempts=${String(args["attempts"])}`,
         `--reason-b64=${Buffer.from(String(args["reason"]), "utf8").toString("base64")}`,
       ];
+    case "hub.recheck": {
+      const argv = ["config", "hub", "recheck", `--task=${String(args["task"])}`];
+      if (args["attempt"] !== undefined) argv.push(`--attempt=${String(args["attempt"])}`);
+      return argv;
+    }
+    case "hub.sweep":
+      return ["config", "hub", "sweep"];
     default:
       return [];
   }
@@ -435,12 +454,16 @@ function serviceErrorEnvelope(argv: readonly string[], message: string): KernelE
   };
 }
 
-/** 内核的预览 JSON 是否合格：dry_run 为真、action 与请求相同、state 过形状（按 action 选 STATE_RE、HUB_REPLY_STATE_RE、HUB_STOP_STATE_RE 或 HUB_BUDGET_STATE_RE）、needs_yes 是布尔。 */
+/** 内核的预览 JSON 是否合格：dry_run 为真、action 与请求相同、state 按 action 选五种形状之一、needs_yes 是布尔。 */
 function checkPreview(parsed: PyDict, action: string): { state: string; needsYes: boolean } | null {
   if (parsed.get("dry_run") !== true) return null;
   if (parsed.get("action") !== action) return null;
   const state = parsed.get("state");
-  const stateRe = action === "hub.reply" ? HUB_REPLY_STATE_RE : action === "hub.stop" ? HUB_STOP_STATE_RE : action === "hub.budget" ? HUB_BUDGET_STATE_RE : STATE_RE;
+  const stateRe = action === "hub.reply" ? HUB_REPLY_STATE_RE
+    : action === "hub.stop" ? HUB_STOP_STATE_RE
+      : action === "hub.budget" ? HUB_BUDGET_STATE_RE
+        : action === "hub.recheck" ? HUB_RECHECK_STATE_RE
+          : action === "hub.sweep" ? HUB_SWEEP_STATE_RE : STATE_RE;
   if (typeof state !== "string" || !stateRe.test(state)) return null;
   const needsYes = parsed.get("needs_yes");
   if (typeof needsYes !== "boolean") return null;
@@ -544,8 +567,8 @@ async function runWrite(state: WriteRoutesState, op: OperationRecord, runArgv: r
       // 内核报「在预览之后被改过」：409 的七字段信封（界面从 exit_code 认出要重新预览）
       settle(op, "stale", null, record, now);
       op.response = envelopeStatusResponse(envelope, 409);
-    } else if (exitCode === 3 && (op.action === "hub.stop" || op.action === "hub.budget")) {
-      // 内核报「执行端或 runner 正在办、上限不对、合同重新校验没过」：只对这两个 action 转 409（与退出 4 同义：这次没写成，要重新预览）
+    } else if (exitCode === 3 && (op.action === "hub.stop" || op.action === "hub.budget" || op.action === "hub.sweep")) {
+      // 内核报「执行端或 runner 正在办、上限不对、合同重新校验没过、已有一份回归在跑或待跑」：这三个 action 转 409
       settle(op, "failed", "exit", record, now);
       op.response = envelopeStatusResponse(envelope, 409);
     } else {
@@ -572,7 +595,7 @@ async function runWrite(state: WriteRoutesState, op: OperationRecord, runArgv: r
   }
 }
 
-/** 17 条写路由共用的执行链：校验 → 确认号核对 → argv 绑定 → canAccept → 操作表 → 拿号 → 跑。 */
+/** 18 条写路由共用的执行链：校验 → 确认号核对 → argv 绑定 → canAccept → 操作表 → 拿号 → 跑。 */
 async function executeWrite(
   state: WriteRoutesState,
   action: string,
@@ -595,8 +618,8 @@ async function executeWrite(
   const op = state.operations.create(confirmation, action, argv, timeoutSeconds, Date.now());
   if (op === null) return operationFull();
   state.confirmations.consume(confirmation);
-  // hub.reply、hub.stop、hub.budget 的执行这一支额外带 --json（内核交 delivered/audit/notes 或 contract/attempts/audit/notes），放在 --expect-state 之前；其余 action 不带，也不进基础 argv
-  const runArgv = [...argv, ...(action === "hub.reply" || action === "hub.stop" || action === "hub.budget" ? ["--json"] : []), "--expect-state=" + record.state, ...(record.needsYes ? ["--yes"] : [])];
+  // hub.reply、hub.stop、hub.budget、hub.sweep 的执行这一支额外带 --json，放在 --expect-state 之前；其余 action 不带，也不进基础 argv
+  const runArgv = [...argv, ...(action === "hub.reply" || action === "hub.stop" || action === "hub.budget" || action === "hub.sweep" ? ["--json"] : []), "--expect-state=" + record.state, ...(record.needsYes ? ["--yes"] : [])];
   op.run = runWrite(state, op, runArgv, timeoutSeconds);
   await op.run;
   return op.response ?? envelopeStatusResponse(serviceErrorEnvelope(runArgv, "服务正在关闭"), 503);
@@ -724,6 +747,12 @@ export function writeRoutes(state: WriteRoutesState, timeouts: Readonly<Record<s
       method: "POST",
       pattern: /^\/api\/v1\/hub\/tasks\/([^/]+)\/budget$/u,
       handle: (_state, params, input) => run("hub.budget", { task: params[0] ?? "" }, input),
+    },
+    {
+      name: "api.hub.sweep",
+      method: "POST",
+      pattern: /^\/api\/v1\/hub\/sweep$/u,
+      handle: (_state, _params, input) => run("hub.sweep", {}, input),
     },
     {
       name: "api.operations.get",

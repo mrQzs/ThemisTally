@@ -384,6 +384,23 @@ export function statusAssessData(parsed: PyValue): PyValue {
  * 白名单（内核的报错文字，照 messages 逐项过 redactSecrets）。放行的值原样保留，该遮的位置（凭据形状、敏感键下的值）
  * 一律变成 <redacted>。
  */
+/** attempt 编号（scripts/kit_roles.py:2040 的 HUB_ATTEMPT_RE）。 */
+export function allowAttemptName(value: PyValue): boolean {
+  return typeof value === "string" && /^attempt-[0-9]{3}$/u.test(value);
+}
+
+/** 40 位小写十六进制的提交号。 */
+export function allowSha1_40(value: PyValue): boolean {
+  return typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
+}
+
+/** 审计编号：自由文字口径或非负整数（pyjson 的整数是 bigint）。 */
+export function allowAuditId(value: PyValue): boolean {
+  if (typeof value === "bigint") return value >= 0n;
+  if (typeof value === "number") return Number.isInteger(value) && value >= 0;
+  return allowPreviewText(value);
+}
+
 export const PREVIEW_ALLOW: AllowList = [
   [["binding_changes", "*", "before", "profile"], allowPreviewName],
   [["binding_changes", "*", "before", "runtime"], allowPreviewName],
@@ -441,7 +458,44 @@ export const PREVIEW_ALLOW: AllowList = [
   [["preview", "attempts_used"], allowNonNegativeInt],
   [["preview", "max_attempts_total", "*"], allowNonNegativeInt],
   [["preview", "max_wall_seconds_total", "*"], allowNonNegativeInt],
+  [["preview", "attempt"], allowAttemptName],
+  [["preview", "stage"], allowPreviewText],
+  [["preview", "interrupted"], allowEnum(true, false)],
+  [["preview", "attempt_state"], allowPreviewText],
+  [["preview", "run_exit"], allowNonNegativeInt],
+  [["preview", "last_check", "check_ok"], allowEnum(true, false)],
+  [["preview", "last_check", "check_exit"], allowNonNegativeInt],
+  [["preview", "last_check", "status"], allowPreviewText],
+  [["preview", "last_check", "scope_violations"], allowNonNegativeInt],
+  [["preview", "heavy_lane"], allowEnum(true)],
+  [["preview", "lane_holder"], allowNullablePreviewText],
+  [["preview", "head"], allowSha1_40],
+  [["preview", "last", "head"], allowSha1_40],
+  [["preview", "last", "at"], allowIsoSecondUtc],
+  [["preview", "last", "exit"], allowNonNegativeInt],
+  [["preview", "last", "passed"], allowEnum(true, false)],
+  [["preview", "last", "flaky", "*"], allowPreviewText],
+  [["preview", "last", "gates"], allowNonNegativeInt],
+  [["preview", "running"], allowEnum(true, false)],
+  [["preview", "pending"], allowEnum(true, false)],
 ];
+
+/** config hub recheck --json 的结果：八个键，多余键先由投影拦下。 */
+export const HUB_RECHECK_RESULT_ALLOW: AllowList = [
+  [["task_id"], allowHubTaskId],
+  [["attempt"], allowAttemptName],
+  [["check_ok"], allowEnum(true, false)],
+  [["status"], allowPreviewText],
+  [["check_exit"], allowNonNegativeInt],
+  [["scope_violations"], allowNonNegativeInt],
+  [["audit"], allowAuditId],
+  [["notes", "*"], allowPreviewText],
+];
+
+/** recheck 结果只保留契约登记的八个键。 */
+export function hubRecheckResultData(parsed: PyValue): PyValue {
+  return projectKeys(parsed, ["task_id", "attempt", "check_ok", "status", "check_exit", "scope_violations", "audit", "notes"]) ?? parsed;
+}
 
 /**
  * 信件编号（msg_id，一封信的键）：null 放行（头部缺这个键时内核给 null）；否则是 kit_hub.py:896–898 的 new_msg_id——

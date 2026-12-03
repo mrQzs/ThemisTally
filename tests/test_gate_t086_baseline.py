@@ -7,7 +7,7 @@
   ``validValue`` 加 attempts（整数、1–20）与 reason（走 validReplyText）两支。每一类 400 的提示由 S08 的探针背书。
 - S02 / D02、D03：``OPEN_WRITE_COMMAND_PATHS`` 含两条新命令、旧 15 条都在；``PENDING_WRITE_COMMAND_PATHS`` 导出保留、不再含这两条；
   ``WRITE_ARGV`` 两行示例逐字（base64 算出来）；``buildWriteArgv`` 两条分支的记号与次序，没有四个开关；15 时代那五种条数说法一处都不留，
-  条数写成 17 条写路由 / 17 个写 action / 18 条示例 / 恰好 17 条。
+  条数写成 18 条写路由 / 19 个写 action / 20 条示例 / 恰好 19 条。
 - S03 / D04、D05、D06、D07：两条带锚点的令牌正则与 scripts/kit_roles.py 同一份，``checkPreview`` 引到它们，旧的两条一字不改；
   ``executeWrite`` 里 ``--json`` 排在 ``--expect-state=`` 之前、三个 hub action 都补；``runWrite`` 里退出 3 转 409 只认这两个 action；
   写路由 ``api.hub.tasks.stop`` / ``api.hub.tasks.budget`` 在位，旧路由名都在。
@@ -132,12 +132,12 @@ FAKE_KERNEL_MARKS = (
     "FAKE_KERNEL_REPORT", "FAKE_WRITE_PREVIEW", "FAKE_WRITE_PLAN", "FAKE_WRITE_GATE", "FAKE_WRITE_BEGIN", "--dry-run",
     "--expect-state", '"ok"', '"stale"', '"audit-fail"', '"pause"',
 )
-# 旧的条数说法（合同第二节：15 时代的五种一处都不许再出现，改成 17 / 17 / 18；14 时代的四种本来就不在，也不许再出现）
+# 旧的条数说法（合同第二节：15 时代的五种一处都不许再出现，改成 18 / 19 / 20；14 时代的四种本来就不在，也不许再出现）
 OLD_COUNT_NOTES = ("十五条写路由", "十五个写 action", "十五条写命令", "十六条示例", "恰好 15 条",
                    "十四条写路由", "十四个写 action", "十五条示例", "恰好 14 条")
 #: 合同第二节点名的新说法（文件头与各处注释里写死的条数；空白不敏感）
-NEW_COUNT_NOTES = (("17 条写路由", r"17\s*条写路由"), ("17 个写 action", r"17\s*个写\s*action"), ("18 条示例", r"18\s*条示例"),
-                   ("恰好 17 条", r"恰好\s*17\s*条"))
+NEW_COUNT_NOTES = (("18 条写路由", r"18\s*条写路由"), ("19 个写 action", r"19\s*个写\s*action"), ("20 条示例", r"20\s*条示例"),
+                   ("恰好 19 条", r"恰好\s*19\s*条"))
 W3_STOP_WANT = '"hub.stop": { task: "T086", text: "demo stop body" }'
 W3_BUDGET_WANT = '"hub.budget": { task: "T086", attempts: 5, reason: "demo budget reason" }'
 
@@ -332,7 +332,7 @@ def test_s02_argv_and_open_sets():
     不再含这两条（是不是空数组不钉：后续片往里记新命令是设计内行为，照 t083 的口径；开放集合与内核集合相等由 write-argv 的 W2 比）；
     NOT_OPEN_WRITE_COMMANDS 七条命令路径都在；WRITE_ARGV 两行示例逐字（base64 在本文件算出来）且旧 16 行的键都在；buildWriteArgv 两条分支的
     记号与次序写死，开关不拆成两项、分支里没有别的开关；整个 buildWriteArgv 里没有那四个开关；15 时代那五种条数说法与 14 时代那四种一处都不留，
-    条数写成 17 条写路由 / 17 个写 action / 18 条示例 / 恰好 17 条；文件头补上两条命令。
+    条数写成 18 条写路由 / 19 个写 action / 20 条示例 / 恰好 19 条；文件头补上两条命令。
     base64 逐字节对得上由 S07（内核解析器）与 S08（探针）背书。"""
     text = read_rel(WRITEROUTES_REL)
     code = strip_ts_comments(text)
@@ -401,10 +401,10 @@ def test_s02_argv_and_open_sets():
                 problems.append(f"buildWriteArgv 里不该出现 {bad}（基础 argv 不含那四个开关，W3 钉着）")
     for note in OLD_COUNT_NOTES:
         if note in text:
-            problems.append(f"writeroutes.ts 里写死的条数「{note}」应按合同第二节改成 17 / 17 / 18")
+            problems.append(f"writeroutes.ts 里写死的条数「{note}」应按合同第二节改成 18 / 19 / 20")
     for note, pattern in NEW_COUNT_NOTES:
         if re.search(pattern, text) is None:
-            problems.append(f"writeroutes.ts 里写死的条数应有「{note}」（合同第二节：17 条写路由、17 个写 action、18 条示例、恰好 17 条）")
+            problems.append(f"writeroutes.ts 里写死的条数应有「{note}」（合同第二节：18 条写路由、19 个写 action、20 条示例、恰好 19 条）")
     head = "\n".join(text.splitlines()[:10])
     for name in ("hub reply", "hub stop", "hub budget"):
         if name not in head:
@@ -543,7 +543,7 @@ def _section(text, title):
 
 def test_s05_readme():
     """S05 / D11（合同第七节）：README 的写路由表多两行（逐字，空白不敏感）；「写操作」一节另起两条，讲到 hub.stop / hub.budget、必填键、--body-b64 /
-    --reason-b64、执行这一支带 --json、两种令牌、退出 3 转 409 与 exit_code，条数改成 17；「已知限制」里的条数改成 17、名单补上 hub reply /
+    --reason-b64、执行这一支带 --json、两种令牌、退出 3 转 409 与 exit_code，条数改成 18；「已知限制」里的条数改成 18、名单补上 hub reply /
     hub stop / hub budget；被钉住的「23 条读路由、预览、14 条写路由」与「本片加的 23 条只读数据路由」两句、全文的「14 条写路由」与既有段落都还在。"""
     text = read_rel(README_REL)
     problems = []
@@ -559,15 +559,15 @@ def test_s05_readme():
         for token in README_SECTION_TOKENS:
             if _flat(token) not in body:
                 problems.append(f"README「写操作」一节另起的那条应讲到「{token}」")
-        if re.search(r"17条写路由", body) is None:
-            problems.append("README「写操作」一节里没被钉住的条数应改成「17 条写路由」")
+        if re.search(r"18条写路由", body) is None:
+            problems.append("README「写操作」一节里没被钉住的条数应改成「18 条写路由」")
     limits = _section(text, "## 已知限制")
     if not limits:
         problems.append("README 应有「## 已知限制」一节")
     else:
         limits_flat = _flat(limits)
-        if re.search(r"写路由覆盖17条", limits_flat) is None:
-            problems.append("README「已知限制」里的「写路由覆盖 N 条」应改成 17")
+        if re.search(r"写路由覆盖18条", limits_flat) is None:
+            problems.append("README「已知限制」里的「写路由覆盖 N 条」应改成 18")
         for token in README_LIMIT_TOKENS:
             if _flat(token) not in limits_flat:
                 problems.append(f"README「已知限制」里写路由覆盖的那份名单应补上「{token}」")
@@ -721,8 +721,8 @@ def _w4_rest(argv_test):
 
 def test_s06_locked_tests_rewritten():
     """S06 / D10（合同兼容性第 1、5、6 条与第五节）：write-argv.test.ts 只按点名的六处改——W1 的 --yes 用例豁免 hub.stop 与 hub.budget；W2 的 describe
-    标题改成「= 17 条」、expect(open).toHaveLength(17)、「两张表合起来比内核集合、互不相交」的写法保留、注释补「config hub stop、config hub budget 已挪进开放集合」；
-    W2 那个 it 的标题改成「恰好 17 条」；W3 的示例加两条且四个禁用开关不变；W4 的 action 名单加两条（字典序 hub.budget < hub.reply < hub.set < hub.stop）；
+    标题改成「= 19 条」、expect(open).toHaveLength(19)、「两张表合起来比内核集合、互不相交」的写法保留、注释补「config hub stop、config hub budget 已挪进开放集合」；
+    W2 那个 it 的标题改成「恰好 19 条」；W3 的示例加两条且四个禁用开关不变；W4 的 action 名单加两条（字典序 hub.budget < hub.reply < hub.set < hub.stop）；
     W4 另起 hub.stop 与 hub.budget 的取值用例与 buildWriteArgv 的逐项断言；redaction.test.ts 追加的用例讲到 budget 的四个叶子与「停止」；
     替身只加四处（对象字面量之后新加的两行、stateFor 两支、busy 一档与它 stderr 那一行原文、「读一支」的判据收窄：含 --json 且没有以 --expect-state= 开头的项），
     T019 点名的记号一个不少，也不钉分支在源码里的先后；替身在 node 下实跑：预览推出 hub.stop / hub.budget 与各自形状的令牌，三个 hub 写命令的执行 argv
@@ -735,13 +735,13 @@ def test_s06_locked_tests_rewritten():
     if SKIP_MARK.search(argv_test):
         problems.append("write-argv.test.ts 不许 skip / only / todo")
     if "expect(open).toHaveLength(15)" in argv_flat or "expect(open).toHaveLength(14)" in argv_flat:
-        problems.append("W2 的 expect(open).toHaveLength(15) 应改成 17")
-    if "expect(open).toHaveLength(17)" not in argv_flat:
-        problems.append("W2 应是 expect(open).toHaveLength(17)")
+        problems.append("W2 的 expect(open).toHaveLength(15) 应改成 19")
+    if "expect(open).toHaveLength(19)" not in argv_flat:
+        problems.append("W2 应是 expect(open).toHaveLength(19)")
     if "=15条" in argv_flat or "=14条" in argv_flat:
-        problems.append("W2 的 describe 标题里的「= 15 条」应改成 17")
-    if "=17条" not in argv_flat:
-        problems.append("W2 的 describe 标题应是「= 17 条」")
+        problems.append("W2 的 describe 标题里的「= 15 条」应改成 19")
+    if "=19条" not in argv_flat:
+        problems.append("W2 的 describe 标题应是「= 19 条」")
     w1 = _block(argv_test, 'describe("W1', 'describe("W2')
     for action in (STOP, BUDGET):
         if action not in w1:
@@ -749,9 +749,9 @@ def test_s06_locked_tests_rewritten():
     w2 = _block(argv_test, 'describe("W2', 'describe("W3')
     w2_flat = _flat(strip_ts_comments(w2))
     if "恰好15条" in w2_flat or "恰好14条" in w2_flat:
-        problems.append("W2 那个 it 的标题「OPEN_WRITE_COMMAND_PATHS 恰好 15 条」应改成「恰好 17 条」（标题与断言不许打架）")
-    if "恰好17条" not in w2_flat:
-        problems.append("W2 那个 it 的标题应是「OPEN_WRITE_COMMAND_PATHS 恰好 17 条」")
+        problems.append("W2 那个 it 的标题「OPEN_WRITE_COMMAND_PATHS 恰好 15 条」应改成「恰好 19 条」（标题与断言不许打架）")
+    if "恰好19条" not in w2_flat:
+        problems.append("W2 那个 it 的标题应是「OPEN_WRITE_COMMAND_PATHS 恰好 19 条」")
     if "...PENDING_WRITE_COMMAND_PATHS" not in w2_flat or "expect(seen).toEqual(known)" not in w2_flat \
             or _flat("expect(new Set(known).size") not in w2_flat:
         problems.append("W2「两张表合起来与内核 --dry-run 集合逐条相等、互不相交」的写法应保留")
@@ -794,7 +794,7 @@ def test_s06_locked_tests_rewritten():
     problems += _fake_kernel_problems(fake)
     problems += _fake_kernel_behavior_problems()
     gate083 = read_rel(T083_GATE_REL)
-    for piece in ('(("preview", "type"), ("enum", ("回复", "停止")))', "expect(open).toHaveLength(17)"):
+    for piece in ('(("preview", "type"), ("enum", ("回复", "停止")))', "expect(open).toHaveLength(19)"):
         if piece not in gate083:
             problems.append("tests/test_gate_t083_baseline.py 应按合同 Scope 末尾放开这一处：" + piece)
     for rel, marks in ((ROUTES_TEST_REL, ("writeRoutes", "fake-write-kernel.mjs")), (REAL_TEST_REL, ("pi_dispatch.py",))):

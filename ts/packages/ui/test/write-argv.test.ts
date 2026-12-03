@@ -75,9 +75,9 @@ describe("W1：七条基础 argv 过内核真正的解析器（dry_run/json/expe
     }
   });
 
-  it("config 组加 --yes 解析出 yes 为真；plugins 组与 config hub reply/stop/budget 没有 --yes", () => {
+  it("config 组加 --yes 解析出 yes 为真；plugins 组与 config hub reply/stop/budget/recheck/sweep 没有 --yes", () => {
     for (const [name, base] of Object.entries(WRITE_ARGV)) {
-      if (base[0] === "plugins" || name === "hub.reply" || name === "hub.stop" || name === "hub.budget") {
+      if (base[0] === "plugins" || name === "hub.reply" || name === "hub.stop" || name === "hub.budget" || name === "hub.recheck" || name === "hub.sweep") {
         expect(() => parse([...base, "--yes"]), `${name} 不该接受 --yes`).toThrow();
       } else {
         expect(parse([...base, "--yes"]).yes, `${name} 应解析出 yes`).toBe(true);
@@ -86,14 +86,14 @@ describe("W1：七条基础 argv 过内核真正的解析器（dry_run/json/expe
   });
 });
 
-describe("W2：开放集合 = 内核 --dry-run 集合 = 17 条；不开放名单被拒且不相交", () => {
-  it("OPEN_WRITE_COMMAND_PATHS 恰好 17 条，与内核 --dry-run 集合逐条相等", () => {
-    // config hub set、config hub unset 由 T031、config hub reply 由 T083 片一挪进开放集合，config hub stop、config hub budget 已挪进开放集合（r3 第 234 轮，D2b），PENDING_WRITE_COMMAND_PATHS 现在是空数组（导出保留给后续片）。
+describe("W2：开放集合 = 内核 --dry-run 集合 = 19 条；不开放名单被拒且不相交", () => {
+  it("OPEN_WRITE_COMMAND_PATHS 恰好 19 条，与内核 --dry-run 集合逐条相等", () => {
+    // config hub set、config hub unset 由 T031、config hub reply 由 T083 片一挪进开放集合，config hub stop、config hub budget 已挪进开放集合（r3 第 234 轮，D2b），config hub recheck、config hub sweep 已挪进开放集合（r3 第 239 轮，D2c），PENDING_WRITE_COMMAND_PATHS 现在是空数组（导出保留给后续片）。
     // 两张表合起来仍要与内核的集合逐条相等、互不相交：内核再加可预览的写命令时照旧会被拦下来。
     const open = [...OPEN_WRITE_COMMAND_PATHS].sort();
     const known = [...OPEN_WRITE_COMMAND_PATHS, ...PENDING_WRITE_COMMAND_PATHS].sort();
     const seen = dryRunCommands().map((path) => path.join(" ")).sort();
-    expect(open).toHaveLength(17);
+    expect(open).toHaveLength(19);
     expect(new Set(known).size, "开放的与还没做路由的不相交").toBe(known.length);
     expect(seen).toEqual(known);
   });
@@ -134,6 +134,8 @@ describe("W3：七条基础 argv 不含 --dry-run/--json/--expect-state/--yes", 
       "hub.reply": { task: "T083", reply_to: "20261127T120000000000Z-planner-opus-abcdef", text: "demo reply body" },
       "hub.stop": { task: "T086", text: "demo stop body" },
       "hub.budget": { task: "T086", attempts: 5, reason: "demo budget reason" },
+      "hub.recheck": { task: "T097", attempt: "attempt-001" },
+      "hub.sweep": {},
     };
     for (const [action, args] of Object.entries(examples)) {
       const argv = buildWriteArgv(action, args);
@@ -167,7 +169,7 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
       bad(name, {}, "action 不合法");
     }
     expect(Object.keys(WRITE_ACTIONS).sort()).toEqual([
-      "config.rollback", "hub.budget", "hub.reply", "hub.set", "hub.stop", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
+      "config.rollback", "hub.budget", "hub.recheck", "hub.reply", "hub.set", "hub.stop", "hub.sweep", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
       "profile.add", "profile.edit", "profile.remove", "role.set", "runtime.add", "runtime.remove",
     ]);
   });
@@ -391,6 +393,20 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
     bad("hub.budget", { task: "T086", attempts: 5, reason: 5 }, "reason 不合法");
     ok("hub.stop", { task: "T086", text: "第一行\n第二行" });
     ok("hub.budget", { task: "T086", attempts: 5, reason: "第一行\r\n第二行" });
+  });
+
+  it("hub.recheck 与 hub.sweep 的取值与 argv（先合法基线，再只改受测条件）", () => {
+    ok("hub.recheck", { task: "T097" });
+    ok("hub.recheck", { task: "T097", attempt: "attempt-001" });
+    ok("hub.sweep", {});
+    bad("hub.recheck", {}, "参数缺少必填键");
+    bad("hub.recheck", { task: "t097" }, "task 不合法");
+    bad("hub.recheck", { task: "T097", attempt: "attempt-01" }, "attempt 不合法");
+    bad("hub.recheck", { task: "T097", extra: 1 }, "参数含有未知键");
+    bad("hub.sweep", { task: "T097" }, "参数含有未知键");
+    expect(buildWriteArgv("hub.recheck", { task: "T097" })).toEqual(["config", "hub", "recheck", "--task=T097"]);
+    expect(buildWriteArgv("hub.recheck", { task: "T097", attempt: "attempt-001" })).toEqual(["config", "hub", "recheck", "--task=T097", "--attempt=attempt-001"]);
+    expect(buildWriteArgv("hub.sweep", {})).toEqual(["config", "hub", "sweep"]);
   });
 
   it("buildWriteArgv 的 hub.stop 与 hub.budget：argv 逐项与次序，两个 base64 解出来逐字等于正文与理由", () => {

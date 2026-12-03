@@ -580,8 +580,8 @@ def test_s06_locked_tests_rewritten():
         problems.append("write-argv.test.ts 不许 skip / only / todo")
     if "expect(open).toHaveLength(14)" in argv_flat:
         problems.append("W2 的 expect(open).toHaveLength(14) 应改成 15")
-    if "expect(open).toHaveLength(17)" not in argv_flat:
-        problems.append("W2 应是 expect(open).toHaveLength(17)")
+    if "expect(open).toHaveLength(19)" not in argv_flat:
+        problems.append("W2 应是 expect(open).toHaveLength(19)")
     if "=14条" in argv_flat:
         problems.append("W2 的 describe 标题里的「= 14 条」应改成 15")
     if "hub.reply" not in _block(argv_test, 'describe("W1', 'describe("W2'):

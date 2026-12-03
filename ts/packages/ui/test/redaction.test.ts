@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { dumps, loads, type PyValue } from "@themis/base/pyjson";
 import { redactJson } from "@themis/base/secrets";
 import {
-  CONFIG_ALLOW, HUB_ROLES_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, usedByShape,
+  CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
 } from "../src/redaction.ts";
 
 const TOKEN = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -327,5 +327,32 @@ describe("/preview 的白名单：停止信的 type 与追加预算的四个数�
     expect(previewOf('{"attempts_used":-1}').attempts_used).toBe("<redacted>");
     // decision / facts_checked / chars 不登记：布尔与整数照 redactJson 的默认口径放行
     expect(previewOf('{"decision":false,"facts_checked":false,"chars":14}')).toEqual({ decision: false, facts_checked: false, chars: 14n });
+  });
+});
+
+describe("hub recheck/sweep 的提交号、结果与逐元素白名单", () => {
+  const previewOf = (json: string): Record<string, unknown> => (plain(redactJson(loads(`{"preview":${json}}`), PREVIEW_ALLOW)) as { preview: Record<string, unknown> })["preview"];
+
+  it("preview.head 不是 40 位十六进制被遮成 <redacted>，40 位十六进制原样放行", () => {
+    expect(previewOf('{"head":"not-a-commit","last":{"head":"' + "a".repeat(40) + '"}}')).toEqual({ head: "<redacted>", last: { head: "a".repeat(40) } });
+  });
+
+  it("last.flaky 逐元素两例：一个元素不合格被遮成 <redacted>、另一个合格元素原样留着", () => {
+    expect(previewOf('{"last":{"flaky":["' + "b".repeat(40) + '","' + TOKEN + '"]}}')).toEqual({ last: { flaky: ["b".repeat(40), "<redacted>"] } });
+  });
+
+  it("recheck 的 last_check、lane_holder、scope_violations 合格值放行，越界值遮蔽", () => {
+    expect(previewOf('{"last_check":{"check_ok":true,"check_exit":0,"status":"passed","scope_violations":0},"lane_holder":"exec-step"}')).toEqual({
+      last_check: { check_ok: true, check_exit: 0n, status: "passed", scope_violations: 0n }, lane_holder: "exec-step",
+    });
+    expect(previewOf('{"last_check":{"check_exit":"0"},"lane_holder":"' + TOKEN + '"}')).toEqual({ last_check: { check_exit: "<redacted>" }, lane_holder: "<redacted>" });
+  });
+
+  it("hubRecheckResultData 先投影八个键，合格值放行、越界 scope_violations 遮蔽", () => {
+    const projected = hubRecheckResultData(loads('{"task_id":"T097","attempt":"attempt-001","check_ok":false,"status":"failed","check_exit":1,"scope_violations":-1,"audit":"demo-audit","notes":["demo"],"extra":"drop"}'));
+    expect(plain(redactJson(projected, HUB_RECHECK_RESULT_ALLOW))).toEqual({
+      task_id: "T097", attempt: "attempt-001", check_ok: false, status: "failed", check_exit: 1n,
+      scope_violations: "<redacted>", audit: "demo-audit", notes: ["demo"],
+    });
   });
 });
