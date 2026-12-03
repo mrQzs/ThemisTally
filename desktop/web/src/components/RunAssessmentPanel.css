@@ -1,0 +1,30 @@
+.run-assessment {
+  display: grid;
+  gap: var(--tt-space-2);
+}
+
+.run-assessment__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2);
+}
+
+.run-assessment p {
+  margin: 0;
+}
+
+.run-assessment__warning {
+  color: var(--tt-tone-warning-fg);
+  background: var(--tt-tone-warning-bg);
+  font: var(--tt-text-md-medium);
+}
+
+.run-assessment__error {
+  color: var(--tt-tone-danger-text);
+}
+
+.run-assessment__error pre {
+  white-space: pre-wrap;
+  margin: 0;
+}

@@ -35,12 +35,16 @@ import {
   QUIZS_PROVIDERS_ALLOW,
   SECRETS_ALLOW,
   SECRET_SHOW_ALLOW,
+  STATUS_ASSESS_ALLOW,
+  statusAssessData,
 } from "./redaction.ts";
 
 /** meta 的时限（秒）。 */
 export const META_TIMEOUT = 15;
 /** 一般读路由的时限（秒）。 */
 export const DEFAULT_TIMEOUT = 30;
+/** status --assess 的时限（秒）：判断会调用决策模型，独立于缺省的 status 读取。 */
+export const STATUS_ASSESS_TIMEOUT = 120;
 /** file 路由（证据分页）的时限（秒）。 */
 export const FILE_TIMEOUT = 60;
 /** usage 路由的时限（秒）。 */
@@ -152,6 +156,14 @@ export const FOLLOW_ARGV: Readonly<Record<string, readonly string[]>> = {
 export const HUB_INBOX_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.hub.inbox.get": ["config", "hub", "letters", "--to=站主", "--last=200", "--json"],
   "api.hub.inbox.get.unread": ["config", "hub", "letters", "--to=站主", "--last=200", "--unread", "--json"],
+};
+
+/**
+ * status 的运行健康判断（assess=task/attempt）：比缺省读取多一个 --assess 开关。**不并进 READ_ROUTE_ARGV**：
+ * --assess 是不含 = 的开关，并进去就破了 argv 模板的既有断言（VALUELESS_FLAGS 只有 --version 与 --json）。
+ */
+export const STATUS_ASSESS_ARGV: Readonly<Record<string, readonly string[]>> = {
+  "api.status.assess": ["status", "demo-task/attempt-001", "--json", "--assess"],
 };
 
 /** 一个字面路径的正则（路径里没有元字符，包起来就是精确匹配）。 */
@@ -490,6 +502,32 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       // 与 SSE 共用 statusEnvelope：两条通道的信封逐字节一致（D03）。completed 照信封回 200，timeout 回 504，
       // 其余错误映射照旧走 runResponse；退出 0 却解析不了 stdout 回 500。
       handle: async (_state, _params, input) => {
+        const values = new URL(input.request.url).searchParams.getAll("assess");
+        if (values.length === 1 && values[0] !== "") {
+          const parts = (values[0] ?? "").split("/");
+          const task = parts[0] ?? "";
+          const attempt = parts[1] ?? "";
+          if (values.length !== 1 || parts.length !== 2) return badParam("判断参数不合格（只接受 task/attempt 一个）");
+          if (!TASK_ID_RE.test(task)) return badParam("任务 ID 不合法");
+          if (!ATTEMPT_RE.test(attempt)) return badParam("attempt 编号不合法");
+          const argv = ["status", `${task}/${attempt}`, "--json", "--assess"];
+          const timeoutSeconds = at("api.status.assess", STATUS_ASSESS_TIMEOUT);
+          const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
+          if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
+          const parsed = parseJsonData(outcome.stdout);
+          if (parsed === undefined && outcome.result.exit_code === 0) return errorResponse(500, "内核输出不是合法的 JSON");
+          return completedResponse({
+            argv,
+            exitCode: outcome.result.exit_code,
+            wallSeconds: outcome.result.wall_seconds,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+            json: false,
+            synthetic: parsed === undefined ? null : statusAssessData(parsed),
+            allow: STATUS_ASSESS_ALLOW,
+          });
+        }
+        if (values.length > 1) return badParam("判断参数不合格（只接受 task/attempt 一个）");
         const argv = ["status", "--json"];
         const timeoutSeconds = at("api.status.get", DEFAULT_TIMEOUT);
         const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);

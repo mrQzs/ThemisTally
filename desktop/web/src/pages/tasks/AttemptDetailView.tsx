@@ -3,6 +3,7 @@
 import { Breadcrumb, EffortPair, NextStep, StatusTag, Tabs, type TabItem } from '../../components';
 import type { AttemptData, Envelope, StatusRow } from '../../api';
 import { CopyNote } from '../../components/CopyNote';
+import { RunAssessmentPanel } from '../../components/RunAssessmentPanel';
 import type { ReadFailure } from './common-FileReader';
 import { TabSummary } from './tab-Summary';
 import { TabContract } from './tab-Contract';
@@ -110,6 +111,11 @@ export function AttemptDetailView({
           <span className="tasks-detail__head-note">思考档位 未知</span>
         )}
       </div>
+      {state === 'RUNNING' && (
+        <div className="tasks-detail__assess">
+          <RunAssessmentPanel task={task} attempt={attempt} />
+        </div>
+      )}
       <dl className="tasks-detail__meta">
         <div className="tasks-detail__meta-item">
           <dt>版本</dt>

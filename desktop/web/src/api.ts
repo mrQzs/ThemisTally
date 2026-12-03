@@ -58,6 +58,7 @@ import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
 import { EMPTY_HUB_INBOX, HUB_INBOX_DATA, HUB_INBOX_UNREAD } from './mock/hub-inbox';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
 import { EMPTY_PLUGINS_VERIFY, PLUGINS_VERIFY_DATA } from './mock/plugins-verify';
+import { EMPTY_RUN_ASSESSMENT, RUN_ASSESSMENT_FIXTURE } from './mock/run-assessment';
 
 // 信封（UI 文档 8.9 :1093–1095）：ok、exit_code、data、output、messages、command、elapsed_ms。
 // exit_code 放宽成 number | null：超时（504）等信封的退出码是 null（照 ts/packages/ui 的 timeoutEnvelope）。
@@ -196,6 +197,8 @@ export interface JobView {
 export type MetaData = typeof metaJson;
 export type StatusRow = (typeof statusJson)[number];
 export type StatusData = StatusRow[];
+export interface RunAssessment { mode: string; seconds_since_new_event: number; output_is_repeating: boolean; status: 'answered' | 'no_opinion'; reason: string | null; readings: { progressing: number; blocked: number; looping: number; done: number } | null; action: string; confidence: number | null; overridden: boolean; alert: boolean; }
+export interface RunAssessmentRow { attempt: string; state: string; assessment: RunAssessment | null; }
 export type AttemptData = typeof attemptJson;
 export type FileData = typeof fileReportJson | typeof fileEventsJson;
 export type RolesData = typeof rolesJson;
@@ -767,6 +770,15 @@ export function getStatus(): Promise<Envelope<StatusData>> {
   if (client) return client.get<StatusData>('/api/v1/status', undefined, 30);
   return read(['status'], (mode) =>
     okEnvelope(['status'], mode === 'empty' ? clone(EMPTY_STATUS) : clone(statusJson)),
+  );
+}
+
+export function getRunAssessment(task: string, attempt: string): Promise<Envelope<RunAssessmentRow[]>> {
+  const client = liveClient();
+  if (client) return client.get<RunAssessmentRow[]>('/api/v1/status', { assess: `${task}/${attempt}` }, 120);
+  const command = ['status', `${task}/${attempt}`, '--json', '--assess'];
+  return read(['status', `${task}/${attempt}`, '--json', '--assess'], (mode) =>
+    okEnvelope(command, mode === 'empty' ? clone(EMPTY_RUN_ASSESSMENT) : clone(RUN_ASSESSMENT_FIXTURE)),
   );
 }
 

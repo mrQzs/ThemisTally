@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { READ_ROUTE_ARGV, READ_ROUTE_SPECS, HUB_INBOX_ARGV } from "../src/readroutes.ts";
+import { READ_ROUTE_ARGV, READ_ROUTE_SPECS, HUB_INBOX_ARGV, STATUS_ASSESS_ARGV } from "../src/readroutes.ts";
 import { JOB_ARGV, JOB_KINDS } from "../src/jobroutes.ts";
 import { REPO_ROOT } from "./harness.ts";
 
@@ -168,5 +168,21 @@ describe("HUB_INBOX_ARGV 过内核真正的解析器", () => {
     }
     // 无参那条是 READ_ROUTE_ARGV 的末条（28 条路由一条一张模板）
     expect(READ_ROUTE_ARGV["api.hub.inbox.get"]).toEqual(HUB_INBOX_ARGV["api.hub.inbox.get"]);
+  });
+});
+
+describe("STATUS_ASSESS_ARGV 另立判断模板", () => {
+  it("判断模板过内核解析器，json 为真", () => {
+    const argv = STATUS_ASSESS_ARGV["api.status.assess"]!;
+    const done = parseWithKernel(argv);
+    expect(done.status, done.stderr).toBe(0);
+    expect(JSON.parse(done.stdout)["json"]).toBe(true);
+  });
+
+  it("不并进 READ_ROUTE_ARGV，原有 28 条与 VALUELESS_FLAGS 不变", () => {
+    expect(Object.keys(STATUS_ASSESS_ARGV)).toEqual(["api.status.assess"]);
+    expect(READ_ROUTE_ARGV["api.status.assess"]).toBeUndefined();
+    expect(Object.keys(READ_ROUTE_ARGV)).toHaveLength(28);
+    expect([...VALUELESS_FLAGS]).toEqual(["--version", "--json"]);
   });
 });

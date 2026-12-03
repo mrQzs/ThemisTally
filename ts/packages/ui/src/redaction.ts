@@ -609,6 +609,55 @@ export function hubTurnsData(parsed: PyValue): PyValue {
   return top;
 }
 
+/** 判断读数与置信度：有限数，number 与 bigint 都接；置信度另接 null。 */
+function allowFiniteNumber(value: PyValue): boolean {
+  return typeof value === "bigint" || (typeof value === "number" && Number.isFinite(value));
+}
+function allowNullableFiniteNumber(value: PyValue): boolean {
+  return value === null || allowFiniteNumber(value);
+}
+
+const STATUS_ASSESS_KEYS = ["mode", "seconds_since_new_event", "output_is_repeating", "status", "reason", "readings", "action", "confidence", "overridden", "alert"] as const;
+const STATUS_ASSESS_READING_KEYS = ["progressing", "blocked", "looping", "done"] as const;
+
+/** 13 条叶子路径：assessment 与 readings 容器本身不登记，否则不会走到叶子。 */
+export const STATUS_ASSESS_ALLOW: AllowList = [
+  [["*", "assessment", "mode"], allowEnum("off", "shadow", "on")],
+  [["*", "assessment", "seconds_since_new_event"], allowNonNegativeInt],
+  [["*", "assessment", "output_is_repeating"], allowHubTurnsBool],
+  [["*", "assessment", "status"], allowEnum("answered", "no_opinion")],
+  [["*", "assessment", "reason"], allowNullablePreviewText],
+  [["*", "assessment", "readings", "progressing"], allowFiniteNumber],
+  [["*", "assessment", "readings", "blocked"], allowFiniteNumber],
+  [["*", "assessment", "readings", "looping"], allowFiniteNumber],
+  [["*", "assessment", "readings", "done"], allowFiniteNumber],
+  [["*", "assessment", "action"], allowEnum("keep_waiting", "prepare_next_contract", "collect")],
+  [["*", "assessment", "confidence"], allowNullableFiniteNumber],
+  [["*", "assessment", "overridden"], allowHubTurnsBool],
+  [["*", "assessment", "alert"], allowHubTurnsBool],
+];
+
+/** status --assess 的逐行投影：缺键不补 null，多余键与不是对象的行丢弃。 */
+export function statusAssessData(parsed: PyValue): PyValue {
+  if (!Array.isArray(parsed)) return parsed;
+  return parsed.flatMap((row) => {
+    const projected = projectKeys(row, ["attempt", "state", "assessment"]);
+    if (projected === null) return [];
+    const assessment = projected.get("assessment");
+    if (assessment instanceof Map) {
+      const assessmentKeys = projectKeys(assessment, STATUS_ASSESS_KEYS);
+      if (assessmentKeys !== null) {
+        const readings = assessmentKeys.get("readings");
+        if (readings instanceof Map) {
+          assessmentKeys.set("readings", projectKeys(readings, STATUS_ASSESS_READING_KEYS)!);
+        }
+        projected.set("assessment", assessmentKeys);
+      }
+    }
+    return [projected];
+  });
+}
+
 export const HUB_METRICS_ALLOW: AllowList = [
   [["schema_version"], allowEnum("hub-metrics.v1")],
   [["agents", "*", "agent"], allowHubMetricsAgent],
