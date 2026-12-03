@@ -51,6 +51,7 @@ import { isEnvelope } from './live/transport';
 import { HISTORY_ENTRIES, type HistoryEntryData } from './mock/readonly2-history-entries';
 import { PLUGIN_SHOWS, type PluginShowData } from './mock/readonly2-plugin-show';
 import { HUB_ROLES_POSTS } from './mock/hub-roles';
+import { CONFIG_MOCK } from './mock/config';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
 import { EMPTY_HUB_METRICS, HUB_METRICS_DATA } from './mock/hub-metrics';
 import { EMPTY_HUB_TURNS, HUB_TURNS_DATA, HUB_TURNS_TRUNCATED } from './mock/hub-turns';
@@ -209,6 +210,34 @@ export type RuntimesData = typeof runtimesJson;
 export type PluginsData = typeof pluginsJson;
 export type HistoryData = typeof historyJson;
 export type UsageData = typeof usageJson;
+
+// 决策端只读摘要：服务已逐字段校验，越界值是 <redacted>；secret 由凭据页的数据路径负责。
+export interface ConfigDecisions {
+  mode?: string | null;
+  configured_mode?: string | null;
+  reason?: string | null;
+  marker_present?: boolean | null;
+  model?: string | null;
+  base_url?: string | null;
+  points?: string[] | null;
+  env_var_name?: string | null;
+  battery_lock?: string | null;
+  error?: string | null;
+}
+
+export interface ConfigKeyRow {
+  key: string;
+  value: unknown;
+  source?: unknown;
+  default?: unknown;
+  description?: unknown;
+}
+
+export interface ConfigData {
+  decisions?: ConfigDecisions | null;
+  keys?: ConfigKeyRow[] | null;
+  [key: string]: unknown;
+}
 export type SecretsData = typeof secretsJson;
 
 // 七端岗位（GET /api/v1/hub/roles → config hub show --json）的 data：六行名册。
@@ -870,6 +899,14 @@ export function getPresets(): Promise<Envelope<PresetsData>> {
   if (client) return client.get<PresetsData>('/api/v1/presets', undefined, 30);
   return read(['config', 'preset', 'list'], () =>
     okEnvelope(['config', 'preset', 'list'], clone(presetsJson)),
+  );
+}
+
+export function getConfig(): Promise<Envelope<ConfigData>> {
+  const client = liveClient();
+  if (client) return client.get<ConfigData>('/api/v1/config', undefined, 30);
+  return read(['config', 'show', '--json'], (mode) =>
+    okEnvelope(['config', 'show', '--json'], mode === 'empty' ? { decisions: null, keys: [] } : clone(CONFIG_MOCK)),
   );
 }
 

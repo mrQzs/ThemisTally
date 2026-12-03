@@ -4,6 +4,7 @@ import type { Envelope, HubRolesData, PresetDiffData, PresetsData, ProfilesData,
 import { RoleCard } from './roles-RoleCard';
 import { PresetBar } from './roles-PresetBar';
 import { HubPosts } from './roles-HubPosts';
+import { DecisionsCard } from './roles-DecisionsCard';
 import { ProfilesTable } from './roles-ProfilesTable';
 import { PresetsTable } from './roles-PresetsTable';
 import { normalizeRole, profileIds } from './roles-logic';
@@ -44,6 +45,7 @@ export function RolesView({ data, onDiff, reload, live }: RolesViewProps) {
         ))}
       </div>
       <HubPosts hub={data.hub} profiles={data.profiles.profiles} reload={reload} live={live} />
+      <DecisionsCard />
       <ProfilesTable profiles={data.profiles.profiles} roles={roleInfos} reload={reload} />
       {data.presets.presets.length > 0 && (
         <PresetsTable presets={data.presets.presets} active={active} totalRoles={totalRoles} onDiff={onDiff} reload={reload} />

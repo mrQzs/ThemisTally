@@ -21,6 +21,7 @@ import {
 } from "./kernelenvelope.ts";
 import {
   CONFIG_ALLOW,
+  configDecisionsData,
   EVIDENCE_ALLOW,
   HUB_INBOX_ALLOW,
   HUB_LETTERS_ALLOW,
@@ -585,7 +586,24 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       name: "api.config.get",
       method: "GET",
       pattern: exact("/api/v1/config"),
-      handle: (_state, _params, input) => jsonRoute(state, ["config", "show", "--json"], at("api.config.get", DEFAULT_TIMEOUT), input, CONFIG_ALLOW),
+      handle: async (_state, _params, input) => {
+        const argv = ["config", "show", "--json"];
+        const timeoutSeconds = at("api.config.get", DEFAULT_TIMEOUT);
+        const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
+        if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
+        const parsed = parseJsonData(outcome.stdout);
+        if (parsed === undefined && outcome.result.exit_code === 0) return errorResponse(500, "内核输出不是合法的 JSON");
+        return completedResponse({
+          argv,
+          exitCode: outcome.result.exit_code,
+          wallSeconds: outcome.result.wall_seconds,
+          stdout: outcome.stdout,
+          stderr: outcome.stderr,
+          json: false,
+          synthetic: parsed === undefined ? null : configDecisionsData(parsed),
+          allow: CONFIG_ALLOW,
+        });
+      },
     },
     {
       name: "api.config.validate",

@@ -39,9 +39,30 @@ export function usedByShape(value: PyValue): boolean {
   return false;
 }
 
+/** 决策模型名（scripts/codekit/decisions.py:497）：内核的 model 正则，且不像凭据。 */
+export function allowDecisionModel(value: PyValue): boolean {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/~-]{0,99}$/u.test(value) && !tokenShaped(value);
+}
+
+/** 决策端点（scripts/codekit/decisions.py:445–456）：https 主机或回环地址的 http，不带路径、查询串与用户名。 */
+export function allowDecisionBaseUrl(value: PyValue): boolean {
+  if (typeof value !== "string" || tokenShaped(value)) return false;
+  try {
+    const parsed = new URL(value);
+    const loopback = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(parsed.hostname);
+    return (parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback))
+      && parsed.username === "" && parsed.password === "" && parsed.search === "" && parsed.hash === ""
+      && (parsed.pathname === "" || parsed.pathname === "/") && parsed.port !== "0";
+  } catch {
+    return false;
+  }
+}
+
 /**
- * /config 的白名单（config show --json）：只放环境变量名与枚举。decisions.secret.file_dir 故意不登记——它会泄露
- * 路径，而且它落在 secret 键下，照样被遮掉。
+ * /config 的白名单（config show --json）：环境变量名与枚举照旧；末尾九条放行 decisions 摘要。
+ * 取值出处依次是 scripts/codekit/decisions.py 的 MODES、MODES、settings_from_config 的 reason、
+ * marker_present、model 正则、_check_base_url、POINTS、describe_decisions 的 battery_lock，以及
+ * scripts/kit_config.py 的 _decisions_summary 返回的 error 原文。decisions.secret.file_dir 故意不登记。
  */
 export const CONFIG_ALLOW: AllowList = [
   [["decisions", "env_var_name"], allowEnvName],
@@ -52,6 +73,15 @@ export const CONFIG_ALLOW: AllowList = [
   [["keys", "[key=env_remove]", "value", "*"], allowEnvName],
   [["keys", "[key=env_keep]", "value", "*"], allowEnvName],
   [["keys", "[key=decisions]", "value", "api_key_env"], allowEnvName],
+  [["decisions", "mode"], allowEnum("off", "shadow", "on")],
+  [["decisions", "configured_mode"], allowEnum("off", "shadow", "on")],
+  [["decisions", "reason"], allowEnum("not_configured", "configured_off", "configured", "marker", "plugin_disabled", "permission_missing", "plugin_missing")],
+  [["decisions", "marker_present"], allowEnum(true, false)],
+  [["decisions", "model"], allowDecisionModel],
+  [["decisions", "base_url"], allowDecisionBaseUrl],
+  [["decisions", "points", "*"], allowEnum("report-screen", "mutation-equivalence", "run-health")],
+  [["decisions", "battery_lock"], allowEnum("ok", "drift", "link", null)],
+  [["decisions", "error"], allowPreviewText],
 ];
 
 /** /profiles 的白名单：每个 profile 的 credential_env 里的环境变量名。 */
@@ -639,6 +669,23 @@ function projectKeys(value: PyValue, keys: readonly string[]): Map<string, PyVal
   if (!(value instanceof Map)) return null;
   const out = new Map<string, PyValue>();
   for (const key of keys) if (value.has(key)) out.set(key, value.get(key) as PyValue);
+  return out;
+}
+
+const CONFIG_DECISIONS_KEYS = ["mode", "configured_mode", "reason", "marker_present", "model", "base_url", "points", "env_var_name", "battery_lock", "secret", "error"] as const;
+const CONFIG_SECRET_KEYS = ["name", "source", "store_mode", "system_backend"] as const;
+
+/** 先投影拦下内核多给的键，再交给 completedResponse 的 synthetic + 白名单；顶层与 secret 都不就地删键。 */
+export function configDecisionsData(parsed: PyValue): PyValue {
+  if (!(parsed instanceof Map) || !(parsed.get("decisions") instanceof Map)) return parsed;
+  const decisions = projectKeys(parsed.get("decisions") as PyValue, CONFIG_DECISIONS_KEYS);
+  if (decisions === null) return parsed;
+  if (decisions.get("secret") instanceof Map) {
+    const secret = projectKeys(decisions.get("secret") as PyValue, CONFIG_SECRET_KEYS);
+    if (secret !== null) decisions.set("secret", secret);
+  }
+  const out = new Map(parsed);
+  out.set("decisions", decisions);
   return out;
 }
 
