@@ -21,7 +21,8 @@
 }
 
 .run-assessment__error {
-  color: var(--tt-tone-danger-text);
+  color: var(--tt-tone-danger-fg);
+  background: var(--tt-tone-danger-bg);
 }
 
 .run-assessment__error pre {

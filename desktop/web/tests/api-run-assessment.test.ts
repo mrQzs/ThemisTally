@@ -18,15 +18,15 @@ describe('getRunAssessment live', () => {
       },
     } as LiveClient;
     setLiveClientForTests(client);
-    expect(await getRunAssessment('T072', 'attempt-001')).toBe(envelope);
-    expect(calls).toEqual([['/api/v1/status', { assess: 'T072/attempt-001' }, 120]]);
+    expect(await getRunAssessment('t072', 'attempt-001')).toBe(envelope);
+    expect(calls).toEqual([['/api/v1/status', { assess: 't072/attempt-001' }, 120]]);
   });
 });
 
 describe('getRunAssessment 桩分支五态', () => {
   it('data 给夹具与 assess 命令，返回深拷贝', async () => {
-    const env = await getRunAssessment('T072', 'attempt-001');
-    expect(env.command).toEqual(['status', 'T072/attempt-001', '--json', '--assess']);
+    const env = await getRunAssessment('t072', 'attempt-001');
+    expect(env.command).toEqual(['status', 't072/attempt-001', '--json', '--assess']);
     expect(env.data).toEqual(RUN_ASSESSMENT_FIXTURE);
     expect(env.data).not.toBe(RUN_ASSESSMENT_FIXTURE);
     env.data![0]!.assessment!.seconds_since_new_event = 999;
@@ -34,11 +34,11 @@ describe('getRunAssessment 桩分支五态', () => {
   });
   it('empty 给空样例', async () => {
     setMock('empty');
-    expect((await getRunAssessment('T072', 'attempt-001')).data).toEqual(EMPTY_RUN_ASSESSMENT);
+    expect((await getRunAssessment('t072', 'attempt-001')).data).toEqual(EMPTY_RUN_ASSESSMENT);
   });
   it('error 给错误信封', async () => {
     setMock('error');
-    const env = await getRunAssessment('T072', 'attempt-001');
+    const env = await getRunAssessment('t072', 'attempt-001');
     expect(env.ok).toBe(false);
     expect(env.data).toBeNull();
     expect(env.messages.length).toBeGreaterThan(0);
@@ -46,6 +46,6 @@ describe('getRunAssessment 桩分支五态', () => {
   it('loading 永不兑现', async () => {
     setMock('loading');
     const pending = Symbol('pending');
-    expect(await Promise.race([getRunAssessment('T072', 'attempt-001').then(() => 'done'), Promise.resolve(pending)])).toBe(pending);
+    expect(await Promise.race([getRunAssessment('t072', 'attempt-001').then(() => 'done'), Promise.resolve(pending)])).toBe(pending);
   });
 });

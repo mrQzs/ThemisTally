@@ -8,7 +8,7 @@ const answered: RunAssessment = {
 };
 
 export const RUN_ASSESSMENT_FIXTURE: RunAssessmentRow[] = [
-  { attempt: 'T072/attempt-001', state: 'RUNNING', assessment: answered },
-  { attempt: 'T072/attempt-002', state: 'RUNNING', assessment: null },
+  { attempt: 't072/attempt-001', state: 'RUNNING', assessment: answered },
+  { attempt: 't072/attempt-002', state: 'RUNNING', assessment: null },
 ];
 export const EMPTY_RUN_ASSESSMENT: RunAssessmentRow[] = [];

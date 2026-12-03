@@ -17,13 +17,13 @@ const base: RunAssessment = {
   action: 'keep_waiting', confidence: 0.71, overridden: false, alert: false,
 };
 function row(assessment: RunAssessment | null = { ...base }): RunAssessmentRow {
-  return { attempt: 'T072/attempt-001', state: 'RUNNING', assessment };
+  return { attempt: 't072/attempt-001', state: 'RUNNING', assessment };
 }
 function envelope(rows: RunAssessmentRow[] | null): Envelope<RunAssessmentRow[]> {
   return { ok: true, exit_code: 0, data: rows, output: [], messages: [], command: [], elapsed_ms: 0 };
 }
 function mountPanel() {
-  render(<RunAssessmentPanel task="T072" attempt="attempt-001" />);
+  render(<RunAssessmentPanel task="t072" attempt="attempt-001" />);
 }
 function click(text: string) { fireEvent.click(screen.getByRole('button', { name: text })); }
 async function confirm() {
@@ -52,7 +52,7 @@ describe('运行健康判断面板', () => {
     click('判断一下');
     await act(async () => { click('确认'); });
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalledWith('T072', 'attempt-001');
+    expect(request).toHaveBeenCalledWith('t072', 'attempt-001');
     expect(screen.getByText('正在判断…')).toBeTruthy();
     await act(async () => { resolve(envelope([row()])); });
     expect(screen.getByText('37 秒没有新事件')).toBeTruthy();
@@ -109,19 +109,31 @@ describe('运行健康判断面板', () => {
   });
 
   it('行里没有 assessment 键显示已经不在运行', async () => {
-    request.mockResolvedValue(envelope([{ attempt: 'T072/attempt-001', state: 'PASS' } as RunAssessmentRow]));
+    request.mockResolvedValue(envelope([{ attempt: 't072/attempt-001', state: 'PASS' } as RunAssessmentRow]));
     mountPanel();
     await confirm();
     expect(screen.getByText('这个 attempt 已经不在运行')).toBeTruthy();
   });
 
-  it('没找到行或请求失败显示标题与内核报错原文，不自动重试', async () => {
+  it('空数据显示标题与空报错，不自动重试', async () => {
+    request.mockResolvedValue(envelope(null));
+    mountPanel();
+    await confirm();
+    expect(screen.getByText('没能取到判断')).toBeTruthy();
+    expect(document.querySelector('pre')?.textContent).toBe('');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('信封失败或没找到行显示标题与内核报错原文', async () => {
     request.mockResolvedValue({ ...envelope(null), ok: false, messages: ['ERROR: 一', 'ERROR: 二'] });
     mountPanel();
     await confirm();
     expect(screen.getByText('没能取到判断')).toBeTruthy();
     expect(document.querySelector('pre')?.textContent).toBe('ERROR: 一\nERROR: 二');
-    expect(request).toHaveBeenCalledTimes(1);
+    request.mockResolvedValue(envelope([]));
+    await confirm();
+    expect(screen.getByText('没能取到判断')).toBeTruthy();
+    expect(document.querySelector('pre')?.textContent).toBe('');
   });
 
 
@@ -138,8 +150,8 @@ describe('运行健康判断面板', () => {
 
 describe('详情页只在 RUNNING 接线', () => {
   function mountDetail(state: string) {
-    render(<AttemptDetailView task="T072" attempt="attempt-001" row={null} attemptEnv={{
-      ok: true, exit_code: 0, data: { task: 'T072', attempt: 'attempt-001', state, state_at: '', summary: null, evidence: [], skipped_links: 0 } as never,
+    render(<AttemptDetailView task="t072" attempt="attempt-001" row={null} attemptEnv={{
+      ok: true, exit_code: 0, data: { task: 't072', attempt: 'attempt-001', state, state_at: '', summary: null, evidence: [], skipped_links: 0 } as never,
       output: [], messages: [], command: [], elapsed_ms: 0,
     }} tab="summary" onTabChange={() => {}} mock="offline" navigate={() => {}} />);
   }

@@ -179,10 +179,10 @@ describe("STATUS_ASSESS_ARGV 另立判断模板", () => {
     expect(JSON.parse(done.stdout)["json"]).toBe(true);
   });
 
-  it("不并进 READ_ROUTE_ARGV，原有 28 条与 VALUELESS_FLAGS 不变", () => {
+  it("不并进 READ_ROUTE_ARGV，原有 34 条与 VALUELESS_FLAGS 不变", () => {
     expect(Object.keys(STATUS_ASSESS_ARGV)).toEqual(["api.status.assess"]);
     expect(READ_ROUTE_ARGV["api.status.assess"]).toBeUndefined();
-    expect(Object.keys(READ_ROUTE_ARGV)).toHaveLength(28);
+    expect(Object.keys(READ_ROUTE_ARGV)).toHaveLength(34);
     expect([...VALUELESS_FLAGS]).toEqual(["--version", "--json"]);
   });
 });

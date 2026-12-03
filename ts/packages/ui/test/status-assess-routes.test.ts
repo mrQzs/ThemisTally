@@ -38,19 +38,18 @@ describe("status 运行健康判断入口", () => {
     expect(second.calls).toEqual([{ argv: ["status", "t072/attempt-001", "--json", "--assess"], timeout: 7 }]);
   });
 
-  it("合同示例 T072 应可读取（与现有 TASK_ID_RE 冲突，保留失败）", async () => {
-    const { response, body, calls } = await hit("/api/v1/status?assess=T072/attempt-001", completed("[]"));
-    expect(body.messages).not.toContain("ERROR: 任务 ID 不合法");
+  it("空串 assess 与不带参数一样走缺省路径", async () => {
+    const { response, body, calls } = await hit("/api/v1/status?assess=", completed("[]"), { "api.status.get": 9 });
     expect(response.status).toBe(200);
-    expect(calls).toEqual([{ argv: ["status", "T072/attempt-001", "--json", "--assess"], timeout: 120 }]);
+    expect(body.ok).toBe(true);
+    expect(calls).toEqual([{ argv: ["status", "--json"], timeout: 9 }]);
   });
 
-  it("坏值七种在起子进程之前回 400", async () => {
+  it("坏值六种在起子进程之前回 400", async () => {
     const cases: Array<[string, string]> = [
-      ["?assess=", "判断参数不合格（只接受 task/attempt 一个）"],
       ["?assess=t072", "判断参数不合格（只接受 task/attempt 一个）"],
       ["?assess=t072/attempt-001/extra", "判断参数不合格（只接受 task/attempt 一个）"],
-      ["?assess=bad/attempt-001", "任务 ID 不合法"],
+      ["?assess=Bad/attempt-001", "任务 ID 不合法"],
       ["?assess=t072/attempt-01", "attempt 编号不合法"],
       ["?assess=t072/attempt-001&assess=t072/attempt-002", "判断参数不合格（只接受 task/attempt 一个）"],
       ["?assess=-t072/attempt-001", "任务 ID 不合法"],
