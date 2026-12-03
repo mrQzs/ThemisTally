@@ -314,7 +314,7 @@ describe('日志与用量：结果区', () => {
     expect(t).toContain('有 1 个文件太大或读不出来');
   });
 
-  it('分组顺序、N 处、path:line；结果条目不可点', async () => {
+  it('分组顺序、N 处、path:line；结果条目可点', async () => {
     await mountLogs(USAGE, vi.fn().mockResolvedValue(ok(RESULT)));
     setValue(qBox(), 'logs[_ ]cat');
     await submit();
@@ -325,7 +325,8 @@ describe('日志与用量：结果区', () => {
     const items = ['a/x.md:3', 'c.txt:4', 'b.log:10', 'd.json:1'].map((s) => t.indexOf(s));
     for (const i of items) expect(i).toBeGreaterThanOrEqual(0);
     for (let k = 1; k < items.length; k += 1) expect(items[k - 1]).toBeLessThan(items[k]);
-    expect(panel().querySelectorAll('a, [role="button"], [tabindex]').length).toBe(0);
+    expect(panel().querySelectorAll('a').length).toBe(4);
+    expect(panel().querySelectorAll('[role="button"], [tabindex]').length).toBe(0);
     expect(panel().querySelectorAll('button').length).toBe(1);
   });
 

@@ -69,6 +69,32 @@ export function mockOfQuery(query: string): string {
   return '';
 }
 
+export interface FileLine {
+  file: string;
+  line: number | null;
+}
+
+/** 地址里的文件与目标行；file 为空时整项忽略，行号只认十进制正整数。 */
+export function fileLineOfQuery(query: string): FileLine | null {
+  let file: string | null = null;
+  let lineText: string | null = null;
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = part.slice(0, eq);
+    if (key === 'file') file = decodeSafe(part.slice(eq + 1));
+    if (key === 'line') lineText = decodeSafe(part.slice(eq + 1));
+  }
+  if (file == null || file === '') return null;
+  const line = lineText != null && /^[0-9]+$/.test(lineText) ? Number(lineText) : null;
+  return { file, line: line != null && Number.isSafeInteger(line) && line > 0 ? line : null };
+}
+
+/** 检索命中指向全部文件页签的路径。 */
+export function fileLinePath(task: string, attempt: string, file: string, line: number): string {
+  return `/tasks/${encodeURIComponent(task)}/${encodeURIComponent(attempt)}?tab=files&file=${encodeURIComponent(file)}&line=${line}`;
+}
+
 function decodeSafe(value: string): string {
   try {
     return decodeURIComponent(value.replace(/\+/g, ' '));
@@ -150,6 +176,8 @@ export function crossViewPath(path: string): string {
   const clear: string[] = [];
   if (hasParam(query, 'group')) clear.push('group=');
   if (hasParam(query, 'tab')) clear.push('tab=');
+  if (hasParam(query, 'file')) clear.push('file=');
+  if (hasParam(query, 'line')) clear.push('line=');
   if (clear.length === 0) return path;
   const sep = path.includes('?') ? '&' : '?';
   return `${path}${sep}${clear.join('&')}`;

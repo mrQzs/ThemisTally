@@ -1,6 +1,8 @@
 // 检索结果区（合同 D02）：提交前的说明、出错块、结果头与说明行、按 (task, attempt) 分组、摘录高亮。
-// 结果条目不可点（Q4 不做跳行）：整块没有链接、没有可聚焦元素。
+import type { MouseEvent } from 'react';
 import type { SearchData } from '../../mock/readonly2-search';
+import { parseHash, useAppNavigate } from '../../shell/router';
+import { fileLinePath, mockOfQuery } from '../tasks/tasks-route';
 import { excerptSegments, groupMatches } from './logs-logic';
 import './logs-styles.css';
 
@@ -33,6 +35,14 @@ function ErrorBlock({ command, exitCode, messages }: { command: string[]; exitCo
 }
 
 export function SearchResults({ state }: { state: SearchState }) {
+  const navigate = useAppNavigate();
+  const query = parseHash(window.location.hash).query;
+  const mock = mockOfQuery(query);
+  const onLocClick = (event: MouseEvent<HTMLAnchorElement>, task: string, attempt: string, file: string, line: number) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    navigate(fileLinePath(task, attempt, file, line));
+  };
   if (state.kind === 'idle') {
     return (
       <div className="r2-results">
@@ -98,9 +108,13 @@ export function SearchResults({ state }: { state: SearchState }) {
             </div>
             {g.items.map((m, i) => (
               <div className="r2-item" key={`${m.path}:${m.line}:${i}`}>
-                <span className="r2-item__loc">
+                <a
+                  className="r2-item__loc"
+                  href={`#${fileLinePath(m.task, m.attempt, m.path, m.line)}${mock === '' ? '' : `&mock=${encodeURIComponent(mock)}`}`}
+                  onClick={(event) => onLocClick(event, m.task, m.attempt, m.path, m.line)}
+                >
                   {m.path}:{m.line}
-                </span>
+                </a>
                 <Excerpt text={m.text} q={q} />
               </div>
             ))}

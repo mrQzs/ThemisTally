@@ -124,7 +124,7 @@
 /* path:line（画布 Logs :116）。 */
 .r2-item__loc {
   font: var(--tt-mono-sm);
-  color: var(--tt-text-2);
+  color: var(--tt-link);
 }
 /* 摘录（画布 Logs :117）：等宽、保留空白、单行省略。 */
 .r2-item__text {

@@ -2139,11 +2139,11 @@ describe('D02 检索：结果区', () => {
     expect(Array.from(document.querySelectorAll('*')).some((e) => textOf(e) === 'first logs_cat here'), '摘录整行文字不变').toBe(true);
   });
 
-  it('结果条目不可点（Q4）：结果区没有链接、没有可聚焦元素，页签里只有 [检索] 一个按钮', async () => {
+  it('结果条目可点：每条命中的 path:line 是一个链接，没有可聚焦元素，页签里只有 [检索] 一个按钮', async () => {
     await mountLogs();
     await searchWith('logs[_ ]cat', null, RESULT);
     const panel = document.querySelector('[role="tabpanel"]') as HTMLElement;
-    expect(panel.querySelectorAll('a').length).toBe(0);
+    expect(panel.querySelectorAll('a').length).toBe(4);
     expect(panel.querySelectorAll('[role="button"], [tabindex]').length).toBe(0);
     expect(panel.querySelectorAll('button').length).toBe(1);
   });
@@ -2962,7 +2962,7 @@ function whitelistProblems(label: string): string[] {
   const out: string[] = [];
   for (const n of enabledNames()) if (!ALLOWED_BUTTONS.includes(n)) out.push(label + '：可用按钮「' + n + '」不在白名单里');
   for (const a of Array.from(document.querySelectorAll('main a[href], [role="dialog"] a[href]'))) {
-    if (textOf(a) !== '去设置') out.push(label + '：可用链接「' + textOf(a) + '」不在白名单里');
+    if (textOf(a) !== '去设置' && !(a.closest('.r2-item') != null && /.+:\d+$/.test(textOf(a)) && (a.getAttribute('href') ?? '').startsWith('#/tasks/'))) out.push(label + '：可用链接「' + textOf(a) + '」不在白名单里');
   }
   return out;
 }
@@ -3595,7 +3595,7 @@ def test_d02_d03_probe_logs(pipeline):
     """logs 探针 / D02、D03：Tabs（日志与用量；检索缺省、用量）切换不改地址不重挂载；用量——固定说明、合计与 token（下界）、四项千分位、三个计数标签（文字、tone、
     中文 title）、跳过的链接、规划端空状态与 [去设置] href（有 mock 时带上）、planner 非空的一行说明、按 attempt 表（状态 Tag 原样、tone、title、缺键与 null 显示未知）、
     按模型表（回报情况、占比一位小数、条宽内联 style、分母 0 显示「—」）、两个空文字；检索——表单默认值、任务选项去重、两条校验文字且不调用读取函数、提交恰调一次且参数正确、
-    读取中转圈、只认最后一次请求、出错块（命令、退出码、messages 纯文本）、结果头与说明行顺序、空结果、分组与 N 处、path:line、条目不可点、高亮（mark、
+    读取中转圈、只认最后一次请求、出错块（命令、退出码、messages 纯文本）、结果头与说明行顺序、空结果、分组与 N 处、path:line、条目可点、高亮（mark、
     编译失败与带量词分组不高亮、空匹配跳过、回溯长行 1.5 秒内）、摘录与路径里的 <img onerror>、<script>、标签只是文字。"""
     assert_probe_ok(pipeline, "logs")
 

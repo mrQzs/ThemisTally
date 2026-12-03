@@ -93,3 +93,4 @@
 }
 .tt-viewer__foot .tt-btn { margin-left: auto; }
 .tt-viewer .tt-banner { margin: var(--tt-space-2) var(--tt-space-3); }
+.tt-viewer__row--target { background: var(--tt-surface-selected); }

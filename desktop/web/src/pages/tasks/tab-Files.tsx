@@ -1,5 +1,5 @@
 // 全部文件页签（合同第 4 节）：证据清单两列，点一行或按 Enter 按段打开；表上方与查看器上方各一个「在资源管理器中显示」。
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Table, TextViewer, copyText, type TableColumn, type CopyResult } from '../../components';
 import { CopyNote } from '../../components/CopyNote';
 import { FolderOpenIcon } from '../../icons/frame';
@@ -8,6 +8,9 @@ import { FileReadNote, ReadErrorNote, useFilePages, type ReadFailure } from './c
 import { readAttemptFile } from './tasks-data';
 import { formatBytes } from './tasks-format';
 import { hostHasReveal, hostReveal } from '../../live/hostOpen';
+import { parseHash } from '../../shell/router';
+import { pagesToLines } from '../../components/evidence/viewerLines';
+import { fileLineOfQuery } from './tasks-route';
 import './tasks-tabs.css';
 
 /** 证据文件表的一行。 */
@@ -59,7 +62,8 @@ export interface TabFilesProps {
 }
 
 export function TabFiles({ task, attempt, evidence, skippedLinks, attemptFailure }: TabFilesProps) {
-  const [open, setOpen] = useState<string | null>(null);
+  const initialFileLine = fileLineOfQuery(parseHash(window.location.hash).query);
+  const [open, setOpen] = useState<string | null>(initialFileLine?.file ?? null);
   const [copy, setCopy] = useState<CopyResult | null>(null);
   const [dirFailure, setDirFailure] = useState<string | null>(null);
   const [fileFailure, setFileFailure] = useState<string | null>(null);
@@ -68,6 +72,15 @@ export function TabFiles({ task, attempt, evidence, skippedLinks, attemptFailure
     [task, attempt, open],
   );
   const file = useFilePages(read);
+  const targetLine = open === initialFileLine?.file ? initialFileLine.line : null;
+  const autoRead = useRef<{ file: string | null; attempted: boolean }>({ file: open, attempted: false });
+  useEffect(() => {
+    if (autoRead.current.file !== open) autoRead.current = { file: open, attempted: false };
+    if (targetLine == null || file.status !== 'data' || !file.hasMore || file.loadingMore || autoRead.current.attempted) return;
+    if (pagesToLines(file.pages).some((line) => line.n === targetLine)) return;
+    autoRead.current.attempted = true;
+    file.loadMore();
+  }, [open, targetLine, file.status, file.pages, file.hasMore, file.loadingMore, file.loadMore]);
   // 换文件：清掉上一次的复制结果与查看器上方的失败说明。
   useEffect(() => {
     setCopy(null);
@@ -136,6 +149,7 @@ export function TabFiles({ task, attempt, evidence, skippedLinks, attemptFailure
                 hasMore={file.hasMore}
                 onLoadMore={file.loadMore}
                 loadingMore={file.loadingMore}
+                targetLine={targetLine ?? undefined}
                 onCopy={(text) => {
                   void copyText(text).then(setCopy);
                 }}

@@ -1,7 +1,7 @@
 // 文本查看器（UI 文档 7.12、领域板 :351–363、Attempt 画面 :320–337）：不可信内容只按文本节点显示。
 // 不解释 HTML、去掉 ANSI 转义序列、不把网址自动变成链接；大文件按页加载，一行的分片接起来显示，
 // 服务只给占位的行显示成不能展开的隐藏行；文件已变化（409）时在头部与行之间显示 info 提示条。
-import { useState, type Ref, type ReactNode, type UIEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type Ref, type ReactNode, type UIEvent } from 'react';
 import { CopyIcon, EyeOffIcon } from '../icons';
 import { Banner } from './Banner';
 import { Button } from './Button';
@@ -44,6 +44,8 @@ export interface TextViewerProps {
   /** 主体与底栏之间、占满宽度且不随主体滚动的额外内容（甲：日志跟随的底部状态）。 */
   bottomBar?: ReactNode;
   /** 非空时按 §3 规则过滤显示的行（不分大小写子串，匹配拼好分片、去 ANSI 后的整行；隐藏行不显示，行号不变）。 */
+  /** 要高亮并滚进视野的目标行；缺省不高亮。 */
+  targetLine?: number;
   filter?: string;
 }
 
@@ -71,6 +73,7 @@ export function TextViewer({
   headerExtra,
   bottomBar,
   filter,
+  targetLine,
 }: TextViewerProps) {
   const [lineNumbers, setLineNumbers] = useState(defaultLineNumbers);
   const [wrap, setWrap] = useState(defaultWrap);
@@ -93,6 +96,22 @@ export function TextViewer({
     : indexed;
   const copyText = () => onCopy(rows.filter(({ line }) => line.hidden == null).map(({ line }) => line.text).join('\n'));
   const lastIndex = lines.length - 1;
+  const targetRow = useRef<HTMLDivElement | null>(null);
+  const scrolledTarget = useRef<number | null>(null);
+  useEffect(() => {
+    const row = targetRow.current;
+    if (row == null || targetLine == null || scrolledTarget.current === targetLine) return;
+    let box = row.parentElement;
+    while (box != null) {
+      const overflowY = window.getComputedStyle(box).overflowY;
+      if (overflowY === 'auto' || overflowY === 'scroll') {
+        box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top;
+        break;
+      }
+      box = box.parentElement;
+    }
+    scrolledTarget.current = targetLine;
+  }, [targetLine, lines.length, filtering]);
 
   const rootClass = ['tt-viewer', lineNumbers ? '' : 'tt-viewer--no-num', wrap ? 'tt-viewer--wrap' : '', className ?? '']
     .filter(Boolean)
@@ -146,7 +165,12 @@ export function TextViewer({
             const parted = line.part != null && line.parts != null;
             const tail = parted && line.part! < line.parts! && i === lastIndex && hasMore;
             return (
-              <div className="tt-viewer__row" key={line.n}>
+              <div
+                className={line.n === targetLine ? 'tt-viewer__row tt-viewer__row--target' : 'tt-viewer__row'}
+                key={line.n}
+                ref={line.n === targetLine ? targetRow : undefined}
+                aria-current={line.n === targetLine ? true : undefined}
+              >
                 {lineNumbers && (
                   <span className="tt-viewer__num tt-num" aria-hidden="true">
                     {line.n}
