@@ -1,0 +1,358 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "tests/test_kit_roles.py",
+    "tests/test_kit_hub.py",
+    "tests/test_kernel_impl.py",
+    "-k",
+    "HubRecheck or HubSweep or test_finished_tasks_remove_unregistered_attempt_dirs_without_following_junctions or test_orphan_dirs_need_the_attempt_record_and_a_readable_root or test_remove_tree_unlinked_takes_reserved_names_and_dangling_junctions or test_the_disk_letter_goes_once_per_tier_every_six_hours or test_the_supervisor_looks_at_the_disk_every_round_and_keeps_scheduling or test_config_handoff_passes_the_parsed_arguments_and_the_context"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 令牌不算 attempt",
+      "file": "scripts/kit_roles.py",
+      "old": "seen[\"state\"] = token = \"v1;task=%s;attempt=%s\" % (_hub_reply_task(kh, ts), _hub_recheck_attempt(kh, ts, target))",
+      "new": "seen[\"state\"] = token = \"v1;task=%s;attempt=%s\" % (_hub_reply_task(kh, ts), \"absent\")"
+    },
+    {
+      "name": "P02 令牌不算主任务",
+      "file": "scripts/kit_roles.py",
+      "old": "seen[\"state\"] = token = \"v1;task=%s;attempt=%s\" % (_hub_reply_task(kh, ts), _hub_recheck_attempt(kh, ts, target))",
+      "new": "seen[\"state\"] = token = \"v1;task=%s;attempt=%s\" % (\"absent\", _hub_recheck_attempt(kh, ts, target))"
+    },
+    {
+      "name": "P03 attempt 一项不算检查轮次",
+      "file": "scripts/kit_roles.py",
+      "old": "\"checks\": sorted(path.name for path in checks.iterdir()) if checks.is_dir() else [],",
+      "new": "\"checks\": [],"
+    },
+    {
+      "name": "P04 attempt 一项不算 exec",
+      "file": "scripts/kit_roles.py",
+      "old": "\"exec\": ts[\"exec\"]}",
+      "new": "\"exec\": None}"
+    },
+    {
+      "name": "P05 attempt 一项不算调度器记的状态",
+      "file": "scripts/kit_roles.py",
+      "old": "\"state\": kh.pd.get_state(Path(run_dir)),",
+      "new": "\"state\": None,"
+    },
+    {
+      "name": "P06 --expect-state 不比",
+      "file": "scripts/kit_roles.py",
+      "old": "_hub_reply_stale(token, args.expect_state, task, \"\", HUB_RECHECK_FACTS)",
+      "new": "_hub_reply_stale(token, None, task, \"\", HUB_RECHECK_FACTS)"
+    },
+    {
+      "name": "P07 执行端在办也照核验",
+      "file": "scripts/kit_roles.py",
+      "old": "                if not args.dry_run:\n                    raise kh.HubError(HUB_EXEC_BUSY % task, kh.EXIT_BLOCKED)",
+      "new": "                if False:\n                    raise kh.HubError(HUB_EXEC_BUSY % task, kh.EXIT_BLOCKED)"
+    },
+    {
+      "name": "P08 执行端在办的提醒不进 notes",
+      "file": "scripts/kit_roles.py",
+      "old": "                notes.append(HUB_EXEC_BUSY % task + \"（这时确认会被拒绝，稍后再试）\")",
+      "new": "                pass"
+    },
+    {
+      "name": "P09 不核 --attempt",
+      "file": "scripts/kit_roles.py",
+      "old": "            if attempt is not None and Path(target[0]).name != attempt:",
+      "new": "            if False:"
+    },
+    {
+      "name": "P10 runner 在办也等",
+      "file": "scripts/kit_roles.py",
+      "old": "            with kh.task_quiet(hub, task, wait=1.0, busy=busy):",
+      "new": "            with kh.task_quiet(hub, task, wait=1.0):"
+    },
+    {
+      "name": "P11 确认时不先核一遍",
+      "file": "scripts/kit_roles.py",
+      "old": "        state = hub.load_state()\n        check(state, state[\"tasks\"].get(task))",
+      "new": "        state = hub.load_state()\n        if args.dry_run:\n            check(state, state[\"tasks\"].get(task))"
+    },
+    {
+      "name": "P12 审计记的结论写死",
+      "file": "scripts/kit_roles.py",
+      "old": "\"check_ok\": result[\"check_ok\"], \"check_exit\": result.get(\"check_exit\"),",
+      "new": "\"check_ok\": True, \"check_exit\": result.get(\"check_exit\"),"
+    },
+    {
+      "name": "P13 没过也退出 0",
+      "file": "scripts/kit_roles.py",
+      "old": "    return EXIT_OK if result[\"check_ok\"] else EXIT_FAIL",
+      "new": "    return EXIT_OK"
+    },
+    {
+      "name": "P14 预览也核验",
+      "file": "scripts/kit_roles.py",
+      "old": "        if not args.dry_run:\n            busy = HUB_RUNNER_BUSY % task",
+      "new": "        if True:\n            busy = HUB_RUNNER_BUSY % task"
+    },
+    {
+      "name": "P15 上次核验的结论不看是不是这个 attempt",
+      "file": "scripts/kit_roles.py",
+      "old": "    last = ts[\"exec\"] if ts[\"exec\"].get(\"run_dir\") == run_dir else None",
+      "new": "    last = ts[\"exec\"]"
+    },
+    {
+      "name": "P16 车道里是谁写死",
+      "file": "scripts/kit_roles.py",
+      "old": "\"heavy_lane\": True, \"lane_holder\": kh.heavy_holder(hub)}",
+      "new": "\"heavy_lane\": True, \"lane_holder\": None}"
+    },
+    {
+      "name": "P17 核验之后不调 after",
+      "file": "scripts/kit_hub.py",
+      "old": "        if after is not None:\n            after(ts[\"exec\"])",
+      "new": "        if False:\n            after(ts[\"exec\"])"
+    },
+    {
+      "name": "P18 接着核验的不标 interrupted",
+      "file": "scripts/kit_hub.py",
+      "old": "        return str(found), json.loads(read_text(found / \"state.json\") or \"{}\").get(\"exit_code\"), True",
+      "new": "        return str(found), json.loads(read_text(found / \"state.json\") or \"{}\").get(\"exit_code\"), False"
+    },
+    {
+      "name": "P19 recheck、sweep 走写模式",
+      "file": "scripts/kit_config.py",
+      "old": "HUB_OWNER_COMMANDS = HUB_OWNER_COMMANDS + (cmd_hub_recheck, cmd_hub_sweep)",
+      "new": "HUB_OWNER_COMMANDS = HUB_OWNER_COMMANDS"
+    },
+    {
+      "name": "P20 转交名单漏 attempt",
+      "file": "scripts/pi_dispatch.py",
+      "old": "(\"config\", \"hub\", \"recheck\"): (\"repo\", \"task\", \"attempt\", \"dry_run\", \"expect_state\", \"json\"),",
+      "new": "(\"config\", \"hub\", \"recheck\"): (\"repo\", \"task\", \"dry_run\", \"expect_state\", \"json\"),"
+    },
+    {
+      "name": "P21 recheck 的 context 不带 executable",
+      "file": "scripts/pi_dispatch.py",
+      "old": "TS_CONFIG_PYTHON = TS_CONFIG_PYTHON + ((\"config\", \"hub\", \"recheck\"),)",
+      "new": "TS_CONFIG_PYTHON = TS_CONFIG_PYTHON"
+    },
+    {
+      "name": "W01 sweep 令牌不算标记",
+      "file": "scripts/kit_roles.py",
+      "old": "    facts = {\"head\": head, \"marker\": marker, \"running\": running}",
+      "new": "    facts = {\"head\": head, \"running\": running}"
+    },
+    {
+      "name": "W02 sweep 令牌不算末端",
+      "file": "scripts/kit_roles.py",
+      "old": "    facts = {\"head\": head, \"marker\": marker, \"running\": running}",
+      "new": "    facts = {\"marker\": marker, \"running\": running}"
+    },
+    {
+      "name": "W03 sweep 令牌不算在跑的回归",
+      "file": "scripts/kit_roles.py",
+      "old": "    facts = {\"head\": head, \"marker\": marker, \"running\": running}",
+      "new": "    facts = {\"head\": head, \"marker\": marker}"
+    },
+    {
+      "name": "W04 sweep --expect-state 不比",
+      "file": "scripts/kit_roles.py",
+      "old": "_hub_reply_stale(token, args.expect_state, \"\", \"\", HUB_SWEEP_FACTS)",
+      "new": "_hub_reply_stale(token, None, \"\", \"\", HUB_SWEEP_FACTS)"
+    },
+    {
+      "name": "W05 待跑的照标",
+      "file": "scripts/kit_roles.py",
+      "old": "    if marker.get(\"pending\"):",
+      "new": "    if False:"
+    },
+    {
+      "name": "W06 在跑的照标",
+      "file": "scripts/kit_roles.py",
+      "old": "    if running:\n        return \"站主回归正在跑",
+      "new": "    if False:\n        return \"站主回归正在跑"
+    },
+    {
+      "name": "W07 拒收的退出码不是 3",
+      "file": "scripts/kit_roles.py",
+      "old": "                    raise kh.HubError(busy, kh.EXIT_BLOCKED)",
+      "new": "                    raise kh.HubError(busy, EXIT_USAGE)"
+    },
+    {
+      "name": "W08 since 不取上一次回归的末端",
+      "file": "scripts/kit_roles.py",
+      "old": "data = kh.mark_owner_sweep(hub, before or head, head,",
+      "new": "data = kh.mark_owner_sweep(hub, head, head,"
+    },
+    {
+      "name": "W09 预览也标",
+      "file": "scripts/kit_roles.py",
+      "old": "        if args.dry_run:\n            if not kh.supervisor_alive(hub):",
+      "new": "        if False:\n            if not kh.supervisor_alive(hub):"
+    },
+    {
+      "name": "W10 账本记 owner.moved",
+      "file": "scripts/kit_roles.py",
+      "old": "hub.append_event(\"owner.sweep_requested\", head=head, since=data[\"since\"])",
+      "new": "hub.append_event(\"owner.moved\", before=data[\"since\"], after=head)"
+    },
+    {
+      "name": "W11 一过性的不算过",
+      "file": "scripts/kit_roles.py",
+      "old": "\"passed\": last.get(\"exit\") == 0 or bool(last.get(\"flaky\")),",
+      "new": "\"passed\": last.get(\"exit\") == 0,"
+    },
+    {
+      "name": "W12 门禁份数写死",
+      "file": "scripts/kit_roles.py",
+      "old": "\"gates\": len(last.get(\"tests\") or [])}",
+      "new": "\"gates\": 0}"
+    },
+    {
+      "name": "W13 没有 supervisor 不提醒",
+      "file": "scripts/kit_roles.py",
+      "old": "                notes.append(\"现在没有在跑的 supervisor：标记会留到下一次 kit_hub.py run 才起回归\")",
+      "new": "                pass"
+    },
+    {
+      "name": "O01 名字不看 attempt 号",
+      "file": "scripts/kit_hub.py",
+      "old": "prefix = \"%s-%s-a%03d-\" % (hub.repo.name[:16], task_id[:24], number)",
+      "new": "prefix = \"%s-%s-a\" % (hub.repo.name[:16], task_id[:24])"
+    },
+    {
+      "name": "O02 登记着的也删",
+      "file": "scripts/kit_hub.py",
+      "old": " and path_key(str(path)) not in registered]",
+      "new": "]"
+    },
+    {
+      "name": "O03 meta 没有 task_id 也算",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not isinstance(task_id, str) or type(number) is not int:\n        return []",
+      "new": "    if False:\n        return []"
+    },
+    {
+      "name": "O04 attempt_no 是布尔也算",
+      "file": "scripts/kit_hub.py",
+      "old": "or type(number) is not int:",
+      "new": "or not isinstance(number, int):"
+    },
+    {
+      "name": "O05 派遣根目录读不出照报错",
+      "file": "scripts/kit_hub.py",
+      "old": "        root = worktree_root(hub.repo)\n    except pd.DispatchError:",
+      "new": "        root = worktree_root(hub.repo)\n    except OSError:"
+    },
+    {
+      "name": "O06 跟进联接删",
+      "file": "scripts/kit_hub.py",
+      "old": "    if pd.is_link_or_junction(path):\n        os.unlink(path)\n        return",
+      "new": "    if False:\n        os.unlink(path)\n        return"
+    },
+    {
+      "name": "O07 只读的不改回可写",
+      "file": "scripts/kit_hub.py",
+      "old": "        os.chmod(path, stat.S_IWRITE)\n        os.unlink(path)",
+      "new": "        os.unlink(path)"
+    },
+    {
+      "name": "O08 不按长路径删",
+      "file": "scripts/kit_hub.py",
+      "old": "    _remove_unlinked(long_path(path))",
+      "new": "    _remove_unlinked(str(path))"
+    },
+    {
+      "name": "O09 删了不记账",
+      "file": "scripts/kit_hub.py",
+      "old": "        hub.append_event(\"attempt.orphan_removed\", task=ts[\"task\"], attempt=run_dir.name, path=str(path))",
+      "new": "        pass"
+    },
+    {
+      "name": "O10 删不干净不报",
+      "file": "scripts/kit_hub.py",
+      "old": "            problems.append(\"%s 的目录 %s 没登记、没删干净\" % (run_dir.name, path))",
+      "new": "            pass"
+    },
+    {
+      "name": "O11 结项收尾不清没登记的目录",
+      "file": "scripts/kit_hub.py",
+      "old": "        problems += remove_orphan_dirs(hub, ts, run_dir)  # 第 239 轮",
+      "new": "        pass  # 第 239 轮"
+    },
+    {
+      "name": "K01 正好 3 GB 也写",
+      "file": "scripts/kit_hub.py",
+      "old": "    if free >= DISK_LOW_BYTES:",
+      "new": "    if free > DISK_LOW_BYTES:"
+    },
+    {
+      "name": "K02 档写死",
+      "file": "scripts/kit_hub.py",
+      "old": "    tier = free // DISK_GB + 1",
+      "new": "    tier = 3"
+    },
+    {
+      "name": "K03 同一档 6 小时之内也写",
+      "file": "scripts/kit_hub.py",
+      "old": "    if disk_letter_recent(data.get(str(tier)), now):",
+      "new": "    if False:"
+    },
+    {
+      "name": "K04 满 6 小时还算近",
+      "file": "scripts/kit_hub.py",
+      "old": "    return 0 <= seconds < DISK_LETTER_SECONDS",
+      "new": "    return 0 <= seconds <= DISK_LETTER_SECONDS"
+    },
+    {
+      "name": "K05 记在以后的也算近",
+      "file": "scripts/kit_hub.py",
+      "old": "    return 0 <= seconds < DISK_LETTER_SECONDS",
+      "new": "    return seconds < DISK_LETTER_SECONDS"
+    },
+    {
+      "name": "K06 记的读不出算近",
+      "file": "scripts/kit_hub.py",
+      "old": "- _dt.datetime.strptime(last, \"%Y-%m-%dT%H:%M:%SZ\")).total_seconds()\n    except (TypeError, ValueError):\n        return False",
+      "new": "- _dt.datetime.strptime(last, \"%Y-%m-%dT%H:%M:%SZ\")).total_seconds()\n    except (TypeError, ValueError):\n        return True"
+    },
+    {
+      "name": "K07 不记这一档的时刻",
+      "file": "scripts/kit_hub.py",
+      "old": "        return None\n    data[str(tier)] = now",
+      "new": "        return None\n    pass"
+    },
+    {
+      "name": "K08 不记 disk.low",
+      "file": "scripts/kit_hub.py",
+      "old": "    hub.append_event(\"disk.low\", tier=tier, free=free, total=total)",
+      "new": "    pass"
+    },
+    {
+      "name": "K09 GB 数不对",
+      "file": "scripts/kit_hub.py",
+      "old": "% (free / DISK_GB, tier),",
+      "new": "% (free / 1e9, tier),"
+    },
+    {
+      "name": "K10 supervisor 不看盘",
+      "file": "scripts/kit_hub.py",
+      "old": "                disk_tick(hub)  # 第 239 轮（候选 #122③）",
+      "new": "                pass"
+    },
+    {
+      "name": "K11 读不出可用空间照报错",
+      "file": "scripts/kit_hub.py",
+      "old": "    except OSError:\n        return None\n    return disk_watch(hub, total, free)",
+      "new": "    except ValueError:\n        return None\n    return disk_watch(hub, total, free)"
+    }
+  ]
+}

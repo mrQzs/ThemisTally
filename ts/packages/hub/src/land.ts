@@ -2,7 +2,8 @@
 // on_branch、landing_chain、land_oracle、land_rework_chain、record_pass，以及结项后的收尾 remove_workspaces、retire_attempts、tidy_finished。
 // 后台回归与落地预演在 sweep.ts（⑤h2）。deps 只给契约用（照 ⑤g2）：用例当时换掉的 run_pd、调度器的 _running_attempts，以及执行标记的
 // pid_alive（标记记的是采样进程的 pid）照记录注入；生产调用方不传。执行标记、oracle、rework_chain、workspaces 与 meta.json 可以是任何 JSON 值：取键、迭代、格式化与报错照 Python。
-import { statSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, rmSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { readText } from "@themis/base/fsutil";
 import { pyCaught } from "@themis/base/pyexc";
@@ -22,7 +23,7 @@ import { type ContractDeps, REAL_DEPS } from "./accept.ts";
 import { comparePaths, pyDictOf } from "./audit.ts";
 import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
-import { removeInputs } from "./inputs.ts";
+import { removeInputs, worktreeRoot } from "./inputs.ts";
 import { ATTEMPT_IN_FLIGHT, checksPassed, emptyCommit, latestChecks, pySliceHead } from "./exec.ts";
 import { attemptBase } from "./gatepost.ts";
 import { checksSeconds, regressionCheckIds, regressionFloors } from "./heavy.ts";
@@ -41,9 +42,11 @@ export interface LandDeps extends ContractDeps {
   readonly runningAttempts: (repo: Repo) => string[];
   /** pd.pid_alive：执行标记的持有进程还在不在（不知道是 None）。 */
   readonly pidAlive: (pid: number) => boolean | null;
+  /** kit_hub.worktree_root：结项收尾找派遣根目录下没登记的 attempt 目录（第 239 轮）。 */
+  readonly worktreeRoot: (repo: string) => string | Promise<string>;
 }
 
-export const REAL_LAND_DEPS: LandDeps = { ...REAL_DEPS, runningAttempts, pidAlive };
+export const REAL_LAND_DEPS: LandDeps = { ...REAL_DEPS, runningAttempts, pidAlive, worktreeRoot };
 
 /** x or y。 */
 const or = (value: PyValue, fallback: PyValue): PyValue => (pyTruthy(value) ? value : fallback);
@@ -552,6 +555,7 @@ export async function retireAttempts(hub: Hub, ts: PyDict, reason: string, deps:
         continue;
       }
     }
+    problems.push(...(await removeOrphanDirs(hub, ts, runDir, deps))); // 第 239 轮（候选 #122②）：登记早没了、只剩目录的，cleanup 会拒删
     const worktree = pyGet(loads(readText(purePathStr(runDir, "meta.json")) || "{}"), "worktree");
     if (pyTruthy(worktree) && pyExists(pathArg(worktree))) {
       // 没开跑的没有候选记录，cleanup 怕丢改动拒绝；worktree 里确实没有改动才强制删
@@ -561,6 +565,78 @@ export async function retireAttempts(hub: Hub, ts: PyDict, reason: string, deps:
     }
   }
   return problems;
+}
+
+/**
+ * kit_hub.orphan_attempt_dirs（第 239 轮，候选 #122②）：派遣根目录下属于这个 attempt、git 却没登记的目录。调度器给 attempt 建的目录都以“仓库名前 16 个字符-
+ * 合同 task_id 前 24 个字符-a 加三位 attempt 号-”开头，task_id 与 attempt 号取这个 attempt 的 meta.json：名字对得上记录的才算。meta 读不出这两项、
+ * 派遣根目录读不出（配置坏了）时一个也不算。
+ */
+export async function orphanAttemptDirs(hub: Hub, runDir: string, deps: LandDeps = REAL_LAND_DEPS): Promise<string[]> {
+  const meta = loads(readText(purePathStr(runDir, "meta.json")) || "{}");
+  const taskId = pyGet(meta, "task_id");
+  const number = pyGet(meta, "attempt_no");
+  if (typeof taskId !== "string" || typeof number !== "bigint") return [];
+  let root: string;
+  try {
+    root = purePathStr(await deps.worktreeRoot(hub.repo));
+  } catch (error) {
+    if (error instanceof DispatchError) return [];
+    throw error;
+  }
+  if (!isDir(root)) return [];
+  const prefix =`${codePoints(purePathName(hub.repo)).slice(0, 16).join("")}-${codePoints(taskId).slice(0, 24).join("")}-a${String(number).padStart(3, "0")}-`;
+  const registered = registeredWorktrees(hub);
+  return readdirSync(root).filter((name) => name.startsWith(prefix)).map((name) => purePathStr(root, name)).sort(comparePaths)
+    .filter((path) => !registered.has(pathKey(path)));
+}
+
+/**
+ * kit_hub.remove_orphan_dirs（第 239 轮，候选 #122②）：删掉 orphanAttemptDirs 找到的目录，不跟联接（removeTreeUnlinked），删了记 attempt.orphan_removed；
+ * 删不干净的如实交回（task cleanup 报“没做完”）。
+ */
+async function removeOrphanDirs(hub: Hub, ts: PyDict, runDir: string, deps: LandDeps): Promise<string[]> {
+  const problems: string[] = [];
+  for (const path of await orphanAttemptDirs(hub, runDir, deps)) {
+    try {
+      removeTreeUnlinked(path);
+    } catch (error) {
+      if (typeof (error as NodeJS.ErrnoException | null)?.code !== "string") throw error; // Python 的 except OSError
+      problems.push(`${purePathName(runDir)} 的目录 ${path} 没登记、没删干净`);
+      continue;
+    }
+    await hub.appendEvent("attempt.orphan_removed", [["task", pyItem(ts, "task")], ["attempt", purePathName(runDir)], ["path", path]]);
+  }
+  return problems;
+}
+
+/**
+ * kit_hub.remove_tree_unlinked（第 239 轮，候选 #122②）：删一整棵目录，不跟链接。Node 与 Bun 的 lstat 把目录联接也当符号链接，unlinkSync 删它本身、
+ * 不进去（12-03 在两边量过）；只读的文件先改回可写；按长路径删（nul 这类保留设备名也删得掉）。
+ */
+export function removeTreeUnlinked(path: string): void {
+  removeUnlinked(longPath(path));
+}
+
+function removeUnlinked(path: string): void {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink()) {
+    unlinkSync(path);
+    return;
+  }
+  if (!info.isDirectory()) {
+    chmodSync(path, 0o666);
+    unlinkSync(path);
+    return;
+  }
+  for (const name of readdirSync(path)) removeUnlinked(join(path, name));
+  try {
+    rmdirSync(path);
+  } catch (error) {
+    // Bun 列目录时看不到 nul 这类保留设备名（leftoverRemoved 的注释）：链接都已删掉，剩下的只会是这类文件，连目录一起删
+    if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error;
+    rmSync(path, { recursive: true, force: true });
+  }
 }
 
 /** 主任务结项之后的收尾：阶段 worktree 与 attempt 的 worktree，没有结论的 attempt 记成 ABANDONED。 */

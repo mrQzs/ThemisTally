@@ -5,14 +5,14 @@
 // 子进程照 Python 的 Popen：不等它、不转交它的退出码，本进程退出时子进程照常跑（Windows 上不经 child_process，见 popenWindows）。起出来的
 // 对象只用 pid、poll（与 poll 之后的 returncode），同 python_probe.py 的 _ProcReplay：以后要调 kill、wait 先在两边一起加。
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, statfsSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { utcNow } from "@themis/base/clock";
 import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyCaught } from "@themis/base/pyexc";
-import { PyCrash, PyOut, pyGet, pyIntOf, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
-import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
+import { PyCrash, PyOut, pyFixed, pyGet, pyIntOf, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { type Spawned, Win32Error, winProcessApi } from "@themis/base/native";
@@ -82,6 +82,8 @@ export interface RunnerDeps extends EngineDeps {
   readonly commandStdio: "inherit" | "ignore";
   /** 这个进程自己的 pid（runner.started 一类记它）。 */
   readonly selfPid: number;
+  /** kit_hub.disk_free（第 239 轮）：仓库所在盘的 [总字节, 可用字节]；契约与测试换成固定的数，不看这台机器的真盘。 */
+  readonly diskFree: (path: string) => [number, number];
 }
 
 export const REAL_RUNNER_DEPS: RunnerDeps = {
@@ -101,6 +103,7 @@ export const REAL_RUNNER_DEPS: RunnerDeps = {
   engineStep: (engine) => engine.step(),
   commandStdio: "inherit",
   selfPid: process.pid,
+  diskFree: (path) => diskFree(path),
 };
 
 /** Path 的排序（sorted(glob)）：同一个目录下照名字比，Windows 上先转小写。 */
@@ -380,6 +383,87 @@ export async function ownerSweepTick(hub: Hub, holder: Map<string, ChildLike | n
   return true;
 }
 
+/** 第 239 轮（候选 #122③）：仓库所在盘的可用空间低于这么多字节，supervisor 给站主写阻塞信（照常调度）。同 kit_hub.DISK_LOW_BYTES 一族。 */
+export const DISK_LOW_BYTES = 3 * 1024 ** 3;
+/** 同一档多久最多写一封。档按可用空间的 GB 数往上取整：低于 3 GB、低于 2 GB、低于 1 GB 各是一档，掉到更低一档马上写。 */
+export const DISK_LETTER_SECONDS = 6 * 3600;
+const DISK_GB = 1024 ** 3;
+const DISK_LOW_FILE = "disk-low.json";
+
+/** kit_hub.disk_free：path 所在盘的 [总字节, 可用字节]（statfs 的 blocks、bfree 各乘 bsize；12-03 在 Node 与 Bun 上量过，与 shutil.disk_usage 相同）。 */
+export function diskFree(path: string): [number, number] {
+  const info = statfsSync(path);
+  return [Number(info.blocks) * Number(info.bsize), Number(info.bfree) * Number(info.bsize)];
+}
+
+/** kit_hub.disk_tick：supervisor 的一轮里顺带看一次仓库所在盘；读不出可用空间就不管（Python 的 except OSError），不影响调度。 */
+export async function diskTick(hub: Hub, deps: RunnerDeps = REAL_RUNNER_DEPS): Promise<number | null> {
+  let usage: [number, number];
+  try {
+    usage = deps.diskFree(hub.repo);
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException | null)?.code !== "string") throw error;
+    return null;
+  }
+  return diskWatch(hub, Number(usage[0]), Number(usage[1])); // 契约照剧本注入时交来的是 int（bigint）
+}
+
+/**
+ * kit_hub.disk_watch（第 239 轮，候选 #122③）：可用空间低于 DISK_LOW_BYTES 时给站主写一封阻塞信，同一档 DISK_LETTER_SECONDS 之内只写一封；各档最近
+ * 一封的时刻记在 ledger/disk-low.json。交回这次写信的档（GB），没写是 null。
+ */
+export async function diskWatch(hub: Hub, total: number, free: number): Promise<number | null> {
+  if (free >= DISK_LOW_BYTES) return null;
+  const tier = Math.floor(free / DISK_GB) + 1;
+  const path = purePathStr(hub.root, "ledger", DISK_LOW_FILE);
+  let data: PyValue;
+  try {
+    data = loads(readText(path) || "{}");
+  } catch (error) {
+    if (!pyCaught(error, ["ValueError"])) throw error;
+    data = new Map();
+  }
+  const record: PyDict = data instanceof Map ? data : new Map();
+  const now = utcNow();
+  if (diskLetterRecent(record.get(String(tier)) ?? null, now)) return null;
+  record.set(String(tier), now);
+  mkdirSync(dirname(path), { recursive: true });
+  writeTextAtomic(path, `${dumps(record, { ensureAscii: false, indent: 2, sortKeys: true })}${LF}`);
+  await hub.appendEvent("disk.low", [["tier", BigInt(tier)], ["free", BigInt(free)], ["total", BigInt(total)]]);
+  await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", "none"], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
+    ["摘要", `仓库所在的盘只剩 ${pyFixed(free / DISK_GB, 1)} GB 可用（低于 ${tier} GB）：检查、依赖安装与派遣随时会红在磁盘写满（ENOSPC）`], ["提交", "无"],
+    ["验证", `supervisor 每轮看一次仓库所在盘的可用空间：可用 ${free} 字节，共 ${total} 字节；低于 ${DISK_LOW_BYTES / DISK_GB} GB 写信`], ["偏离", "无"],
+    ["需协调人决定", "请站主清理磁盘（系统临时目录里测试漏删的临时目录、派遣根目录下已结项主任务的目录，后者用 kit_hub.py task cleanup）。"
+      + `调度照常进行；同一档 ${DISK_LETTER_SECONDS / 3600} 小时之内不再写，掉到更低一档马上再写`],
+    ["证据", `.agent/mailbox/ledger/${DISK_LOW_FILE}`],
+  ]));
+  return tier;
+}
+
+/** Python 的 strptime(…, "%Y-%m-%dT%H:%M:%SZ") 认的写法（%m、%d、%H、%M、%S 可以只有一位，%d 还可以是空格加一位）。 */
+const UTC_STAMP = /^([0-9]{4})-(1[0-2]|0[1-9]|[1-9])-(3[01]|[12][0-9]|0[1-9]|[1-9]| [1-9])T(2[0-3]|[01][0-9]|[0-9]):([0-5][0-9]|[0-9]):(6[01]|[0-5][0-9]|[0-9])Z$/u;
+
+/** strptime 读出来的秒数（epoch）；读不出或 datetime 不收的（年份 0、秒数 60 以上、2 月 30 日之类）是 null。 */
+function stampSeconds(value: PyValue): number | null {
+  const found = typeof value === "string" ? UTC_STAMP.exec(value) : null;
+  if (found === null) return null;
+  const [year, month, day, hour, minute, second] = found.slice(1).map((part) => Number(part.trim())) as [number, number, number, number, number, number];
+  if (year === 0 || second > 59) return null;
+  const date = new Date(Date.UTC(2000, 0, 1, hour, minute, second));
+  date.setUTCFullYear(year, month - 1, day);
+  if (date.getUTCDate() !== day || date.getUTCMonth() !== month - 1) return null;
+  return date.getTime() / 1000;
+}
+
+/** kit_hub.disk_letter_recent：这一档上一封信离 now 不到 DISK_LETTER_SECONDS；没记、记的读不出都算不近。 */
+function diskLetterRecent(last: PyValue, now: string): boolean {
+  const before = stampSeconds(last);
+  const current = stampSeconds(now);
+  if (before === null || current === null) return false;
+  const seconds = current - before;
+  return seconds >= 0 && seconds < DISK_LETTER_SECONDS;
+}
+
 /** owner-sweep 子命令：拿着 .owner-sweep 跑一次；已经有一个在跑就说一句、照常退出。 */
 export async function cmdOwnerSweep(args: CommandArgs, out: CommandOut = new PyOut(), deps: RunnerDeps = REAL_RUNNER_DEPS): Promise<number> {
   const hub = new Hub(findRepo(args["repo"] === null || args["repo"] === undefined ? null : pyStrValue(args["repo"])));
@@ -535,6 +619,7 @@ export async function supervise(hub: Hub, args: CommandArgs, parallel: number, o
       try {
         [pending, live, spawned] = await superviseTick(hub, args, current, children, failures, out, deps);
         await deps.ownerSweepTick(hub, sweeper, deps);
+        await diskTick(hub, deps); // 第 239 轮（候选 #122③）
       } catch (error) { // 一次意外不能让所有主任务都停下
         const text = `${pyErrorNames(error)[0]}: ${error instanceof Error ? error.message : String(error)}`;
         await hub.appendEvent("supervisor.error", [["error", text]]);

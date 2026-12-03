@@ -10,10 +10,12 @@ import { dirname } from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { UnicodeDecodeError, readText, writeTextAtomic } from "@themis/base/fsutil";
 import { jsonlLines } from "@themis/base/jsonl";
-import { PyCrash, PyOut, pyFixed, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyPercentD, pyRepr, pyRound, pyStrValue, pySum, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import {
+  PyCrash, PyOut, pyFixed, pyFloatOf, pyGet, pyIntOf, pyItem, pyIter, pyLenValue, pyPercentD, pyRepr, pyRound, pyStrValue, pySum, pyTruthy, pyTypeName,
+} from "@themis/base/pyfmt";
 import { PyJsonError, type PyDict, type PyKey, type PyValue, dumps, encodeUtf8, loads } from "@themis/base/pyjson";
 import { PyUnicodeDecodeError, pyDecodeUtf8, pyReadText } from "@themis/base/pyio";
-import { purePathRelativePosix, purePathStr } from "@themis/base/pypath";
+import { purePathName, purePathRelativePosix, purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints, codePoints, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { compilePy } from "@themis/base/pyregex";
 import { pyEq } from "@themis/base/pyvalue";
@@ -30,7 +32,7 @@ import {
 import { answersQuestion, contractPaths } from "./contract.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, releaseDependents } from "./engine.ts";
 import { HubError } from "./errors.ts";
-import { ATTEMPT_IN_FLIGHT, CARRY_NAME_RE, attemptsLeft, carryProblem } from "./exec.ts";
+import { ATTEMPT_IN_FLIGHT, CARRY_NAME_RE, attemptsLeft, carryProblem, recheckTarget } from "./exec.ts";
 import { heavyHolder, laneQueue } from "./heavy.ts";
 import { git } from "./kernel.ts";
 import { landingBlockers } from "./land.ts";
@@ -42,6 +44,7 @@ import { runnerLock } from "./requeue.ts";
 import { setKernelPython } from "./runpd.ts";
 import { checkSpendCap, describeSpendCap, turnMetrics } from "./spend.ts";
 import { execMarks, jevStuck } from "./runexec.ts";
+import { markOwnerSweep, readOwnerSweep } from "./sweep.ts";
 import { moveBase, newTaskState, stageBusy, stageStatusTable } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
@@ -1058,11 +1061,238 @@ function budgetPreview(task: string, plan: PyDict, reason: string): PyDict {
   ]);
 }
 
+// --- config hub recheck、config hub sweep（站主解卡：重新核验 attempt、手动触发站主回归，r3 第 239 轮）：kit_roles.cmd_hub_recheck、cmd_hub_sweep 的 TS 一份 ----
+
+/**
+ * kit_roles 的 HUB_RECHECK_*、HUB_SWEEP_*：hub recheck 的令牌另有要重新核验的 attempt（recheckAttempt），hub sweep 的只有一项（末端、站主回归的标记、在跑的回归）。
+ */
+const HUB_RECHECK_ACTION = "hub.recheck";
+const HUB_RECHECK_STATE_RE = /^v1;task=(?:[0-9a-f]{64}|absent);attempt=(?:[0-9a-f]{64}|absent)$/u;
+const HUB_RECHECK_FACTS: StaleFacts = [["task", (_msg, task) => `主任务 ${task} 的状态`], ["attempt", (_msg, task) => `主任务 ${task} 要重新核验的 attempt`]];
+const HUB_ATTEMPT_RE = /^attempt-[0-9]{3}$/u;
+const hubExecBusy = (task: string): string => `${task} 的执行端正在办：等它交付再重新核验`;
+const HUB_SWEEP_ACTION = "hub.sweep";
+const HUB_SWEEP_STATE_RE = /^v1;sweep=[0-9a-f]{64}$/u;
+const HUB_SWEEP_FACTS: StaleFacts = [["sweep", () => "站主回归的标记、末端或在跑的回归"]];
+
+/**
+ * kit_roles.cmd_hub_recheck（r3 第 239 轮，界面“解卡”的内核一半）：做的事同 exec-recheck（同一份 recheckTarget 与 Engine.recheckExec）。--attempt 写明要核验
+ * 哪一个；预览交要核验的 attempt 与令牌，执行端正在办写进 notes；确认时先不拿锁核一遍（令牌过期退出 4，执行端正在办退出 3），runner 正在办手上这一步也不等；
+ * 拿到它的锁之后在 recheckExec 里重新核对、重新核验，交差信落下之后记审计。启动器只在这条命令上把它交给 runConfig。
+ */
+export async function hubRecheck(env: RolesEnv): Promise<number> {
+  const { args, out } = env;
+  replyMode(args, HUB_RECHECK_STATE_RE);
+  const task = hubTaskArg(String(args.task));
+  const attempt = args.attempt ?? null;
+  if (attempt !== null && !HUB_ATTEMPT_RE.test(attempt)) throw new ConfigError(`--attempt 要写 attempt 的目录名（例如 attempt-003）：${attempt}`, EXIT_USAGE);
+  // 核验时 finishExec 要跑调度器的 check --fresh（runPd）：照 hub 的入口用启动器给的 Python（pi_dispatch.TS_CONFIG_PYTHON）
+  const executable = args.context?.executable;
+  if (typeof executable === "string") setKernelPython(executable);
+  const seen: { state?: string; audit?: string; ts?: PyDict; target?: [PyValue, PyValue, boolean] } = {};
+  const notes: string[] = [];
+  let result: PyValue = null;
+  let hub: Hub;
+  try {
+    const ctx = env.open();
+    hub = new Hub(ctx.repo.root);
+    const check = (_state: HubState, ts: PyDict | null): void => {
+      const [target, refused] = recheckTargetOf(hub, ts, task);
+      const token = `v1;task=${replyTask(ts)};attempt=${recheckAttempt(ts, target)}`;
+      seen.state = token;
+      replyStale(token, args.expect_state ?? null, task, "", HUB_RECHECK_FACTS);
+      if (execBusy(hub, task)) {
+        if (args.dry_run !== true) throw new HubError(hubExecBusy(task), EXIT_BLOCKED);
+        notes.push(`${hubExecBusy(task)}（这时确认会被拒绝，稍后再试）`);
+      }
+      if (refused !== null) throw refused;
+      const name = purePathName(pyStrValue((target as [PyValue, PyValue, boolean])[0]));
+      if (attempt !== null && name !== attempt) throw new HubError(`${task} 要重新核验的是 ${name}，不是 --attempt 给的 ${attempt}`, EXIT_USAGE);
+      seen.ts = ts as PyDict;
+      seen.target = target as [PyValue, PyValue, boolean];
+    };
+    const after = (exec: PyValue): void => {
+      const target = seen.target as [PyValue, PyValue, boolean];
+      const lock = new DirLock(purePathStr(hub.root, ".lock")).acquire();
+      try {
+        seen.audit = appendHubAudit(ctx, HUB_RECHECK_ACTION, [
+          ["task", task], ["attempt", purePathName(pyStrValue(target[0]))], ["interrupted", target[2]], ["expect_state", args.expect_state ?? null],
+          ["check_ok", pyItem(exec, "check_ok")], ["check_exit", pyGet(exec, "check_exit")], ["status", pyGet(exec, "status")],
+          ["scope_violations", pyGet(exec, "scope_violations")],
+        ]);
+      } finally {
+        lock.release();
+      }
+    };
+    const state = hub.loadState();
+    check(state, pyGet(state.tasks(), task) as PyDict | null);
+    if (args.dry_run !== true) {
+      result = await withTaskQuiet(hub, task, out, REAL_ENGINE_DEPS, () => new Engine(hub, null, null, REAL_ENGINE_DEPS).recheckExec(task, { check, after }), 1.0,
+        hubRunnerBusy(task));
+    }
+  } catch (error) {
+    if (error instanceof HubError) throw new ConfigError(error.message, error.code);
+    throw error;
+  }
+  const target = seen.target as [PyValue, PyValue, boolean];
+  if (args.dry_run === true) {
+    printJson(out, new Map<string, PyValue>([
+      ["dry_run", true], ["action", HUB_RECHECK_ACTION], ["preview", recheckPreview(hub, seen.ts as PyDict, task, target)], ["needs_yes", false], ["notes", notes],
+      ["state", seen.state ?? null],
+    ]));
+    return EXIT_OK;
+  }
+  if (args.json !== true) return printExecRechecked(out, task, result);
+  printJson(out, new Map<string, PyValue>([
+    ["task_id", task], ["attempt", purePathName(pyStrValue(target[0]))], ["check_ok", pyItem(result, "check_ok")], ["status", pyGet(result, "status")],
+    ["check_exit", pyGet(result, "check_exit")], ["scope_violations", pyGet(result, "scope_violations")], ["audit", seen.audit ?? null], ["notes", []],
+  ]));
+  return pyTruthy(pyItem(result, "check_ok")) ? EXIT_OK : EXIT_FAIL;
+}
+
+/** kit_roles._hub_recheck_target：recheckTarget 的结果与它报的错（二者有一）：令牌要先算完、过期先报，再照 exec-recheck 报为什么不能核验。 */
+function recheckTargetOf(hub: Hub, ts: PyDict | null, task: string): [[PyValue, PyValue, boolean] | null, HubError | null] {
+  try {
+    return [recheckTarget(hub, ts, task), null];
+  } catch (error) {
+    if (error instanceof HubError) return [null, error];
+    throw error;
+  }
+}
+
+/**
+ * kit_roles._hub_recheck_attempt：要核验的 attempt 目录（recheckTarget 交回的原样）、调度器记的状态、执行端的退出码、是不是接着被打断的那一次、checks/ 下已有的
+ * 检查轮次、ts.exec，照 canonicalJson 取 sha256；没有可核验的 absent。
+ */
+function recheckAttempt(ts: PyDict | null, target: [PyValue, PyValue, boolean] | null): string {
+  if (target === null) return "absent";
+  const [runDir, runExit, interrupted] = target;
+  const checks = purePathStr(pyStrValue(runDir), "checks");
+  const names = isDirectory(checks) ? readdirSync(checks).sort(cmpCodePoints) : [];
+  const facts = new Map<string, PyValue>([
+    ["run_dir", runDir], ["state", getState(pyStrValue(runDir))], ["run_exit", runExit], ["interrupted", interrupted], ["checks", names],
+    ["exec", pyItem(ts, "exec")],
+  ]);
+  return sha256Hex(encodeUtf8(canonicalJson(facts)));
+}
+
+/** kit_roles._hub_exec_busy：执行标记还在、持有它的进程活着或问不出死活（同 ownerBudget）。阶段停在 assigned 不算：接着核验被打断的那一次就是这样。 */
+function execBusy(hub: Hub, task: string): boolean {
+  const pid = markPid(hub, task);
+  return pyTruthy(pid) && REAL_ENGINE_DEPS.pidAlive(Number(pyIntOf(pid))) !== false;
+}
+
+/** kit_roles._hub_recheck_preview：要核验的 attempt 与它的状态、内核上次核验它的结论（ts.exec 记的是它时）、要进重活车道与车道里现在是谁。 */
+function recheckPreview(hub: Hub, ts: PyDict, task: string, target: [PyValue, PyValue, boolean]): PyDict {
+  const [runDir, runExit, interrupted] = target;
+  const exec = pyItem(ts, "exec");
+  const last = pyEq(pyGet(exec, "run_dir"), runDir)
+    ? new Map<string, PyValue>(["check_ok", "check_exit", "status", "scope_violations"].map((key) => [key, pyGet(exec, key)]))
+    : null;
+  return new Map<string, PyValue>([
+    ["task_id", task], ["attempt", purePathName(pyStrValue(runDir))], ["stage", pyItem(pyItem(pyItem(ts, "stages"), "5-exec"), "status")], ["interrupted", interrupted],
+    ["attempt_state", getState(pyStrValue(runDir))], ["run_exit", runExit], ["last_check", last], ["heavy_lane", true], ["lane_holder", heavyHolder(hub)],
+  ]);
+}
+
+/**
+ * kit_roles.cmd_hub_sweep（r3 第 239 轮，界面“解卡”的内核一半）：站主手动触发一次站主回归。owner-sweep.json 的标记设成待跑、指向当前末端（markOwnerSweep，
+ * 站主经 exclusive 动了 HEAD 时用的同一份），supervisor 下一轮照常起回归。已有一份在跑或待跑的拒绝（退出 3）；预览交令牌；--expect-state 在标记的文件锁里
+ * 重算令牌；标好之后记审计。启动器只在这条命令上把它交给 runConfig。
+ */
+export async function hubSweep(env: RolesEnv): Promise<number> {
+  const { args, out } = env;
+  replyMode(args, HUB_SWEEP_STATE_RE);
+  const seen: { state?: string; audit?: string; marker?: PyDict; running?: boolean } = {};
+  const notes: string[] = [];
+  let head: string;
+  let since: PyValue = null;
+  try {
+    const ctx = env.open();
+    const hub = new Hub(ctx.repo.root);
+    head = pyStrip(git(["rev-parse", "HEAD"], hub.repo));
+    const check = (marker: PyDict): void => {
+      const running = lockAlive(purePathStr(hub.root, ".owner-sweep"));
+      const token = `v1;sweep=${sweepFacts(head, marker, running)}`;
+      seen.state = token;
+      replyStale(token, args.expect_state ?? null, "", "", HUB_SWEEP_FACTS);
+      const busy = sweepBusy(marker, running);
+      if (busy !== null) {
+        if (args.dry_run !== true) throw new HubError(busy, EXIT_BLOCKED);
+        notes.push(`${busy}（这时确认会被拒绝）`);
+      }
+      seen.marker = marker;
+      seen.running = running;
+    };
+    const marker = readOwnerSweep(hub);
+    check(marker); // 确认时也先不拿锁核一遍：过期、拒收的什么也不碰（标记的锁文件也不建）
+    if (args.dry_run === true) {
+      if (!supervisorAlive(hub)) notes.push("现在没有在跑的 supervisor：标记会留到下一次 kit_hub.py run 才起回归");
+    } else {
+      const last = pyGet(marker, "last");
+      const before = last instanceof Map ? pyGet(last, "head") : null;
+      const data = await markOwnerSweep(hub, pyTruthy(before) ? pyStrValue(before) : head, head, ["config", "hub", "sweep"], check);
+      since = pyItem(data, "since");
+      await hub.appendEvent("owner.sweep_requested", [["head", head], ["since", since]]);
+      const lock = new DirLock(purePathStr(hub.root, ".lock")).acquire();
+      try {
+        seen.audit = appendHubAudit(ctx, HUB_SWEEP_ACTION, [["head", head], ["since", since], ["expect_state", args.expect_state ?? null]]);
+      } finally {
+        lock.release();
+      }
+    }
+  } catch (error) {
+    if (error instanceof HubError) throw new ConfigError(error.message, error.code);
+    throw error;
+  }
+  if (args.dry_run === true) {
+    printJson(out, new Map<string, PyValue>([
+      ["dry_run", true], ["action", HUB_SWEEP_ACTION], ["preview", sweepPreview(head, seen.marker as PyDict, seen.running === true)], ["needs_yes", false],
+      ["notes", notes], ["state", seen.state ?? null],
+    ]));
+  } else if (args.json === true) {
+    printJson(out, new Map<string, PyValue>([["pending", head], ["since", since], ["audit", seen.audit ?? null], ["notes", []]]));
+  } else {
+    out.print(`站主回归标成待跑了（末端 ${head.slice(0, 12)}）：supervisor 下一轮起回归，跑完记进 .agent/mailbox/ledger/owner-sweep.json，红了写信`);
+  }
+  return EXIT_OK;
+}
+
+/** kit_roles._hub_sweep_facts：末端、owner-sweep.json 的整份标记、有没有正在跑的站主回归，照 canonicalJson 取 sha256。 */
+function sweepFacts(head: string, marker: PyDict, running: boolean): string {
+  return sha256Hex(encodeUtf8(canonicalJson(new Map<string, PyValue>([["head", head], ["marker", marker], ["running", running]]))));
+}
+
+/** kit_roles._hub_sweep_busy：已有一份站主回归在跑或待跑时拒绝的说法；都没有是 null。 */
+function sweepBusy(marker: PyDict, running: boolean): string | null {
+  if (running) return "站主回归正在跑：等它跑完（结果记进 owner-sweep.json）再起";
+  const head = pyGet(marker, "head");
+  if (pyTruthy(pyGet(marker, "pending"))) return `已有一份站主回归待跑（末端 ${codePoints(pyTruthy(head) ? pyStrValue(head) : "").slice(0, 12).join("")}）：supervisor 会起它，不用再标`;
+  return null;
+}
+
+/** kit_roles._hub_sweep_preview：当前末端；上一次站主回归（末端、时刻、退出码、算不算过、一过性的几条、跑了几份门禁，没跑过是 null）；有没有在跑、待跑的。 */
+function sweepPreview(head: string, marker: PyDict, running: boolean): PyDict {
+  const last = pyGet(marker, "last");
+  const orEmpty = (value: PyValue): PyValue => (pyTruthy(value) ? value : []);
+  const shown = last instanceof Map ? new Map<string, PyValue>([
+    ["head", pyGet(last, "head")], ["at", pyGet(last, "at")], ["exit", pyGet(last, "exit")],
+    ["passed", pyEq(pyGet(last, "exit"), 0n) || pyTruthy(pyGet(last, "flaky"))], ["flaky", [...pyIter(orEmpty(pyGet(last, "flaky")))]],
+    ["gates", BigInt(pyLenValue(orEmpty(pyGet(last, "tests"))))],
+  ]) : null;
+  return new Map<string, PyValue>([["head", head], ["last", shown], ["running", running], ["pending", pyTruthy(pyGet(marker, "pending"))]]);
+}
+
 /** 对最近一次 attempt 重新核验（不重跑执行端）。 */
 export async function cmdExecRecheck(args: CommandArgs, out: CommandOut = new PyOut(), deps: EngineDeps = REAL_ENGINE_DEPS): Promise<number> {
   const hub = new Hub(findRepo(optional(args, "repo")));
   const task = text(args, "task");
   const result = await withTaskQuiet(hub, task, out, deps, () => new Engine(hub, null, null, deps).recheckExec(task));
+  return printExecRechecked(out, task, result);
+}
+
+/** kit_hub.exec_rechecked：重新核验之后告诉站主的一行（exec-recheck 与 config hub recheck 不带 --json 时，第 239 轮抽出），交回退出码：过了 0，没过 1。 */
+export function printExecRechecked(out: CommandOut, task: string, result: PyValue): number {
   const ok = pyTruthy(pyItem(result, "check_ok"));
   out.print(`${task} 执行阶段重新核验：${ok ? "通过" : "未通过"}（attempt 状态 ${pyStrValue(pyGet(result, "status"))}，check --fresh 退出码 `
     + `${pyStrValue(pyGet(result, "check_exit"))}，范围违规 ${pyStrValue(pyGet(result, "scope_violations"))}）`);

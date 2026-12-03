@@ -718,6 +718,8 @@ CONFIG_SAMPLES = [
      "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],
     ["config", "hub", "budget", "--task", "T072", "--attempts", "5", "--reason-b64", "QQ==", "--dry-run", "--json"],
+    ["config", "hub", "recheck", "--task", "T072", "--attempt", "attempt-002", "--dry-run", "--json"],
+    ["config", "hub", "sweep", "--expect-state", "v1;sweep=" + "0" * 64, "--json"],
     ["config", "preset", "show", "day"], ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"],
     ["config", "preset", "use", "day", "--expect-state=v1;config=x"], ["config", "preset", "diff", "a", "b"],
     ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],
@@ -772,6 +774,10 @@ def test_config_handoff_passes_the_parsed_arguments_and_the_context():
     budget = pd.config_handoff(args_of(["config", "hub", "budget", "--task", "T001", "--attempts", "5", "--reason-b64", "QQ=="]))
     assert budget["context"] == {"kit_root": str(pd.KIT_ROOT), "lock_wait_seconds": kit_config.LOCK_WAIT_SECONDS, "executable": sys.executable}
     assert "executable" not in pd.config_handoff(args_of(["config", "hub", "stop", "--task", "T001", "--body-b64", "QQ=="]))["context"]
+    # r3 第 239 轮：config hub recheck 重新核验时 TS 要跑调度器的 check --fresh，同样另带 executable；hub sweep 只改标记，不带
+    recheck = pd.config_handoff(args_of(["config", "hub", "recheck", "--task", "T001"]))
+    assert recheck["context"]["executable"] == sys.executable and recheck["attempt"] is None
+    assert "executable" not in pd.config_handoff(args_of(["config", "hub", "sweep", "--dry-run", "--json"]))["context"]
     assert pd.config_handoff(args_of(["--repo", "C:/a", "plugins", "list"]))["repo"] == "C:/a"
 
 

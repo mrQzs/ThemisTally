@@ -2029,6 +2029,205 @@ def _hub_budget_preview(task: str, plan: Dict[str, Any], reason: str) -> Dict[st
             "max_wall_seconds_total": plan["wall_total"], "chars": len(reason), "sha256_12": digest[:12]}
 
 
+# --- hub recheck、hub sweep（站主解卡：重新核验 attempt、手动触发站主回归，r3 第 239 轮）------------------------------
+
+HUB_RECHECK_ACTION = "hub.recheck"
+#: hub recheck 的令牌：v1;task=…;attempt=…。task 同 hub reply 的 task 项；attempt 是要重新核验的那一个（_hub_recheck_attempt：目录、调度器记的
+#: 状态、执行端的退出码、是不是接着被打断的那一次、它下面已有的检查轮次、内核上次核验记下的 exec），没有可核验的是 absent。预览之后别人先
+#: 重新核验了、attempt 记了结论、执行阶段换了 attempt，确认都退出 4
+HUB_RECHECK_STATE_RE = re.compile("v1;task=(?:[0-9a-f]{64}|absent);attempt=(?:[0-9a-f]{64}|absent)")
+HUB_RECHECK_FACTS = (("task", "主任务 %(task)s 的状态"), ("attempt", "主任务 %(task)s 要重新核验的 attempt"))
+HUB_ATTEMPT_RE = re.compile("attempt-[0-9]{3}")
+HUB_EXEC_BUSY = "%s 的执行端正在办：等它交付再重新核验"
+HUB_SWEEP_ACTION = "hub.sweep"
+#: hub sweep 的令牌：v1;sweep=…，一项：末端、owner-sweep.json 的标记与有没有正在跑的站主回归（_hub_sweep_facts）
+HUB_SWEEP_STATE_RE = re.compile("v1;sweep=[0-9a-f]{64}")
+HUB_SWEEP_FACTS = (("sweep", "站主回归的标记、末端或在跑的回归"),)
+
+
+def cmd_hub_recheck(args: Any) -> int:
+    """config hub recheck（r3 第 239 轮，界面“解卡”的内核一半）：做的事同 kit_hub.py exec-recheck（同一份 recheck_target 与
+    Engine.recheck_exec：不重跑执行端、不占 attempt，check --fresh 在重活车道里跑，结果照常作为执行端的交差信给协调人）。--attempt 写明要核验
+    哪一个（只能是 exec-recheck 会选的那一个）；--dry-run --json 交预览与令牌，执行端正在办写进 notes。确认时先不拿锁核一遍（令牌过期退出 4，
+    执行端正在办退出 3），runner 正在办手上这一步也不等、退出 3；拿到它的锁之后在 recheck_exec 里重新核对、重新核验，交差信落下之后记审计。"""
+    return _run(_hub_recheck, args)
+
+
+def _hub_recheck(args: Any) -> int:
+    _hub_reply_mode(args, HUB_RECHECK_STATE_RE)
+    task = _hub_task_arg(args.task)
+    attempt = _hub_attempt_arg(args.attempt)
+    kh = _kit_hub("config hub recheck")
+    seen: Dict[str, Any] = {}
+    notes: List[str] = []
+    try:
+        repo = _kc()._repo(args.repo)
+        hub = kh.Hub(repo.root)
+
+        def check(_state: Any, ts: Any) -> None:
+            target, refused = _hub_recheck_target(kh, hub, ts, task)
+            seen["state"] = token = "v1;task=%s;attempt=%s" % (_hub_reply_task(kh, ts), _hub_recheck_attempt(kh, ts, target))
+            _hub_reply_stale(token, args.expect_state, task, "", HUB_RECHECK_FACTS)
+            if _hub_exec_busy(kh, hub, task):
+                if not args.dry_run:
+                    raise kh.HubError(HUB_EXEC_BUSY % task, kh.EXIT_BLOCKED)
+                notes.append(HUB_EXEC_BUSY % task + "（这时确认会被拒绝，稍后再试）")
+            if refused is not None:
+                raise refused
+            if attempt is not None and Path(target[0]).name != attempt:
+                raise kh.HubError("%s 要重新核验的是 %s，不是 --attempt 给的 %s" % (task, Path(target[0]).name, attempt), EXIT_USAGE)
+            seen["ts"], seen["target"] = ts, target
+
+        def after(result: Dict[str, Any]) -> None:
+            with kh.DirLock(hub.root / ".lock"):
+                seen["audit"] = _kc().append_hub_audit(repo, HUB_RECHECK_ACTION, {
+                    "task": task, "attempt": Path(seen["target"][0]).name, "interrupted": seen["target"][2],
+                    "expect_state": args.expect_state, "check_ok": result["check_ok"], "check_exit": result.get("check_exit"),
+                    "status": result.get("status"), "scope_violations": result.get("scope_violations")})
+
+        state = hub.load_state()
+        check(state, state["tasks"].get(task))
+        if not args.dry_run:
+            busy = HUB_RUNNER_BUSY % task  # runner 正在办手上这一步也不等（同 hub budget）
+            with kh.task_quiet(hub, task, wait=1.0, busy=busy):
+                result = kh.Engine(hub).recheck_exec(task, check=check, after=after)
+    except kh.HubError as exc:
+        raise _error(str(exc), exc.code)
+    if args.dry_run:
+        _print_json({"dry_run": True, "action": HUB_RECHECK_ACTION, "preview": _hub_recheck_preview(kh, hub, seen["ts"], task, seen["target"]),
+                     "needs_yes": False, "notes": notes, "state": seen["state"]})
+        return EXIT_OK
+    if not args.json:
+        return kh.exec_rechecked(task, result)
+    _print_json({"task_id": task, "attempt": Path(seen["target"][0]).name, "check_ok": result["check_ok"], "status": result.get("status"),
+                 "check_exit": result.get("check_exit"), "scope_violations": result.get("scope_violations"), "audit": seen["audit"],
+                 "notes": []})
+    return EXIT_OK if result["check_ok"] else EXIT_FAIL
+
+
+def _hub_attempt_arg(value: Optional[str]) -> Optional[str]:
+    """--attempt 是 attempt 的目录名：attempt 加 - 与三位数字，整串匹配；没给是 None。"""
+    if value is not None and not HUB_ATTEMPT_RE.fullmatch(value):
+        raise _error("--attempt 要写 attempt 的目录名（例如 attempt-003）：%s" % value, EXIT_USAGE)
+    return value
+
+
+def _hub_recheck_target(kh: Any, hub: Any, ts: Any, task: str) -> Tuple[Any, Any]:
+    """kit_hub.recheck_target 的结果与它报的错（二者有一）：令牌要先算完、过期先报，再照 exec-recheck 报为什么不能核验。"""
+    try:
+        return kh.recheck_target(hub, ts, task), None
+    except kh.HubError as exc:
+        return None, exc
+
+
+def _hub_recheck_attempt(kh: Any, ts: Any, target: Any) -> str:
+    """hub recheck 令牌的 attempt 一项：要核验的 attempt 目录（recheck_target 交回的原样）、调度器记的状态、执行端的退出码、是不是接着被打断的
+    那一次、checks/ 下已有的检查轮次、ts["exec"]，照 kit_hub.canonical_json 写出来取 sha256；没有可核验的是 absent。"""
+    if target is None:
+        return "absent"
+    run_dir, run_exit, interrupted = target
+    checks = Path(run_dir) / "checks"
+    facts = {"run_dir": run_dir, "state": kh.pd.get_state(Path(run_dir)), "run_exit": run_exit, "interrupted": interrupted,
+             "checks": sorted(path.name for path in checks.iterdir()) if checks.is_dir() else [], "exec": ts["exec"]}
+    return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
+
+
+def _hub_exec_busy(kh: Any, hub: Any, task: str) -> bool:
+    """执行端正在办：执行标记还在、持有它的进程活着或问不出死活（同 kit_hub.owner_budget）。阶段停在 assigned 不算：接着核验被打断的
+    那一次就是这样。"""
+    mark = kh.exec_marks(hub) / ("%s.json" % task)
+    pid = json.loads(kh.read_text(mark) or "{}").get("pid") if mark.is_file() else None
+    return bool(pid) and kh.pd.pid_alive(int(pid)) is not False
+
+
+def _hub_recheck_preview(kh: Any, hub: Any, ts: Dict[str, Any], task: str, target: Any) -> Dict[str, Any]:
+    """预览：主任务、要核验的 attempt、执行阶段的状态、是不是接着被打断的那一次、调度器记的 attempt 状态与执行端的退出码、内核上次核验这个
+    attempt 的结论（ts["exec"] 记的是它时；不是它、没核验过是 null）、要进重活车道（check --fresh 总在车道里跑）与车道里现在是谁。"""
+    run_dir, run_exit, interrupted = target
+    last = ts["exec"] if ts["exec"].get("run_dir") == run_dir else None
+    return {"task_id": task, "attempt": Path(run_dir).name, "stage": ts["stages"]["5-exec"]["status"], "interrupted": interrupted,
+            "attempt_state": kh.pd.get_state(Path(run_dir)), "run_exit": run_exit,
+            "last_check": None if last is None else {key: last.get(key) for key in ("check_ok", "check_exit", "status", "scope_violations")},
+            "heavy_lane": True, "lane_holder": kh.heavy_holder(hub)}
+
+
+def cmd_hub_sweep(args: Any) -> int:
+    """config hub sweep（r3 第 239 轮，界面“解卡”的内核一半）：站主手动触发一次站主回归。owner-sweep.json 的标记设成待跑、指向当前末端
+    （kit_hub.mark_owner_sweep，站主经 exclusive 动了 HEAD 时用的同一份），supervisor 下一轮照常起回归，命令里不跑。已有一份在跑或待跑的拒绝
+    （退出 3）；--dry-run --json 交预览与令牌；--expect-state 在标记的文件锁里重算令牌；标好之后记审计。"""
+    return _run(_hub_sweep, args)
+
+
+def _hub_sweep(args: Any) -> int:
+    _hub_reply_mode(args, HUB_SWEEP_STATE_RE)
+    kh = _kit_hub("config hub sweep")
+    seen: Dict[str, Any] = {}
+    notes: List[str] = []
+    try:
+        repo = _kc()._repo(args.repo)
+        hub = kh.Hub(repo.root)
+        head = kh.git(["rev-parse", "HEAD"], hub.repo).strip()
+
+        def check(marker: Dict[str, Any]) -> None:
+            running = kh.lock_alive(hub.root / ".owner-sweep")
+            seen["state"] = token = "v1;sweep=%s" % _hub_sweep_facts(kh, head, marker, running)
+            _hub_reply_stale(token, args.expect_state, "", "", HUB_SWEEP_FACTS)
+            busy = _hub_sweep_busy(marker, running)
+            if busy is not None:
+                if not args.dry_run:
+                    raise kh.HubError(busy, kh.EXIT_BLOCKED)
+                notes.append(busy + "（这时确认会被拒绝）")
+            seen["marker"], seen["running"] = marker, running
+
+        marker = kh.read_owner_sweep(hub)
+        check(marker)  # 确认时也先不拿锁核一遍：过期、拒收的什么也不碰（标记的锁文件也不建）
+        if args.dry_run:
+            if not kh.supervisor_alive(hub):
+                notes.append("现在没有在跑的 supervisor：标记会留到下一次 kit_hub.py run 才起回归")
+        else:
+            before = (marker.get("last") or {}).get("head") if isinstance(marker.get("last"), dict) else None
+            data = kh.mark_owner_sweep(hub, before or head, head, ["config", "hub", "sweep"], check=check)
+            hub.append_event("owner.sweep_requested", head=head, since=data["since"])
+            with kh.DirLock(hub.root / ".lock"):
+                seen["audit"] = _kc().append_hub_audit(repo, HUB_SWEEP_ACTION, {
+                    "head": head, "since": data["since"], "expect_state": args.expect_state})
+    except kh.HubError as exc:
+        raise _error(str(exc), exc.code)
+    if args.dry_run:
+        _print_json({"dry_run": True, "action": HUB_SWEEP_ACTION, "preview": _hub_sweep_preview(head, seen["marker"], seen["running"]),
+                     "needs_yes": False, "notes": notes, "state": seen["state"]})
+    elif args.json:
+        _print_json({"pending": head, "since": data["since"], "audit": seen["audit"], "notes": []})
+    else:
+        print("站主回归标成待跑了（末端 %s）：supervisor 下一轮起回归，跑完记进 .agent/mailbox/ledger/owner-sweep.json，红了写信" % head[:12])
+    return EXIT_OK
+
+
+def _hub_sweep_facts(kh: Any, head: str, marker: Dict[str, Any], running: bool) -> str:
+    """hub sweep 令牌的一项：末端、owner-sweep.json 的整份标记、有没有正在跑的站主回归，照 kit_hub.canonical_json 写出来取 sha256。"""
+    facts = {"head": head, "marker": marker, "running": running}
+    return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
+
+
+def _hub_sweep_busy(marker: Dict[str, Any], running: bool) -> Optional[str]:
+    """已有一份站主回归在跑或待跑时拒绝的说法；都没有是 None。"""
+    if running:
+        return "站主回归正在跑：等它跑完（结果记进 owner-sweep.json）再起"
+    if marker.get("pending"):
+        return "已有一份站主回归待跑（末端 %s）：supervisor 会起它，不用再标" % str(marker.get("head") or "")[:12]
+    return None
+
+
+def _hub_sweep_preview(head: str, marker: Dict[str, Any], running: bool) -> Dict[str, Any]:
+    """预览：当前末端；上一次站主回归（owner-sweep.json 的 last：末端、时刻、门禁基准的退出码、算不算过、一过性的几条、跑了几份门禁，没跑过是
+    null）；有没有正在跑的、有没有待跑的。退出码不是 0 但红的几条单跑都过了（flaky）照通过算，同 owner_sweep_run。"""
+    last = marker.get("last") if isinstance(marker.get("last"), dict) else None
+    shown = None if last is None else {
+        "head": last.get("head"), "at": last.get("at"), "exit": last.get("exit"), "passed": last.get("exit") == 0 or bool(last.get("flaky")),
+        "flaky": list(last.get("flaky") or []), "gates": len(last.get("tests") or [])}
+    return {"head": head, "last": shown, "running": running, "pending": bool(marker.get("pending"))}
+
+
 # --- hub turns（一个主任务或一个阶段的逐回合记录，r3 第 236 轮）-------------------------
 
 #: --task 收主任务号（同 HUB_TASK_RE），或者主任务号接 - 与一个阶段（HUB_STAGES 的九个，含两个 JEV），整串匹配

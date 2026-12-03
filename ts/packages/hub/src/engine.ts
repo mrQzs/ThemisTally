@@ -23,7 +23,7 @@ import {
 } from "./constants.ts";
 import { dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
-import { interruptedAttempt, noteCarry, reworkCarry } from "./exec.ts";
+import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
 import { type GatePostDeps, REAL_GATE_POST_DEPS, acceptGatePost, applyCandidate, ensureWorktree, seedWhitebox } from "./gatepost.ts";
 import { LaneBusy, withHeavyLane } from "./heavy.ts";
 import { removeInputs, stageInputs } from "./inputs.ts";
@@ -120,6 +120,12 @@ export function settledState(hub: Hub): HubState {
 export interface Landing {
   handlePass(state: StateLike, meta: ReadonlyMap<string, string>): Promise<void>;
   afterLand(main: string): Promise<void>;
+}
+
+/** config hub recheck 给 recheckExec 的两个钩子（kit_hub.Engine.recheck_exec 的 check、after，第 239 轮）。 */
+export interface RecheckHooks {
+  readonly check?: (state: HubState, ts: PyDict | null) => void;
+  readonly after?: (exec: PyValue) => void;
 }
 
 export class Engine implements Landing {
@@ -847,32 +853,24 @@ export class Engine implements Landing {
 
   /**
    * 站主命令 exec-recheck：对最近一次 attempt 重新核验，不重跑执行端、不占新的尝试次数。
-   * 只在执行阶段判为失败、attempt 目录还在时可用；结果照常作为执行端的交付信送给协调人。
+   * 只在执行阶段判为失败、attempt 目录还在时可用；结果照常作为执行端的交付信送给协调人。第 239 轮：核验哪一个由 recheckTarget 定（config hub recheck
+   * 的预览也用它）；config hub recheck 另给 hooks.check（读出状态之后、别的核对之前：令牌）与 hooks.after（交差信落下之后：审计）。
    */
-  async recheckExec(main: string): Promise<PyValue> {
+  async recheckExec(main: string, hooks: RecheckHooks = {}): Promise<PyValue> {
     const state = this.hub.loadState();
     const ts = pyGet(state.tasks(), main) as PyDict | null;
-    if (ts === null) throw new HubError(`没有登记主任务 ${main}`, EXIT_USAGE);
-    let runDir = pyGet(pyItem(ts, "exec"), "run_dir");
-    let runExit = pyGet(pyItem(ts, "exec"), "run_exit");
-    const status = pyItem(pyItem(pyItem(ts, "stages"), "5-exec"), "status");
-    if (pyEq(status, "assigned") && !pyTruthy(runDir)) {
-      // 第 27 轮：hub 在执行端跑完、内核核验做到一半时被杀（系统内存紧张，后台进程被收掉）：
-      // attempt 已经跑完，开工信早已读掉，阶段停在 assigned，没人再办。接着做核验，不重跑执行端
-      const found = interruptedAttempt(this.hub, ts);
-      runDir = found;
-      runExit = pyGet(loads(readText(purePathStr(found, "state.json")) || "{}"), "exit_code");
+    hooks.check?.(state, ts);
+    const [runDir, runExit, interrupted] = recheckTarget(this.hub, ts, main);
+    if (interrupted) {
       dict(pyItem(ts, "contract"), "[]=").set("dispatched", true);
       await this.hub.appendEvent("exec.resumed", [["task", main], ["run_dir", runDir]]);
-    } else if (!pyEq(status, "failed") || !pyTruthy(runDir) || !isDirectory(pathArg(runDir))) {
-      throw new HubError("只有执行阶段判为失败、attempt 目录还在时，或者执行被打断、停在 assigned 时，才能重新核验"
-        + `（现在：${pyStrValue(status)}）`, EXIT_USAGE);
     }
-    const fields = await finishExec(this.hub, ts, pathArg(runDir), runExit as bigint | null, this.deps);
+    const fields = await finishExec(this.hub, ts as PyDict, pathArg(runDir), runExit as bigint | null, this.deps);
     fields.set("验证", `（站主 exec-recheck 重新核验，没有重跑执行端）${pyStrValue(pyItem(fields, "验证"))}`);
     const exec = pyItem(ts, "exec");
     await this.hub.appendEvent("exec.rechecked", [["task", main], ["run_dir", runDir], ["check_ok", pyItem(exec, "check_ok")]]);
-    await this.finishKernelStage(state, ts, "exec-step", "5-exec", fields, pyItem(exec, "check_ok"));
+    await this.finishKernelStage(state, ts as PyDict, "exec-step", "5-exec", fields, pyItem(exec, "check_ok"));
+    hooks.after?.(exec);
     return pyItem(ts, "exec");
   }
 

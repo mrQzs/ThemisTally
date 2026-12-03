@@ -233,6 +233,8 @@ TS_CONFIG_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
                                  "dry_run", "expect_state", "json"),
     ("config", "hub", "stop"): ("repo", "task", "body_b64", "dry_run", "expect_state", "json"),
     ("config", "hub", "budget"): ("repo", "task", "attempts", "reason_b64", "dry_run", "expect_state", "json"),
+    ("config", "hub", "recheck"): ("repo", "task", "attempt", "dry_run", "expect_state", "json"),
+    ("config", "hub", "sweep"): ("repo", "dry_run", "expect_state", "json"),
     ("config", "hub", "set"): ("repo", "post", "profile", "fallback", "yes", "dry_run", "json", "expect_state"),
     ("config", "hub", "unset"): ("repo", "post", "yes", "dry_run", "json", "expect_state"),
     ("config", "quizs", "providers"): ("repo", "json"),
@@ -10644,6 +10646,8 @@ def config_handoff(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
 #: 转交时 context 另带 executable（sys.executable）的 config 命令（r3 第 234 轮）：config hub budget 追加时要跑调度器的 derive-json、validate
 #: （kit_hub.run_pd），TS 的 hub 没有 sys.executable，照 hub 的转交（kit_hub.hub_handoff 的 executable）由启动器给
 TS_CONFIG_PYTHON = (("config", "hub", "budget"),)
+#: 第 239 轮：config hub recheck 重新核验时跑调度器的 check --fresh（同 exec-recheck）
+TS_CONFIG_PYTHON = TS_CONFIG_PYTHON + (("config", "hub", "recheck"),)
 
 
 def dispatcher_handoff(args: argparse.Namespace, impl: Dict[str, str]) -> Optional[Dict[str, Any]]:

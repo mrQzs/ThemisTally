@@ -1818,6 +1818,7 @@ def retire_attempts(hub: Hub, ts: Dict[str, Any], reason: str) -> List[str]:
             if code != 0:
                 problems.append("%s 没能记成 ABANDONED：%s" % (run_dir.name, tail(out, 3)))
                 continue
+        problems += remove_orphan_dirs(hub, ts, run_dir)  # 第 239 轮（候选 #122②）：登记早没了、只剩目录的，cleanup 会拒删
         worktree = json.loads(read_text(run_dir / "meta.json") or "{}").get("worktree")
         if worktree and Path(worktree).exists():
             # 没开跑的没有候选记录，cleanup 怕丢改动拒绝；worktree 里确实没有改动才强制删
@@ -1826,6 +1827,61 @@ def retire_attempts(hub: Hub, ts: Dict[str, Any], reason: str) -> List[str]:
             if code != 0:
                 problems.append("%s 的 worktree 没删掉：%s" % (run_dir.name, tail(out, 3)))
     return problems
+
+
+def orphan_attempt_dirs(hub: Hub, run_dir: Path) -> List[Path]:
+    """派遣根目录下属于这个 attempt、git 却没登记的目录（第 239 轮，候选 #122②）。调度器给 attempt 建的目录（执行的 worktree、check --fresh 的
+    验收副本、integrate 的副本）都以“仓库名前 16 个字符-合同 task_id 前 24 个字符-a 加三位 attempt 号-”开头，task_id 与 attempt 号取这个
+    attempt 的 meta.json：名字对得上记录的才算。meta 读不出这两项、派遣根目录读不出（配置坏了）时一个也不算。"""
+    meta = json.loads(read_text(run_dir / "meta.json") or "{}")
+    task_id, number = meta.get("task_id"), meta.get("attempt_no")
+    if not isinstance(task_id, str) or type(number) is not int:
+        return []
+    try:
+        root = worktree_root(hub.repo)
+    except pd.DispatchError:
+        return []
+    if not root.is_dir():
+        return []
+    prefix = "%s-%s-a%03d-" % (hub.repo.name[:16], task_id[:24], number)
+    registered = registered_worktrees(hub)
+    return [path for path in sorted(root.iterdir()) if path.name.startswith(prefix) and path_key(str(path)) not in registered]
+
+
+def remove_orphan_dirs(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> List[str]:
+    """删掉 orphan_attempt_dirs 找到的目录（第 239 轮，候选 #122②）：不跟联接（remove_tree_unlinked），删了记 attempt.orphan_removed；删不干净的
+    如实交回（task cleanup 报“没做完”）。12-03 C 盘被写满时，派遣根目录里 T074–T088 的这类目录 cleanup 因“不是登记的 worktree”拒删，
+    bun 的 node_modules 联接让 Git Bash 的 rm 也删不动，站主只好用 cmd 的 rd /s /q 手删。"""
+    problems: List[str] = []
+    for path in orphan_attempt_dirs(hub, run_dir):
+        try:
+            remove_tree_unlinked(path)
+        except OSError:
+            problems.append("%s 的目录 %s 没登记、没删干净" % (run_dir.name, path))
+            continue
+        hub.append_event("attempt.orphan_removed", task=ts["task"], attempt=run_dir.name, path=str(path))
+    return problems
+
+
+def remove_tree_unlinked(path: Path) -> None:
+    """删一整棵目录，不跟链接（第 239 轮，候选 #122②）：联接与符号链接只删它本身（os.unlink 在 Windows 上照删目录联接），不进去，
+    shutil.rmtree 遇到目录联接会进去删里面的；只读的文件先改回可写；按长路径删（nul 这类保留设备名也删得掉）。"""
+    _remove_unlinked(long_path(path))
+
+
+def _remove_unlinked(path: str) -> None:
+    if pd.is_link_or_junction(path):
+        os.unlink(path)
+        return
+    if not os.path.isdir(path):
+        os.chmod(path, stat.S_IWRITE)
+        os.unlink(path)
+        return
+    with os.scandir(path) as entries:
+        names = [entry.name for entry in entries]
+    for name in names:
+        _remove_unlinked(os.path.join(path, name))
+    os.rmdir(path)
 
 
 def tidy_finished(hub: Hub, ts: Dict[str, Any], reason: str) -> List[str]:
@@ -4200,6 +4256,24 @@ def interrupted_attempt(hub: Hub, ts: Dict[str, Any]) -> Path:
     return latest
 
 
+def recheck_target(hub: Hub, ts: Optional[Dict[str, Any]], main: str) -> Tuple[str, Optional[int], bool]:
+    """exec-recheck 要重新核验的 attempt（第 239 轮从 Engine.recheck_exec 拆出，config hub recheck 的预览也用）：交回（attempt 目录, 执行端的
+    退出码, 是不是接着核验被打断的那一次），什么也不改。目录照 ts["exec"] 记的原样交回（接着核验的是 str(Path)），账本里的写法不变。"""
+    if ts is None:
+        raise HubError("没有登记主任务 %s" % main, EXIT_USAGE)
+    run_dir = ts["exec"].get("run_dir")
+    run_exit = ts["exec"].get("run_exit")
+    if ts["stages"]["5-exec"]["status"] == "assigned" and not run_dir:
+        # 第 27 轮：hub 在执行端跑完、内核核验做到一半时被杀（系统内存紧张，后台进程被收掉）：
+        # attempt 已经跑完，开工信早已读掉，阶段停在 assigned，没人再办。接着做核验，不重跑执行端
+        found = interrupted_attempt(hub, ts)
+        return str(found), json.loads(read_text(found / "state.json") or "{}").get("exit_code"), True
+    if ts["stages"]["5-exec"]["status"] != "failed" or not run_dir or not Path(run_dir).is_dir():
+        raise HubError("只有执行阶段判为失败、attempt 目录还在时，或者执行被打断、停在 assigned 时，才能重新核验"
+                       "（现在：%s）" % ts["stages"]["5-exec"]["status"], EXIT_USAGE)
+    return run_dir, run_exit, False
+
+
 def attempts_left(hub: Hub, ts: Dict[str, Any]) -> Optional[int]:
     """合同预算还剩几次 attempt（调度器按 task_id 跨版本累计）；读不到合同时为 None。"""
     try:
@@ -6485,14 +6559,24 @@ def read_owner_sweep(hub: Hub) -> Dict[str, Any]:
 def mark_owner_moved(hub: Hub, before: str, after: str, command: Sequence[str]) -> None:
     """站主经 exclusive 动了 HEAD（第 61 轮）：记下要在新末端上跑的门禁回归与落地预演，由 supervisor 起子进程
     在后台跑（owner_sweep）。连着动了几次只跑最新的末端，since 留着第一次之前的末端，信里列出这期间的提交。"""
+    mark_owner_sweep(hub, before, after, command)
+    hub.append_event("owner.moved", before=before, after=after)
+
+
+def mark_owner_sweep(hub: Hub, before: str, after: str, command: Sequence[str],
+                     check: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+    """把站主回归标成待跑、指向末端 after（mark_owner_moved 的本体，第 239 轮拆出，config hub sweep 也用）：已经待跑的 since 留着第一次之前的
+    末端，不然是 before。check(标记) 在标记的文件锁里、改之前（config hub sweep 的令牌与拒收）；交回写下的标记。"""
     path = owner_sweep_path(hub)
     path.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(path.with_name(".owner-sweep.lock")):
         data = read_owner_sweep(hub)
+        if check is not None:
+            check(data)
         since = data.get("since") if data.get("pending") else before
         data.update(pending=True, head=after, since=since, command=list(command)[:6], at=utc_now())
         write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-    hub.append_event("owner.moved", before=before, after=after)
+    return data
 
 
 def owner_sweep(hub: Hub) -> Optional[Tuple[bool, str]]:
@@ -8314,30 +8398,26 @@ class Engine:
         self.hub.deliver({"from": agent, "to": COORDINATOR, "task-id": "%s-%s" % (ts["task"], suffix),
                           "in-reply-to": "none", "type": "交付"}, fields)
 
-    def recheck_exec(self, main: str) -> Dict[str, Any]:
+    def recheck_exec(self, main: str, check: Optional[Callable[[Dict[str, Any], Optional[Dict[str, Any]]], None]] = None,
+                     after: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """站主命令 exec-recheck：对最近一次 attempt 重新核验，不重跑执行端、不占新的尝试次数。
-        只在执行阶段判为失败、attempt 目录还在时可用；结果照常作为执行端的交付信送给协调人。"""
+        只在执行阶段判为失败、attempt 目录还在时可用；结果照常作为执行端的交付信送给协调人。
+        第 239 轮：核验哪一个由 recheck_target 定（config hub recheck 的预览也用它）；config hub recheck 另给 check(state, ts)（读出状态之后、
+        别的核对之前：令牌）与 after(ts["exec"])（交差信落下之后：审计）。"""
         state = self.hub.load_state()
         ts = state["tasks"].get(main)
-        if ts is None:
-            raise HubError("没有登记主任务 %s" % main, EXIT_USAGE)
-        run_dir = ts["exec"].get("run_dir")
-        run_exit = ts["exec"].get("run_exit")
-        if ts["stages"]["5-exec"]["status"] == "assigned" and not run_dir:
-            # 第 27 轮：hub 在执行端跑完、内核核验做到一半时被杀（系统内存紧张，后台进程被收掉）：
-            # attempt 已经跑完，开工信早已读掉，阶段停在 assigned，没人再办。接着做核验，不重跑执行端
-            found = interrupted_attempt(self.hub, ts)
-            run_dir = str(found)
-            run_exit = json.loads(read_text(found / "state.json") or "{}").get("exit_code")
+        if check is not None:
+            check(state, ts)
+        run_dir, run_exit, interrupted = recheck_target(self.hub, ts, main)
+        if interrupted:
             ts["contract"]["dispatched"] = True
             self.hub.append_event("exec.resumed", task=main, run_dir=run_dir)
-        elif ts["stages"]["5-exec"]["status"] != "failed" or not run_dir or not Path(run_dir).is_dir():
-            raise HubError("只有执行阶段判为失败、attempt 目录还在时，或者执行被打断、停在 assigned 时，才能重新核验"
-                           "（现在：%s）" % ts["stages"]["5-exec"]["status"], EXIT_USAGE)
         fields = finish_exec(self.hub, ts, Path(run_dir), run_exit)
         fields["验证"] = "（站主 exec-recheck 重新核验，没有重跑执行端）" + fields["验证"]
         self.hub.append_event("exec.rechecked", task=main, run_dir=run_dir, check_ok=ts["exec"]["check_ok"])
         self.finish_kernel_stage(state, ts, "exec-step", "5-exec", fields, ok=ts["exec"]["check_ok"])
+        if after is not None:
+            after(ts["exec"])
         return ts["exec"]
 
     def worker_turns(self, agent: str, task_id: str, ts: Dict[str, Any], texts: List[str], workspace: Path,
@@ -8983,8 +9063,13 @@ def cmd_exec_recheck(args: argparse.Namespace) -> int:
     hub = Hub(find_repo(args.repo))
     with task_quiet(hub, args.task):  # 不和正在跑的 hub 抢状态
         result = Engine(hub).recheck_exec(args.task)
+    return exec_rechecked(args.task, result)
+
+
+def exec_rechecked(task: str, result: Dict[str, Any]) -> int:
+    """重新核验之后告诉站主的一行（exec-recheck 与 config hub recheck 不带 --json 时，第 239 轮抽出），交回退出码：过了 0，没过 1。"""
     print("%s 执行阶段重新核验：%s（attempt 状态 %s，check --fresh 退出码 %s，范围违规 %s）" % (
-        args.task, "通过" if result["check_ok"] else "未通过", result.get("status"), result.get("check_exit"),
+        task, "通过" if result["check_ok"] else "未通过", result.get("status"), result.get("check_exit"),
         result.get("scope_violations")))
     return EXIT_OK if result["check_ok"] else EXIT_FAIL
 
@@ -9634,6 +9719,71 @@ def owner_sweep_tick(hub: Hub, holder: Dict[str, Any]) -> bool:
     return True
 
 
+#: 第 239 轮（候选 #122③）：仓库所在盘的可用空间低于这么多字节，supervisor 给站主写阻塞信（照常调度）
+DISK_LOW_BYTES = 3 * 1024 ** 3
+#: 同一档多久最多写一封。档按可用空间的 GB 数往上取整：低于 3 GB、低于 2 GB、低于 1 GB 各是一档，掉到更低一档马上写
+DISK_LETTER_SECONDS = 6 * 3600
+DISK_GB = 1024 ** 3
+DISK_LOW_FILE = "disk-low.json"
+
+
+def disk_free(path: Path) -> Tuple[int, int]:
+    """path 所在盘的（总字节, 可用字节）（第 239 轮）：shutil.disk_usage。TS 的 statfs 交同样的两个数（blocks、bfree 各乘 bsize，12-03 在 Node 与
+    Bun 上量过，与这里相同）。"""
+    usage = shutil.disk_usage(str(path))
+    return usage.total, usage.free
+
+
+def disk_tick(hub: Hub) -> Optional[int]:
+    """supervisor 的一轮里顺带看一次仓库所在盘（第 239 轮，候选 #122③）；读不出可用空间就不管，不影响调度。交回 disk_watch 的。"""
+    try:
+        total, free = disk_free(hub.repo)
+    except OSError:
+        return None
+    return disk_watch(hub, total, free)
+
+
+def disk_watch(hub: Hub, total: int, free: int) -> Optional[int]:
+    """可用空间低于 DISK_LOW_BYTES 时给站主写一封阻塞信（第 239 轮，候选 #122③），同一档 DISK_LETTER_SECONDS 之内只写一封；各档最近一封的
+    时刻记在 ledger/disk-low.json。交回这次写信的档（GB），没写是 None。12-03 01:2xZ C 盘只剩 0.4 GB，T095 的基线核验连着两轮红在
+    ENOSPC，站主是看到检查红了才知道。"""
+    if free >= DISK_LOW_BYTES:
+        return None
+    tier = free // DISK_GB + 1
+    path = hub.root / "ledger" / DISK_LOW_FILE
+    try:
+        data = json.loads(read_text(path) or "{}")
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    now = utc_now()
+    if disk_letter_recent(data.get(str(tier)), now):
+        return None
+    data[str(tier)] = now
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + LF)
+    hub.append_event("disk.low", tier=tier, free=free, total=total)
+    hub.deliver({"from": KERNEL, "to": OWNER, "task-id": "none", "in-reply-to": "none", "type": "阻塞"},
+                {"摘要": "仓库所在的盘只剩 %.1f GB 可用（低于 %d GB）：检查、依赖安装与派遣随时会红在磁盘写满（ENOSPC）" % (free / DISK_GB, tier),
+                 "提交": "无",
+                 "验证": "supervisor 每轮看一次仓库所在盘的可用空间：可用 %d 字节，共 %d 字节；低于 %d GB 写信" % (
+                     free, total, DISK_LOW_BYTES // DISK_GB),
+                 "偏离": "无",
+                 "需协调人决定": "请站主清理磁盘（系统临时目录里测试漏删的临时目录、派遣根目录下已结项主任务的目录，后者用 kit_hub.py task cleanup）。"
+                                "调度照常进行；同一档 %d 小时之内不再写，掉到更低一档马上再写" % (DISK_LETTER_SECONDS // 3600),
+                 "证据": ".agent/mailbox/ledger/%s" % DISK_LOW_FILE})
+    return tier
+
+
+def disk_letter_recent(last: Any, now: str) -> bool:
+    """这一档上一封信（disk-low.json 记的 UTC 时刻）离 now 不到 DISK_LETTER_SECONDS。没记、记的读不出都算不近。"""
+    try:
+        seconds = (_dt.datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ") - _dt.datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ")).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return 0 <= seconds < DISK_LETTER_SECONDS
+
+
 def cmd_owner_sweep(args: argparse.Namespace) -> int:
     hub = Hub(find_repo(args.repo))
     hub.ensure()
@@ -9722,6 +9872,7 @@ def supervise(hub: Hub, args: argparse.Namespace, parallel: int) -> int:
             try:
                 pending, live, spawned = supervise_tick(hub, args, parallel, children, failures)
                 owner_sweep_tick(hub, sweeper)
+                disk_tick(hub)  # 第 239 轮（候选 #122③）
             except Exception as exc:  # noqa: BLE001  第 24 轮：一次意外不能让所有主任务都停下
                 hub.append_event("supervisor.error", error="%s: %s" % (type(exc).__name__, exc))
                 print("supervisor 这一轮出错，稍后再试：%s: %s" % (type(exc).__name__, exc), flush=True)

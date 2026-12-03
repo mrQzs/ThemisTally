@@ -1905,7 +1905,8 @@ FLOW_ALWAYS = {"accept_gate_post": ("run_supervised",), "apply_candidate": ("mkd
                "rehearse_landing": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks"),
                "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks")}  # 第 208 轮：单跑同门禁基准，照记录注入
 #: ⑤h2：没有 ts 参数的流程函数（重放与比较时 ts 记成 None）
-FLOW_NO_TS = ("owner_sweep", "mark_owner_moved", "ts_install_if_stale")
+FLOW_NO_TS = ("owner_sweep", "mark_owner_moved", "ts_install_if_stale",
+              "disk_watch")  # 第 239 轮（候选 #122③）：参数是仓库、总字节与可用字节
 #: ⑤h2：内层名与它换掉的属性名不同的（ts_install_if_stale 的 runner：重放时 runner 为 None，走 pd.run_supervised）
 FLOW_ATTR = {"ts_runner": "run_supervised", "Engine.verify_delivery": "verify_delivery", "Engine.auto_jev": "auto_jev",  # ⑤i1：Engine 的两个方法
              "Hub.deliver": "deliver",  # ⑤i2：peek_deliver 包的
@@ -2455,6 +2456,8 @@ def _flow_inner_call(name, args, kwargs):
         return {"fn": name, "argv": [str(item) for item in args[1]], "timeout": timeout}
     if name == "worktree_root":
         return {"fn": name, "repo": str(args[0])}
+    if name == "disk_free":  # 第 239 轮：看的是哪个目录所在的盘
+        return {"fn": name, "path": str(args[0])}
     if name == "mkdtemp":  # kit_hub 只用关键字传 prefix 与 dir
         return {"fn": name, "prefix": kwargs.get("prefix"), "dir": kwargs.get("dir")}
     if name == "load_locked_batteries":  # ⑤g2
@@ -2823,6 +2826,10 @@ def op_hub_contract_flow(request):
         # 第 191 轮：决策记录的时刻也跟钉住的时钟走（TS 的决策客户端用 base/clock 的 utcNow，钉住期间本来就是钉住的时刻）：
         # 给站主的 JEV 信写第一次与最近一次的时刻
         codekit_decisions.utc_now = kit_hub.utc_now
+    # 第 239 轮（候选 #122③）：supervisor 每轮看一次仓库所在盘。契约不看这台机器的真盘（C 盘常在 3 GB 上下，信随机器而变）：缺省交一个够大的数，
+    # 用例换掉、剧本给了的照换掉的（同 hub_probe.ts 的 diskFree）
+    saved.setdefault("disk_free", kit_hub.disk_free)
+    kit_hub.disk_free = lambda _path: (1 << 40, 1 << 40)
     for name in replaced:
         setattr(_flow_target(name), _flow_attr(name), _flow_install(name, saved[name], lambda inner, _fn: _flow_injector(inner, queue, roots)))
     # ⑤i1 手写场景：照剧本交回的内层函数（runner 另由 _flow_call 用），调用完还原
@@ -2940,9 +2947,10 @@ def op_hub_audit_samples(request):
     import conftest  # noqa: E402
     import test_kit_hub as cases  # noqa: E402
 
-    # 这里手搭的 autouse 夹具只有这三个：两个文件里再加了，采样会悄悄少搭一个（第 ⑤d 片撞过：Engine 的用例因此走了另一条路）
+    # 这里手搭的 autouse 夹具只有这四个：两个文件里再加了，采样会悄悄少搭一个（第 ⑤d 片撞过：Engine 的用例因此走了另一条路）。
+    # 第 239 轮 test_kit_hub 加了 roomy_disk
     found = sorted(_autouse_fixtures(ROOT / "tests" / "test_kit_hub.py") + _autouse_fixtures(ROOT / "tests" / "conftest.py"))
-    if found != ["no_ambient_quizs", "pi_knows_every_flag", "python_kernel_impl"]:
+    if found != ["no_ambient_quizs", "pi_knows_every_flag", "python_kernel_impl", "roomy_disk"]:
         return {"ok": False, "error": "AUTOUSE_CHANGED", "names": found}
 
     def plain(value):
@@ -3347,9 +3355,10 @@ def op_hub_audit_samples(request):
                 kwargs["monkeypatch"] = patch
             # 第 ⑤d 片：pytest 每条用例先搭的 autouse 夹具——test_kit_hub 的 pi_knows_every_flag（pi 认得全部参数、内核当成干净、
             # 协调人的内核代办关掉）与 conftest 的 python_kernel_impl（调度器的选择文件钉成不存在）、no_ambient_quizs（第 148 轮：
-            # 不看这台机器上线用的 QUIZS_*，用例自己设的才算）
+            # 不看这台机器上线用的 QUIZS_*，用例自己设的才算）；test_kit_hub 的 roomy_disk（第 239 轮：disk_free 一律交 1 TB，同重放时的缺省）
             raw(cases.pi_knows_every_flag)(patch)
             raw(conftest.no_ambient_quizs)(patch)
+            raw(cases.roomy_disk)(patch)
             if "pi_dispatch" in sys.modules:
                 patch.setattr(sys.modules["pi_dispatch"], "KERNEL_IMPL_PATH", tmp / "no-kernel-impl.json")
             if "engine_env" in params:  # test_kit_hub 自己的夹具（建信箱、换掉 worktree 与 role_prompt）

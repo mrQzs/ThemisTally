@@ -585,15 +585,26 @@ const ownerSweepLock = (hub: Hub): string => purePathStr(purePathParent(ownerSwe
  * 动了几次只跑最新的末端，since 留着第一次之前的末端，信里列出这期间的提交。
  */
 export async function markOwnerMoved(hub: Hub, before: string, after: string, command: readonly string[]): Promise<void> {
+  await markOwnerSweep(hub, before, after, command);
+  await hub.appendEvent("owner.moved", [["before", before], ["after", after]]);
+}
+
+/**
+ * kit_hub.mark_owner_sweep（markOwnerMoved 的本体，第 239 轮拆出，config hub sweep 也用）：把站主回归标成待跑、指向末端 after；已经待跑的 since
+ * 留着第一次之前的末端，不然是 before。check（标记）在标记的文件锁里、改之前（config hub sweep 的令牌与拒收）；交回写下的标记。
+ */
+export async function markOwnerSweep(hub: Hub, before: string, after: string, command: readonly string[],
+  check: ((marker: PyDict) => void) | null = null): Promise<PyDict> {
   pathMkdir(purePathParent(ownerSweepPath(hub)), true, true);
-  await withFileLock(ownerSweepLock(hub), () => {
+  return withFileLock(ownerSweepLock(hub), () => {
     const data = readOwnerSweep(hub);
+    check?.(data);
     const since = pyTruthy(pyGet(data, "pending")) ? pyGet(data, "since") : before;
     const updates: [string, PyValue][] = [["pending", true], ["head", after], ["since", since], ["command", command.slice(0, 6)], ["at", utcNow()]];
     for (const [key, value] of updates) data.set(key, value);
     writeOwnerSweep(hub, data);
+    return data;
   });
-  await hub.appendEvent("owner.moved", [["before", before], ["after", after]]);
 }
 
 /**

@@ -2472,6 +2472,151 @@
       "required": [
         "command",
         "repo",
+        "task",
+        "attempt",
+        "dry_run",
+        "expect_state",
+        "json",
+        "context"
+      ],
+      "properties": {
+        "command": {
+          "const": [
+            "config",
+            "hub",
+            "recheck"
+          ]
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "type": "string"
+        },
+        "attempt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "expect_state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "executable",
+            "kit_root",
+            "lock_wait_seconds"
+          ],
+          "properties": {
+            "kit_root": {
+              "type": "string"
+            },
+            "lock_wait_seconds": {
+              "type": "number"
+            },
+            "executable": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "repo",
+        "dry_run",
+        "expect_state",
+        "json",
+        "context"
+      ],
+      "properties": {
+        "command": {
+          "const": [
+            "config",
+            "hub",
+            "sweep"
+          ]
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "expect_state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kit_root",
+            "lock_wait_seconds"
+          ],
+          "properties": {
+            "kit_root": {
+              "type": "string"
+            },
+            "lock_wait_seconds": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "repo",
         "json",
         "context"
       ],

@@ -140,6 +140,8 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
       "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],
     ["config", "hub", "budget", "--task", "T072", "--attempts", "5", "--reason-b64", "QQ==", "--dry-run", "--json"],
+    ["config", "hub", "recheck", "--task", "T072", "--attempt", "attempt-002", "--dry-run", "--json"],
+    ["config", "hub", "sweep", "--expect-state", `v1;sweep=${"0".repeat(64)}`, "--json"],
     ["config", "quizs", "providers", "--json"], ["config", "quizs", "live"],
     ["config", "preset", "save", "day", "--description", "d", "--roles", "execution"], ["config", "preset", "use", "day", "--expect-state=v1;config=x"],
     ["config", "preset", "diff", "a", "b"], ["config", "preset", "remove", "day", "--dry-run", "--json"], ["config", "doctor", "--record", "t.v1"],
@@ -251,6 +253,34 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     for (const key of ["task", "attempts", "reason_b64", "dry_run", "expect_state", "json"] as const) {
       const { [key]: _dropped, ...without } = budget;
       expect(schemaErrors("pyargs-v1", without), `budget 缺 ${key}`).not.toEqual([]);
+    }
+  });
+
+  it("config hub recheck 与 config hub sweep（第 239 轮）：task 是字符串，attempt 是字符串或 null，expect_state 是字符串或 null，开关是布尔；recheck 的 context 另带 executable；缺哪个、多一个都不过", () => {
+    const context = { kit_root: "C:/k", lock_wait_seconds: 5 };
+    const recheck = {
+      command: ["config", "hub", "recheck"], repo: null, task: "T072", attempt: "attempt-002", dry_run: true, expect_state: null, json: true,
+      context: { ...context, executable: "C:/py/python.exe" },
+    };
+    const sweep = { command: ["config", "hub", "sweep"], repo: "C:/r", dry_run: false, expect_state: `v1;sweep=${"0".repeat(64)}`, json: false, context };
+    expect(schemaErrors("pyargs-v1", recheck)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...recheck, attempt: null }), "没给 --attempt").toEqual([]);
+    expect(schemaErrors("pyargs-v1", sweep)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...recheck, context }), "recheck 的 context 缺 executable").not.toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...sweep, context: recheck.context }), "sweep 的 context 不带 executable").not.toEqual([]);
+    for (const [key, value] of [["task", null], ["attempt", 2], ["dry_run", "true"], ["expect_state", 4], ["json", null], ["attempts", 5]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...recheck, [key]: value }), `recheck 的 ${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const [key, value] of [["dry_run", 1], ["expect_state", false], ["json", "yes"], ["task", "T072"]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...sweep, [key]: value }), `sweep 的 ${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["task", "attempt", "dry_run", "expect_state", "json", "context"] as const) {
+      const { [key]: _dropped, ...without } = recheck;
+      expect(schemaErrors("pyargs-v1", without), `recheck 缺 ${key}`).not.toEqual([]);
+    }
+    for (const key of ["repo", "dry_run", "expect_state", "json", "context"] as const) {
+      const { [key]: _dropped, ...without } = sweep;
+      expect(schemaErrors("pyargs-v1", without), `sweep 缺 ${key}`).not.toEqual([]);
     }
   });
 });

@@ -62,7 +62,9 @@ export interface RolesArgs {
   /** hub budget 的 --attempts（argparse 的 int）与 --reason-b64（原样字符串），r3 第 234 轮；hub stop 只用 --task、--body-b64 与预览、令牌 */
   readonly attempts?: bigint | number;
   readonly reason_b64?: string;
-  /** 启动器的 context：hub budget 另带 executable（pi_dispatch.TS_CONFIG_PYTHON：追加时跑调度器用的 Python） */
+  /** hub recheck 的 --attempt（attempt 的目录名，没给是 null），r3 第 239 轮 */
+  readonly attempt?: string | null;
+  /** 启动器的 context：hub budget 与 hub recheck 另带 executable（pi_dispatch.TS_CONFIG_PYTHON：追加、重新核验时跑调度器用的 Python） */
   readonly context?: { readonly executable?: unknown };
   readonly host?: string | null;
   readonly cadence_seconds?: bigint | number | null;

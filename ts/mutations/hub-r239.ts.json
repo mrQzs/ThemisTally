@@ -1,0 +1,325 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "packages/contracts/test/hub-r239.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 239 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS 令牌不算 attempt",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const token = `v1;task=${replyTask(ts)};attempt=${recheckAttempt(ts, target)}`;",
+      "new": "const token = `v1;task=${replyTask(ts)};attempt=absent`;"
+    },
+    {
+      "name": "T02 TS 令牌不算主任务",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const token = `v1;task=${replyTask(ts)};attempt=${recheckAttempt(ts, target)}`;",
+      "new": "const token = `v1;task=absent;attempt=${recheckAttempt(ts, target)}`;"
+    },
+    {
+      "name": "T03 TS attempt 一项不算检查轮次",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"checks\", names],",
+      "new": "[\"checks\", []],"
+    },
+    {
+      "name": "T04 TS attempt 一项不算 exec",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    [\"exec\", pyItem(ts, \"exec\")],",
+      "new": "    [\"exec\", null],"
+    },
+    {
+      "name": "T05 TS --expect-state 不比",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "replyStale(token, args.expect_state ?? null, task, \"\", HUB_RECHECK_FACTS);",
+      "new": "replyStale(token, null, task, \"\", HUB_RECHECK_FACTS);"
+    },
+    {
+      "name": "T06 TS 执行端在办也照核验",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "        if (args.dry_run !== true) throw new HubError(hubExecBusy(task), EXIT_BLOCKED);",
+      "new": ""
+    },
+    {
+      "name": "T07 TS 执行端在办的提醒不进 notes",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "        notes.push(`${hubExecBusy(task)}（这时确认会被拒绝，稍后再试）`);",
+      "new": ""
+    },
+    {
+      "name": "T08 TS 不核 --attempt",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "if (attempt !== null && name !== attempt) throw",
+      "new": "if (false) throw"
+    },
+    {
+      "name": "T09 TS runner 在办也等",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "{ check, after }), 1.0,\n        hubRunnerBusy(task));",
+      "new": "{ check, after }), 1.0,\n        null);"
+    },
+    {
+      "name": "T10 TS 确认时不先核一遍",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    check(state, pyGet(state.tasks(), task) as PyDict | null);\n    if (args.dry_run !== true) {",
+      "new": "    if (args.dry_run === true) check(state, pyGet(state.tasks(), task) as PyDict | null);\n    if (args.dry_run !== true) {"
+    },
+    {
+      "name": "T11 TS 审计记的结论写死",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"check_ok\", pyItem(exec, \"check_ok\")], [\"check_exit\", pyGet(exec, \"check_exit\")],",
+      "new": "[\"check_ok\", true], [\"check_exit\", pyGet(exec, \"check_exit\")],"
+    },
+    {
+      "name": "T12 TS 没过也退出 0",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  return pyTruthy(pyItem(result, \"check_ok\")) ? EXIT_OK : EXIT_FAIL;",
+      "new": "  return EXIT_OK;"
+    },
+    {
+      "name": "T13 TS 上次核验的结论不看是不是这个 attempt",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const last = pyEq(pyGet(exec, \"run_dir\"), runDir)",
+      "new": "const last = true"
+    },
+    {
+      "name": "T14 TS 车道里是谁写死",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"lane_holder\", heavyHolder(hub)]",
+      "new": "[\"lane_holder\", null]"
+    },
+    {
+      "name": "T15 TS 核验之后不调 after",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    hooks.after?.(exec);",
+      "new": ""
+    },
+    {
+      "name": "T16 TS 接着核验的不标 interrupted",
+      "file": "ts/packages/hub/src/exec.ts",
+      "old": "\"exit_code\"), true];",
+      "new": "\"exit_code\"), false];"
+    },
+    {
+      "name": "T17 TS CONFIG_COMMANDS 没有 recheck",
+      "file": "ts/packages/config/src/cli.ts",
+      "old": "  \"config hub recheck\",\n",
+      "new": ""
+    },
+    {
+      "name": "T18 TS 启动器没交 hubRecheck",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "const hubRecheck = args.command.join(\" \") === \"config hub recheck\" ? (await import(\"@themis/hub/commands\")).hubRecheck : null;",
+      "new": "const hubRecheck = null;"
+    },
+    {
+      "name": "T19 TS recheck 不设内核用的 Python",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (typeof executable === \"string\") setKernelPython(executable);",
+      "new": ""
+    },
+    {
+      "name": "T20 TS pyargs-v1 的 recheck 不要 executable",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "            \"executable\",\n            \"kit_root\",\n            \"lock_wait_seconds\"",
+      "new": "            \"kit_root\",\n            \"lock_wait_seconds\""
+    },
+    {
+      "name": "U01 TS sweep 令牌不算标记",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "new Map<string, PyValue>([[\"head\", head], [\"marker\", marker], [\"running\", running]])",
+      "new": "new Map<string, PyValue>([[\"head\", head], [\"running\", running]])"
+    },
+    {
+      "name": "U02 TS sweep 令牌不算在跑的回归",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "new Map<string, PyValue>([[\"head\", head], [\"marker\", marker], [\"running\", running]])",
+      "new": "new Map<string, PyValue>([[\"head\", head], [\"marker\", marker]])"
+    },
+    {
+      "name": "U03 TS sweep --expect-state 不比",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "replyStale(token, args.expect_state ?? null, \"\", \"\", HUB_SWEEP_FACTS);",
+      "new": "replyStale(token, null, \"\", \"\", HUB_SWEEP_FACTS);"
+    },
+    {
+      "name": "U04 TS 待跑的照标",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "if (pyTruthy(pyGet(marker, \"pending\"))) return",
+      "new": "if (false) return"
+    },
+    {
+      "name": "U05 TS 在跑的照标",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  if (running) return \"站主回归正在跑",
+      "new": "  if (false) return \"站主回归正在跑"
+    },
+    {
+      "name": "U06 TS 拒收的退出码不是 3",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "        if (args.dry_run !== true) throw new HubError(busy, EXIT_BLOCKED);",
+      "new": "        if (args.dry_run !== true) throw new HubError(busy, EXIT_USAGE);"
+    },
+    {
+      "name": "U07 TS since 不取上一次回归的末端",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "const data = await markOwnerSweep(hub, pyTruthy(before) ? pyStrValue(before) : head, head,",
+      "new": "const data = await markOwnerSweep(hub, head, head,"
+    },
+    {
+      "name": "U08 TS 账本记 owner.moved",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "await hub.appendEvent(\"owner.sweep_requested\", [[\"head\", head], [\"since\", since]]);",
+      "new": "await hub.appendEvent(\"owner.moved\", [[\"before\", since], [\"after\", head]]);"
+    },
+    {
+      "name": "U09 TS 一过性的不算过",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "pyEq(pyGet(last, \"exit\"), 0n) || pyTruthy(pyGet(last, \"flaky\"))",
+      "new": "pyEq(pyGet(last, \"exit\"), 0n)"
+    },
+    {
+      "name": "U10 TS 门禁份数写死",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"gates\", BigInt(pyLenValue(orEmpty(pyGet(last, \"tests\"))))]",
+      "new": "[\"gates\", 0n]"
+    },
+    {
+      "name": "U11 TS 预览也标",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    if (args.dry_run === true) {\n      if (!supervisorAlive(hub))",
+      "new": "    if (false) {\n      if (!supervisorAlive(hub))"
+    },
+    {
+      "name": "U12 TS CONFIG_COMMANDS 没有 sweep",
+      "file": "ts/packages/config/src/cli.ts",
+      "old": "  \"config hub sweep\",\n",
+      "new": ""
+    },
+    {
+      "name": "U13 TS 启动器没交 hubSweep",
+      "file": "ts/packages/cli/src/main.ts",
+      "old": "const hubSweep = args.command.join(\" \") === \"config hub sweep\" ? (await import(\"@themis/hub/commands\")).hubSweep : null;",
+      "new": "const hubSweep = null;"
+    },
+    {
+      "name": "Q01 TS 名字不看 attempt 号",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "-a${String(number).padStart(3, \"0\")}-`;",
+      "new": "-a`;"
+    },
+    {
+      "name": "Q02 TS 登记着的也删",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "    .filter((path) => !registered.has(pathKey(path)));",
+      "new": "    .filter(() => true);"
+    },
+    {
+      "name": "Q03 TS meta 没有 task_id 也算",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "if (typeof taskId !== \"string\" || typeof number !== \"bigint\") return [];",
+      "new": "if (false) return [];"
+    },
+    {
+      "name": "Q04 TS attempt_no 是字符串也算",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "|| typeof number !== \"bigint\") return [];",
+      "new": "|| number === null) return [];"
+    },
+    {
+      "name": "Q05 TS 派遣根目录读不出照报错",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "    root = purePathStr(await deps.worktreeRoot(hub.repo));\n  } catch (error) {\n    if (error instanceof DispatchError) return [];",
+      "new": "    root = purePathStr(await deps.worktreeRoot(hub.repo));\n  } catch (error) {\n    if (error instanceof TypeError) return [];"
+    },
+    {
+      "name": "Q06 TS 跟进联接删",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  const info = lstatSync(path);\n  if (info.isSymbolicLink()) {",
+      "new": "  const info = statSync(path);\n  if (info.isSymbolicLink()) {"
+    },
+    {
+      "name": "Q08 TS 删了不记账",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "    await hub.appendEvent(\"attempt.orphan_removed\", [[\"task\", pyItem(ts, \"task\")], [\"attempt\", purePathName(runDir)], [\"path\", path]]);",
+      "new": "    void ts;"
+    },
+    {
+      "name": "Q09 TS 结项收尾不清没登记的目录",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "    problems.push(...(await removeOrphanDirs(hub, ts, runDir, deps))); // 第 239 轮",
+      "new": "    // 第 239 轮"
+    },
+    {
+      "name": "L01 TS 正好 3 GB 也写",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (free >= DISK_LOW_BYTES) return null;",
+      "new": "  if (free > DISK_LOW_BYTES) return null;"
+    },
+    {
+      "name": "L02 TS 档写死",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  const tier = Math.floor(free / DISK_GB) + 1;",
+      "new": "  const tier = 3;"
+    },
+    {
+      "name": "L03 TS 同一档 6 小时之内也写",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (diskLetterRecent(record.get(String(tier)) ?? null, now)) return null;",
+      "new": ""
+    },
+    {
+      "name": "L04 TS 满 6 小时还算近",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  return seconds >= 0 && seconds < DISK_LETTER_SECONDS;",
+      "new": "  return seconds >= 0 && seconds <= DISK_LETTER_SECONDS;"
+    },
+    {
+      "name": "L05 TS 记在以后的也算近",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  return seconds >= 0 && seconds < DISK_LETTER_SECONDS;",
+      "new": "  return seconds < DISK_LETTER_SECONDS;"
+    },
+    {
+      "name": "L06 TS 记的读不出算近",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (before === null || current === null) return false;",
+      "new": "  if (before === null || current === null) return true;"
+    },
+    {
+      "name": "L07 TS 不记这一档的时刻",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  record.set(String(tier), now);",
+      "new": ""
+    },
+    {
+      "name": "L08 TS 不记 disk.low",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  await hub.appendEvent(\"disk.low\", [[\"tier\", BigInt(tier)], [\"free\", BigInt(free)], [\"total\", BigInt(total)]]);",
+      "new": ""
+    },
+    {
+      "name": "L09 TS GB 数不照 Python 的 %.1f",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "${pyFixed(free / DISK_GB, 1)}",
+      "new": "${(free / DISK_GB).toFixed(1)}"
+    },
+    {
+      "name": "L10 TS supervisor 不看盘",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "        await diskTick(hub, deps); // 第 239 轮（候选 #122③）",
+      "new": ""
+    }
+  ]
+}

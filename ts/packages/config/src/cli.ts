@@ -39,6 +39,8 @@ export const CONFIG_COMMANDS = [
   "config hub reply",
   "config hub stop",
   "config hub budget",
+  "config hub recheck",
+  "config hub sweep",
   ...PROBE_COMMANDS.map((path) => `config ${path}`),
   ...PLUGINS_ACTIONS.map((action) => `plugins ${action}`),
 ];
@@ -100,7 +102,8 @@ function runPlugins(args: PluginsArgs & WriteModeArgs, kit: Kit, lockWait: numbe
 
 /**
  * hubMetrics：config hub metrics 与 config hub turns 要的 hub 统计（r3 第 228、236 轮）；hubReply：config hub reply 的落信（第 231 轮）；hubStop、hubBudget：config hub stop
- * 的停止与 config hub budget 的追加预算（第 234 轮）。启动器只在各自那条命令上交来（hub 包依赖 config，这里引不到它）。
+ * 的停止与 config hub budget 的追加预算（第 234 轮）；hubRecheck、hubSweep：config hub recheck 的重新核验与 config hub sweep 的站主回归标记（第 239 轮）。
+ * 启动器只在各自那条命令上交来（hub 包依赖 config，这里引不到它）。
  */
 export async function runConfig(
   args: ConfigArgs & WriteArgs & WriteModeArgs & { readonly context?: ConfigContext },
@@ -109,6 +112,8 @@ export async function runConfig(
   hubReply: HubReplyCommand | null = null,
   hubStop: HubReplyCommand | null = null,
   hubBudget: HubReplyCommand | null = null,
+  hubRecheck: HubReplyCommand | null = null,
+  hubSweep: HubReplyCommand | null = null,
 ): Promise<number> {
   const kitRoot = args.context?.kit_root;
   const rawWait = args.context?.lock_wait_seconds;
@@ -145,10 +150,15 @@ export async function runConfig(
       }
       case "config hub reply":
       case "config hub stop":
-      case "config hub budget": {
-        // kit_config.HUB_OWNER_COMMANDS（第 231、234 轮）：预览与令牌比的是信箱与合同里的事实、拿的是信箱的锁，不走写模式
+      case "config hub budget":
+      case "config hub recheck":
+      case "config hub sweep": {
+        // kit_config.HUB_OWNER_COMMANDS（第 231、234、239 轮）：预览与令牌比的是信箱、合同与站主回归标记里的事实、拿的是信箱的锁，不走写模式
         const path = args.command.join(" ");
-        const command = path === "config hub reply" ? hubReply : path === "config hub stop" ? hubStop : hubBudget;
+        const commands: Record<string, HubReplyCommand | null> = {
+          "config hub reply": hubReply, "config hub stop": hubStop, "config hub budget": hubBudget, "config hub recheck": hubRecheck, "config hub sweep": hubSweep,
+        };
+        const command = commands[path] ?? null;
         if (command === null) throw new ConfigError(`内部错误：启动器没有交来 hub 的这条命令（${path}）`);
         return await command({ args: args as unknown as RolesArgs, out, open: () => writeContext(args, kit, lockWait, out), hubMetrics });
       }

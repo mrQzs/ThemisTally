@@ -185,7 +185,10 @@ export async function main(argv: readonly string[]): Promise<number> {
       const hubReply = args.command.join(" ") === "config hub reply" ? (await import("@themis/hub/commands")).hubReply : null;
       const hubStop = args.command.join(" ") === "config hub stop" ? (await import("@themis/hub/commands")).hubStop : null;
       const hubBudget = args.command.join(" ") === "config hub budget" ? (await import("@themis/hub/commands")).hubBudget : null;
-      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics, hubReply, hubStop, hubBudget);
+      // config hub recheck 与 sweep（第 239 轮）用 hub 包的重新核验与站主回归的标记
+      const hubRecheck = args.command.join(" ") === "config hub recheck" ? (await import("@themis/hub/commands")).hubRecheck : null;
+      const hubSweep = args.command.join(" ") === "config hub sweep" ? (await import("@themis/hub/commands")).hubSweep : null;
+      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics, hubReply, hubStop, hubBudget, hubRecheck, hubSweep);
     } catch (error) {
       return crash(out, error);
     }

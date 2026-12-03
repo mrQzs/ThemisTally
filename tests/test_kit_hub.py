@@ -54,6 +54,13 @@ def pi_knows_every_flag(monkeypatch):
     monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, {k: v for k, v in kh.ROSTER[kh.COORDINATOR].items() if k != "routing"})
 
 
+@pytest.fixture(autouse=True)
+def roomy_disk(monkeypatch):
+    """第 239 轮（候选 #122③）：supervisor 每轮看一次仓库所在盘，低于 3 GB 给站主写信。用例不看这台机器的真盘（C 盘常在 3 GB 上下，
+    信随机器而变）：一律当盘上还有 1 TB，测这项的用例自己换 disk_free。"""
+    monkeypatch.setattr(kh, "disk_free", lambda path: (1 << 40, 1 << 40))
+
+
 @pytest.fixture
 def kernel_routing(monkeypatch):
     monkeypatch.setitem(kh.ROSTER, kh.COORDINATOR, dict(kh.ROSTER[kh.COORDINATOR], routing="kernel"))
@@ -13037,3 +13044,177 @@ def test_the_exec_delivery_reconciles_old_gate_changes_with_the_contract_table(t
     assert kh.gate_compat_report(hub, ts, folder) is None and "门禁对账" not in kh.finish_exec(hub, ts, folder, 0)
     (folder / "candidate.json").write_text(json.dumps({"tree": record["tree"]}), encoding="utf-8")
     assert kh.gate_compat_report(hub, ts, folder) is None
+
+
+# --- 第 239 轮：候选 #122 的磁盘残留（②结项收尾清掉派遣根目录下没登记的 attempt 目录，③supervisor 盯仓库所在盘的可用空间）---------------
+
+
+def orphan_env(tmp_path, monkeypatch):
+    """派遣根目录 roots 下 t001-doc 两个 attempt 的目录：attempt-001（INTEGRATED，执行的 worktree 与验收副本都没登记，worktree 里的
+    node_modules 有一个指向 roots 外面的目录联接），attempt-002（NEEDS_REVIEW，worktree 是登记过的真 worktree）；另有名字对不上记录的几个。
+    run_pd 换成记账的假函数（mark 照写 state.json，cleanup 删 meta 记的 worktree）。"""
+    import _winapi
+    repo, head = git_repo(tmp_path)
+    roots = tmp_path / "worktrees"
+    roots.mkdir()
+    monkeypatch.setattr(kh, "worktree_root", lambda repo_path: roots)
+    calls = []
+
+    def fake_pd(hub_, args, timeout=600):
+        calls.append(list(args))
+        if args[0] == "mark":
+            (Path(args[1]) / "state.json").write_text(json.dumps({"state": args[2]}), encoding="utf-8")
+        elif args[0] == "cleanup":
+            worktree = json.loads((Path(args[1]) / "meta.json").read_text(encoding="utf-8"))["worktree"]
+            if Path(worktree).exists():
+                kh.git(["worktree", "remove", "--force", worktree], repo)
+        return 0, "ok"
+
+    monkeypatch.setattr(kh, "run_pd", fake_pd)
+    hub = kh.Hub(repo)
+    hub.ensure()
+    prefix = "%s-t001-doc-a%03d-"
+    keep = tmp_path / "keep"  # 目录联接指向这里：删的时候不能进去
+    keep.mkdir()
+    (keep / "pkg.js").write_text("// 别的地方的依赖" + LF, encoding="utf-8")
+    runs = repo / ".agent" / "runs" / "t001-doc"
+    dirs = {}
+    for number, state in ((1, "INTEGRATED"), (2, "NEEDS_REVIEW")):
+        run_dir = runs / ("attempt-%03d" % number)
+        run_dir.mkdir(parents=True)
+        (run_dir / "state.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+        worktree = roots / ((prefix % (repo.name[:16], number)) + "abcd1234")
+        (run_dir / "meta.json").write_text(json.dumps({"task_id": "t001-doc", "attempt_no": number, "worktree": str(worktree)}), encoding="utf-8")
+        dirs[number] = worktree
+    (dirs[1] / "node_modules" / ".bin").mkdir(parents=True)
+    (dirs[1] / "src.txt").write_text("候选", encoding="utf-8")
+    readonly = dirs[1] / "node_modules" / ".bin" / "tool.cmd"
+    readonly.write_text("@echo off", encoding="utf-8")
+    os.chmod(readonly, stat.S_IREAD)
+    _winapi.CreateJunction(str(keep), str(dirs[1] / "node_modules" / "pkg"))
+    verify = roots / ((prefix % (repo.name[:16], 1)) + "verify-xyz98765")
+    (verify / "tests").mkdir(parents=True)
+    kh.git(["worktree", "add", "-q", "--detach", str(dirs[2]), head], repo)
+    others = [roots / ((prefix % (repo.name[:16], 9)) + "nobody00"),  # attempt-009：.agent/runs 里没有这条记录
+              roots / ("%s-t002-web-a001-other000" % repo.name[:16]),  # 别的主任务
+              roots / ("%s-hub-t001-base-stage000" % repo.name[:16])]  # 阶段 worktree：归 remove_workspaces 管
+    for path in others:
+        path.mkdir()
+    ts = make_ts()
+    return repo, hub, ts, roots, keep, dirs, verify, others, calls
+
+
+@pytest.mark.skipif(os.name != "nt", reason="目录联接只在 Windows 上有")
+def test_finished_tasks_remove_unregistered_attempt_dirs_without_following_junctions(tmp_path, monkeypatch):
+    """第 239 轮（候选 #122②）：12-03 C 盘被写满，派遣根目录里已结项主任务的 attempt 目录有的登记早没了，task cleanup 因“不是登记的 worktree”
+    拒删，bun 的 node_modules 联接让 Git Bash 的 rm 也删不动。结项收尾（task cleanup 同一份）把名字对得上本任务某个 attempt 记录、git 没登记的
+    目录删掉：联接只删它本身，指向的目录原样留着；登记着的照旧交给调度器的 cleanup；名字对不上记录的不动。"""
+    repo, hub, ts, roots, keep, dirs, verify, others, calls = orphan_env(tmp_path, monkeypatch)
+    assert kh.orphan_attempt_dirs(hub, repo / ".agent" / "runs" / "t001-doc" / "attempt-001") == [dirs[1], verify]
+    assert kh.orphan_attempt_dirs(hub, repo / ".agent" / "runs" / "t001-doc" / "attempt-002") == []  # 登记着的不算
+    assert kh.retire_attempts(hub, ts, "收尾") == []
+    assert not dirs[1].exists() and not verify.exists() and (keep / "pkg.js").read_text(encoding="utf-8") == "// 别的地方的依赖" + LF
+    assert all(path.is_dir() for path in others)
+    # attempt-001 的 worktree 先删了，调度器的 cleanup 只说一句“已不存在”；attempt-002 照旧先记 ABANDONED、再由 cleanup 删登记的 worktree
+    second = str(repo / ".agent" / "runs" / "t001-doc" / "attempt-002")
+    assert calls == [["mark", second, "ABANDONED", "--reason", "收尾"], ["cleanup", second]] and not dirs[2].exists()
+    removed = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
+    assert [(e["task"], e["attempt"], e["path"]) for e in removed if e["event"] == "attempt.orphan_removed"] == [
+        ("T001", "attempt-001", str(dirs[1])), ("T001", "attempt-001", str(verify))]
+    assert kh.retire_attempts(hub, ts, "收尾") == []  # 收尾过的再跑一次，什么也不剩、不报
+
+
+@pytest.mark.skipif(os.name != "nt", reason="目录联接只在 Windows 上有")
+def test_orphan_dirs_need_the_attempt_record_and_a_readable_root(tmp_path, monkeypatch):
+    """名字对不上记录（meta.json 没有 task_id 或 attempt_no、attempt_no 不是整数）、派遣根目录读不出（配置坏了）时一个也不删；删不干净的
+    照“没做完”交回，账本不记。"""
+    repo, hub, ts, roots, keep, dirs, verify, others, calls = orphan_env(tmp_path, monkeypatch)
+    run_dir = repo / ".agent" / "runs" / "t001-doc" / "attempt-001"
+    meta_file = run_dir / "meta.json"
+    for broken in ({"worktree": str(dirs[1])}, {"task_id": "t001-doc", "worktree": str(dirs[1])},
+                   {"task_id": "t001-doc", "attempt_no": "1"}, {"task_id": "t001-doc", "attempt_no": True}):
+        meta_file.write_text(json.dumps(broken), encoding="utf-8")
+        assert kh.orphan_attempt_dirs(hub, run_dir) == [], broken
+    meta_file.write_text(json.dumps({"task_id": "t001-doc", "attempt_no": 1, "worktree": str(dirs[1])}), encoding="utf-8")
+
+    def broken_root(repo_path):
+        raise kh.pd.DispatchError("worktree_root 不能位于仓库内部")
+
+    monkeypatch.setattr(kh, "worktree_root", broken_root)
+    assert kh.orphan_attempt_dirs(hub, run_dir) == []
+    monkeypatch.setattr(kh, "worktree_root", lambda repo_path: roots)
+
+    def stuck(path):
+        raise PermissionError(13, "拒绝访问。")
+
+    monkeypatch.setattr(kh, "remove_tree_unlinked", stuck)
+    assert kh.remove_orphan_dirs(hub, ts, run_dir) == ["attempt-001 的目录 %s 没登记、没删干净" % dirs[1],
+                                                      "attempt-001 的目录 %s 没登记、没删干净" % verify]
+    assert dirs[1].is_dir() and not hub.ledger().exists()  # 账本一条也没记
+
+
+@pytest.mark.skipif(os.name != "nt", reason="保留设备名只在 Windows 上删不掉")
+def test_remove_tree_unlinked_takes_reserved_names_and_dangling_junctions(tmp_path):
+    """按长路径删：工人在 Git Bash 里写 `2>nul` 建出来的 nul 文件、指向已经不在的目录的联接，都删得掉。"""
+    import _winapi
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    with open(kh.long_path(tree / "sub" / "nul"), "w", encoding="utf-8") as handle:
+        handle.write("x")
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    _winapi.CreateJunction(str(gone), str(tree / "dangling"))
+    gone.rmdir()
+    kh.remove_tree_unlinked(tree)
+    assert not os.path.lexists(kh.long_path(tree))
+
+
+def test_the_disk_letter_goes_once_per_tier_every_six_hours(tmp_path, monkeypatch):
+    """第 239 轮（候选 #122③）：12-03 01:2xZ C 盘只剩 0.4 GB，T095 的基线核验连着两轮红在 ENOSPC。可用空间低于 3 GB 时给站主写一封阻塞信，
+    同一档（按 GB 往上取整：低于 3、2、1 GB）6 小时之内只写一封，掉到更低一档马上写；各档最近一封的时刻记在 ledger/disk-low.json。"""
+    repo, _head = git_repo(tmp_path)
+    hub = kh.Hub(repo)
+    hub.ensure()
+    gb = 1024 ** 3
+    clock = ["2026-12-03T01:00:00Z"]
+    monkeypatch.setattr(kh, "utc_now", lambda: clock[0])
+    total = 130 * gb
+    assert kh.disk_watch(hub, total, 3 * gb) is None and hub.unread(kh.OWNER) == []  # 正好 3 GB 不算低
+    assert kh.disk_watch(hub, total, 3 * gb - 1) == 3
+    [letter] = hub.unread(kh.OWNER)
+    text = letter.read_text(encoding="utf-8")
+    assert "type: 阻塞" in text and "task-id: none" in text
+    assert "仓库所在的盘只剩 3.0 GB 可用（低于 3 GB）" in text and "可用 %d 字节，共 %d 字节；低于 3 GB 写信" % (3 * gb - 1, total) in text
+    clock[0] = "2026-12-03T06:59:59Z"
+    assert kh.disk_watch(hub, total, int(2.5 * gb)) is None  # 同一档、不到 6 小时
+    assert kh.disk_watch(hub, total, int(0.4 * gb)) == 1  # 掉到更低一档：马上写
+    clock[0] = "2026-12-03T07:00:00Z"
+    assert kh.disk_watch(hub, total, int(2.5 * gb)) == 3  # 满 6 小时，同一档再写
+    assert len(hub.unread(kh.OWNER)) == 3
+    record = json.loads((hub.root / "ledger" / "disk-low.json").read_text(encoding="utf-8"))
+    assert record == {"1": "2026-12-03T06:59:59Z", "3": "2026-12-03T07:00:00Z"}
+    events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
+    assert [(e["tier"], e["free"]) for e in events if e["event"] == "disk.low"] == [(3, 3 * gb - 1), (1, int(0.4 * gb)), (3, int(2.5 * gb))]
+    # 记的时刻读不出、在 now 之后（钟往回拨）都当没写过
+    (hub.root / "ledger" / "disk-low.json").write_text(json.dumps({"2": "昨天", "1": "2026-12-04T00:00:00Z"}), encoding="utf-8")
+    assert kh.disk_watch(hub, total, int(1.5 * gb)) == 2 and kh.disk_watch(hub, total, 100) == 1
+    (hub.root / "ledger" / "disk-low.json").write_text("[1, 2]", encoding="utf-8")
+    assert kh.disk_watch(hub, total, int(2.9 * gb)) == 3
+
+
+def test_the_supervisor_looks_at_the_disk_every_round_and_keeps_scheduling(tmp_path, monkeypatch):
+    """supervisor 每一轮看一次（disk_tick）；盘低时照常起 runner；读不出可用空间（OSError）就不管。"""
+    repo, hub, spawned = supervisor_env(tmp_path, monkeypatch, ("T002",))
+    monkeypatch.setattr(kh, "kernel_dirty", lambda *a: False)
+    looked = []
+    monkeypatch.setattr(kh, "disk_free", lambda path: looked.append(path) or (100 * 1024 ** 3, 512 * 1024 ** 2))
+    assert supervise_once(repo, 2) == kh.EXIT_OK
+    assert spawned == ["T002"] and len(looked) >= 2 and len(set(looked)) == 1
+    letters = [path.read_text(encoding="utf-8") for path in hub.unread(kh.OWNER)]
+    assert len(letters) == 1 and "只剩 0.5 GB 可用（低于 1 GB）" in letters[0]
+
+    def unreadable(path):
+        raise OSError(5, "拒绝访问。")
+
+    monkeypatch.setattr(kh, "disk_free", unreadable)
+    assert kh.disk_tick(hub) is None

@@ -996,8 +996,20 @@ def cmd_hub_budget(args: argparse.Namespace) -> int:
     return int(_kit_roles().cmd_hub_budget(args))
 
 
+def cmd_hub_recheck(args: argparse.Namespace) -> int:
+    """config hub recheck（r3 第 239 轮）：站主对主任务最近一次 attempt 重新核验（同 kit_hub.py exec-recheck），由 kit_roles 办；不走 run_in_write_mode。"""
+    return int(_kit_roles().cmd_hub_recheck(args))
+
+
+def cmd_hub_sweep(args: argparse.Namespace) -> int:
+    """config hub sweep（r3 第 239 轮）：站主手动触发一次站主回归（标记设成待跑，supervisor 照常起），由 kit_roles 办；不走 run_in_write_mode。"""
+    return int(_kit_roles().cmd_hub_sweep(args))
+
+
 #: 站主经界面改信箱与主任务的命令（第 231、234 轮）：令牌比的是信箱与合同里的事实、拿的是信箱的锁，main 不交给 run_in_write_mode
 HUB_OWNER_COMMANDS = (cmd_hub_reply, cmd_hub_stop, cmd_hub_budget)
+#: 第 239 轮：重新核验与手动触发站主回归同样（令牌比的是主任务、attempt 与站主回归的标记）
+HUB_OWNER_COMMANDS = HUB_OWNER_COMMANDS + (cmd_hub_recheck, cmd_hub_sweep)
 
 
 def _kit_roles() -> Any:
@@ -1717,7 +1729,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信，"
                                    "metrics 读各工人、各主任务的回合用量，turns 读一个主任务的逐回合记录；reply 是站主回一封站主收件箱里的信，"
                                    "stop 停止一个主任务，"
-                                   "budget 追加主任务的 attempt 预算")
+                                   "budget 追加主任务的 attempt 预算，recheck 对主任务最近一次 attempt 重新核验，sweep 手动触发一次站主回归")
     actions = p.add_subparsers(dest="hub_action", required=True)
     q = actions.add_parser("show")
     q.add_argument("--json", action="store_true")
@@ -1786,6 +1798,27 @@ def build_parser() -> argparse.ArgumentParser:
                    help="预览给的 state：主任务的状态、合同或它的 Budget 在预览之后变了就退出 4、什么也不改")
     q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或追加之后的合同、上限与审计编号")
     q.set_defaults(func=cmd_hub_budget)
+    q = actions.add_parser("recheck", help="站主对主任务最近一次 attempt 重新核验（r3 第 239 轮）：同 kit_hub.py exec-recheck，不重跑执行端、"
+                                           "不占 attempt，check --fresh 在重活车道里跑；--dry-run --json 预览，--expect-state 带预览给的令牌执行；"
+                                           "执行端正在办、runner 正在办手上这一步都不等、拒绝；核验之后记审计 .agent/audit/hub.jsonl")
+    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字")
+    q.add_argument("--attempt", metavar="attempt-NNN",
+                   help="要核验的 attempt 的目录名；只能是 exec-recheck 会选的那一个（执行阶段判失败的最近一次，或被打断的那一次），不对就拒绝")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="只预览，不核验、不改状态（要与 --json 一起用）：要核验的 attempt、它的状态、上次核验的结论、车道与 state 令牌")
+    q.add_argument("--expect-state", dest="expect_state", metavar="STATE",
+                   help="预览给的 state：主任务的状态或要核验的 attempt 在预览之后变了就退出 4、不核验")
+    q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或核验的结论与审计编号（没过照 exec-recheck 退出 1）")
+    q.set_defaults(func=cmd_hub_recheck)
+    q = actions.add_parser("sweep", help="站主手动触发一次站主回归（r3 第 239 轮）：owner-sweep.json 的标记设成待跑、指向当前末端，supervisor "
+                                         "下一轮照常起回归（命令里不跑）；已有一份在跑或待跑的拒绝；--dry-run --json 预览，--expect-state 带预览"
+                                         "给的令牌执行；标好之后记审计 .agent/audit/hub.jsonl")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="只预览，不改标记（要与 --json 一起用）：当前末端、上一次回归的时刻、结论与末端、有没有在跑或待跑的，与 state 令牌")
+    q.add_argument("--expect-state", dest="expect_state", metavar="STATE",
+                   help="预览给的 state：末端、标记或在跑的回归在预览之后变了就退出 4、不改标记")
+    q.add_argument("--json", action="store_true", help="交一份 JSON：预览，或标好的末端、since 与审计编号")
+    q.set_defaults(func=cmd_hub_sweep)
     q = actions.add_parser("set", help="<岗位> <profile>；适配器要在这个岗位允许的范围里")
     q.add_argument("post")
     q.add_argument("profile")

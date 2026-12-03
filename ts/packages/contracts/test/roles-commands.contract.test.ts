@@ -1491,6 +1491,8 @@ interface ReplyScene {
   readonly prefix?: string;
   /** 跑完之后比哪些文件（缺省 replyFiles：信箱与审计） */
   readonly files?: (repo: string) => string;
+  /** normalize 之后再遮的（缺省不遮；第 239 轮 hub recheck 的令牌含夹具里 attempt 目录的绝对路径，各实现的夹具目录不同） */
+  readonly mask?: (text: string) => string;
 }
 
 /**
@@ -1535,7 +1537,8 @@ function replyRun(runner: Runner, scene: ReplyScene, index: number): { steps: un
   const ids: string[] = [];
   for (const item of raw) for (const found of item.stdout.matchAll(OWNER_MSG)) if (found[0] !== EARLIER && !ids.includes(found[0])) ids.push(found[0]);
   const swap = (text: string): string => ids.reduce((acc, id, at) => acc.replaceAll(id, `<MSG${at + 1}>`), text);
-  const text = normalize(swap(`${JSON.stringify(raw)}${LF}#####${LF}${(scene.files ?? replyFiles)(repo)}`), repo);
+  const masked = normalize(swap(`${JSON.stringify(raw)}${LF}#####${LF}${(scene.files ?? replyFiles)(repo)}`), repo);
+  const text = scene.mask ? scene.mask(masked) : masked;
   const [steps, files] = text.split(`${LF}#####${LF}`);
   return { steps: JSON.parse(steps ?? "[]") as unknown[], files: files ?? "", stdouts: raw.map((item) => item.stdout), repo };
 }
@@ -1923,6 +1926,247 @@ const OWNER_SCENES: readonly ReplyScene[] = [
 
 describe("hub stop、hub budget（r3 第 234 轮，站主停止主任务、追加 attempt 预算）", () => {
   for (const [index, scene] of OWNER_SCENES.entries()) {
+    it(scene.name, () => agreeOnScene(scene, index), 600_000);
+  }
+});
+
+// --- hub recheck、hub sweep（r3 第 239 轮，站主解卡）：recheck 做的事同 kit_hub.py exec-recheck（同一份 recheck_target 与 Engine.recheck_exec），
+// 确认时真的跑调度器的 check --fresh（夹具里的 attempt 不是派遣出来的，调度器照实报错，核验没过、交差信照常写给协调人）；sweep 把站主回归的标记设成
+// 待跑。每种实现各在一份新摆的夹具上跑同一串命令，逐步的输出与最后的信箱、审计都与 Python 一致（交差信的 msg-id 与它在账本里的 sha256 换成占位） -------
+
+const RECHECK_STATE = /^v1;task=[0-9a-f]{64};attempt=[0-9a-f]{64}$/u;
+const SWEEP_STATE = /^v1;sweep=[0-9a-f]{64}$/u;
+const RECHECK_BUSY = "T001 的执行端正在办：等它交付再重新核验";
+const EXEC_MSG = /[0-9]{8}T[0-9]{12}Z-exec-step-[0-9a-f]{6}/gu;
+const SWEEP_PENDING = "已有一份站主回归待跑（末端 ";
+const SWEEP_RUNNING = "站主回归正在跑：等它跑完（结果记进 owner-sweep.json）再起";
+
+interface RecheckOptions {
+  readonly task?: string;
+  readonly attempt?: string;
+  readonly dryRun?: boolean;
+  readonly expectState?: string;
+  readonly json?: boolean;
+}
+/** hub recheck：argv 照给的选项拼，pyargs 是 argparse 的 Namespace；context 另带 executable（pi_dispatch.TS_CONFIG_PYTHON：核验时 TS 跑调度器用的 Python）。 */
+function recheckCommand(options: RecheckOptions = {}): Command {
+  const task = options.task ?? "T001";
+  const json = options.json ?? Boolean(options.dryRun);
+  const argv = [
+    "--task", task, ...(options.attempt !== undefined ? ["--attempt", options.attempt] : []), ...(options.dryRun ? ["--dry-run"] : []),
+    ...(options.expectState !== undefined ? [`--expect-state=${options.expectState}`] : []), ...(json ? ["--json"] : []),
+  ];
+  const fields = { task, attempt: options.attempt ?? null, dry_run: Boolean(options.dryRun), expect_state: options.expectState ?? null, json };
+  const context = { ...CONTEXT, executable: process.env["THEMIS_PYTHON"] ?? "python" };
+  return { label: ["hub", "recheck", ...argv].join(" "), argv: ["hub", "recheck", ...argv], args: (repo) => ({ command: ["config", "hub", "recheck"], repo, ...fields, context }) };
+}
+
+/** hub sweep：argv 照给的选项拼。 */
+function sweepCommand(options: Omit<RecheckOptions, "task" | "attempt"> = {}): Command {
+  const json = options.json ?? Boolean(options.dryRun);
+  const argv = [...(options.dryRun ? ["--dry-run"] : []), ...(options.expectState !== undefined ? [`--expect-state=${options.expectState}`] : []), ...(json ? ["--json"] : [])];
+  return roles(["hub", "sweep"], argv, { dry_run: Boolean(options.dryRun), expect_state: options.expectState ?? null, json });
+}
+
+/** hub recheck 的夹具：hub budget 那一份；T001 的执行阶段判了失败，最近一次是 attempt-003（调度器记 NEEDS_REVIEW；内核上次核验 check --fresh 退出 1）。 */
+function recheckMailbox(repo: string): void {
+  budgetMailbox(repo);
+  const run = join(repo, ".agent", "runs", "t001-doc", "attempt-003");
+  put(join(run, "state.json"), JSON.stringify({ state: "NEEDS_REVIEW", exit_code: 0 }));
+  put(join(run, "scope.json"), JSON.stringify({ violations: [], files: ["src/a.ts"] }));
+  put(join(run, "executor-report.json"), JSON.stringify({ executor_status: "completed", dod: [] }));
+  editState((tasks) => {
+    Object.assign(tasks["T001"] as object, {
+      exec: { run_dir: run, run_exit: 0, status: "NEEDS_REVIEW", check_exit: 1, check_ok: false, scope_violations: 0, attempts_left: 0 },
+    });
+  })(repo);
+}
+
+/** recheck 跑完之后比的文件：budget 那一份（信箱、审计、合同目录），交差信的 msg-id 依次换成 <EXEC1>…，它在账本里的 sha256 先核对再换成占位。 */
+function recheckFiles(repo: string): string {
+  const inbox = join(mailboxOf(repo), "inbox", "womovie-c8", "new");
+  let text = budgetFiles(repo);
+  for (const name of existsSync(inbox) ? readdirSync(inbox).filter((item) => /-exec-step-[0-9a-f]{6}[.]md$/u.test(item)) : []) {
+    const sha = sha256Of(readFileSync(join(inbox, name)));
+    expect(text, `账本记着 ${name} 的 sha256`).toContain(sha);
+    text = text.replaceAll(sha, "<EXEC_SHA>");
+  }
+  const ids: string[] = [];
+  for (const found of text.matchAll(EXEC_MSG)) if (!ids.includes(found[0])) ids.push(found[0]);
+  return ids.reduce((acc, id, at) => acc.replaceAll(id, `<EXEC${at + 1}>`), text);
+}
+
+/**
+ * hub recheck 令牌的 attempt 一项照设计含 attempt 目录的绝对路径（recheck_target 交回的原样），各实现的夹具目录不同（replyRun 按实现取名），逐步比较之前依次
+ * 换成 <ATTEMPT0>…；四种实现在同一份夹具上交同一个令牌由 samePreview 另比。
+ */
+function maskAttempt(text: string): string {
+  const ids: string[] = [];
+  return text.replace(/attempt=[0-9a-f]{64}/gu, (found) => {
+    if (!ids.includes(found)) ids.push(found);
+    return `attempt=<ATTEMPT${ids.indexOf(found)}>`;
+  });
+}
+
+/**
+ * 场景跑完在 Python 那份夹具上，四种实现各预览一次：逐字相同（令牌的两项也相同）。预览什么也不写。要核验的 attempt-003 先摆两轮检查的目录（令牌的 attempt 一项
+ * 算 checks/ 下的轮次名，按码点排序：B 在 a 之前，NTFS 列目录是 a 在前），夹具里本来没有。
+ */
+function samePreview(repo: string): void {
+  for (const name of ["a-001", "B-002"]) mkdirSync(join(repo, ".agent", "runs", "t001-doc", "attempt-003", "checks", name), { recursive: true });
+  const [first, ...rest] = RUNNERS.map((runner) => run(runner, repo, recheckCommand({ dryRun: true })).stdout.toString("utf8"));
+  expect(first, "预览交了令牌").toMatch(/"state": "v1;task=[0-9a-f]{64};attempt=[0-9a-f]{64}"/u);
+  for (const [at, other] of rest.entries()) expect(other, `${RUNNERS[at + 1]} 在同一份夹具上的预览`).toBe(first);
+}
+
+/** hub sweep 的夹具：hub reply 的信箱；一个固定作者与时刻的空提交当末端（四份夹具的提交号相同）；上一次站主回归在别的末端上跑过、过了。 */
+function sweepMailbox(repo: string): void {
+  replyMailbox(repo);
+  fixtureGit(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  writeSweepMarker(repo, false);
+}
+const sweepMarkerOf = (repo: string): string => join(mailboxOf(repo), "ledger", "owner-sweep.json");
+/** 上一次站主回归：退出 1，红的一条单跑过了（flaky），照通过算（同 owner_sweep_run）。 */
+function writeSweepMarker(repo: string, pending: boolean): void {
+  const last = {
+    at: REPLY_AT, exit: 1, flaky: ["tests/test_gate_t002_baseline.py::test_x"], head: "b".repeat(40), tail: "1 failed, 1 passed",
+    tests: ["tests/test_gate_t001_baseline.py", "tests/test_gate_t002_baseline.py"],
+  };
+  const data = { at: REPLY_AT, command: ["git", "merge"], head: "b".repeat(40), last, pending, since: "c".repeat(40) };
+  put(sweepMarkerOf(repo), `${JSON.stringify(data, null, 2)}${LF}`);
+}
+const sweepHeld = (repo: string): string => join(mailboxOf(repo), ".owner-sweep");
+
+const SOLVE_SCENES: readonly ReplyScene[] = [
+  {
+    name: "hub recheck 的用法错误与拒收：组合、令牌形状、任务号、--attempt 先报；没登记、执行阶段没判失败、--attempt 对不上退出 2；执行端或 runner 正在办都不等、"
+      + "退出 3（预览把前者写进 notes，执行端在办时 runner 也拿着锁，先报执行端）；什么也不写、不跑检查",
+    prefix: "hub-recheck",
+    setup: (repo) => recheckMailbox(repo),
+    files: budgetFiles,
+    steps: [
+      recheckCommand({ dryRun: true, expectState: `v1;task=${"1".repeat(64)};attempt=absent` }), recheckCommand({ expectState: `v1;task=${"1".repeat(64)}` }),
+      recheckCommand({ task: "T001-5-exec", attempt: "attempt-1" }), recheckCommand({ attempt: "attempt-1" }), recheckCommand({ task: "T003" }),
+      recheckCommand({ task: "T002", dryRun: true }), recheckCommand({ attempt: "attempt-002", json: true }),
+      { act: (repo) => put(execMark(repo), JSON.stringify({ pid: process.pid, task: "T001" })) },
+      recheckCommand({ dryRun: true }), recheckCommand({ json: true }),
+      { act: (repo) => put(join(runnerHeld(repo), "owner.json"), JSON.stringify({ pid: process.pid, token: "contract", at: REPLY_AT })) },
+      recheckCommand({}),
+      { act: (repo) => unlinkSync(execMark(repo)) },
+      recheckCommand({}), recheckCommand({ dryRun: true }),
+      { act: (repo) => removeDir(runnerHeld(repo)) },
+      // 车道里有人：预览照给车道里是谁（确认之后要排队）
+      { act: (repo) => {
+        put(join(mailboxOf(repo), ".heavy", "owner.json"), JSON.stringify({ pid: process.pid, token: "contract", at: REPLY_AT }));
+        put(join(mailboxOf(repo), ".heavy", "label.json"), JSON.stringify({ task: "T002", label: "基线检查" }));
+      } },
+      recheckCommand({ dryRun: true }),
+      { act: (repo) => removeDir(join(mailboxOf(repo), ".heavy")) },
+    ],
+    exits: [2, 2, 2, 2, 2, 2, 2, null, 0, 3, null, 3, null, 3, 0, null, null, 0, null],
+    expect: [
+      "ERROR: --dry-run 与 --expect-state 不能一起用", TOKEN_SHAPE, "ERROR: 任务号要是 T 加 3 到 6 位数字：T001-5-exec",
+      "ERROR: --attempt 要写 attempt 的目录名（例如 attempt-003）：attempt-1", "ERROR: 没有登记主任务 T003",
+      "ERROR: 只有执行阶段判为失败、attempt 目录还在时，或者执行被打断、停在 assigned 时，才能重新核验（现在：idle）",
+      "ERROR: T001 要重新核验的是 attempt-003，不是 --attempt 给的 attempt-002", `"${RECHECK_BUSY}（这时确认会被拒绝，稍后再试）"`, `ERROR: ${RECHECK_BUSY}`,
+      "ERROR: T001 的 runner 正在办手上这一步（不等它让出锁）：稍后再试",
+    ],
+    // 预览的 last_check 与夹具的状态本来就有 check_ok：不跑检查看的是交差信、exec.rechecked 与调度器的调用都没有
+    absent: ["（站主 exec-recheck 重新核验，没有重跑执行端）", "exec.rechecked", "dispatcher.called"],
+    mask: maskAttempt,
+    check: (stdouts, repo) => {
+      expect(stdouts.filter((stdout) => stdout !== "").length, "只有三次预览交了 JSON").toBe(3);
+      expect((JSON.parse(stdouts[17] ?? "{}") as { preview: Record<string, unknown> }).preview["lane_holder"]).toBe("T002 的基线检查");
+      expect(existsSync(join(repo, ".agent", "audit")), "没有审计").toBe(false);
+      samePreview(repo);
+    },
+  },
+  {
+    name: "hub recheck：预览给要核验的 attempt、它的状态、上次核验的结论与两项令牌；带令牌重新核验（真的跑 check --fresh，没过退出 1、JSON 照给），同一个令牌再用"
+      + "退出 4；文字照 exec-recheck 的一行；被打断停在 assigned 的预览照 exec-recheck 接着核验那一次",
+    prefix: "hub-recheck",
+    setup: (repo) => recheckMailbox(repo),
+    files: recheckFiles,
+    mask: maskAttempt,
+    steps: [
+      recheckCommand({ dryRun: true, attempt: "attempt-003" }), (stdouts) => recheckCommand({ json: true, expectState: tokenOf(stdouts[0]) }),
+      (stdouts) => recheckCommand({ expectState: tokenOf(stdouts[0]) }), recheckCommand({}),
+      { act: editState((tasks) => Object.assign(tasks["T001"] as object, { exec: {} })) },
+      { act: editState((tasks) => Object.assign((tasks["T001"]?.["stages"] as Record<string, Record<string, unknown>>)["5-exec"] as object, { status: "assigned", last_letter: null })) },
+      recheckCommand({ dryRun: true }),
+    ],
+    exits: [0, 1, 4, 1, null, null, 0],
+    expect: ['"action": "hub.recheck"', '"attempt": "attempt-003"', '"check_ok": false', '"audit": "<aud0>"', `ERROR: 主任务 T001 要重新核验的 attempt${STALE_TAIL}`,
+      "T001 执行阶段重新核验：未通过（attempt 状态 NEEDS_REVIEW，check --fresh 退出码 ", "（站主 exec-recheck 重新核验，没有重跑执行端）", '"event": "exec.rechecked"',
+      '"interrupted": true', '"heavy_lane": true'],
+    check: (stdouts, repo) => {
+      const at = (index: number): Record<string, unknown> => JSON.parse(stdouts[index] ?? "{}") as Record<string, unknown>;
+      expect(Object.keys(at(0)), "顶层的键与次序").toEqual(["dry_run", "action", "preview", "needs_yes", "notes", "state"]);
+      expect(at(0)["preview"]).toEqual({
+        task_id: "T001", attempt: "attempt-003", stage: "failed", interrupted: false, attempt_state: "NEEDS_REVIEW", run_exit: 0,
+        last_check: { check_ok: false, check_exit: 1, status: "NEEDS_REVIEW", scope_violations: 0 }, heavy_lane: true, lane_holder: null,
+      });
+      expect(String(at(0)["state"])).toMatch(RECHECK_STATE);
+      expect(Object.keys(at(1))).toEqual(["task_id", "attempt", "check_ok", "status", "check_exit", "scope_violations", "audit", "notes"]);
+      expect([at(1)["attempt"], at(1)["check_ok"], at(1)["notes"]]).toEqual(["attempt-003", false, []]);
+      expect((at(6)["preview"] as Record<string, unknown>)["last_check"], "被打断的：内核还没核验过").toBe(null);
+      const lines = readFileSync(join(repo, ".agent", "audit", "hub.jsonl"), "utf8").split(LF).filter((line) => line !== "");
+      expect(lines.length).toBe(2);
+      expect(Object.keys(JSON.parse(lines[0] ?? "{}")), "sort_keys 写出").toEqual([
+        "action", "actor", "at", "attempt", "audit_id", "check_exit", "check_ok", "expect_state", "interrupted", "record_type", "schema_version", "scope_violations",
+        "status", "task"]);
+      const letters = readdirSync(join(mailboxOf(repo), "inbox", "womovie-c8", "new")).filter((name) => /-exec-step-/u.test(name));
+      expect(letters.length, "两次核验各一封交差信").toBe(2);
+      samePreview(repo); // 停在 assigned、接着核验被打断的那一次
+    },
+  },
+  {
+    name: "hub sweep：用法错误先报；预览给末端、上一次回归与令牌；带令牌标成待跑（--json 交末端、since 与审计号），同一个令牌再用退出 4；已有待跑的、"
+      + "正在跑的都退出 3（预览写进 notes）；文字是一行",
+    prefix: "hub-sweep",
+    setup: (repo) => sweepMailbox(repo),
+    steps: [
+      sweepCommand({ dryRun: true, expectState: `v1;sweep=${"1".repeat(64)}` }), sweepCommand({ dryRun: true, json: false }), sweepCommand({ expectState: "v1;sweep=absent" }),
+      sweepCommand({ dryRun: true }), (stdouts) => sweepCommand({ json: true, expectState: tokenOf(stdouts[3]) }),
+      (stdouts) => sweepCommand({ expectState: tokenOf(stdouts[3]) }), sweepCommand({}),
+      { act: (repo) => writeSweepMarker(repo, false) },
+      { act: (repo) => put(join(sweepHeld(repo), "owner.json"), JSON.stringify({ pid: process.pid, token: "contract", at: REPLY_AT })) },
+      sweepCommand({ dryRun: true }), sweepCommand({ json: true }),
+      { act: (repo) => removeDir(sweepHeld(repo)) },
+      // 预览时回归在跑、确认时跑完了：令牌变了
+      (stdouts) => sweepCommand({ expectState: tokenOf(stdouts[9]) }),
+      sweepCommand({}),
+    ],
+    exits: [2, 2, 2, 0, 0, 4, 3, null, null, 0, 3, null, 4, 0],
+    expect: [
+      "ERROR: --dry-run 与 --expect-state 不能一起用", "ERROR: --dry-run 只输出 JSON：加 --json", TOKEN_SHAPE, '"action": "hub.sweep"', '"audit": "<aud0>"',
+      `ERROR: 站主回归的标记、末端或在跑的回归${STALE_TAIL}`, `ERROR: ${SWEEP_PENDING}`, `ERROR: ${SWEEP_RUNNING}`, `${SWEEP_RUNNING}（这时确认会被拒绝）`,
+      "现在没有在跑的 supervisor：标记会留到下一次 kit_hub.py run 才起回归", "站主回归标成待跑了（末端 ", '"event": "owner.sweep_requested"', '"command": [',
+    ],
+    absent: ['"event": "owner.moved"'],
+    check: (stdouts, repo) => {
+      const at = (index: number): Record<string, unknown> => JSON.parse(stdouts[index] ?? "{}") as Record<string, unknown>;
+      const head = fixtureGit(repo, "rev-parse", "HEAD");
+      expect(Object.keys(at(3)), "顶层的键与次序").toEqual(["dry_run", "action", "preview", "needs_yes", "notes", "state"]);
+      expect(at(3)["preview"]).toEqual({
+        head, last: { head: "b".repeat(40), at: REPLY_AT, exit: 1, passed: true, flaky: ["tests/test_gate_t002_baseline.py::test_x"], gates: 2 }, running: false,
+        pending: false,
+      });
+      expect(String(at(3)["state"])).toMatch(SWEEP_STATE);
+      expect(at(4)).toEqual({ pending: head, since: "b".repeat(40), audit: at(4)["audit"], notes: [] });
+      expect((at(9)["preview"] as Record<string, unknown>)["running"]).toBe(true);
+      const marker = JSON.parse(readFileSync(sweepMarkerOf(repo), "utf8")) as Record<string, unknown>;
+      expect([marker["pending"], marker["head"], marker["since"], marker["command"]]).toEqual([true, head, "b".repeat(40), ["config", "hub", "sweep"]]);
+      const lines = readFileSync(join(repo, ".agent", "audit", "hub.jsonl"), "utf8").split(LF).filter((line) => line !== "");
+      expect(lines.length).toBe(2);
+      expect(Object.keys(JSON.parse(lines[0] ?? "{}")), "sort_keys 写出").toEqual([
+        "action", "actor", "at", "audit_id", "expect_state", "head", "record_type", "schema_version", "since"]);
+    },
+  },
+];
+
+describe("hub recheck、hub sweep（r3 第 239 轮，站主重新核验 attempt、手动触发站主回归）", () => {
+  for (const [index, scene] of SOLVE_SCENES.entries()) {
     it(scene.name, () => agreeOnScene(scene, index), 600_000);
   }
 });

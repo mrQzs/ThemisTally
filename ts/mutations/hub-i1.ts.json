@@ -559,9 +559,9 @@
   },
   {
    "name": "R01 停在 assigned 的不接着核验",
-   "file": "ts/packages/hub/src/engine.ts",
-   "old": "    if (pyEq(status, \"assigned\") && !pyTruthy(runDir)) {",
-   "new": "    if (pyEq(status, \"assigneds\") && !pyTruthy(runDir)) {"
+   "file": "ts/packages/hub/src/exec.ts",
+   "old": "  if (pyEq(status, \"assigned\") && !pyTruthy(runDir)) {",
+   "new": "  if (pyEq(status, \"assigneds\") && !pyTruthy(runDir)) {"
   },
   {
    "name": "R02 不标 dispatched",
@@ -577,15 +577,15 @@
   },
   {
    "name": "R04 没判失败也能重新核验",
-   "file": "ts/packages/hub/src/engine.ts",
-   "old": "    } else if (!pyEq(status, \"failed\") || !pyTruthy(runDir) || !isDirectory(pathArg(runDir))) {",
-   "new": "    } else if (!pyTruthy(runDir) || !isDirectory(pathArg(runDir))) {"
+   "file": "ts/packages/hub/src/exec.ts",
+   "old": "  if (!pyEq(status, \"failed\") || !pyTruthy(runDir) || !isDir(pathArg(runDir))) {",
+   "new": "  if (!pyTruthy(runDir) || !isDir(pathArg(runDir))) {"
   },
   {
    "name": "R05 attempt 目录不在也重新核验",
-   "file": "ts/packages/hub/src/engine.ts",
-   "old": "    } else if (!pyEq(status, \"failed\") || !pyTruthy(runDir) || !isDirectory(pathArg(runDir))) {",
-   "new": "    } else if (!pyEq(status, \"failed\") || !pyTruthy(runDir)) {"
+   "file": "ts/packages/hub/src/exec.ts",
+   "old": "  if (!pyEq(status, \"failed\") || !pyTruthy(runDir) || !isDir(pathArg(runDir))) {",
+   "new": "  if (!pyEq(status, \"failed\") || !pyTruthy(runDir)) {"
   },
   {
    "name": "R06 重新核验的前缀",
@@ -601,9 +601,9 @@
   },
   {
    "name": "R08 接着核验时不读 attempt 的退出码",
-   "file": "ts/packages/hub/src/engine.ts",
-   "old": "      runExit = pyGet(loads(readText(purePathStr(found, \"state.json\")) || \"{}\"), \"exit_code\");",
-   "new": "      runExit = null;"
+   "file": "ts/packages/hub/src/exec.ts",
+   "old": "    return [found, pyGet(loads(readText(purePathStr(found, \"state.json\")) || \"{}\"), \"exit_code\"), true];",
+   "new": "    return [found, null, true];"
   },
   {
    "name": "T01 返工不开新会话",

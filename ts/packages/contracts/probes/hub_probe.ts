@@ -40,8 +40,8 @@ import {
   cmdTaskClose, cmdTaskNew, cmdTaskRebase, cmdTaskUnstick, configuredParallel, execMetrics, recordedSum, turnMetrics, uncommittedReferences,
 } from "@themis/hub/commands";
 import {
-  type ChildLike, type ChildLog, REAL_RUNNER_DEPS, type RunnerDeps, cmdExclusive, cmdOwnerSweep, cmdRun, codeFingerprint, kernelChanges, kernelDirty, kernelFiles, kernelSelection,
-  ownerSweepTick, pauseRequested, refuseDirtyKernel, setKitHub, spawnRunner, spawnTaskRunner, superviseTick,
+  type ChildLike, type ChildLog, REAL_RUNNER_DEPS, type RunnerDeps, cmdExclusive, cmdOwnerSweep, cmdRun, codeFingerprint, diskWatch, kernelChanges, kernelDirty, kernelFiles,
+  kernelSelection, ownerSweepTick, pauseRequested, refuseDirtyKernel, setKitHub, spawnRunner, spawnTaskRunner, superviseTick,
 } from "@themis/hub/runner";
 import { type HubContext, useLauncherContext } from "@themis/hub/cli";
 import {
@@ -1002,6 +1002,7 @@ function innerCall(name: string, args: readonly unknown[], toTagged: (value: PyV
   }
   if (name === "run_pd") return { fn: name, argv: (args[1] as string[]).map(String), timeout: args[2] ?? null };
   if (name === "worktree_root") return { fn: name, repo: args[0] };
+  if (name === "disk_free") return { fn: name, path: args[0] }; // 第 239 轮：看的是哪个目录所在的盘
   if (name === "mkdtemp") return { fn: name, prefix: args[0], dir: args[1] };
   if (name === "load_locked_batteries") return { fn: name, path: args[0] }; // ⑤g2
   if (name === "ask") { // ⑤g2：设置比 run_jev 改过的四样，账本比整个路径
@@ -1313,6 +1314,8 @@ function runnerDepsOf(engineDeps: EngineDeps, pick: Pick): RunnerDeps {
     engineStep: async("Engine.step", real.engineStep),
     commandStdio: "ignore",
     selfPid: process.pid,
+    // 第 239 轮（候选 #122③）：契约不看这台机器的真盘（C 盘常在 3 GB 上下，信随机器而变），缺省交一个够大的数；剧本给了照剧本（同 python_probe.py）
+    diskFree: sync("disk_free", (): [number, number] => [2 ** 40, 2 ** 40]),
   };
 }
 
@@ -1638,7 +1641,8 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
   };
   // ⑤i1：ts 从参数绑定里取；⑤j1：站主命令没有 ts
   const flowI = fn.startsWith("Engine.") || fn === "land" || FLOW_I_MODULE.includes(fn) || command || runnerFn;
-  const ts = (["owner_sweep", "mark_owner_moved", "ts_install_if_stale"].includes(fn) || flowI ? null : args[1]) as PyDict; // ⑤h2：没有 ts 参数的记成 None
+  // ⑤h2：没有 ts 参数的记成 None；第 239 轮的 disk_watch 同
+  const ts = (["owner_sweep", "mark_owner_moved", "ts_install_if_stale", "disk_watch"].includes(fn) || flowI ? null : args[1]) as PyDict;
   const roots = request["roots"] as string[];
   removeFresh((request["fresh"] as string[] | undefined) ?? [], (request["inner"] as InnerEntry[] | undefined) ?? []);
   const before = flowListing(roots);
@@ -1712,6 +1716,7 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
   const landDeps: LandDeps = { // ⑤h1：调度器的 _running_attempts 换掉时照记录注入
     ...deps, runningAttempts: replaced.has("_running_attempts") ? injectSync("_running_attempts") : REAL_LAND_DEPS.runningAttempts,
     pidAlive: replaced.has("pid_alive") ? injectSync("pid_alive") : REAL_LAND_DEPS.pidAlive,
+    worktreeRoot: gateDeps.worktreeRoot, // 第 239 轮：结项收尾找没登记的 attempt 目录（kit_hub 调的是同一个 worktree_root）
   };
   const sweepDeps: SweepDeps = { // ⑤h2：嵌在 owner_sweep 里的 rehearse_landing 没换掉时，照样用这一份 deps
     ...execDeps, // land_wait 照 ⑤g2 只管 EXEC_LAND_WAIT_SECONDS；后台回归的三个时限各有各的键，同 python_probe.py
@@ -1822,6 +1827,8 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
           return rehearsalLetter(hub, ts, textOf(args[2]), textOf(args[3])).then(() => null);
         case "mark_owner_moved":
           return markOwnerMoved(hub, textOf(args[1]), textOf(args[2]), args[3] as string[]).then(() => null);
+        case "disk_watch": // 第 239 轮（候选 #122③）：参数是总字节与可用字节，交回写信的档（int）或 None
+          return diskWatch(hub, Number(args[1]), Number(args[2])).then((tier) => (tier === null ? null : BigInt(tier)));
         case "owner_sweep":
           return ownerSweep(hub, sweepDeps);
         case "ts_install_if_stale":

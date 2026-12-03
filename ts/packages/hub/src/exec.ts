@@ -17,11 +17,12 @@ import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
 import { PySet, hashKey, pyLess } from "@themis/base/pyset";
 import { pyEq } from "@themis/base/pyvalue";
 import { mdScopeLists } from "@themis/dispatcher/contract";
+import { pathArg } from "@themis/dispatcher/evidence";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { compilePatterns, matches } from "@themis/dispatcher/patterns";
 import { getState } from "@themis/dispatcher/status";
 import { comparePaths } from "./audit.ts";
-import { EXIT_BLOCKED, RETURN_TARGETS } from "./constants.ts";
+import { EXIT_BLOCKED, EXIT_USAGE, RETURN_TARGETS } from "./constants.ts";
 import { GATE_COMPAT_KEYS, contractGateCompat, contractPaths, tailFile } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { git } from "./kernel.ts";
@@ -149,6 +150,28 @@ export function interruptedAttempt(hub: Hub, ts: PyDict): string {
   }
   if (ATTEMPT_CONCLUDED.includes(state)) throw new HubError(`${purePathName(latest)} 已经有结论（${state}），不是被打断的 attempt`, EXIT_BLOCKED);
   return latest;
+}
+
+/**
+ * kit_hub.recheck_target（第 239 轮从 Engine.recheckExec 拆出，config hub recheck 的预览也用）：exec-recheck 要重新核验的 attempt，交回（attempt 目录,
+ * 执行端的退出码, 是不是接着核验被打断的那一次），什么也不改。目录照 ts.exec 记的原样交回（接着核验的是 interruptedAttempt 的），账本里的写法不变。
+ */
+export function recheckTarget(hub: Hub, ts: PyDict | null, main: string): [PyValue, PyValue, boolean] {
+  if (ts === null) throw new HubError(`没有登记主任务 ${main}`, EXIT_USAGE);
+  const runDir = pyGet(pyItem(ts, "exec"), "run_dir");
+  const runExit = pyGet(pyItem(ts, "exec"), "run_exit");
+  const status = pyItem(pyItem(pyItem(ts, "stages"), "5-exec"), "status");
+  if (pyEq(status, "assigned") && !pyTruthy(runDir)) {
+    // 第 27 轮：hub 在执行端跑完、内核核验做到一半时被杀（系统内存紧张，后台进程被收掉）：
+    // attempt 已经跑完，开工信早已读掉，阶段停在 assigned，没人再办。接着做核验，不重跑执行端
+    const found = interruptedAttempt(hub, ts);
+    return [found, pyGet(loads(readText(purePathStr(found, "state.json")) || "{}"), "exit_code"), true];
+  }
+  if (!pyEq(status, "failed") || !pyTruthy(runDir) || !isDir(pathArg(runDir))) {
+    throw new HubError("只有执行阶段判为失败、attempt 目录还在时，或者执行被打断、停在 assigned 时，才能重新核验"
+      + `（现在：${pyStrValue(status)}）`, EXIT_USAGE);
+  }
+  return [runDir, runExit, false];
 }
 
 /** 合同预算还剩几次 attempt（调度器按 task_id 跨版本累计）；读不到合同时为 None。 */

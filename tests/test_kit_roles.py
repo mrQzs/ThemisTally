@@ -1517,7 +1517,10 @@ class PreviewAndExpectedState(RolesRepo):
             # r3 第 234 轮：站主停止主任务（正文是“停一下”的 base64）、追加 attempt 预算（build_budget 夹具里 T001 的合同 t001-doc.v3，理由是
             # “内核用掉了一次”的 base64）
             ("hub", "stop"): ["hub", "stop", "--task", "T002", "--body-b64", "5YGc5LiA5LiL"],
-            ("hub", "budget"): ["hub", "budget", "--task", "T001", "--attempts", "5", "--reason-b64", "5YaF5qC455So5o6J5LqG5LiA5qyh"]}
+            ("hub", "budget"): ["hub", "budget", "--task", "T001", "--attempts", "5", "--reason-b64", "5YaF5qC455So5o6J5LqG5LiA5qyh"],
+            # r3 第 239 轮：站主重新核验 attempt（build_recheck 夹具里 T001 的 attempt-003）、手动触发站主回归（要一个提交当末端）
+            ("hub", "recheck"): ["hub", "recheck", "--task", "T001", "--attempt", "attempt-003"],
+            ("hub", "sweep"): ["hub", "sweep"]}
 
     def setUp(self):
         super().setUp()
@@ -1563,7 +1566,10 @@ class PreviewAndExpectedState(RolesRepo):
         config = json.loads(self.config_file.read_text(encoding="utf-8"))
         config["kill_grace_seconds"] = 30
         self.write(config)
-        build_budget(self.repo)  # hub reply 回的信要在站主收件箱里（r3 第 231 轮）；hub budget 的 T001 要有合同（第 234 轮）
+        # hub reply 回的信要在站主收件箱里（r3 第 231 轮）；hub budget 的 T001 要有合同（第 234 轮）；hub recheck 要有可核验的 attempt、
+        # hub sweep 要有末端（第 239 轮；build_recheck 先摆 build_budget 的那一份）
+        build_recheck(self.repo)
+        commit_base(self.repo)
         for path, argv in sorted(self.ARGV.items()):
             with self.subTest(command=path):
                 before = self.agent_files()
@@ -4336,6 +4342,459 @@ class HubBudget(HubOwnerBase):
         with mock.patch.dict(sys.modules, {"kit_hub": None}):
             self.assertEqual(self.budget("--json"),
                              (1, "", "ERROR: config hub budget 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+        self.assertEqual(self.audit_lines(), [])
+
+
+RECHECK_PREVIEW_KEYS = ["task_id", "attempt", "stage", "interrupted", "attempt_state", "run_exit", "last_check", "heavy_lane", "lane_holder"]
+RECHECK_AUDIT_KEYS = ["action", "actor", "at", "attempt", "audit_id", "check_exit", "check_ok", "expect_state", "interrupted", "record_type",
+                      "schema_version", "scope_violations", "status", "task"]
+RECHECK_STATE_RE = re.compile("v1;task=[0-9a-f]{64};attempt=[0-9a-f]{64}")
+RECHECK_BUSY = "T001 的执行端正在办：等它交付再重新核验"
+SWEEP_PREVIEW_KEYS = ["head", "last", "running", "pending"]
+SWEEP_AUDIT_KEYS = ["action", "actor", "at", "audit_id", "expect_state", "head", "record_type", "schema_version", "since"]
+SWEEP_STATE_RE = re.compile("v1;sweep=[0-9a-f]{64}")
+NOT_RECHECKABLE = "只有执行阶段判为失败、attempt 目录还在时，或者执行被打断、停在 assigned 时，才能重新核验（现在：%s）"
+
+
+def build_recheck(repo, interrupted=False):
+    """config hub recheck 的夹具：build_budget 的信箱与合同；T001 的执行阶段判了失败，最近一次是 attempt-003（调度器记 NEEDS_REVIEW、执行端
+    退出码 0；内核上次核验时 check --fresh 退出 1）。interrupted 时是 hub 在核验做到一半时被杀的样子：阶段停在 assigned、ts["exec"] 还是空的。"""
+    build_budget(repo)
+    run = repo / ".agent" / "runs" / "t001-doc" / "attempt-003"
+    (run / "state.json").write_text(json.dumps({"state": "NEEDS_REVIEW", "exit_code": 0}), encoding="utf-8")
+    (run / "scope.json").write_text(json.dumps({"violations": [], "files": ["src/a.ts"]}), encoding="utf-8")
+    (run / "executor-report.json").write_text(json.dumps({"executor_status": "completed", "dod": []}), encoding="utf-8")
+    recheck_state(repo, interrupted)
+    return run
+
+
+def recheck_state(repo, interrupted=False):
+    """把 T001、T002 摆回 build_recheck 的样子（同一个仓库里换着用：判失败的、被打断的）。"""
+    import kit_hub as kh  # noqa: PLC0415
+    t001 = kh.new_task_state("T001", "doc", "改文档", "a" * 40, True)
+    t001["contract"] = {"key": "t001-doc.v3", "version": 3, "dispatched": True, "md": ".agent/plans/t001-doc.v3.md"}
+    if interrupted:
+        t001["stages"]["5-exec"].update(status="assigned", last_letter=None)
+    else:
+        t001["stages"]["5-exec"]["status"] = "failed"
+        t001["exec"] = {"run_dir": str(repo / ".agent" / "runs" / "t001-doc" / "attempt-003"), "run_exit": 0, "status": "NEEDS_REVIEW",
+                        "check_exit": 1, "check_ok": False, "scope_violations": 0, "attempts_left": 0}
+    kh.Hub(repo).save_state({"tasks": {"T001": t001, "T002": kh.new_task_state("T002", "ui", "改界面", "a" * 40, True)}})
+
+
+def commit_base(repo):
+    """hub sweep 要读末端：给夹具仓库一个空提交（作者、时刻写死），交回它的提交号。"""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.invalid", GIT_AUTHOR_DATE="2026-01-01T00:00:00+00:00",
+               GIT_COMMITTER_DATE="2026-01-01T00:00:00+00:00")
+    subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"], cwd=str(repo), check=True, env=env)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, stdout=subprocess.PIPE).stdout.decode("ascii").strip()
+
+
+class HubRecheck(HubOwnerBase):
+    """r3 第 239 轮：config hub recheck 替站主对主任务最近一次 attempt 重新核验，做的事同 kit_hub.py exec-recheck（同一份 recheck_target 与
+    Engine.recheck_exec）。--attempt 写明要核验哪一个；--dry-run --json 交预览与令牌（主任务的状态与要核验的 attempt）、什么也不写，执行端正在办
+    写进 notes；确认时执行端正在办拒绝，runner 正在办手上这一步不等、也拒绝；核验之后在 .agent/audit/hub.jsonl 记一条。"""
+
+    def setUp(self):
+        super().setUp()
+        import kit_hub as kh  # noqa: PLC0415
+        self.calls, self.answer = [], (0, "ok")
+
+        def fake_pd(hub_, args, timeout=600):
+            self.calls.append(list(args[:2]))
+            return self.answer
+
+        patcher = mock.patch.object(kh, "run_pd", fake_pd)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def recheck(self, *flags, task="T001", repo=None):
+        return run_config(["hub", "recheck", "--task", task, *flags], repo or self.repo)
+
+    def preview(self, *flags, task="T001"):
+        code, out, err = self.recheck("--dry-run", "--json", *flags, task=task)
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["dry_run", "action", "preview", "needs_yes", "notes", "state"])
+        self.assertEqual(list(payload["preview"]), RECHECK_PREVIEW_KEYS)
+        self.assertRegex(payload["state"], RECHECK_STATE_RE)
+        return payload
+
+    def test_a_recheck_is_what_exec_recheck_does(self):
+        """同一个夹具摆两份，一份由 config hub recheck 核验，一份由 kit_hub.py exec-recheck 核验：交给协调人的交差信、state.json、新加的账本
+        事件与 stdout 去掉 msg-id、时刻与仓库路径之后逐字相同（执行阶段判失败的、被打断停在 assigned 的；check --fresh 过与不过）。"""
+        import kit_hub as kh  # noqa: PLC0415
+        for name, interrupted, answer in (("failed", False, (0, "ok")), ("interrupted", True, (0, "ok")), ("red", False, (1, "V01 没过"))):
+            self.answer = answer
+            sides = []
+            for side in ("config", "kit"):
+                repo = self.fresh(name, side)
+                build_recheck(repo, interrupted)
+                before = len(self.events(repo))
+                if side == "config":
+                    code, out, err = self.recheck(repo=repo)
+                else:
+                    captured = io.StringIO()
+                    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(io.StringIO()):
+                        code = kh.main(["--repo", str(repo), "exec-recheck", "T001"])
+                    out, err = captured.getvalue(), ""
+                self.assertEqual((code, err), (0 if answer[0] == 0 else 1, ""), (name, side, out))
+                [letter] = sorted((repo / ".agent" / "mailbox" / "inbox" / "womovie-c8" / "new").glob("*-exec-step-*.md"))
+                added = self.events(repo)[before:]
+
+                def shown(text, repo=repo, msg=letter.stem):
+                    text = text.replace(json.dumps(str(repo))[1:-1], "<REPO>").replace(str(repo), "<REPO>").replace(msg, "<MSG>")
+                    return AT_RE.sub("<AT>", text)
+                state = (repo / ".agent" / "mailbox" / "ledger" / "state.json").read_text(encoding="utf-8")
+                sides.append((shown(out), shown(letter.read_text(encoding="utf-8")), shown(state),
+                              shown(json.dumps([dict(event, sha256=None) for event in added], ensure_ascii=False, sort_keys=True))))
+            self.assertEqual(sides[0], sides[1], name)
+            out, letter_text_, state, events = sides[0]
+            self.assertTrue(out.startswith("T001 执行阶段重新核验：%s（attempt 状态 NEEDS_REVIEW，check --fresh 退出码 %d，范围违规 0）" % (
+                "通过" if answer[0] == 0 else "未通过", answer[0])), out)
+            self.assertIn("（站主 exec-recheck 重新核验，没有重跑执行端）", letter_text_)
+            self.assertEqual(json.loads(state)["tasks"]["T001"]["stages"]["5-exec"]["status"], "delivered" if answer[0] == 0 else "failed")
+            kinds = [event["event"] for event in json.loads(events)]
+            self.assertEqual([kind for kind in kinds if kind.startswith("exec.")],
+                             (["exec.resumed"] if interrupted else []) + ["exec.finished", "exec.rechecked"], name)
+
+    def test_the_json_output_the_exit_code_and_the_audit_record(self):
+        build_recheck(self.repo)
+        self.answer = (1, "V01 没过")
+        code, out, err = self.recheck("--attempt", "attempt-003", "--json")
+        self.assertEqual((code, err), (1, ""), out)  # 没过照 exec-recheck 退出 1，JSON 照给
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["task_id", "attempt", "check_ok", "status", "check_exit", "scope_violations", "audit", "notes"])
+        self.assertEqual({key: payload[key] for key in ("task_id", "attempt", "check_ok", "status", "check_exit", "scope_violations", "notes")},
+                         {"task_id": "T001", "attempt": "attempt-003", "check_ok": False, "status": "NEEDS_REVIEW", "check_exit": 1,
+                          "scope_violations": 0, "notes": []})
+        [line] = self.audit_lines()
+        record = json.loads(line)
+        self.assertEqual(list(record), RECHECK_AUDIT_KEYS)
+        self.assertRegex(record.pop("at"), AT_RE)
+        self.assertEqual(record.pop("audit_id"), payload["audit"])
+        self.assertEqual(record, {"action": "hub.recheck", "actor": "user-ui", "attempt": "attempt-003", "check_exit": 1, "check_ok": False,
+                                  "expect_state": None, "interrupted": False, "record_type": "hub-audit", "schema_version": 1,
+                                  "scope_violations": 0, "status": "NEEDS_REVIEW", "task": "T001"})
+        self.assertEqual(self.calls, [["check", str(self.repo / ".agent" / "runs" / "t001-doc" / "attempt-003")]])
+        self.answer = (0, "ok")
+        code, out, err = self.recheck("--json")
+        self.assertEqual((code, json.loads(out)["check_ok"]), (0, True), err)
+        self.assertFalse((self.repo / ".agent" / "audit" / "management.jsonl").exists())
+
+    def test_dry_run_previews_without_writing_or_locking(self):
+        import kit_hub as kh  # noqa: PLC0415
+        run = build_recheck(self.repo)
+        hub = kh.Hub(self.repo)
+        with kh.DirLock(self.mailbox / ".lock"), kh.DirLock(kh.runner_lock(hub, "T001")):  # 预览不拿信箱的状态锁、不等 runner
+            before = self.snapshot()
+            payload = self.preview("--attempt", "attempt-003")
+            self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.calls, [])
+        self.assertEqual({key: payload[key] for key in ("dry_run", "action", "needs_yes", "notes")},
+                         {"dry_run": True, "action": "hub.recheck", "needs_yes": False, "notes": []})
+        self.assertEqual(payload["preview"], {
+            "task_id": "T001", "attempt": "attempt-003", "stage": "failed", "interrupted": False, "attempt_state": "NEEDS_REVIEW", "run_exit": 0,
+            "last_check": {"check_ok": False, "check_exit": 1, "status": "NEEDS_REVIEW", "scope_violations": 0}, "heavy_lane": True,
+            "lane_holder": None})
+        with kh.heavy_lane(hub, "基线检查", "T002"):  # 车道里有人：确认之后要排队
+            self.assertEqual(self.preview()["preview"]["lane_holder"], "T002 的基线检查")
+        recheck_state(self.repo, interrupted=True)
+        preview = self.preview()["preview"]
+        self.assertEqual({key: preview[key] for key in ("attempt", "stage", "interrupted", "run_exit", "last_check")},
+                         {"attempt": "attempt-003", "stage": "assigned", "interrupted": True, "run_exit": 0, "last_check": None})
+        self.assertTrue(run.is_dir())
+
+    def test_a_matching_expect_state_rechecks_and_the_same_token_is_stale_after(self):
+        build_recheck(self.repo)
+        token = self.preview()["state"]
+        code, out, err = self.recheck("--expect-state", token, "--json")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(json.loads(self.audit_lines()[0])["expect_state"], token)
+        self.edit_state(lambda tasks: tasks["T001"]["stages"]["5-exec"].update(status="failed"))  # 再判失败：核验过一次的 exec 变了
+        before = self.snapshot()
+        self.assertEqual(self.recheck("--expect-state", token),
+                         (4, "", "ERROR: 主任务 T001 要重新核验的 attempt" + STALE_TAIL + LF))
+        self.assertEqual((self.snapshot(), len(self.calls)), (before, 1))
+
+    def test_each_fact_the_token_covers_and_leaves_out(self):
+        run = build_recheck(self.repo)
+        token = self.preview()["state"]
+        task_item, attempt_item = (part.split("=", 1)[1] for part in token.split(";")[1:])
+
+        def items():
+            return tuple(part.split("=", 1)[1] for part in self.preview()["state"].split(";")[1:])
+
+        for label, change, covered in (
+                ("阶段的时刻与备注", lambda tasks: tasks["T001"]["stages"]["5-exec"].update(note="x", assigned_at="2026-12-01T00:00:00Z"), ()),
+                ("别的主任务", lambda tasks: tasks["T002"].update(status="blocked"), ()),
+                ("备注与协调人退回", lambda tasks: tasks["T001"].update(notes=["一条"], coordinator_rejections=2), ()),
+                ("上次核验的退出码", lambda tasks: tasks["T001"]["exec"].update(check_exit=2), ("attempt",)),
+                ("执行端的退出码", lambda tasks: tasks["T001"]["exec"].update(run_exit=1), ("attempt",)),
+                ("主任务 blocked", lambda tasks: tasks["T001"].update(status="blocked"), ("task",)),
+                ("合同版本", lambda tasks: tasks["T001"]["contract"].update(version=4), ("task",))):
+            recheck_state(self.repo)
+            self.edit_state(change)
+            now = items()
+            self.assertEqual(tuple(name for name, old, new in (("task", task_item, now[0]), ("attempt", attempt_item, now[1])) if old != new),
+                             covered, label)
+        recheck_state(self.repo)
+        (run / "state.json").write_text(json.dumps({"state": "ABANDONED", "exit_code": 0}), encoding="utf-8")
+        self.assertEqual(items(), (task_item, items()[1]))
+        self.assertNotEqual(items()[1], attempt_item)  # 调度器记的状态
+        (run / "state.json").write_text(json.dumps({"state": "NEEDS_REVIEW", "exit_code": 0}), encoding="utf-8")
+        self.assertEqual(items(), (task_item, attempt_item))
+        (run / "checks" / "01").mkdir(parents=True)  # 别人先核验过一轮：检查目录多了一轮
+        self.assertEqual(items()[0], task_item)
+        self.assertNotEqual(items()[1], attempt_item)
+
+    def test_refusals_are_the_ones_exec_recheck_gives(self):
+        import kit_hub as kh  # noqa: PLC0415
+        run = build_recheck(self.repo)
+        before = self.snapshot()
+        for where, code, message in ((dict(task="T003"), 2, "没有登记主任务 T003"), (dict(task="T002"), 2, NOT_RECHECKABLE % "idle")):
+            for flags in ([], ["--json"], ["--dry-run", "--json"]):
+                self.assertEqual(self.recheck(*flags, **where), (code, "", "ERROR: %s" % message + LF), (where, flags))
+        for flags in ([], ["--dry-run", "--json"]):  # --attempt 只能是 exec-recheck 会选的那一个
+            self.assertEqual(self.recheck("--attempt", "attempt-002", *flags),
+                             (2, "", "ERROR: T001 要重新核验的是 attempt-003，不是 --attempt 给的 attempt-002" + LF))
+        self.assertEqual((self.snapshot(), self.calls, self.audit_lines()), (before, [], []))
+        shutil.move(str(run), str(run.with_name("moved")))  # attempt 目录不在了
+        self.assertEqual(self.recheck(), (2, "", "ERROR: %s" % NOT_RECHECKABLE % "failed" + LF))
+        shutil.move(str(run.with_name("moved")), str(run))
+        recheck_state(self.repo, interrupted=True)
+        kh.pd.set_state(run, "RUNNING")  # 被打断的那一次还在跑：照 exec-recheck 退出 3
+        for flags in ([], ["--dry-run", "--json"]):
+            code, out, err = self.recheck(*flags)
+            self.assertEqual((code, out), (3, ""), flags)
+            self.assertIn("attempt-003 还是 RUNNING：调度器若已退出，先跑 pi_dispatch.py collect --recover", err)
+        self.assertEqual(self.calls, [])
+
+    def test_the_exec_stage_at_work_is_a_note_in_the_preview_and_a_refusal_on_confirm(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_recheck(self.repo)
+        hub = kh.Hub(self.repo)
+        kh.exec_marks(hub).mkdir(parents=True)
+        mark = kh.exec_marks(hub) / "T001.json"
+        mark.write_text(json.dumps({"pid": os.getpid(), "task": "T001"}), encoding="utf-8")
+        payload = self.preview()
+        self.assertEqual(payload["notes"], [RECHECK_BUSY + "（这时确认会被拒绝，稍后再试）"])
+        kh.runner_lock(hub, "T001").parent.mkdir(parents=True, exist_ok=True)  # 下面拿 runner 的锁时建的上一级目录，不算命令写的
+        before = self.snapshot()
+        for flags in (["--expect-state", payload["state"]], ["--json"]):
+            self.assertEqual(self.recheck(*flags), (3, "", "ERROR: " + RECHECK_BUSY + LF), flags)
+        # 执行端跑的时候它的 runner 一直拿着锁：先不拿锁核一遍，报的是执行端，不是 runner
+        with kh.DirLock(kh.runner_lock(hub, "T001")):
+            self.assertEqual(self.recheck(), (3, "", "ERROR: " + RECHECK_BUSY + LF))
+        self.assertEqual((self.snapshot(), self.calls), (before, []))
+        mark.write_text(json.dumps({"pid": 2 ** 22 + 7, "task": "T001"}), encoding="utf-8")  # 持有的进程不在了：不算
+        self.assertEqual(self.preview()["notes"], [])
+
+    def test_a_runner_at_work_on_the_task_is_refused_without_waiting(self):
+        import kit_hub as kh  # noqa: PLC0415
+        build_recheck(self.repo)
+        token = self.preview()["state"]
+        with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
+            before = self.snapshot()
+            started = time.monotonic()
+            self.assertEqual(self.recheck("--expect-state", token), (3, "", "ERROR: " + RUNNER_BUSY + LF))
+            self.assertLess(time.monotonic() - started, 5)  # 不等它让出锁
+            self.assertEqual(self.snapshot(), before)  # 也不挂暂停标记
+        self.assertEqual(self.recheck("--expect-state", token)[0], 0)
+
+    def test_usage_errors_come_in_order_before_the_repository(self):
+        token = "v1;task=%s;attempt=absent" % ("1" * 64)
+
+        def argv(*flags, task="T001"):
+            return ["hub", "recheck", "--task", task, *flags]
+
+        cases = [(argv("--dry-run", "--json", "--expect-state", token), "--dry-run 与 --expect-state 不能一起用"),
+                 (argv("--dry-run", task="T01"), "--dry-run 只输出 JSON：加 --json")]
+        for bad in ("v1;task=" + "1" * 64, "v1;task=%s;contract=absent" % ("1" * 64), "v1;attempt=absent;task=" + "1" * 64,
+                    token.upper(), token + ";", ""):
+            cases.append((argv("--expect-state", bad), "--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state"))
+        for task in ("T01", "T001-5-exec"):
+            cases.append((argv("--attempt", "attempt-1", task=task), "任务号要是 T 加 3 到 6 位数字：%s" % task))  # 任务号先于 attempt
+        for attempt in ("attempt-1", "attempt-0001", "Attempt-001", "attempt-001 ", "003"):
+            cases.append((argv("--attempt", attempt), "--attempt 要写 attempt 的目录名（例如 attempt-003）：%s" % attempt))
+        plain = self.work / "plain"
+        plain.mkdir()
+        for args, message in cases:
+            for where in (self.repo, plain):
+                for flags in ([[]] if "--dry-run" in args else [[], ["--json"]]):
+                    self.assertEqual(run_config(args + flags, where), (2, "", "ERROR: %s" % message + LF), (args, where))
+        self.assertIn("ERROR: 不在 Git 仓库里", run_config(argv("--dry-run", "--json"), plain)[2])
+
+    def test_without_kit_hub(self):
+        build_recheck(self.repo)
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(self.recheck("--json"),
+                             (1, "", "ERROR: config hub recheck 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
+        self.assertEqual(self.audit_lines(), [])
+
+
+class HubSweep(HubOwnerBase):
+    """r3 第 239 轮：config hub sweep 替站主手动触发一次站主回归：owner-sweep.json 的标记设成待跑、指向当前末端（kit_hub.mark_owner_sweep，
+    站主经 exclusive 动了 HEAD 时用的同一份），supervisor 照常起回归；已有一份在跑或待跑的拒绝；--dry-run --json 交预览与令牌；标好之后记审计。"""
+
+    def setUp(self):
+        super().setUp()
+        import kit_hub as kh  # noqa: PLC0415
+        kh.Hub(self.repo).ensure()
+        self.head = commit_base(self.repo)
+        self.marker = self.mailbox / "ledger" / "owner-sweep.json"
+
+    def sweep(self, *flags, repo=None):
+        return run_config(["hub", "sweep", *flags], repo or self.repo)
+
+    def preview(self):
+        code, out, err = self.sweep("--dry-run", "--json")
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["dry_run", "action", "preview", "needs_yes", "notes", "state"])
+        self.assertEqual(list(payload["preview"]), SWEEP_PREVIEW_KEYS)
+        self.assertRegex(payload["state"], SWEEP_STATE_RE)
+        return payload
+
+    def swept_before(self, head="b" * 40, code=0, flaky=None):
+        """上一次站主回归跑完的样子：owner_sweep_run 写下的 last，标记不在待跑。"""
+        last = {"head": head, "exit": code, "tests": ["tests/test_gate_t001_baseline.py", "tests/test_gate_t002_baseline.py"],
+                "tail": "2 passed", "at": "2026-12-01T00:00:00Z"}
+        if flaky is not None:
+            last["flaky"] = flaky
+        data = {"pending": False, "head": head, "since": "c" * 40, "command": ["git", "merge"], "at": "2026-11-30T00:00:00Z", "last": last}
+        self.marker.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + LF, encoding="utf-8")
+
+    def test_a_sweep_marks_what_an_exclusive_move_marks(self):
+        """标记照 mark_owner_moved 的写法（同一份 mark_owner_sweep）：pending、head 是当前末端、since 是上一次回归的末端（没跑过是当前末端）、
+        command、at；supervisor 的下一轮照常起 owner-sweep 子进程。账本记 owner.sweep_requested（不记 owner.moved：HEAD 没动）。"""
+        import kit_hub as kh  # noqa: PLC0415
+        self.swept_before()
+        code, out, err = self.sweep()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out, "站主回归标成待跑了（末端 %s）：supervisor 下一轮起回归，跑完记进 .agent/mailbox/ledger/owner-sweep.json，红了写信"
+                         % self.head[:12] + LF)
+        data = json.loads(self.marker.read_text(encoding="utf-8"))
+        self.assertRegex(data.pop("at"), AT_RE)
+        self.assertEqual({key: data[key] for key in ("pending", "head", "since", "command")},
+                         {"pending": True, "head": self.head, "since": "b" * 40, "command": ["config", "hub", "sweep"]})
+        self.assertEqual(data["last"]["head"], "b" * 40)  # 上一次的结论留着
+        kinds = [event["event"] for event in self.events()]
+        self.assertEqual(kinds[-1], "owner.sweep_requested")
+        self.assertNotIn("owner.moved", kinds)
+        self.assertEqual({key: self.events()[-1][key] for key in ("head", "since")}, {"head": self.head, "since": "b" * 40})
+        started = []
+
+        class Proc:
+            pid = 4321
+
+            def poll(self):
+                return None
+
+        with (mock.patch.object(kh.subprocess, "Popen", lambda *a, **k: started.append(a[0]) or Proc()),
+              mock.patch.object(kh, "kernel_dirty", lambda *a: False)):
+            self.assertTrue(kh.owner_sweep_tick(kh.Hub(self.repo), {"proc": None}))
+        self.assertEqual(started[0][-1], "owner-sweep")
+        # 同一个仓库从没跑过回归：since 是当前末端；写法与 mark_owner_moved 的相同
+        other = self.fresh("other")
+        kh.Hub(other).ensure()
+        head = commit_base(other)
+        self.assertEqual(self.sweep(repo=other)[0], 0)
+        mine = json.loads((other / ".agent" / "mailbox" / "ledger" / "owner-sweep.json").read_text(encoding="utf-8"))
+        self.assertEqual((mine["since"], mine["head"]), (head, head))
+        third = self.fresh("third")
+        kh.mark_owner_moved(kh.Hub(third), head, head, ["config", "hub", "sweep"])
+        moved = json.loads((third / ".agent" / "mailbox" / "ledger" / "owner-sweep.json").read_text(encoding="utf-8"))
+        self.assertEqual(dict(moved, at=None), dict(mine, at=None))
+
+    def test_the_json_output_and_the_audit_record(self):
+        self.swept_before()
+        code, out, err = self.sweep("--json")
+        self.assertEqual((code, err), (0, ""), out)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), ["pending", "since", "audit", "notes"])
+        self.assertEqual((payload["pending"], payload["since"], payload["notes"]), (self.head, "b" * 40, []))
+        [line] = self.audit_lines()
+        record = json.loads(line)
+        self.assertEqual(list(record), SWEEP_AUDIT_KEYS)
+        self.assertRegex(record.pop("at"), AT_RE)
+        self.assertEqual(record.pop("audit_id"), payload["audit"])
+        self.assertEqual(record, {"action": "hub.sweep", "actor": "user-ui", "expect_state": None, "head": self.head, "record_type": "hub-audit",
+                                  "schema_version": 1, "since": "b" * 40})
+
+    def test_dry_run_previews_without_writing(self):
+        import kit_hub as kh  # noqa: PLC0415
+        before = self.snapshot()
+        payload = self.preview()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(payload["preview"], {"head": self.head, "last": None, "running": False, "pending": False})
+        self.assertEqual(payload["notes"], ["现在没有在跑的 supervisor：标记会留到下一次 kit_hub.py run 才起回归"])
+        self.swept_before(code=1, flaky=["tests/test_gate_t002_baseline.py::test_x"])
+        self.assertEqual(self.preview()["preview"]["last"], {
+            "head": "b" * 40, "at": "2026-12-01T00:00:00Z", "exit": 1, "passed": True, "flaky": ["tests/test_gate_t002_baseline.py::test_x"],
+            "gates": 2})
+        self.swept_before(code=1)
+        self.assertEqual(self.preview()["preview"]["last"]["passed"], False)
+        hub = kh.Hub(self.repo)
+        with kh.DirLock(kh.runner_lock(hub, None)):
+            (kh.runner_lock(hub, None) / "mode").write_text("supervisor" + LF, encoding="utf-8")
+            self.assertEqual(self.preview()["notes"], [])
+
+    def test_a_matching_expect_state_marks_and_the_same_token_is_stale_after(self):
+        import kit_hub as kh  # noqa: PLC0415
+        self.swept_before()
+        token = self.preview()["state"]
+        code, out, err = self.sweep("--expect-state", token)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(json.loads(self.audit_lines()[0])["expect_state"], token)
+        self.assertEqual(self.sweep("--expect-state", token), (4, "", "ERROR: 站主回归的标记、末端或在跑的回归" + STALE_TAIL + LF))
+        # 末端动了、回归跑起来了：令牌都变
+        self.swept_before()
+        token = self.preview()["state"]
+        commit_base(self.repo)
+        before = self.snapshot()
+        self.assertEqual(self.sweep("--expect-state", token)[0], 4)
+        self.assertEqual(self.snapshot(), before)
+        token = self.preview()["state"]
+        with kh.DirLock(self.mailbox / ".owner-sweep"):
+            self.assertEqual(self.sweep("--expect-state", token)[0], 4)
+
+    def test_a_sweep_running_or_already_pending_is_refused(self):
+        import kit_hub as kh  # noqa: PLC0415
+        self.swept_before()
+        with kh.DirLock(self.mailbox / ".owner-sweep"):
+            payload = self.preview()
+            self.assertEqual(payload["preview"]["running"], True)
+            self.assertEqual(payload["notes"][0], "站主回归正在跑：等它跑完（结果记进 owner-sweep.json）再起（这时确认会被拒绝）")
+            before = self.snapshot()
+            for flags in ([], ["--json"], ["--expect-state", payload["state"]]):
+                self.assertEqual(self.sweep(*flags), (3, "", "ERROR: 站主回归正在跑：等它跑完（结果记进 owner-sweep.json）再起" + LF), flags)
+            self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.sweep()[0], 0)
+        pending = "已有一份站主回归待跑（末端 %s）：supervisor 会起它，不用再标" % self.head[:12]
+        self.assertEqual(self.preview()["notes"][0], pending + "（这时确认会被拒绝）")
+        before = self.snapshot()
+        self.assertEqual(self.sweep("--json"), (3, "", "ERROR: " + pending + LF))
+        self.assertEqual((self.snapshot(), len(self.audit_lines())), (before, 1))
+
+    def test_usage_errors_come_before_the_repository(self):
+        token = "v1;sweep=" + "1" * 64
+        cases = [(["hub", "sweep", "--dry-run", "--json", "--expect-state", token], "--dry-run 与 --expect-state 不能一起用"),
+                 (["hub", "sweep", "--dry-run"], "--dry-run 只输出 JSON：加 --json")]
+        for bad in ("v1;task=" + "1" * 64, "v1;sweep=absent", token.upper(), token + ";", "v2;sweep=" + "1" * 64, ""):
+            cases.append((["hub", "sweep", "--expect-state", bad], "--expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state"))
+        plain = self.work / "plain"
+        plain.mkdir()
+        for args, message in cases:
+            for where in (self.repo, plain):
+                self.assertEqual(run_config(args, where), (2, "", "ERROR: %s" % message + LF), (args, where))
+        self.assertIn("ERROR: 不在 Git 仓库里", run_config(["hub", "sweep", "--dry-run", "--json"], plain)[2])
+
+    def test_without_kit_hub(self):
+        with mock.patch.dict(sys.modules, {"kit_hub": None}):
+            self.assertEqual(self.sweep("--json"),
+                             (1, "", "ERROR: config hub sweep 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
         self.assertEqual(self.audit_lines(), [])
 
 

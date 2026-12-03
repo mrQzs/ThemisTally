@@ -164,11 +164,14 @@ export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
  * U4：内核已经有预览（--dry-run）、界面的写路由还没做的写命令。T031 把 config hub set、config hub unset 挪进了
  * OPEN_WRITE_COMMAND_PATHS；T083 片一把 config hub reply、本片（r3 第 234 轮，D2b）把 config hub stop 与
  * config hub budget 也挪了进去（两个 action 的令牌分别是 v1;task=… 与 v1;task=…;contract=…，见 HUB_STOP_STATE_RE
- * 与 HUB_BUDGET_STATE_RE）。现在这张表是空的：内核再加可预览的写命令时照旧会被 W2 拦下来，要么给它做路由，
+ * 与 HUB_BUDGET_STATE_RE）。内核再加可预览的写命令时照旧会被 W2 拦下来，要么给它做路由，
  * 要么在这里写明等哪一片。write-argv.test.ts 的 W2 核对“开放的加上这里的 = 内核里带 --dry-run 的写命令”。
  * config hub stop、config hub budget 已挪进开放集合（r3 第 234 轮，D2b）。
+ * config hub recheck、config hub sweep（r3 第 239 轮，站主重新核验 attempt、手动触发站主回归）：路由与界面是 D2c 的下一片；
+ * 令牌分别是 v1;task=…;attempt=… 与 v1;sweep=…（scripts/kit_roles.py 的 HUB_RECHECK_STATE_RE、HUB_SWEEP_STATE_RE），
+ * 接路由时另核。recheck 同 exec-recheck 要在重活车道里跑 check --fresh（排队加检查可能几十分钟），路由宜走作业而不是一次请求。
  */
-export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = [];
+export const PENDING_WRITE_COMMAND_PATHS: readonly string[] = ["config hub recheck", "config hub sweep"];
 
 /** U4：显式不开放的写命令，每条带一句理由；命令路径都不在 OPEN_WRITE_COMMAND_PATHS 里，也都被内核解析器拒绝。 */
 export const NOT_OPEN_WRITE_COMMANDS: readonly { readonly path: readonly string[]; readonly reason: string }[] = [
