@@ -1,0 +1,412 @@
+{
+  "schema_version": 1,
+  "task_id": "t096-desktop-decisions-card",
+  "plan_version": 1,
+  "title": "决策端（JEV）配置卡（路线图 C6）：只读显示决策模型的配置与凭据状态",
+  "repository": "ThemisTally",
+  "base_sha": "bb1e789450ed6862a1dbe9493bd837ef48ffdfc0",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/src/readroutes.ts",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/readonly1/roles-RolesView.tsx"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/test/config-decisions.test.ts",
+      "desktop/web/src/mock/config.ts",
+      "desktop/web/src/pages/readonly1/roles-decisions-logic.ts",
+      "desktop/web/src/pages/readonly1/roles-DecisionsCard.tsx",
+      "desktop/web/tests/page-decisions.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t096_*.py",
+      "tests/test_gate_t0*_baseline.py",
+      "scripts/**",
+      "ts/packages/config/**",
+      "ts/packages/base/**",
+      "ts/packages/contracts/**",
+      "desktop/shell/**",
+      "desktop/web/src/pages/RolesPage.tsx",
+      "desktop/web/src/pages/readonly1/roles-logic.ts",
+      "desktop/web/src/pages/readonly1/roles-styles.css",
+      "desktop/web/src/pages/readonly2/secrets-logic.ts",
+      "desktop/web/src/pages/readonly2/secrets-SecretsView.tsx",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "ts/package.json",
+      "ts/bun.lock"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/config-decisions.test.ts",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 2400,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "tsconfig.json"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "tests/page-decisions.test.tsx",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 2400,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t096_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "tests/test_gate_t088_baseline.py",
+        "tests/test_gate_t089_baseline.py",
+        "tests/test_gate_t090_baseline.py",
+        "tests/test_gate_t091_baseline.py",
+        "tests/test_gate_t092_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 5460,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "服务侧给 `/api/v1/config` 的 decisions 做投影：只留 11 个键（mode、configured_mode、reason、marker_present、model、base_url、points、env_var_name、battery_lock、secret、error），secret 下只留 4 个键，`file_dir` 不出现（不是被遮掉），/config 的其它顶层键一字不动",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "把内核可能多给的键挡在界面之外，同时不遮掉用户要看的字段"
+    },
+    {
+      "id": "D02",
+      "text": "白名单逐字段放行 decisions 的枚举、model、base_url、points 与 error，越界的枚举与令牌形状的值变成 `<redacted>`；凭据值与 file_dir 永远不在响应里",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "白名单只开口子给形状正确且不是凭据的值"
+    },
+    {
+      "id": "D03",
+      "text": "前端在「角色与模型」页出现只读卡「决策端（JEV）」，逐字显示模式（off/shadow/on 各带一句中文说明）、配置的模式、模型、端点（只 origin）、凭据变量、凭据状态、时限、预算、决策点；配置报错时只显示内核原文",
+      "evidence": [
+        "V04",
+        "V05",
+        "G01"
+      ],
+      "intent": "用户能一眼看到决策端当前是什么状态、又缺什么"
+    },
+    {
+      "id": "D04",
+      "text": "凭据状态走凭据页同一条数据路径（`listSecrets()` + `sourceTag`），四态逐字：读取中 / 读不出 / 已录入（带来源标签）/ 未录入；端点只显示协议与主机；时限与预算没配时显示「缺省」（前端不抄内核的 4 秒 / 20 秒）",
+      "evidence": [
+        "V04",
+        "V05",
+        "G01"
+      ],
+      "intent": "显示的是真状态，不是猜的默认值"
+    },
+    {
+      "id": "D05",
+      "text": "既有门禁与既有包内断言照旧成立：RolesPage.tsx 一个字未改、RolesView 只多一行 `<DecisionsCard />`、既有路由表与既有白名单一条未动、`src/mock` 仍恰好 14 份 JSON、既有测试文件一字未改",
+      "evidence": [
+        "V02",
+        "V03",
+        "V05",
+        "V06",
+        "R01"
+      ],
+      "intent": "这一片不许顺手改别的主任务钉住的面"
+    },
+    {
+      "id": "D06",
+      "text": "所有修改都在允许集合内（可改 4 个文件、可增 5 个文件、可删 0 个），没有碰 forbidden_paths（本片门禁 `tests/test_gate_t096_*.py`、其余门禁基准、`scripts/**`、`ts/packages/config|base|contracts/**`、`desktop/shell/**`、RolesPage.tsx、roles-logic.ts、roles-styles.css、secrets-logic.ts、secrets-SecretsView.tsx、四个依赖与锁文件），没有加依赖",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "这一片不许顺手改别的片的地盘"
+    },
+    {
+      "id": "D07",
+      "text": "没有删除、跳过或弱化既有测试；两个新测试文件里的用例真测实现（替身内核 JSON 测服务端的放行与投影、假客户端测前端的真实模式），既有断言的期望值一个字没改",
+      "evidence": [
+        "V01",
+        "V04",
+        "review"
+      ],
+      "intent": "过了检查不是目标，真正要保住的是「决策端配置与凭据状态看得见、且不放行不该放行的值」这件事被测到"
+    },
+    {
+      "id": "D08",
+      "text": "`npm run typecheck`、ts 的 `tsc -p tsconfig.json`、两份新测试、两个包的整套测试、本片门禁 G01 与回归 R01 全过",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "V06",
+        "G01",
+        "R01"
+      ],
+      "intent": "新加的类型与白名单不许破坏别处"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 7200,
+    "max_wall_seconds_total": 21600,
+    "cost_budget": null
+  }
+}
