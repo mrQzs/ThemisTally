@@ -1,0 +1,525 @@
+{
+  "schema_version": 1,
+  "task_id": "t097-desktop-hub-unstick",
+  "plan_version": 3,
+  "title": "站主操作台 D2c（服务与界面）：重新核验 attempt、手动触发站主回归",
+  "repository": "ThemisTally",
+  "base_sha": "38e8d69a7a92757989c298fa3082620063b34d99",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/writeroutes.ts",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/src/jobs.ts",
+      "ts/packages/ui/src/server.ts",
+      "ts/packages/ui/test/write-argv.test.ts",
+      "ts/packages/ui/test/redaction.test.ts",
+      "ts/packages/ui/test/fixtures/fake-write-kernel.mjs",
+      "ts/packages/ui/README.md",
+      "tests/test_gate_t083_baseline.py",
+      "tests/test_gate_t086_baseline.py"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/src/hubrecheckroutes.ts",
+      "ts/packages/ui/test/hub-sweep-routes.test.ts",
+      "ts/packages/ui/test/hub-recheck-routes.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t097_*.py",
+      "tests/test_gate_t001_baseline.py",
+      "tests/test_gate_t002_baseline.py",
+      "tests/test_gate_t003_baseline.py",
+      "tests/test_gate_t004_baseline.py",
+      "tests/test_gate_t005_baseline.py",
+      "tests/test_gate_t006_baseline.py",
+      "tests/test_gate_t007_baseline.py",
+      "tests/test_gate_t008_baseline.py",
+      "tests/test_gate_t009_baseline.py",
+      "tests/test_gate_t010_baseline.py",
+      "tests/test_gate_t011_baseline.py",
+      "tests/test_gate_t012_baseline.py",
+      "tests/test_gate_t013_baseline.py",
+      "tests/test_gate_t014_baseline.py",
+      "tests/test_gate_t015_baseline.py",
+      "tests/test_gate_t016_baseline.py",
+      "tests/test_gate_t017_baseline.py",
+      "tests/test_gate_t018_baseline.py",
+      "tests/test_gate_t019_baseline.py",
+      "tests/test_gate_t020_baseline.py",
+      "tests/test_gate_t022_baseline.py",
+      "tests/test_gate_t023_baseline.py",
+      "tests/test_gate_t024_baseline.py",
+      "tests/test_gate_t025_baseline.py",
+      "tests/test_gate_t026_baseline.py",
+      "tests/test_gate_t027_baseline.py",
+      "tests/test_gate_t028_baseline.py",
+      "tests/test_gate_t030_baseline.py",
+      "tests/test_gate_t031_baseline.py",
+      "tests/test_gate_t032_baseline.py",
+      "tests/test_gate_t033_baseline.py",
+      "tests/test_gate_t034_baseline.py",
+      "tests/test_gate_t035_baseline.py",
+      "tests/test_gate_t036_baseline.py",
+      "tests/test_gate_t037_baseline.py",
+      "tests/test_gate_t038_baseline.py",
+      "tests/test_gate_t039_baseline.py",
+      "tests/test_gate_t040_baseline.py",
+      "tests/test_gate_t041_baseline.py",
+      "tests/test_gate_t042_baseline.py",
+      "tests/test_gate_t043_baseline.py",
+      "tests/test_gate_t044_baseline.py",
+      "tests/test_gate_t045_baseline.py",
+      "tests/test_gate_t046_baseline.py",
+      "tests/test_gate_t047_baseline.py",
+      "tests/test_gate_t048_baseline.py",
+      "tests/test_gate_t049_baseline.py",
+      "tests/test_gate_t050_baseline.py",
+      "tests/test_gate_t051_baseline.py",
+      "tests/test_gate_t052_baseline.py",
+      "tests/test_gate_t053_baseline.py",
+      "tests/test_gate_t054_baseline.py",
+      "tests/test_gate_t055_baseline.py",
+      "tests/test_gate_t056_baseline.py",
+      "tests/test_gate_t057_baseline.py",
+      "tests/test_gate_t058_baseline.py",
+      "tests/test_gate_t059_baseline.py",
+      "tests/test_gate_t060_baseline.py",
+      "tests/test_gate_t061_baseline.py",
+      "tests/test_gate_t062_baseline.py",
+      "tests/test_gate_t063_baseline.py",
+      "tests/test_gate_t064_baseline.py",
+      "tests/test_gate_t065_baseline.py",
+      "tests/test_gate_t066_baseline.py",
+      "tests/test_gate_t067_baseline.py",
+      "tests/test_gate_t068_baseline.py",
+      "tests/test_gate_t069_baseline.py",
+      "tests/test_gate_t070_baseline.py",
+      "tests/test_gate_t071_baseline.py",
+      "tests/test_gate_t072_baseline.py",
+      "tests/test_gate_t073_baseline.py",
+      "tests/test_gate_t074_baseline.py",
+      "tests/test_gate_t075_baseline.py",
+      "tests/test_gate_t077_baseline.py",
+      "tests/test_gate_t078_baseline.py",
+      "tests/test_gate_t079_baseline.py",
+      "tests/test_gate_t080_baseline.py",
+      "tests/test_gate_t081_baseline.py",
+      "tests/test_gate_t082_baseline.py",
+      "tests/test_gate_t084_baseline.py",
+      "tests/test_gate_t085_baseline.py",
+      "tests/test_gate_t087_baseline.py",
+      "tests/test_gate_t088_baseline.py",
+      "tests/test_gate_t089_baseline.py",
+      "tests/test_gate_t090_baseline.py",
+      "tests/test_gate_t091_baseline.py",
+      "tests/test_gate_t092_baseline.py",
+      "tests/test_gate_t093_baseline.py",
+      "tests/test_gate_t094_baseline.py",
+      "tests/test_gate_t095_baseline.py",
+      "tests/test_gate_t096_baseline.py",
+      "scripts/**",
+      "desktop/**",
+      "docs/**",
+      "ts/packages/base/**",
+      "ts/packages/config/**",
+      "ts/packages/contracts/**",
+      "ts/packages/hub/**",
+      "ts/packages/ui/src/jobroutes.ts",
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/src/routes.ts",
+      "ts/packages/ui/src/app.ts",
+      "ts/packages/ui/src/kernel.ts",
+      "ts/packages/ui/src/kernelenvelope.ts",
+      "ts/packages/ui/src/envelope.ts",
+      "ts/packages/ui/src/operations.ts",
+      "ts/packages/ui/src/confirmations.ts",
+      "ts/packages/ui/src/kernelenv.ts",
+      "ts/packages/ui/src/smokeroutes.ts",
+      "ts/packages/ui/src/secretentry.ts",
+      "ts/packages/ui/src/localhttp/**",
+      "ts/packages/ui/test/harness.ts",
+      "ts/packages/ui/test/support.ts",
+      "ts/packages/ui/test/write-routes.test.ts",
+      "ts/packages/ui/test/hub-stop-budget-routes.test.ts",
+      "ts/packages/ui/test/hub-stop-budget-real.test.ts",
+      "ts/packages/ui/test/write-config.test.ts",
+      "ts/packages/ui/test/write-real.test.ts",
+      "ts/packages/ui/test/write-real-config.test.ts",
+      "ts/packages/ui/test/jobs.test.ts",
+      "ts/packages/ui/test/jobs-service.test.ts",
+      "ts/packages/ui/test/smoke-routes.test.ts",
+      "ts/packages/ui/test/smoke-real.test.ts",
+      "ts/packages/ui/test/routes-auth.test.ts",
+      "ts/packages/ui/package.json",
+      "ts/vitest.config.ts",
+      "ts/vitest.global-setup.mjs",
+      "ts/bun.lock"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/hub-sweep-routes.test.ts",
+        "packages/ui/test/hub-recheck-routes.test.ts",
+        "packages/ui/test/write-argv.test.ts",
+        "packages/ui/test/redaction.test.ts",
+        "packages/ui/test/write-routes.test.ts",
+        "packages/ui/test/hub-stop-budget-routes.test.ts",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "tsconfig.json"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^$"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 3600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t097_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "tests/test_gate_t088_baseline.py",
+        "tests/test_gate_t089_baseline.py",
+        "tests/test_gate_t090_baseline.py",
+        "tests/test_gate_t091_baseline.py",
+        "tests/test_gate_t092_baseline.py",
+        "tests/test_gate_t093_baseline.py",
+        "tests/test_gate_t094_baseline.py",
+        "tests/test_gate_t095_baseline.py",
+        "tests/test_gate_t096_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 5700,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "WRITE_ACTIONS 登记 hub.recheck（必填 task、可选 attempt）与 hub.sweep（无必填键），两个 action 的每一类 400（未知键、缺键、task 不合法、attempt 不是 attempt-NNN）都回固定提示且不起子进程",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "形状不对的请求在起子进程之前就被挡住"
+    },
+    {
+      "id": "D02",
+      "text": "buildWriteArgv 两条分支的 argv 逐项与次序照第二节（config hub recheck --task= [--attempt=]、config hub sweep），基础 argv 不含那四个开关",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "argv 拼错内核会拒收"
+    },
+    {
+      "id": "D03",
+      "text": "OPEN_WRITE_COMMAND_PATHS 19 条且与内核的 --dry-run 集合逐条相等、PENDING_WRITE_COMMAND_PATHS 导出保留且是空数组、NOT_OPEN_WRITE_COMMANDS 不动、文件里的条数写成 18 / 19 / 20 / 恰好 19（17 时代那五种说法一处都不许留）",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "开放的写命令必须真的能预览与比对令牌"
+    },
+    {
+      "id": "D04",
+      "text": "令牌按 action 五选一（hub.recheck 认 v1;task=…;attempt=…、hub.sweep 认 v1;sweep=…、其余三条与 config/local 形状照旧），形状不对回 500「内核的预览不合格」、不发号；三条新正则（含 attempt 那条）都是模块级常量、由使用它的那一支引用",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "令牌比对是防「预览到执行之间被人改了」的唯一闸门"
+    },
+    {
+      "id": "D05",
+      "text": "hub.sweep 的执行 argv 带 --json 且 --json 在 --expect-state= 之前、基础 argv 里没有 --json、没有 --yes；退出 4 → 409（exit_code 4、操作记 stale）、退出 3 → 409（exit_code 3、messages 是内核那一行原文、操作记 failed 与 reason exit）、退出 2 → 200 且 ok 为假、messages 是内核原文；新写路由 api.hub.sweep 在位（POST、路径正则逐字、不标 public）",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "界面要靠 exit_code 区分「状态变了」与「已有一份回归在跑或待跑」"
+    },
+    {
+      "id": "D06",
+      "text": "hub.recheck 的预览走既有的预览路由、令牌形状照内核；确认后起一个 kind 为 hub-recheck 的作业（时限 10800 秒、覆盖键 job.hub-recheck），argv 逐项是 config、hub、recheck、--task=、--attempt=、--json、--expect-state=；回 201 与 jobView 八键",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "核验要在重活车道里跑几十分钟，不能挂在一次同步请求上"
+    },
+    {
+      "id": "D07",
+      "text": "作业终态七种各有各的样子——退出 0 → succeeded 且 data 是内核 JSON 的八个键；退出 1 → failed、reason 是 exit、data 里 check_ok 为假；退出 2/3/4 → failed、reason 是 exit、exit_code 是内核的退出码、messages 是内核原文；超时 → timed_out；取消 → cancelled；起不了子进程/输出超限/关停 → failed 与既有的三个 reason",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "界面要能从作业上看出这次核验过没过、为什么"
+    },
+    {
+      "id": "D08",
+      "text": "同一个主任务已有未终态的 hub-recheck 作业时回 409；别的主任务不受影响；确认号缺失/过期/用第二次/换了参数都回 409（两种提示原文照旧）；canAccept 不过与作业表满各回 503 带 Retry-After",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "一次只许一个核验，确认号不许被复用"
+    },
+    {
+      "id": "D09",
+      "text": "白名单逐条登记 recheck 与 sweep 的预览叶子与 recheck 结果的八个键，合格值原样放行、越界的值遮成 <redacted>（带 * 的路径逐元素：坏的是那一个元素，好的那一个原样留着）；preview.task_id 复用既有那一条、不加第二条；binding_changes 那 12 行与其余既有行一字不动、白名单里仍无 state",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "二道脱敏既不遮掉合法预览，也不放过越界值"
+    },
+    {
+      "id": "D10",
+      "text": "既有断言一条不推翻——write-argv.test.ts 只改兼容性第 1 条点名的五处，redaction.test.ts 只追加一个 describe，替身只改第六节点名的五处（字面量之后新加的两行 + stateFor 两支 + 预览一支的叶子 + 两档新计划），tests/test_gate_t083_baseline.py 只改门禁推代对照点名的两行、tests/test_gate_t086_baseline.py 只改门禁推代对照点名的二十四行，其余既有测试文件一个字都没动（不许 skip/only/todo）；ts/packages/ui/test/hub-stop-budget-routes.test.ts 与 write-config.test.ts 一个字都没改且既有用例仍绿",
+      "evidence": [
+        "V01",
+        "V03",
+        "R01",
+        "G01",
+        "review"
+      ],
+      "intent": "既有测试是别的片的契约"
+    },
+    {
+      "id": "D11",
+      "text": "README 与行为同步——写路由表多一行、「写操作」另起两条讲 hub.sweep 与 hub.recheck 的键、--json、两种令牌、退出码与作业时限、条数改成 18，被逐字钉住的句子一字不动、全文仍有「14 条写路由」、既有段落一字不动",
+      "evidence": [
+        "V01",
+        "R01",
+        "G01"
+      ],
+      "intent": "README 是这一片对外的说明，不许与实现对不上"
+    },
+    {
+      "id": "D12",
+      "text": "所有修改都在允许集合内（改 10 个文件、新增 3 个文件，没有删文件；tests/test_gate_t097_*.py 与别的 tests/test_gate_*、scripts/**、desktop/**、ts/packages/{base,config,contracts,hub}/**、ts/packages/ui/src/{jobroutes,readroutes,routes,app,kernel,kernelenvelope,envelope,operations,confirmations,kernelenv,smokeroutes,secretentry}.ts、ts/packages/ui/test/{harness,support,write-routes,write-config,hub-stop-budget-routes,jobs,jobs-service,smoke-routes,routes-auth}.test.ts、ts/vitest.config.ts、ts/packages/ui/package.json、ts/bun.lock 一个都没动，依赖没变）",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "越界改文件会让范围检查直接判负"
+    },
+    {
+      "id": "D13",
+      "text": "没有删除、跳过或弱化既有测试；新增的两个测试文件都有实打实的用例、不用 skip/only/todo",
+      "evidence": [
+        "review",
+        "V01",
+        "V03"
+      ],
+      "intent": "既有测试是别的片的契约，不能借机削弱"
+    },
+    {
+      "id": "D14",
+      "text": "合同正文与实现逐条对得上（不留悬着未定的地方）：action 名逐字 hub.recheck / hub.sweep、路由名 api.hub.sweep 与 api.hub.tasks.recheck、argv 次序、令牌五选一、白名单那些叶子与逐元素语义、替身那五处、门禁那两代（t083 两行、t086 二十四行）",
+      "evidence": [
+        "review",
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "下游不用再猜"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 4,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 14400,
+    "cost_budget": null
+  }
+}
