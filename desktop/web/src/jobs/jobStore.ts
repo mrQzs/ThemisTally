@@ -4,7 +4,7 @@
 // 在途的创建大家共用；每秒轮询（setTimeout 链、卸载即停、重开先查一次、没有作业时不排计时器）；
 // 已用秒数从创建回应到达时算起；查询 404 按失败处理（错误信封并进 job.envelope、状态落 failed），其他失败当暂时的。
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { cancelJob as apiCancelJob, getJob, startJob, type Envelope, type JobKind, type JobState, type JobView } from '../api';
+import { cancelJob as apiCancelJob, getJob, startJob, startSmokeJob as apiStartSmokeJob, type Envelope, type JobKind, type JobState, type JobView, type SmokeParams } from '../api';
 
 interface StoreState {
   job: JobView | null;
@@ -18,7 +18,7 @@ interface StoreState {
   tick: number;
 }
 
-const KINDS: readonly JobKind[] = ['runtime-scan', 'runtime-probe', 'models', 'doctor', 'doctor-record'];
+const KINDS: readonly JobKind[] = ['runtime-scan', 'runtime-probe', 'models', 'doctor', 'doctor-record', 'smoke'];
 
 function emptyState(): StoreState {
   return { job: null, runtime: null, t0: null, createError: null, creating: false, tick: 0 };
@@ -30,10 +30,11 @@ const snaps: Record<JobKind, StoreState> = {
   models: emptyState(),
   doctor: emptyState(),
   'doctor-record': emptyState(),
+  smoke: emptyState(),
 };
 
 const listeners = new Set<() => void>();
-const subscribers: Record<JobKind, number> = { 'runtime-scan': 0, 'runtime-probe': 0, models: 0, doctor: 0, 'doctor-record': 0 };
+const subscribers: Record<JobKind, number> = { 'runtime-scan': 0, 'runtime-probe': 0, models: 0, doctor: 0, 'doctor-record': 0, smoke: 0 };
 const timers: Partial<Record<JobKind, ReturnType<typeof setTimeout>>> = {};
 const inflight: Partial<Record<JobKind, Promise<JobView | null>>> = {};
 
@@ -205,6 +206,40 @@ export function useJob(kind: JobKind, runtime?: string): {
     void cancelJob(kind);
   }, [kind]);
   return { job: snap.job, elapsedSeconds, createError: snap.createError, creating: snap.creating, restart, cancel };
+}
+
+export function startSmokeJob(params: SmokeParams): Promise<JobView | null> {
+  const kind = 'smoke';
+  commit(kind, { creating: true, createError: null, job: null, runtime: `${params.provider}/${params.model}` });
+  const p = apiStartSmokeJob(params).then(
+    (reply) => {
+      const view = reply.status === 201 ? reply.body.data : null;
+      if (view != null) {
+        commit(kind, { job: view, t0: Date.now(), creating: false });
+        if ((subscribers[kind] ?? 0) > 0) startPolling(kind);
+      } else {
+        commit(kind, { job: null, createError: reply.body as Envelope<unknown>, creating: false });
+      }
+      inflight[kind] = undefined;
+      return snaps[kind].job;
+    },
+    () => {
+      commit(kind, { job: null, createError: disconnectEnvelope(), creating: false });
+      inflight[kind] = undefined;
+      return null;
+    },
+  );
+  inflight[kind] = p;
+  return p;
+}
+
+export function useSmokeJob(): { job: JobView | null; elapsedSeconds: number; createError: Envelope<unknown> | null; creating: boolean; cancel: () => void } {
+  const snap = useSyncExternalStore(subscribe, () => snaps.smoke);
+  const t0 = snap.t0;
+  const elapsedSeconds = t0 === null ? 0 : Math.floor((Date.now() - t0) / 1000);
+  useSubscriber('smoke');
+  const cancel = useCallback(() => { void cancelJob('smoke'); }, []);
+  return { job: snap.job, elapsedSeconds, createError: snap.createError, creating: snap.creating, cancel };
 }
 
 // 这一类作业正忙于哪个 runtime（没有未到终态的作业时是 null）：行内入口用它决定自己该可点还是让给别人。

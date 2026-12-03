@@ -17,6 +17,7 @@ import { EventHub, eventRoutes } from "./events.ts";
 import { JobTable } from "./jobs.ts";
 import { jobRoutes } from "./jobroutes.ts";
 import { secretEntryRoutes } from "./secretentry.ts";
+import { smokeRoutes } from "./smokeroutes.ts";
 import { writeRoutes } from "./writeroutes.ts";
 import { findRoute, type Route } from "./routes.ts";
 import { ConfirmationTable } from "./confirmations.ts";
@@ -152,12 +153,14 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     ...jobRoutes(runner, jobs, timeouts),
     ...writeRoutes({ runner, confirmations, operations }, timeouts),
     ...secretEntryRoutes(runner, jobs, timeouts),
+    ...smokeRoutes(runner, jobs, timeouts),
   ];
   // 读路由、写路由与凭据录入这三批由内核子进程应答、可能跑满路由时限：为它们放宽这一条连接的空闲超时（同一批路由再建一份只作判定用）
   kernelAnsweredRoutes = [
     ...readRoutes(readState, timeouts),
     ...writeRoutes({ runner, confirmations, operations }, timeouts),
     ...secretEntryRoutes(runner, jobs, timeouts),
+    ...smokeRoutes(runner, jobs, timeouts),
   ];
   const appOptions = {
     port: running.port,

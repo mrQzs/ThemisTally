@@ -609,6 +609,76 @@ export function hubTurnsData(parsed: PyValue): PyValue {
   return top;
 }
 
+/** smoke 的两类白名单共用校验器。 */
+const SMOKE_THINKING = allowEnum("off", "minimal", "low", "medium", "high", "xhigh", "max");
+const SMOKE_NAME = allowEnum("no_tools", "tools");
+function allowSmokeInt(value: PyValue): boolean {
+  if (typeof value === "bigint") return value >= 0n;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+function allowSmokeSeconds(value: PyValue): boolean {
+  if (typeof value === "bigint") return value >= 0n;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function allowSmokeNullableSeconds(value: PyValue): boolean {
+  return value === null || allowSmokeSeconds(value);
+}
+function allowSmokeExit(value: PyValue): boolean {
+  return value === null || (typeof value === "bigint" ? value >= 0n : typeof value === "number" && Number.isInteger(value));
+}
+const SMOKE_INT_NULLABLE = (value: PyValue): boolean => value === null || allowSmokeInt(value);
+
+export const SMOKE_PREVIEW_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("smoke.v1")],
+  [["dry_run"], allowEnum(true)],
+  [["provider"], allowBindingName],
+  [["model"], allowBindingName],
+  [["thinking"], SMOKE_THINKING],
+  [["timeout"], allowSmokeInt],
+  [["steps", "*"], SMOKE_NAME],
+  [["credential_env", "*"], allowEnvName],
+  [["max_seconds"], (value: PyValue) => value === null || allowSmokeInt(value)],
+  [["notice"], allowPreviewText],
+];
+
+export const SMOKE_RESULT_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("smoke.v1")],
+  [["dry_run"], allowEnum(false)],
+  [["provider"], allowBindingName],
+  [["model"], allowBindingName],
+  [["thinking"], SMOKE_THINKING],
+  [["timeout"], allowSmokeInt],
+  [["pi_version"], allowPreviewText],
+  [["ok"], allowEnum(true, false)],
+  [["exit_code"], allowEnum(0n, 1n, 0, 1)],
+  [["wall_seconds"], allowSmokeSeconds],
+  [["cost_usd"], allowSmokeNullableSeconds],
+  [["prompt_tokens"], SMOKE_INT_NULLABLE],
+  [["cache_read_tokens"], SMOKE_INT_NULLABLE],
+  [["output_tokens"], SMOKE_INT_NULLABLE],
+  [["workspace"], allowEnum(null)],
+  [["steps", "*", "name"], SMOKE_NAME],
+  [["steps", "*", "ok"], allowEnum(true, false)],
+  [["steps", "*", "wall_seconds"], allowSmokeSeconds],
+  [["steps", "*", "exit_code"], allowSmokeExit],
+  [["steps", "*", "timed_out"], allowEnum(true, false)],
+  [["steps", "*", "cost_usd"], allowSmokeNullableSeconds],
+  [["steps", "*", "prompt_tokens"], SMOKE_INT_NULLABLE],
+  [["steps", "*", "cache_read_tokens"], SMOKE_INT_NULLABLE],
+  [["steps", "*", "output_tokens"], SMOKE_INT_NULLABLE],
+];
+
+const SMOKE_PREVIEW_KEYS = ["schema_version", "dry_run", "provider", "model", "thinking", "timeout", "steps", "credential_env", "max_seconds", "notice"];
+const SMOKE_RESULT_KEYS = ["schema_version", "dry_run", "provider", "model", "thinking", "timeout", "pi_version", "ok", "exit_code", "wall_seconds", "cost_usd", "prompt_tokens", "cache_read_tokens", "output_tokens", "steps", "workspace"];
+
+/** 多出的顶层键先被投影拦下；reasons 不投影，保留失败原因原文。 */
+export function smokePreviewData(parsed: PyValue): PyValue {
+  return projectKeys(parsed, SMOKE_PREVIEW_KEYS) ?? parsed;
+}
+export function smokeResultData(parsed: PyValue): PyValue {
+  return projectKeys(parsed, SMOKE_RESULT_KEYS) ?? parsed;
+}
+
 export const HUB_METRICS_ALLOW: AllowList = [
   [["schema_version"], allowEnum("hub-metrics.v1")],
   [["agents", "*", "agent"], allowHubMetricsAgent],

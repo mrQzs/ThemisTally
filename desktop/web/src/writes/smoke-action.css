@@ -1,0 +1,7 @@
+.smoke-confirm p { margin: var(--tt-space-1) 0; }
+.smoke-confirm label { display: block; margin-top: var(--tt-space-3); }
+.smoke-confirm input { margin-left: var(--tt-space-2); }
+.smoke-result { margin-top: var(--tt-space-3); }
+.smoke-step { border-top: 1px solid var(--tt-border); padding: var(--tt-space-2) 0; }
+.smoke-step h3, .smoke-step p { margin: var(--tt-space-1) 0; }
+.smoke-reason { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--tt-space-1) 0; }

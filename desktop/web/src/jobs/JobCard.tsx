@@ -16,6 +16,7 @@ const JOB_FAILED_TITLES: Record<string, string> = {
   models: '列模型失败',
   doctor: '就绪检查失败',
   'doctor-record': '核验失败',
+  smoke: '冒烟失败',
 };
 const JOB_PROGRESS_LABELS: Record<string, string> = {
   'runtime-scan': '扫描进行中',
@@ -23,6 +24,7 @@ const JOB_PROGRESS_LABELS: Record<string, string> = {
   models: '列模型进行中',
   doctor: '就绪检查进行中',
   'doctor-record': '核验进行中',
+  smoke: '冒烟进行中',
 };
 
 export interface JobCardProps {
@@ -36,6 +38,8 @@ export interface JobCardProps {
   kind?: JobKind;
   /** failed 时在内核报错原文之前显示的那一块（探测没过的那一项等）。 */
   failedDetail?: ReactNode;
+  /** 动态作业时限（冒烟按每步时限计算）。 */
+  timeoutSeconds?: number;
 }
 
 // 内核报错原文：messages 逐行照显示；为空时按退出码给占位（退出码为 null 时只给「内核报错」）。
@@ -46,12 +50,12 @@ function errorText(env: Envelope<unknown> | null): string {
   return code == null ? '内核报错' : `内核报错（退出码 ${code}）`;
 }
 
-export function JobCard({ title, job, elapsedSeconds, createError, onCancel, children, kind = 'runtime-scan', failedDetail }: JobCardProps) {
+export function JobCard({ title, job, elapsedSeconds, createError, onCancel, children, kind = 'runtime-scan', failedDetail, timeoutSeconds: overrideTimeout }: JobCardProps) {
   // 取消请求发出去后就地禁用 [取消]（不重复发）；终态由下一次查询给出。
   const [cancelSent, setCancelSent] = useState(false);
   const state = job?.state ?? null;
   const running = state === 'queued' || state === 'running';
-  const timeoutSeconds = JOB_TIMEOUT_SECONDS[kind];
+  const timeoutSeconds = overrideTimeout ?? JOB_TIMEOUT_SECONDS[kind];
 
   return (
     <div className="jc">

@@ -42,6 +42,7 @@ import {
   mockUsePreset,
 } from './mock/writes';
 import { mockCancelJob, mockGetJob, mockStartJob } from './mock/jobs';
+import { mockPreviewSmoke, mockStartSmokeJob } from './mock/smoke';
 import { mockHubReplyPreview, mockHubReplySend } from './mock/hub-reply';
 import { mockHubStopPreview, mockHubStopSend } from './mock/hub-task-ops';
 import { mockHubBudgetPreview, mockHubBudgetSend } from './mock/hub-budget';
@@ -161,7 +162,21 @@ export interface OperationView {
 
 // 作业类型（runtime-scan 扫 PATH、runtime-probe 探测一个 runtime、models 列 pi 的模型、doctor 就绪检查、
 // doctor-record 按版本记录核验；服务还有一类，前端本片不接）。
-export type JobKind = 'runtime-scan' | 'runtime-probe' | 'models' | 'doctor' | 'doctor-record';
+export type JobKind = 'runtime-scan' | 'runtime-probe' | 'models' | 'doctor' | 'doctor-record' | 'smoke';
+
+export interface SmokeParams { provider: string; model: string; thinking: string; timeout: number }
+export interface SmokePreview {
+  schema_version: string;
+  dry_run: true;
+  provider: string;
+  model: string;
+  thinking: string;
+  timeout: number;
+  steps: string[];
+  credential_env: string[];
+  max_seconds: number | null;
+  notice: string;
+}
 
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
 
@@ -1081,6 +1096,23 @@ export function cancelJob(id: string): Promise<HttpReply<JobView>> {
       );
   }
   return mockCancelJob(id);
+}
+
+export function previewSmoke(params: SmokeParams): Promise<HttpReply<SmokePreview>> {
+  const client = liveClient();
+  if (client) return client.post<SmokePreview>('/api/v1/smoke/preview', { provider: params.provider, model: params.model, thinking: params.thinking, timeout: params.timeout }, 30);
+  return mockPreviewSmoke(params);
+}
+
+export function startSmokeJob(params: SmokeParams): Promise<HttpReply<JobView>> {
+  const client = liveClient();
+  if (client) {
+    return client.postRaw<unknown>('/api/v1/smoke/jobs', { provider: params.provider, model: params.model, thinking: params.thinking, timeout: params.timeout }, 15)
+      .then((reply) => reply.status === 201
+        ? { status: 201, body: okEnvelope<JobView>([], toJobView(reply.body)) }
+        : { status: reply.status, body: reply.body as Envelope<JobView> });
+  }
+  return mockStartSmokeJob(params);
 }
 
 export function usePreset(name: string, confirmation: string): Promise<HttpReply<null>> {

@@ -31,7 +31,7 @@ export function isTerminal(state: JobState): boolean {
 export interface JobRecord {
   readonly id: string;
   /** 六个作业 kind，加上凭据录入作业（不并进 JOB_KINDS 四张表）。 */
-  readonly kind: JobKind | "secret-entry";
+  readonly kind: JobKind | "secret-entry" | "smoke";
   readonly argv: readonly string[];
   readonly timeoutSeconds: number;
   readonly created_ms: number;
@@ -78,7 +78,7 @@ export class JobTable {
    * 建一个作业（state=queued）。满了先淘汰最早结束的终态作业；没有可淘汰的终态作业时返回 null（调用方回 503 带
    * Retry-After）。实际上在等加在跑的作业最多只有执行器的 4 加 16 个，100 个满表时总有终态的可以淘汰。
    */
-  create(kind: JobKind | "secret-entry", argv: readonly string[], timeoutSeconds: number, now: number): JobRecord | null {
+  create(kind: JobKind | "secret-entry" | "smoke", argv: readonly string[], timeoutSeconds: number, now: number): JobRecord | null {
     if (this.records.size >= MAX_JOBS && !this.evictOldestTerminal()) return null;
     const id = newJobId();
     const record: JobRecord = {
@@ -103,6 +103,14 @@ export class JobTable {
   /** 按作业号取记录；不在表里返回 null。 */
   get(id: string): JobRecord | null {
     return this.records.get(id) ?? null;
+  }
+
+  /** 第一个同 kind 且未终态的作业；没有则 null。 */
+  findActive(kind: JobKind | "secret-entry" | "smoke"): JobRecord | null {
+    for (const record of this.records.values()) {
+      if (record.kind === kind && !TERMINAL.has(record.state)) return record;
+    }
+    return null;
   }
 
   /** 表里多少项（测试观察用）。 */
