@@ -401,6 +401,150 @@ export function allowAuditId(value: PyValue): boolean {
   return allowPreviewText(value);
 }
 
+/** hub reports 的叶子校验器与投影；报告正文不登记，由 redactSecrets 缺省处理。 */
+const HUB_REPORTS_CONTROL_RE = /[\u0000-\u001f\u007f]/u;
+const HUB_REPORTS_STAGE_RE = /^T[0-9]{3,6}-(1-plan|2-contract|3-gate-pre|3j-jev|4-audit-pre|5-exec|6-gate-post|6j-jev|7-audit-post)$/u;
+function allowHubRelativePath(value: PyValue): boolean {
+  return typeof value === "string" && value.length >= 1 && value.length <= 1024
+    && !value.startsWith("/") && !value.includes("\\") && !HUB_REPORTS_CONTROL_RE.test(value)
+    && !value.split("/").includes("..");
+}
+export function allowHubOracleRef(value: PyValue): boolean {
+  return typeof value === "string" && /^refs\/themis\/oracle\/[^/]+\/v[0-9]+$/u.test(value);
+}
+export function allowHubCommit(value: PyValue): boolean {
+  return typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
+}
+export function allowHubRepoPath(value: PyValue): boolean { return allowHubRelativePath(value); }
+export function allowHubStageName(value: PyValue): boolean {
+  return typeof value === "string" && HUB_REPORTS_STAGE_RE.test(value);
+}
+export function allowHubReportsBool(value: PyValue): boolean { return typeof value === "boolean"; }
+export function allowNullableCount(value: PyValue): boolean {
+  if (value === null) return true;
+  if (typeof value === "bigint") return true;
+  return typeof value === "number" && Number.isInteger(value);
+}
+export function allowNullableLabel(value: PyValue): boolean {
+  return value === null || (typeof value === "string" && value.length >= 1 && value.length <= 512);
+}
+export function allowHubFileName(value: PyValue): boolean {
+  return typeof value === "string" && value.length >= 1 && value.length <= 255
+    && !value.includes("/") && !HUB_REPORTS_CONTROL_RE.test(value) && !value.startsWith(".");
+}
+export function allowHubEvidencePath(value: PyValue): boolean { return allowHubRelativePath(value); }
+export function allowHubMutationRecord(value: PyValue): boolean {
+  return allowHubRelativePath(value) && typeof value === "string" && /^evidence\/[^/]+\/mutations\.json$/u.test(value);
+}
+
+const HUB_REPORTS_TOP_KEYS = ["schema_version", "task", "slug", "oracles", "coordinator", "stages"] as const;
+const HUB_REPORTS_ORACLE_KEYS = ["ref", "version", "commit", "committed_at", "gate_file"] as const;
+const HUB_REPORTS_STAGE_KEYS = ["stage", "worker", "exists", "report", "report_history", "state", "files", "evidence", "mutation"] as const;
+const HUB_REPORTS_TEXT_KEYS = ["text", "bytes", "truncated"] as const;
+const HUB_REPORTS_FILE_KEYS = ["name", "bytes", "modified_at"] as const;
+const HUB_REPORTS_EVIDENCE_KEYS = ["path", "bytes", "modified_at"] as const;
+const HUB_REPORTS_MUTATION_KEYS = ["record", "caught", "missed", "skipped", "error", "results"] as const;
+const HUB_REPORTS_RESULT_KEYS = ["id", "name", "status"] as const;
+
+function projectHubReportsStage(value: PyValue): Map<string, PyValue> | null {
+  const stage = projectKeys(value, HUB_REPORTS_STAGE_KEYS);
+  if (stage === null) return null;
+  for (const key of ["report", "state"]) {
+    const text = projectKeys(stage.get(key) ?? null, HUB_REPORTS_TEXT_KEYS);
+    if (text !== null) stage.set(key, text);
+  }
+  for (const [key, keys] of [["files", HUB_REPORTS_FILE_KEYS], ["evidence", HUB_REPORTS_EVIDENCE_KEYS]] as const) {
+    const rows = stage.get(key);
+    if (Array.isArray(rows)) stage.set(key, rows.flatMap((row) => {
+      const projected = projectKeys(row, keys);
+      return projected === null ? [] : [projected];
+    }));
+  }
+  const mutation = projectKeys(stage.get("mutation") ?? null, HUB_REPORTS_MUTATION_KEYS);
+  if (mutation !== null) {
+    const results = mutation.get("results");
+    if (Array.isArray(results)) mutation.set("results", results.flatMap((row) => {
+      const projected = projectKeys(row, HUB_REPORTS_RESULT_KEYS);
+      return projected === null ? [] : [projected];
+    }));
+    stage.set("mutation", mutation);
+  }
+  return stage;
+}
+
+/** 先投影再白名单；缺键不补 null，非对象项略去。 */
+export function hubReportsData(parsed: PyValue): PyValue {
+  const top = projectKeys(parsed, HUB_REPORTS_TOP_KEYS);
+  if (top === null) return parsed;
+  const oracles = top.get("oracles");
+  if (Array.isArray(oracles)) top.set("oracles", oracles.flatMap((row) => {
+    const projected = projectKeys(row, HUB_REPORTS_ORACLE_KEYS);
+    return projected === null ? [] : [projected];
+  }));
+  const coordinator = projectHubReportsStage(top.get("coordinator") ?? null);
+  if (coordinator !== null) top.set("coordinator", coordinator);
+  const stages = top.get("stages");
+  if (Array.isArray(stages)) top.set("stages", stages.flatMap((row) => {
+    const projected = projectHubReportsStage(row);
+    return projected === null ? [] : [projected];
+  }));
+  return top;
+}
+
+export const HUB_REPORTS_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("hub-reports.v1")],
+  [["task"], allowHubTaskId],
+  [["slug"], allowHubSlug],
+  [["oracles", "*", "ref"], allowHubOracleRef],
+  [["oracles", "*", "version"], allowNonNegativeInt],
+  [["oracles", "*", "commit"], allowHubCommit],
+  [["oracles", "*", "committed_at"], allowIsoSecondUtc],
+  [["oracles", "*", "gate_file"], allowHubRepoPath],
+  [["coordinator", "stage"], allowHubTaskId],
+  [["coordinator", "worker"], allowHubMetricsAgent],
+  [["coordinator", "exists"], allowHubReportsBool],
+  [["coordinator", "report", "bytes"], allowNonNegativeInt],
+  [["coordinator", "report", "truncated"], allowHubReportsBool],
+  [["coordinator", "report_history"], allowNonNegativeInt],
+  [["coordinator", "state", "bytes"], allowNonNegativeInt],
+  [["coordinator", "state", "truncated"], allowHubReportsBool],
+  [["coordinator", "files", "*", "name"], allowHubFileName],
+  [["coordinator", "files", "*", "bytes"], allowNonNegativeInt],
+  [["coordinator", "files", "*", "modified_at"], allowIsoSecondUtc],
+  [["coordinator", "evidence", "*", "path"], allowHubEvidencePath],
+  [["coordinator", "evidence", "*", "bytes"], allowNonNegativeInt],
+  [["coordinator", "evidence", "*", "modified_at"], allowIsoSecondUtc],
+  [["coordinator", "mutation", "record"], allowHubMutationRecord],
+  [["coordinator", "mutation", "caught"], allowNullableCount],
+  [["coordinator", "mutation", "missed"], allowNullableCount],
+  [["coordinator", "mutation", "skipped"], allowNullableCount],
+  [["coordinator", "mutation", "error"], allowNullableCount],
+  [["coordinator", "mutation", "results", "*", "id"], allowNullableLabel],
+  [["coordinator", "mutation", "results", "*", "name"], allowNullableLabel],
+  [["coordinator", "mutation", "results", "*", "status"], allowNullableLabel],
+  [["stages", "*", "stage"], allowHubStageName],
+  [["stages", "*", "worker"], allowHubMetricsAgent],
+  [["stages", "*", "exists"], allowHubReportsBool],
+  [["stages", "*", "report", "bytes"], allowNonNegativeInt],
+  [["stages", "*", "report", "truncated"], allowHubReportsBool],
+  [["stages", "*", "report_history"], allowNonNegativeInt],
+  [["stages", "*", "state", "bytes"], allowNonNegativeInt],
+  [["stages", "*", "state", "truncated"], allowHubReportsBool],
+  [["stages", "*", "files", "*", "name"], allowHubFileName],
+  [["stages", "*", "files", "*", "bytes"], allowNonNegativeInt],
+  [["stages", "*", "files", "*", "modified_at"], allowIsoSecondUtc],
+  [["stages", "*", "evidence", "*", "path"], allowHubEvidencePath],
+  [["stages", "*", "evidence", "*", "bytes"], allowNonNegativeInt],
+  [["stages", "*", "evidence", "*", "modified_at"], allowIsoSecondUtc],
+  [["stages", "*", "mutation", "record"], allowHubMutationRecord],
+  [["stages", "*", "mutation", "caught"], allowNullableCount],
+  [["stages", "*", "mutation", "missed"], allowNullableCount],
+  [["stages", "*", "mutation", "skipped"], allowNullableCount],
+  [["stages", "*", "mutation", "error"], allowNullableCount],
+  [["stages", "*", "mutation", "results", "*", "id"], allowNullableLabel],
+  [["stages", "*", "mutation", "results", "*", "name"], allowNullableLabel],
+  [["stages", "*", "mutation", "results", "*", "status"], allowNullableLabel],
+];
 export const PREVIEW_ALLOW: AllowList = [
   [["binding_changes", "*", "before", "profile"], allowPreviewName],
   [["binding_changes", "*", "before", "runtime"], allowPreviewName],
@@ -856,146 +1000,3 @@ export function smokePreviewData(parsed: PyValue): PyValue {
 export function smokeResultData(parsed: PyValue): PyValue {
   return projectKeys(parsed, SMOKE_RESULT_KEYS) ?? parsed;
 }
-
-/** hub reports 的叶子校验器与投影；报告正文不登记，由 redactSecrets 缺省处理。 */
-const HUB_REPORTS_CONTROL_RE = /[\u0000-\u001f\u007f]/u;
-const HUB_REPORTS_STAGE_RE = /^T[0-9]{3,6}-(1-plan|2-contract|3-gate-pre|3j-jev|4-audit-pre|5-exec|6-gate-post|6j-jev|7-audit-post)$/u;
-function allowHubRelativePath(value: PyValue): boolean {
-  return typeof value === "string" && value.length >= 1 && value.length <= 1024
-    && !value.startsWith("/") && !value.includes("\\") && !HUB_REPORTS_CONTROL_RE.test(value)
-    && !value.split("/").includes("..");
-}
-export function allowHubOracleRef(value: PyValue): boolean {
-  return typeof value === "string" && /^refs\/themis\/oracle\/[^/]+\/v[0-9]+$/u.test(value);
-}
-export function allowHubCommit(value: PyValue): boolean {
-  return typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
-}
-export function allowHubRepoPath(value: PyValue): boolean { return allowHubRelativePath(value); }
-export function allowHubStageName(value: PyValue): boolean {
-  return typeof value === "string" && HUB_REPORTS_STAGE_RE.test(value);
-}
-export function allowHubReportsBool(value: PyValue): boolean { return typeof value === "boolean"; }
-export function allowNullableCount(value: PyValue): boolean {
-  if (value === null) return true;
-  if (typeof value === "bigint") return true;
-  return typeof value === "number" && Number.isInteger(value);
-}
-export function allowNullableLabel(value: PyValue): boolean {
-  return value === null || (typeof value === "string" && value.length >= 1 && value.length <= 512);
-}
-export function allowHubFileName(value: PyValue): boolean {
-  return typeof value === "string" && value.length >= 1 && value.length <= 255
-    && !value.includes("/") && !HUB_REPORTS_CONTROL_RE.test(value) && !value.startsWith(".");
-}
-export function allowHubEvidencePath(value: PyValue): boolean { return allowHubRelativePath(value); }
-export function allowHubMutationRecord(value: PyValue): boolean { return allowHubRelativePath(value); }
-
-const HUB_REPORTS_TOP_KEYS = ["schema_version", "task", "slug", "oracles", "coordinator", "stages"] as const;
-const HUB_REPORTS_ORACLE_KEYS = ["ref", "version", "commit", "committed_at", "gate_file"] as const;
-const HUB_REPORTS_STAGE_KEYS = ["stage", "worker", "exists", "report", "report_history", "state", "files", "evidence", "mutation"] as const;
-const HUB_REPORTS_TEXT_KEYS = ["text", "bytes", "truncated"] as const;
-const HUB_REPORTS_FILE_KEYS = ["name", "bytes", "modified_at"] as const;
-const HUB_REPORTS_EVIDENCE_KEYS = ["path", "bytes", "modified_at"] as const;
-const HUB_REPORTS_MUTATION_KEYS = ["record", "caught", "missed", "skipped", "error", "results"] as const;
-const HUB_REPORTS_RESULT_KEYS = ["id", "name", "status"] as const;
-
-function projectHubReportsStage(value: PyValue): Map<string, PyValue> | null {
-  const stage = projectKeys(value, HUB_REPORTS_STAGE_KEYS);
-  if (stage === null) return null;
-  for (const key of ["report", "state"]) {
-    const text = projectKeys(stage.get(key) ?? null, HUB_REPORTS_TEXT_KEYS);
-    if (text !== null) stage.set(key, text);
-  }
-  for (const [key, keys] of [["files", HUB_REPORTS_FILE_KEYS], ["evidence", HUB_REPORTS_EVIDENCE_KEYS]] as const) {
-    const rows = stage.get(key);
-    if (Array.isArray(rows)) stage.set(key, rows.flatMap((row) => {
-      const projected = projectKeys(row, keys);
-      return projected === null ? [] : [projected];
-    }));
-  }
-  const mutation = projectKeys(stage.get("mutation") ?? null, HUB_REPORTS_MUTATION_KEYS);
-  if (mutation !== null) {
-    const results = mutation.get("results");
-    if (Array.isArray(results)) mutation.set("results", results.flatMap((row) => {
-      const projected = projectKeys(row, HUB_REPORTS_RESULT_KEYS);
-      return projected === null ? [] : [projected];
-    }));
-    stage.set("mutation", mutation);
-  }
-  return stage;
-}
-
-/** 先投影再白名单；缺键不补 null，非对象项略去。 */
-export function hubReportsData(parsed: PyValue): PyValue {
-  const top = projectKeys(parsed, HUB_REPORTS_TOP_KEYS);
-  if (top === null) return parsed;
-  const oracles = top.get("oracles");
-  if (Array.isArray(oracles)) top.set("oracles", oracles.flatMap((row) => {
-    const projected = projectKeys(row, HUB_REPORTS_ORACLE_KEYS);
-    return projected === null ? [] : [projected];
-  }));
-  const coordinator = projectHubReportsStage(top.get("coordinator") ?? null);
-  if (coordinator !== null) top.set("coordinator", coordinator);
-  const stages = top.get("stages");
-  if (Array.isArray(stages)) top.set("stages", stages.flatMap((row) => {
-    const projected = projectHubReportsStage(row);
-    return projected === null ? [] : [projected];
-  }));
-  return top;
-}
-
-export const HUB_REPORTS_ALLOW: AllowList = [
-  [["schema_version"], allowEnum("hub-reports.v1")],
-  [["task"], allowHubTaskId],
-  [["slug"], allowHubSlug],
-  [["oracles", "*", "ref"], allowHubOracleRef],
-  [["oracles", "*", "version"], allowNonNegativeInt],
-  [["oracles", "*", "commit"], allowHubCommit],
-  [["oracles", "*", "committed_at"], allowIsoSecondUtc],
-  [["oracles", "*", "gate_file"], allowHubRepoPath],
-  [["coordinator", "stage"], allowHubStageName],
-  [["coordinator", "worker"], allowHubMetricsAgent],
-  [["coordinator", "exists"], allowHubReportsBool],
-  [["coordinator", "report", "bytes"], allowNonNegativeInt],
-  [["coordinator", "report", "truncated"], allowHubReportsBool],
-  [["coordinator", "report_history"], allowNonNegativeInt],
-  [["coordinator", "state", "bytes"], allowNonNegativeInt],
-  [["coordinator", "state", "truncated"], allowHubReportsBool],
-  [["coordinator", "files", "*", "name"], allowHubFileName],
-  [["coordinator", "files", "*", "bytes"], allowNonNegativeInt],
-  [["coordinator", "files", "*", "modified_at"], allowIsoSecondUtc],
-  [["coordinator", "evidence", "*", "path"], allowHubEvidencePath],
-  [["coordinator", "evidence", "*", "bytes"], allowNonNegativeInt],
-  [["coordinator", "evidence", "*", "modified_at"], allowIsoSecondUtc],
-  [["coordinator", "mutation", "record"], allowHubMutationRecord],
-  [["coordinator", "mutation", "caught"], allowNullableCount],
-  [["coordinator", "mutation", "missed"], allowNullableCount],
-  [["coordinator", "mutation", "skipped"], allowNullableCount],
-  [["coordinator", "mutation", "error"], allowNullableCount],
-  [["coordinator", "mutation", "results", "*", "id"], allowNullableLabel],
-  [["coordinator", "mutation", "results", "*", "name"], allowNullableLabel],
-  [["coordinator", "mutation", "results", "*", "status"], allowNullableLabel],
-  [["stages", "*", "stage"], allowHubStageName],
-  [["stages", "*", "worker"], allowHubMetricsAgent],
-  [["stages", "*", "exists"], allowHubReportsBool],
-  [["stages", "*", "report", "bytes"], allowNonNegativeInt],
-  [["stages", "*", "report", "truncated"], allowHubReportsBool],
-  [["stages", "*", "report_history"], allowNonNegativeInt],
-  [["stages", "*", "state", "bytes"], allowNonNegativeInt],
-  [["stages", "*", "state", "truncated"], allowHubReportsBool],
-  [["stages", "*", "files", "*", "name"], allowHubFileName],
-  [["stages", "*", "files", "*", "bytes"], allowNonNegativeInt],
-  [["stages", "*", "files", "*", "modified_at"], allowIsoSecondUtc],
-  [["stages", "*", "evidence", "*", "path"], allowHubEvidencePath],
-  [["stages", "*", "evidence", "*", "bytes"], allowNonNegativeInt],
-  [["stages", "*", "evidence", "*", "modified_at"], allowIsoSecondUtc],
-  [["stages", "*", "mutation", "record"], allowHubMutationRecord],
-  [["stages", "*", "mutation", "caught"], allowNullableCount],
-  [["stages", "*", "mutation", "missed"], allowNullableCount],
-  [["stages", "*", "mutation", "skipped"], allowNullableCount],
-  [["stages", "*", "mutation", "error"], allowNullableCount],
-  [["stages", "*", "mutation", "results", "*", "id"], allowNullableLabel],
-  [["stages", "*", "mutation", "results", "*", "name"], allowNullableLabel],
-  [["stages", "*", "mutation", "results", "*", "status"], allowNullableLabel],
-];

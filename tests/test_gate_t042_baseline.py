@@ -552,7 +552,7 @@ def test_static_locked_kernel_runner():
             if values[-4] not in ("30", "DEFAULT_TIMEOUT"):
                 problems.append(f"时限数组的倒数第四个值应是 30（hub inbox），实际 {values[-4]}")
             if values[-3] not in ("30", "DEFAULT_TIMEOUT"):
-                problems.append(f"时限数组的倒数第三个值是 30（hub metrics），实际 {values[-3]}")
+                problems.append(f"时限数组的倒数第三个值应是 30（hub metrics），实际 {values[-3]}")
             if values[-2] not in ("30", "DEFAULT_TIMEOUT"):
                 problems.append(f"时限数组的倒数第二个值应是 30（hub turns），实际 {values[-2]}")
             if values[-1] not in ("30", "DEFAULT_TIMEOUT"):

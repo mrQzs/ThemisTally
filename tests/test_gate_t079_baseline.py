@@ -326,19 +326,20 @@ def _literal_tuple(text, name):
 #: t042 源码里的条数正则是原始字符串，文件文本里只有一个反斜杠：这里也用原始字符串写（T076 热修补的教训）。
 T042_COUNT_NEW = r'r"29\s*条"'
 T042_COUNT_OLD = r'r"28\s*条"'
-T042_WANT = (T042_COUNT_NEW, "len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
-             "values[-1]", "三处改成 28 条")
+T042_WANT = (T042_COUNT_NEW, "len(values) >= 9:", "values[-9]", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
+             "values[-1]", "三处改成 29 条")
 T042_OLD = (T042_COUNT_OLD, "len(values) >= 8:", "三处改成 28 条")
-#: 时限数组末七位的条件与消息（t042 与 t076 的 T042_TAIL 都是这一组；条件逐字、空白不敏感）
+#: 时限数组末九位的条件与消息（t042 与 t076 的 T042_TAIL 都是这一组；条件逐字、空白不敏感）
 T042_TAIL = (
-    ('if values[-8] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):', "倒数第八个值应是 60（providers），实际 {values[-8]}"),
-    ('if values[-7] not in ("150", "QUIZS_LIVE_TIMEOUT"):', "倒数第七个值应是 150（live），实际 {values[-7]}"),
-    ('if values[-6] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第六个值应是 30（hub status），实际 {values[-6]}"),
-    ('if values[-5] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第五个值应是 30（hub letters），实际 {values[-5]}"),
-    ('if values[-4] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第四个值应是 30（plugins verify），实际 {values[-4]}"),
-    ('if values[-3] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第三个值应是 30（hub inbox），实际 {values[-3]}"),
-    ('if values[-2] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第二个值应是 30（hub metrics），实际 {values[-2]}"),
-    ('if values[-1] not in ("30", "DEFAULT_TIMEOUT"):', "最后一个值应是 30（hub turns），实际 {values[-1]}"),
+    ('if values[-9] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):', "倒数第九个值应是 60（providers），实际 {values[-9]}"),
+    ('if values[-8] not in ("150", "QUIZS_LIVE_TIMEOUT"):', "倒数第八个值应是 150（live），实际 {values[-8]}"),
+    ('if values[-7] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第七个值应是 30（hub status），实际 {values[-7]}"),
+    ('if values[-6] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第六个值应是 30（hub letters），实际 {values[-6]}"),
+    ('if values[-5] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第五个值应是 30（plugins verify），实际 {values[-5]}"),
+    ('if values[-4] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第四个值应是 30（hub inbox），实际 {values[-4]}"),
+    ('if values[-3] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第三个值应是 30（hub metrics），实际 {values[-3]}"),
+    ('if values[-2] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第二个值应是 30（hub turns），实际 {values[-2]}"),
+    ('if values[-1] not in ("30", "DEFAULT_TIMEOUT"):', "最后一个值应是 30（hub reports），实际 {values[-1]}"),
 )
 # t072：这些记号都写在它自己的 S11 里，整份文件查（与 t076 S10 对 t072 的应含、禁含清单同一组）
 T072_WANT = ('text.count("29 条") < 3', 't042.count("29 条") < 2', '"toBe(29)" not in routes_auth',
@@ -348,11 +349,11 @@ T072_OLD = ('text.count("28 条") < 3', 't042.count("28 条") < 2', '"toBe(28)" 
             '"toBe(27)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(28)" not in argv',
             '"toHaveLength(27)" in argv')
 #: 同一个条数正则记号写在 t073 的 Python 源码里：非原始字符串（文件文本里两个反斜杠）或原始字符串（一个），两种都认。
-T073_COUNT_NEW = (r'r"28\\s*条"', r'r"28\s*条"')
+T073_COUNT_NEW = (r'r"29\\s*条"', r'r"29\s*条"')
 T073_T042_WANT = ("len(values) >= 9:", "values[-9]", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]", "values[-1]")
 #: t073 自己的三条直查与对 t042 的禁含清单（26 系留在禁含清单里）
 T073_DIRECT_WANT = ('"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30]" in runner', '"toHaveLength(25)" in argv',
-                    "条数 25 应改 26", "三处改成 27 条")
+                    "条数 25 应改 26", "三处改成 28 条")
 # t076：条数常量、T042_TAIL、S01 的两处与 S10 的应含清单
 #: t076 的源码里这两条常量是单引号原始字符串（T042_COUNT_NEW = r'r"26\s*条"'），外层的 r'…' 也是记号的一部分
 T076_T042_COUNT_NEW = "T042_COUNT_NEW = r'" + T042_COUNT_NEW + "'"
@@ -376,7 +377,7 @@ RUNNER_TAIL_OLD = '"60, 150, 30, 30, 30, 30, 30, 30]"'
 def test_s01_service_route():
     """S01 / D01（合同 B1）：readroutes.ts 加 GET /api/v1/hub/inbox——pattern、处理器、无参 argv 模板、另立的 HUB_INBOX_ARGV
     与登记表条目逐字（空白不敏感），四处都排在 api.plugins.verify 之后，不标 public，参数不合格的 400
-    （badParam）在路由项的 handle 里（文本次序不钉）；--unread 不并进 READ_ROUTE_ARGV；import 里带 HUB_INBOX_ALLOW；三处「27 条」的旧说法不在了，
+    （badParam）在路由项的 handle 里（文本次序不钉）；--unread 不并进 READ_ROUTE_ARGV；import 里带 HUB_INBOX_ALLOW；三处「28 条」的旧说法不在了，
     第 24、25 条与「第 20 条」的说明原文保留，末尾补本片那一句，去注释后不出现 WRITE；argv-templates 的 VALUELESS_FLAGS
     不扩并带上 HUB_INBOX_ARGV。401 与「内核退出 1 时 ok 为假」由 V01 背书。"""
     need_file(READROUTES_REL)
@@ -792,12 +793,12 @@ def test_s11_old_assertions_rewritten():
                 problems.append(f"t073 的 S11 核对 {title} 的应含清单里应有「{piece}」")
     t042_marks = _s11_required(t073, "t042 = read_rel(T042_REL)")
     if "t042 = read_rel(T042_REL)" in t073 and not any(mark in t042_marks for mark in T073_COUNT_NEW):
-        problems.append("t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\"28\\\\s*条\"")
+        problems.append("t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\"29\\\\s*条\"")
     for piece in T073_DIRECT_WANT:
         if piece not in t073:
             problems.append(f"t073 应含「{piece}」")
     t076 = read_rel(T076_REL)
-    for piece in T076_WANT + ("len(values) >= 7:", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
+    for piece in T076_WANT + ("len(values) >= 8:", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
                               "values[-1]"):
         if piece not in t076:
             problems.append(f"t076 应含「{piece}」")
@@ -823,12 +824,12 @@ def test_s11_old_assertions_rewritten():
             problems.append(f"t076 的 {name} 应换成 {'28' if wanted else '27'} 系，与 t073 S11 对 t042 的条数记号（应含清单）"
                             "对得上；不改则 t076 S10 红、R01 红")
     routes_auth = read_rel(ROUTES_TEST_REL)
-    if ROUTES_AUTH_ROW_WANT not in routes_auth or "toBe(28)" not in routes_auth or "toBe(27)" in routes_auth:
-        problems.append("routes-auth.test.ts 的示例表应加一行 api.hub.inbox.get，条数 27 应改 28")
+    if ROUTES_AUTH_ROW_WANT not in routes_auth or "toBe(29)" not in routes_auth or "toBe(28)" in routes_auth:
+        problems.append("routes-auth.test.ts 的示例表应加一行 api.hub.inbox.get，条数 28 应改 29")
     runner = read_rel(RUNNER_TEST_REL)
     if RUNNER_ROW_WANT not in runner or RUNNER_TAIL_NEW not in runner or RUNNER_TAIL_OLD in runner:
         problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
     argv = read_rel(ARGV_TEST_REL)
-    if "toHaveLength(28)" not in argv or "toHaveLength(27)" in argv:
-        problems.append("argv-templates.test.ts 的 toHaveLength 应改 28")
+    if "toHaveLength(29)" not in argv or "toHaveLength(28)" in argv:
+        problems.append("argv-templates.test.ts 的 toHaveLength 应改 29")
     fail_if(problems, "旧断言（S11）")

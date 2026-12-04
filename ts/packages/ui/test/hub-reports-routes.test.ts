@@ -112,7 +112,7 @@ describe("GET /api/v1/hub/reports 替身用例", () => {
     const body = await envelopeOf(missing);
     expect(body["ok"]).toBe(false);
     expect(body["exit_code"]).toBe(2);
-    expect(body["messages"]).toEqual([message]);
+    expect(body["messages"]).toEqual([`ERROR: ${message}`]);
     process.env["FAKE_KERNEL_EXIT"] = "0";
     process.env["FAKE_KERNEL_JSON"] = "not-json";
     const bad = await started.get("/api/v1/hub/reports?task=T072");

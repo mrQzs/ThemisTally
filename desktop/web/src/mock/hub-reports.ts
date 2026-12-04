@@ -19,7 +19,7 @@ const names = [
 ] as const;
 const stages = names.map(([name, worker]) => stage(`T072-${name}`, worker));
 stages[6] = {
-  ...stages[6]!, report: text('很长的战后门禁报告'.repeat(100), true), report_history: 2,
+  ...stages[6]!, report: { text: '很长的战后门禁报告'.repeat(100), bytes: 1200, truncated: true }, report_history: 2,
   mutation: { record: 'evidence/T072-6-gate-post/mutations.json', caught: 3, missed: 1, skipped: null, error: 0, results: [{ id: 'm1', name: '基线', status: 'caught' }] },
 };
 

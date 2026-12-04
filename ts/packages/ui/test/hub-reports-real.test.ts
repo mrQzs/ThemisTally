@@ -32,11 +32,7 @@ function writeMailbox(): void {
   writeFileSync(join(stage, "state.json"), '{"step":"done"}\n');
   writeFileSync(join(stage, "result.json"), '{"ok":true}\n');
   writeFileSync(join(stage, "evidence", "gate", "result.json"), '{"ok":true}\n');
-  const oracle = join(repo, "refs", "themis", "oracle", "base"); // refs/themis/oracle/…
-  mkdirSync(oracle, { recursive: true });
-  writeFileSync(join(oracle, "README.md"), "# oracle\n");
-  spawnSync("git", ["-C", repo, "add", "-A"], { encoding: "utf8" });
-  expect(spawnSync("git", ["-C", repo, "commit", "-q", "-m", "materials"], { encoding: "utf8" }).status).toBe(0);
+  spawnSync("git", ["-C", repo, "update-ref", "refs/themis/oracle/t001-materials/v1", "HEAD"], { encoding: "utf8" });
 }
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "themis-ui-hub-reports-real-"));
@@ -71,8 +67,12 @@ describe("T099 真内核材料", () => {
       const shown = await response("T001", stage);
       expect(shown.status).toBe(200);
       expect(shown.body["data"]).toEqual(JSON.parse(direct.stdout));
+      const data = shown.body["data"] as Record<string, unknown>;
+      expect(data["oracles"]).toHaveLength(1);
+      expect((data["oracles"] as Record<string, unknown>[])[0]!["ref"]).toBe("refs/themis/oracle/t001-materials/v1");
+      expect(JSON.stringify(data)).not.toContain("<redacted>");
+      if (stage === undefined) expect((data["coordinator"] as Record<string, unknown>)["stage"]).toBe("T001");
       if (stage !== undefined) {
-        const data = shown.body["data"] as Record<string, unknown>;
         expect(data["coordinator"]).toBeNull();
         expect(data["stages"]).toHaveLength(1);
       }

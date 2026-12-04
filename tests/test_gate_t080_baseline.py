@@ -117,22 +117,23 @@ README_KEEP = ("本片加的 23 条只读数据路由", "23 条读路由、预�
 
 # S04：五份旧门禁与三份包内用例按合同「兼容性」一节推一代之后的记号
 #: t042 源码里的条数正则是原始字符串，文件文本里只有一个反斜杠：这里也用原始字符串写。
-T042_COUNT_NEW = r'r"28\s*条"'
-T042_COUNT_OLD = r'r"27\s*条"'
+T042_COUNT_NEW = r'r"29\s*条"'
+T042_COUNT_OLD = r'r"28\s*条"'
 #: 时限数组末七位的条件与消息（t042 与 t076 的 T042_TAIL 都是这一组；条件逐字、空白不敏感）
 T042_TAIL = (
-    ('if values[-8] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):', "倒数第八个值应是 60（providers），实际 {values[-8]}"),
-    ('if values[-7] not in ("150", "QUIZS_LIVE_TIMEOUT"):', "倒数第七个值应是 150（live），实际 {values[-7]}"),
-    ('if values[-6] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第六个值应是 30（hub status），实际 {values[-6]}"),
-    ('if values[-5] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第五个值应是 30（hub letters），实际 {values[-5]}"),
-    ('if values[-4] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第四个值应是 30（plugins verify），实际 {values[-4]}"),
-    ('if values[-3] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第三个值应是 30（hub inbox），实际 {values[-3]}"),
-    ('if values[-2] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第二个值应是 30（hub metrics），实际 {values[-2]}"),
-    ('if values[-1] not in ("30", "DEFAULT_TIMEOUT"):', "最后一个值应是 30（hub turns），实际 {values[-1]}"),
+    ('if values[-9] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):', "倒数第九个值应是 60（providers），实际 {values[-9]}"),
+    ('if values[-8] not in ("150", "QUIZS_LIVE_TIMEOUT"):', "倒数第八个值应是 150（live），实际 {values[-8]}"),
+    ('if values[-7] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第七个值应是 30（hub status），实际 {values[-7]}"),
+    ('if values[-6] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第六个值应是 30（hub letters），实际 {values[-6]}"),
+    ('if values[-5] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第五个值应是 30（plugins verify），实际 {values[-5]}"),
+    ('if values[-4] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第四个值应是 30（hub inbox），实际 {values[-4]}"),
+    ('if values[-3] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第三个值应是 30（hub metrics），实际 {values[-3]}"),
+    ('if values[-2] not in ("30", "DEFAULT_TIMEOUT"):', "倒数第二个值应是 30（hub turns），实际 {values[-2]}"),
+    ('if values[-1] not in ("30", "DEFAULT_TIMEOUT"):', "最后一个值应是 30（hub reports），实际 {values[-1]}"),
 )
-T042_WANT = ("len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
-             "values[-1]", "三处改成 28 条")
-T042_OLD = ("len(values) >= 8:", "三处改成 28 条", "最后一个值应是 30（hub metrics）")
+T042_WANT = ("len(values) >= 9:", "values[-9]", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
+             "values[-1]", "三处改成 29 条")
+T042_OLD = ("len(values) >= 8:", "三处改成 28 条", "最后一个值应是 30（hub turns）")
 T042_KEEP = ("不应少于 23", "不应少于 23", "60、150、30")
 #: 28 系七条（本片的当前代）与 27 系七条（上一代；t072 里留着「上一代在」的那几条）。
 #: MARKS_N_IN 是 N 系七条里配的那两条「in」，数字比 N 小一（28 系配 toBe(27) in）；合同单独说的「marks_27_in 换成 27 系两条」
@@ -156,8 +157,8 @@ T072_OLD = MARKS_28 + MARKS_28_IN + ("条数注释 27 应改 28", "「28 条」�
 T073_COUNT_NEW = (r'r"29\\s*条"', r'r"29\s*条"')
 T073_COUNT_OLD = (r'r"28\\s*条"', r'r"28\s*条"')
 #: 合同第 8 条的逐项对照里没有 values[-2]（-2 推成 -3、-1 不动，清单仍是六项）：只要求这六项，不替合同补第七项。
-T073_WANT = ("len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]", "values[-1]")
-T073_OLD = ("len(values) >= 7:",)
+T073_WANT = ("len(values) >= 9:", "values[-9]", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]", "values[-1]")
+T073_OLD = ("len(values) >= 8:",)
 T076_COUNT_NEW = "T042_COUNT_NEW = r'" + T042_COUNT_NEW + "'"
 T076_COUNT_NEW_OLD = "T042_COUNT_NEW = r'" + T042_COUNT_OLD + "'"
 T076_COUNT_OLD = "T042_COUNT_OLD = r'" + T042_COUNT_OLD + "'"
@@ -170,7 +171,7 @@ T079_NEW_NOTES = ("29 条只读数据路由", "建 29 条读路由", "29 条读�
 #: v2（站主裁定）：t073 :659-:664 的三条直查与 :660 的提示语本片不用改（改完仍然成立），所以 t079 的 T073_DIRECT_WANT 只把会失效的
 #: 那一项「三处改成 26 条」推成「三处改成 27 条」（t073 :640 的禁含清单推了一代），其余四项照 t073 的实际内容不动。
 T079_DIRECT_WANT = ('"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30]" in runner', '"toHaveLength(25)" in argv',
-                    "条数 25 应改 26", "三处改成 27 条")
+                    "条数 25 应改 26", "三处改成 28 条")
 T073_DIRECT_KEEP = T079_DIRECT_WANT[:4]
 #: t073 的 S11 对 t042 的禁含清单（:640）：25 系推成 26 系；条数正则记号同样非原始、原始两种写法都认（用法同 T073_COUNT_NEW）
 T073_FORBID_COUNT_NEW = (r'r"28\\s*条"', r'r"28\s*条"')
@@ -721,7 +722,7 @@ def test_s04_old_gates_pushed():
             problems.append(f"t079 的 {name} 里不应再有 5 值尾串 {RUNNER_TAIL_5}（应按兼容性一节推一代）")
     direct = _literal_tuple(t079, "T073_DIRECT_WANT")
     if not direct or set(direct) != set(T079_DIRECT_WANT):
-        problems.append("t079 的 T073_DIRECT_WANT 只应把「三处改成 26 条」推成「三处改成 27 条」，其余四项照 t073 的实际内容不动"
+        problems.append("t079 的 T073_DIRECT_WANT 只应把「三处改成 26 条」推成「三处改成 28 条」，其余四项照 t073 的实际内容不动"
                         f"（应是 {T079_DIRECT_WANT}；实际 {direct}）")
     t076_want = _between(t079, "T076_WANT = (", "+ T072_WANT")
     if '"marks_28_in"' not in t076_want or '"marks_27_in"' in t076_want:
