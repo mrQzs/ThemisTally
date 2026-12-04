@@ -1,0 +1,520 @@
+# TASK: t099-desktop-hub-materials
+
+<!-- 服务与前端数据层合同（片 A）。界面的材料抽屉与页签是另一片，不在本合同里。
+     base_sha 只在 Identity 一节写一次。推一代的六份旧门禁照「兼容性」一节逐条改：只推一代、不放宽、不删检查、不撤互钉。
+     T089 的门禁只核下限（≥ 28），不用改；本片的门禁由门禁端另写（tests/test_gate_t099_*.py，执行端一个字节都不许碰）。 -->
+
+## Identity
+- plan_version: 3
+- repository: themis-3.0
+- base_sha: bcefefbacc979a24ca99f2dc689f8bfd179708bd
+- risk_level: medium
+- authorized_actions: local_edit, local_test
+- integration_actions: local_branch, merge
+- executor: role:execution
+
+## Goal
+本机服务（`ts/packages/ui`）新增第 29 条只读路由 `GET /api/v1/hub/reports?task=T[&stage=S]`：内核命令写死 `config hub reports --task=<T> [--stage=<S>] --json`，时限 30 秒（`DEFAULT_TIMEOUT`），要会话（不标 public）；查询参数在起子进程之前校验，内核退出 2（信箱里没有这个主任务）回 404 且正文是原样信封；响应先投影拦下多出来的键，再按新白名单 `HUB_REPORTS_ALLOW` 逐字段校验。前端（`desktop/web`）新增 `getHubReports(task, stage?)`、**八个类型**（`HubReportsText` 是可空别名，也算一个）与一份浏览器夹具（`.ts`）。
+
+## Non-goals
+- 不做界面：`desktop/web/src/pages/`、`desktop/web/src/components/`、`desktop/web/src/shell/` 下一个字都不改（材料抽屉与页签是另一片）。
+- 不接 `integrate`：`PENDING_READ_COMMAND_PATHS` 里 `"integrate"` 留着，只把 `"config hub reports"` 挪走。
+- 不改 `scripts/`（`kit_roles.py`、`kit_config.py`、`pi_dispatch.py` 一律不碰）、`ts/packages/config`、`ts/packages/hub`、`ts/packages/kernel`、`ts/packages/base`、`ts/packages/contracts`。
+- 不改既有 28 条读路由与它们的白名单（`HUB_ROLES_ALLOW`、`HUB_STATUS_ALLOW`、`HUB_LETTERS_ALLOW`、`HUB_INBOX_ALLOW`、`HUB_METRICS_ALLOW`、`HUB_TURNS_ALLOW`、`QUIZS_*`、`PLUGINS_VERIFY_ALLOW` 一个字不动）。
+- 不改写路由、`server.ts`、`routes.ts` 的 public 名单；不改 `ts/package.json`、`ts/bun.lock`、`desktop/web/package.json`、`desktop/web/package-lock.json`；不加依赖。
+- 不改 `tests/test_gate_t099_*.py`（门禁端另写）；`tests/` 下除「兼容性」一节点名的六份旧门禁以外一律不碰。
+- 不显示报告全文之外的东西（历史报告只给份数、证据只给清单），不做下载、不翻看历史。
+
+## Repository facts
+- 入口：`ts/packages/ui/src/readroutes.ts`。三张表都在这里：`READ_ROUTE_ARGV`（argv 模板，末条 `api.hub.turns.get.last`）、`readRoutes()`（路由表）、`READ_ROUTE_SPECS`（登记表，28 条，末条 `api.hub.turns.get`）。条数注释三处（逐字）：文件头 `:1`「// 28 条只读数据路由…」、`readRoutes()` 说明 `:497`「建 28 条读路由…」、登记表说明 `:828`「28 条读路由的登记表…」。
+- 登记表说明的正文在 `:831`（第 20、21…28 条的说明都在那一行），`:833` 是 `// Quizs 两条读路由的 argv 与时限见上。`（位置与逐字都不许动）。
+- 待接名单：`PENDING_READ_COMMAND_PATHS = ["config hub reports", "integrate"]`（readroutes.ts 里），它上面的注释里有 `config hub reports` 那一项（接了路由要把那一项从注释里删掉，「integrate」那一项留着）。
+- 内核命令确实存在：`scripts/kit_roles.py:1287` 的分派表里有 `"reports": _hub_reports`；实现 `:2278`-`:2300`；选项解析在 kit_config 的 config 子命令下（`--task`、`--stage`、`--json`）。
+- 内核输出形状（`scripts/kit_roles.py:2278`-`:2470` 与 `ts/packages/contracts/schemas/hub-reports-v1.schema.json` 逐字读过）：
+  - 顶层六个键：`schema_version`（恒 `"hub-reports.v1"`）、`task`（`^T[0-9]{3,6}$`）、`slug`（文字或 null）、`oracles[]`、`coordinator`（一个阶段或 null）、`stages[]`。
+  - `oracles[]` 每项五键：`ref`（`^refs/themis/oracle/[^/]+/v[0-9]+$`）、`version`（≥0 的整数）、`commit`（提交号，文字）、`committed_at`（UTC 秒级 `YYYY-MM-DDTHH:MM:SSZ` 或 null）、`gate_file`（文字）。
+  - 阶段（`coordinator` 与 `stages[]` 的每一项）九键：`stage`、`worker`、`exists`（布尔）、`report`（报告文本或 null）、`report_history`（整数）、`state`（断点文本或 null）、`files[]`、`evidence[]`、`mutation`（变异摘要或 null）。
+  - 报告文本是 `{text, bytes, truncated}` 或 null；`truncated` 为真表示内核按自己的上限截断（每份报告最多 HUB_REPORT_LIMIT 字节，截点退到字符开头）。
+  - `files[]` 每项 `{name, bytes, modified_at}`；`evidence[]` 每项 `{path, bytes, modified_at}`（路径相对 `evidence/`，正斜杠）；都不交内容。
+  - `mutation` 是 `{record, caught, missed, skipped, error, results[]}`：四个计数是整数或 null，`results[]` 每项 `{id, name, status}`（字符串或 null）；没有就是 null。
+  - `--stage` 只接受九个阶段的全名（`scripts/kit_roles.py:1419`-`:1421` 的 `HUB_STAGES`）：`1-plan`(planner-opus)、`2-contract`(contract-glm)、`3-gate-pre`(gate-sonnet)、`3j-jev`(jev-judge)、`4-audit-pre`(audit-sonnet)、`5-exec`(exec-step)、`6-gate-post`(gate-sonnet)、`6j-jev`(jev-judge)、`7-audit-post`(audit-sonnet)。带 `--stage` 时 `coordinator` 是 null、`stages` 只有那一个。
+  - 信箱里没有这个主任务的任何目录时**退出 2**，原话逐字是「信箱里没有主任务 T094 的目录（tasks/T094 与它的九个阶段都不在）」。
+- 白名单与投影：`ts/packages/ui/src/redaction.ts`。既有件 `allowHubTaskId`（`:250`，`^T[0-9]{3,6}$`）、`allowHubSlug`（`:256`，null 放行）、`allowHubMetricsAgent`、`allowNonNegativeInt`、`allowIsoSecondUtc`（null 放行）、`allowPreviewText`、`allowNullablePreviewText`、`hubTurnsData`（`:747`，先投影再以 `synthetic` 交给 `completedResponse`）。hub turns 的投影写法是**模块级键表**（`:682`-`:684` 的 `HUB_TURNS_TOP_KEYS` / `HUB_TURNS_ROW_KEYS` / `HUB_TURNS_TOTALS_KEYS`，`as const` 的字符串数组）+ `projectKeys`，本片的投影照这个写法。
+- 白名单机制（`ts/packages/base/src/secrets.ts:214`-`:231`）：`AllowList` 的元素是 `[路径, 校验函数]`；路径走到末段时**整份值**交给校验函数，通过就原样给、不再往下走，不通过就换成 `<redacted>`；**没登记的键原样留着**。所以容器键（`oracles`、`coordinator`、`stages`、`files`、`evidence`、`results`、`report`、`state`、`mutation`）本身**不能登记**（登记了就不会再往里走到叶子），叶子逐个登记。
+- 报告正文不登记白名单：照 `HUB_LETTERS_ALLOW` 那段注释的口径，走 `redactJson` 的缺省 `redactSecrets`（只遮像凭据的片段）。登记成 `allowPreviewText` 会把整份报告遮掉。
+- 信封语义（`ts/packages/ui/src/kernelenvelope.ts`）：`completedResponse` 给了 `synthetic` 就不解析 stdout，但 `redactJson(data, allow)` 仍对 synthetic 生效；`ok` = 退出码是否为 0；`exitCode` 非 0 且 stdout 不是合法 JSON 时 `data` 为 null；`envelopeStatusResponse(envelope, 404)` 可以把信封原样配 404 回。`parseJsonData` 解析不了返回 `undefined`（与 `null` 区分）。
+- 前端写法（`desktop/web/src/api.ts`）：`getHubTurns` 在 `:942`-`:949`（live 分支 `client.get<HubTurnsData>('/api/v1/hub/turns', { task, last: … }, 30)`，桩分支走 `read([...], (mode) => okEnvelope(...))`）；`getHubMetrics` 在 `:933`-`:939`；类型与夹具在 `src/mock/hub-turns.ts`、`src/mock/hub-metrics.ts`；`read()` 让 `?mock=` 的 loading/error 先于情景；`LiveClient.get<T>(path, query?: Record<string, string|undefined>, timeoutSeconds?)` 见 `desktop/web/src/live/mode.ts:12`。
+- 替身与真内核用例的写法照 `ts/packages/ui/test/hub-turns-routes.test.ts`（替身：喂 JSON、断言不起子进程、读信封）与 `ts/packages/ui/test/hub-turns-real.test.ts`（真内核：临时 git 仓库 + 信箱目录，直接跑 CLI 与路由的 `data` 比对）。
+- 工具链：`ts/package.json` 是 bun 工作区（packageManager bun@1.4.2、`ts/bun.lock`、`vitest` 2.1.8、`typecheck` = `tsc -p tsconfig.json`）；ts 侧跑定点用例的写法是 `node node_modules/vitest/vitest.mjs run <用例路径…>`（cwd `ts`）。`desktop/web/package.json`：`test` = `vitest run`、`typecheck` = `tsc --noEmit`、vitest 2.1.8、有 `package-lock.json`。
+- 基线检查：内核在执行前跑过并记录（`.agent/runs/t099-desktop-hub-materials/baseline/`；**目录名随每次重跑递增，不固定**）。**判读只认「该记录的 `checks.json` 里 base_sha 与 Identity.base_sha 相等」的那一份**；不匹配的那些是对更早的基线跑的、已过时。执行端不必在动手前重跑整套门禁，只跑 Setup 与 Validation commands 里跟自己改动相关的检查。
+- 门禁钉住面：本片要改的门禁只有六份（`tests/test_gate_t042_baseline.py`、`t072`、`t073`、`t076`、`t079`、`t080`），它们钉着「读路由正好 28 条」「时限数组倒数第几个值」「末条是 hub turns」「README 结构表『28 条读路由的表』」这类记号。`tests/test_gate_t089_baseline.py` 只核下限（≥ 28）与「27 条」的旧说法不在，不跟着红，不用改。**其余门禁一个字都不碰**（若 R01 红在六份点名门禁之外的文件上，按 Stop conditions 停下报告，不要去改那份门禁）。
+- `ts/packages/ui/README.md` 里两句**必须原样保留**（仍被 t042、t072、t076、t080 逐字钉着）：「本片加的 23 条只读数据路由」与「23 条读路由、预览、14 条写路由」。
+- 包内用例与 README 里「28 条」的旧说法共 14 处，本片要一并推到 29（详见 Steps 4）：`routes-auth.test.ts` 的 `:1`、`:3`、`:20`、`:84`、`:85`、`:89`、`:133`；`kernel-runner.test.ts` 的 `:1`、`:85`、`:104`；`argv-templates.test.ts` 的 `:1`、`:73`、`:169`；`README.md` 的 `:24`。
+- `ts/packages/ui/test/argv-templates.test.ts:185` 的 `expect(Object.keys(READ_ROUTE_ARGV)).toHaveLength(34);` 钉的是 **34**（不是 28 系）：基线上 `READ_ROUTE_ARGV` 有 34 条模板，本片加两条（`api.hub.reports.get` 与 `api.hub.reports.get.stage`）后应为 **36**。全仓没有任何门禁钉这个 34，所以只改包内用例即可。
+
+## Scope
+- allowed_modified_files:
+  - ts/packages/ui/src/readroutes.ts
+  - ts/packages/ui/src/redaction.ts
+  - ts/packages/ui/test/routes-auth.test.ts
+  - ts/packages/ui/test/kernel-runner.test.ts
+  - ts/packages/ui/test/argv-templates.test.ts
+  - ts/packages/ui/test/pending-reads.test.ts
+  - ts/packages/ui/README.md
+  - desktop/web/src/api.ts
+  - tests/test_gate_t042_baseline.py
+  - tests/test_gate_t072_baseline.py
+  - tests/test_gate_t073_baseline.py
+  - tests/test_gate_t076_baseline.py
+  - tests/test_gate_t079_baseline.py
+  - tests/test_gate_t080_baseline.py
+- allowed_new_files:
+  - ts/packages/ui/test/hub-reports-routes.test.ts
+  - ts/packages/ui/test/hub-reports-real.test.ts
+  - desktop/web/src/mock/hub-reports.ts
+  - desktop/web/tests/api-hub-reports.test.ts
+- allowed_deleted_files: 无
+- forbidden_paths:
+  - tests/test_gate_t099_*.py
+  - scripts/**
+  - ts/packages/config/**
+  - ts/packages/hub/**
+  - ts/packages/kernel/**
+  - ts/packages/base/**
+  - ts/packages/contracts/**
+  - desktop/web/src/pages/**
+  - desktop/web/src/components/**
+  - desktop/web/src/shell/**
+- dependency_changes: forbidden
+- 始终禁止：本合同、AGENTS.md（及 CLAUDE.md，如有）、.agent/、.agents/、.claude/、.codex/、.pi/、scripts/pi_dispatch.py、scripts/dispatch-pi.sh
+- `tests/` 下除了上面点名的六份旧门禁以外一律禁改：允许集合是白名单，不在 `allowed_modified_files` / `allowed_new_files` 里的文件改动一律算越界。那六份**只**按「兼容性」一节逐条照实推一代，不放宽、不删检查、不撤互钉。
+
+## Behavior contract
+- 正常输入：`GET /api/v1/hub/reports?task=T094`（带会话）→ 服务起一个内核子进程跑 `config hub reports --task=T094 --json`，时限 30 秒，信封照既有七字段约定（`ok`、`exit_code`、`data`、`output`、`messages`、`command`、`elapsed_ms`），`data` 是内核给的 `hub-reports.v1` JSON 经**投影**与 `HUB_REPORTS_ALLOW` 逐字段校验后的结果。带 `stage` 时 argv 多一个 `--stage=<S>`（`config hub reports --task=T094 --stage=T094-6-gate-post --json`，`--stage` 在 `--json` 之前），内核交 `coordinator` 为 null、`stages` 只有那一个阶段。
+- 边界输入（**先校验再起子进程**；提示文字不回显请求里的任何值）：
+  - 查询参数里有 `task`、`stage` 以外的任何键 → 400，信封消息逐字是 `ERROR: 参数不合格（只接受 task 与 stage）`。
+  - `task` 缺失、出现多次、或值不匹配 `^T[0-9]{3,6}$`（含阶段子任务号 `T094-6-gate-post`、带空白的值）→ 400，消息逐字是 `ERROR: 任务号不合法`。
+  - `stage` 出现多次、或值不是 `<task>-<九个阶段之一>` 的全名（九个后缀是 `1-plan`、`2-contract`、`3-gate-pre`、`3j-jev`、`4-audit-pre`、`5-exec`、`6-gate-post`、`6j-jev`、`7-audit-post`；前缀必须与 `task` 相同）→ 400，消息逐字是 `ERROR: 阶段不合法`。
+  - 裸 `?`（`/api/v1/hub/reports?`）与没有查询串同属 `task` 缺失这一支 → 400（`ERROR: 任务号不合法`），**不起子进程**。
+  - 以上每一支都要**没有子进程被起**（替身用例用 `argvsOf(started.report)` 断言为空）。
+  - 没有会话 → 401（读路由一律要会话，本路由不标 public）。
+  - 内核退出 2 → 回 **404**，正文是信封原样（`ok` 为假、`exit_code` 是 2、`messages` 是内核原话，例如「信箱里没有主任务 T094 的目录（tasks/T094 与它的九个阶段都不在）」），用 `envelopeStatusResponse(…, 404)`。
+  - 内核退出 0 → 回 200；stdout 不是合法 JSON →500，信封消息逐字是 `ERROR: 内核输出不是合法的 JSON`。
+  - 内核其它非 0 退出 → 照既有映射回 200、信封 `ok=false`、`exit_code` 原样；stdout 是合法 JSON 时 `data` 照投影与白名单处理后的结果照给，不是原样 stdout；stdout 不是合法 JSON 时 `data` 为 null。
+  - 超时（30 秒）→ 504，信封照既有超时信封。
+- 白名单 `HUB_REPORTS_ALLOW`：**恰 52 条叶子路径**（顶层 3 + oracles 5 + coordinator 22 + stages 22）。容器键 `oracles`、`coordinator`、`stages`、`files`、`evidence`、`results`、`report`、`state`、`mutation` 本身**不登记**（登记了白名单就不再往里走到叶子）。次序列在下面，名字照写死：
+  1. `[["schema_version"], allowEnum("hub-reports.v1")]`
+  2. `[["task"], allowHubTaskId]`
+  3. `[["slug"], allowHubSlug]`
+  4. `[["oracles", "*", "ref"], allowHubOracleRef]`
+  5. `[["oracles", "*", "version"], allowNonNegativeInt]`
+  6. `[["oracles", "*", "commit"], allowHubCommit]`
+  7. `[["oracles", "*", "committed_at"], allowIsoSecondUtc]`
+  8. `[["oracles", "*", "gate_file"], allowHubRepoPath]`
+  9. `[["coordinator", "stage"], allowHubStageName]`
+  10. `[["coordinator", "worker"], allowHubMetricsAgent]`
+  11. `[["coordinator", "exists"], allowHubReportsBool]`
+  12. `[["coordinator", "report", "bytes"], allowNonNegativeInt]`
+  13. `[["coordinator", "report", "truncated"], allowHubReportsBool]`
+  14. `[["coordinator", "report_history"], allowNonNegativeInt]`
+  15. `[["coordinator", "state", "bytes"], allowNonNegativeInt]`
+  16. `[["coordinator", "state", "truncated"], allowHubReportsBool]`
+  17. `[["coordinator", "files", "*", "name"], allowHubFileName]`
+  18. `[["coordinator", "files", "*", "bytes"], allowNonNegativeInt]`
+  19. `[["coordinator", "files", "*", "modified_at"], allowIsoSecondUtc]`
+  20. `[["coordinator", "evidence", "*", "path"], allowHubEvidencePath]`
+  21. `[["coordinator", "evidence", "*", "bytes"], allowNonNegativeInt]`
+  22. `[["coordinator", "evidence", "*", "modified_at"], allowIsoSecondUtc]`
+  23. `[["coordinator", "mutation", "record"], allowHubMutationRecord]`
+  24. `[["coordinator", "mutation", "caught"], allowNullableCount]`
+  25. `[["coordinator", "mutation", "missed"], allowNullableCount]`
+  26. `[["coordinator", "mutation", "skipped"], allowNullableCount]`
+  27. `[["coordinator", "mutation", "error"], allowNullableCount]`
+  28. `[["coordinator", "mutation", "results", "*", "id"], allowNullableLabel]`
+  29. `[["coordinator", "mutation", "results", "*", "name"], allowNullableLabel]`
+  30. `[["coordinator", "mutation", "results", "*", "status"], allowNullableLabel]`
+  31. `[["stages", "*", "stage"], allowHubStageName]`
+  32. `[["stages", "*", "worker"], allowHubMetricsAgent]`
+  33. `[["stages", "*", "exists"], allowHubReportsBool]`
+  34. `[["stages", "*", "report", "bytes"], allowNonNegativeInt]`
+  35. `[["stages", "*", "report", "truncated"], allowHubReportsBool]`
+  36. `[["stages", "*", "report_history"], allowNonNegativeInt]`
+  37. `[["stages", "*", "state", "bytes"], allowNonNegativeInt]`
+  38. `[["stages", "*", "state", "truncated"], allowHubReportsBool]`
+  39. `[["stages", "*", "files", "*", "name"], allowHubFileName]`
+  40. `[["stages", "*", "files", "*", "bytes"], allowNonNegativeInt]`
+  41. `[["stages", "*", "files", "*", "modified_at"], allowIsoSecondUtc]`
+  42. `[["stages", "*", "evidence", "*", "path"], allowHubEvidencePath]`
+  43. `[["stages", "*", "evidence", "*", "bytes"], allowNonNegativeInt]`
+  44. `[["stages", "*", "evidence", "*", "modified_at"], allowIsoSecondUtc]`
+  45. `[["stages", "*", "mutation", "record"], allowHubMutationRecord]`
+  46. `[["stages", "*", "mutation", "caught"], allowNullableCount]`
+  47. `[["stages", "*", "mutation", "missed"], allowNullableCount]`
+  48. `[["stages", "*", "mutation", "skipped"], allowNullableCount]`
+  49. `[["stages", "*", "mutation", "error"], allowNullableCount]`
+  50. `[["stages", "*", "mutation", "results", "*", "id"], allowNullableLabel]`
+  51. `[["stages", "*", "mutation", "results", "*", "name"], allowNullableLabel]`
+  52. `[["stages", "*", "mutation", "results", "*", "status"], allowNullableLabel]`
+- 新写的校验器（放在 `ts/packages/ui/src/redaction.ts`，名字照下面写死；导出与否不限，语义必须是这样）：
+  - `allowHubOracleRef(value)`：**只放行字符串**，逐字匹配 `^refs/themis/oracle/[^/]+/v[0-9]+$`。
+  - `allowHubCommit(value)`：**只放行字符串**，逐字匹配 `^[0-9a-f]{40}$` 或 `^[0-9a-f]{64}$`（小写十六进制；内核给的是 git 的 objectname）。
+  - `allowHubRepoPath(value)`：只放行字符串；不以 `/` 开头、不含 `..` 段、不含控制字符与反斜杠、长度 1 到 1024（门禁文件路径照此）。
+  - `allowHubStageName(value)`：只放行字符串，逐字匹配 `^T[0-9]{3,6}-(1-plan|2-contract|3-gate-pre|3j-jev|4-audit-pre|5-exec|6-gate-post|6j-jev|7-audit-post)$`。
+  - `allowHubReportsBool(value)`：**只放行 `true`/`false`**，不接 null。
+  - `allowNullableCount(value)`：null 放行；否则是整数（bigint 与「是整数的 number」都接，pyjson 把 Python 的 int 解析成 bigint）；小数与字符串不放行。
+  - `allowNullableLabel(value)`：null 放行；否则是字符串（不空、至多 512 字符）。
+  - `allowHubFileName(value)`：只放行字符串；不含 `/`、不含控制字符、不以 `.` 开头（不是 `..`）、长度 1 到 255。
+  - `allowHubEvidencePath(value)`：只放行字符串；正斜杠分隔的相对路径；不含 `..` 段、不含控制字符、长度 1 到 1024。
+  - `allowHubMutationRecord(value)`：只放行字符串；相对阶段目录的路径（`evidence/<目录>/mutations.json` 形状），正斜杠分隔、不含 `..` 段、不含控制字符、长度 1 到 1024。
+- 投影（放在 `redaction.ts`，与白名单同处；名字建议 `hubReportsData`，与 `hubTurnsData` 同形）：解析 stdout 之后先投影，再以 `synthetic` 加 `HUB_REPORTS_ALLOW` 交给 `completedResponse`（先例：`readroutes.ts` 的 `secretCheckData`）。**写法钉死**：键写成**模块级常量表**（`as const` 的字符串数组，照 `redaction.ts:682`-`:684` 的 `HUB_TURNS_TOP_KEYS` / `HUB_TURNS_ROW_KEYS` / `HUB_TURNS_TOTALS_KEYS` 的写法），键是带引号的字符串字面量；**不要用解构式**（`const { schema_version, task } = raw` 这种写法门禁按名字核不到）。投影口径写死：
+  - 顶层只留 `schema_version`、`task`、`slug`、`oracles`、`coordinator`、`stages` 六个键（存在才留），**多出来的键一律不出现**。
+  - `oracles` 必须是数组；每一项是对象才留；每一项只留 `ref`、`version`、`commit`、`committed_at`、`gate_file` 五个键。
+  - `coordinator` 是对象才留；只留九个键（`stage`、`worker`、`exists`、`report`、`report_history`、`state`、`files`、`evidence`、`mutation`）。
+  - `stages` 必须是数组；每一项是对象才留；同样只留那九个键。
+  - `report` / `state` 是对象才留，只留 `text`、`bytes`、`truncated` 三个键；`files[]` 每项只留 `name`、`bytes`、`modified_at`；`evidence[]` 每项只留 `path`、`bytes`、`modified_at`；`mutation` 只留 `record`、四个计数与 `results`，`results[]` 每项只留 `id`、`name`、`status`。
+  - 投影之后没有的键**不补 null**（内核没给的键在 `data` 里就是没有）。
+- 错误与重试：白名单不合约的值一律换成 `<redacted>`，**只遮那一个叶子**（照 metrics 的既有行为）。本片没有重试语义（读路由一次一答）。
+- 并发、取消与状态变化：不适用——本路由与既有读路由一样，一个请求起一个子进程，取消照既有 `input.request.signal` 传下去；本片不改子进程与取消的任何逻辑。
+- 兼容性：本片**推一代旧门禁**（六份，见下面「兼容性」一节）：只把记号里的代数与末尾下标/尾串照新的一代改掉，不放宽、不删检查、不撤互钉。公开面只增不改：新增一条只读路由与一份白名单；既有 28 条路由的路径、argv、时限与白名单一律不动；`data` 的形状是内核的 `hub-reports.v1` 原样（除白名单遮值与投影拦键）。
+- 前端行为（`desktop/web`）：
+  - `getHubReports(task: string, stage?: string): Promise<Envelope<HubReportsData>>`。live 分支（`liveClient()` 非 null）打 `GET /api/v1/hub/reports`，查询带 `task`（原样）与 `stage`（给了才带，字符串形式），时限 30 秒，信封原样透传、失败不回落桩。
+  - 桩分支走 `read([...], (mode) => …)`：命令数组是 `['config', 'hub', 'reports', `--task=${task}`, ...(stage === undefined ? [] : [`--stage=${stage}`]), '--json']`；`mode === 'empty'` 给空样例；否则给全量那一份；每次返回新深拷贝。
+  - 类型（照 `HubTurns*` 的写法放在 `api.ts` 里、放在 `HubTurns*` 那批类型之后），**共八个类型**（`HubReportsText` 是可空别名，也算一个；名字与顺序照下面逐个列的八个），可空性照白名单登记的形状写：
+    - `HubReportsText`：`{ text: string; bytes: number; truncated: boolean } | null`。
+    - `HubReportsOracle`：`ref`、`commit`、`gate_file` 是 string；`version` 是 number；`committed_at` 是 string | null。
+    - `HubReportsFile`：`name` 是 string；`bytes` 是 number；`modified_at` 是 string。
+    - `HubReportsEvidence`：`path` 是 string；`bytes` 是 number；`modified_at` 是 string。
+    - `HubReportsMutationResult`：`id`、`name`、`status` 是 string | null。
+    - `HubReportsMutation`：`record` 是 string；`caught`、`missed`、`skipped`、`error` 是 number | null；`results` 是 HubReportsMutationResult[]。
+    - `HubReportsStage`：`stage`、`worker` 是 string；`exists` 是 boolean；`report`、`state` 是 HubReportsText；`report_history` 是 number；`files` 是 HubReportsFile[]；`evidence` 是 HubReportsEvidence[]；`mutation` 是 HubReportsMutation | null。
+    - `HubReportsData`：`schema_version`、`task` 是 string；`slug` 是 string | null；`oracles` 是 HubReportsOracle[]；`coordinator` 是 HubReportsStage | null；`stages` 是 HubReportsStage[]。
+
+## 兼容性
+
+本片把六份旧门禁里钉着「28 系」记号的断言照实推一代到「29 系」（照 T089 v9 的先例）。规矩写死如下：
+
+- **只推一代**：从 28 系推到 29 系，不推两代，也不顺手把更早的 26 系、27 系记号一起清掉（那些是「上一代」记号，本片要跟着退位成新的一代，见下面的逐字映射）。
+- **不放宽**：不把「正好 N」改成「至少 N」（t042 的四处「不应少于 23」下限照旧不动），不删任何一条检查，不把互钉（门禁之间核对对方源码原文的记号）撤掉。
+- **推代只改记号里的数字与末尾下标/尾串**；被钉的原文（README 里两句「23 条」、「api.hub.roles.get 是第 20 条」、各门禁自己的白名单与路径清单）一个字不动。
+- **逐条改动照合同末尾（内核附）的 gate_compat 对照改**（一处改动一条，含文件、用例名、旧值、新值）；下面两张表是那张对照背后的规则，规则与对照不一致时以对照为准。
+
+### 逐字映射表（全局，六份门禁共用）
+
+每处「N 系」记号整体向前推一代；下列映射逐字对应（左边是基线上的原文，右边是改成的原文）：
+
+| 类别 | 原值 → 新值 |
+| --- | --- |
+| 条数说法 | `"28 条"` → `"29 条"`；`"27 条"` → `"28 条"`；`"26 条"` → `"27 条"` |
+| 条数正则 | `r"28\s*条"` → `r"29\s*条"`；`r"27\s*条"` → `r"28\s*条"`（原始与非原始两种写法都推；反斜杠个数照原样） |
+| routes-auth 条数 | `"toBe(28)"` → `"toBe(29)"`；`"toBe(27)"` → `"toBe(28)"`；`"toBe(26)"` → `"toBe(27)"` |
+| argv-templates 条数 | `"toHaveLength(28)"` → `"toHaveLength(29)"`；`"toHaveLength(27)"` → `"toHaveLength(28)"`；`"toHaveLength(26)"` → `"toHaveLength(27)"` |
+| kernel-runner 尾串 | `"60, 150, 30, 30, 30, 30, 30, 30]"` → `"60, 150, 30, 30, 30, 30, 30, 30, 30]"`；`"60, 150, 30, 30, 30, 30, 30]"` → `"60, 150, 30, 30, 30, 30, 30, 30]"` |
+| 时限数组下标 | `values[-8]`…`values[-2]` 整体前移一位（`values[-8]`→`values[-9]`、`values[-7]`→`values[-8]`、…、`values[-2]`→`values[-3]`）；`values[-1]` **保留不动** |
+| 时限数组长度 | `"len(values) >= 8:"` → `"len(values) >= 9:"`；`"len(values) >= 7:"` → `"len(values) >= 8:"`；`"len(values) >= 6:"` → `"len(values) >= 7:"` |
+| 组名 | `marks_27_in` → `marks_28_in`（定义处与两处引用一起改）；`MARKS_28` → `MARKS_29`；`MARKS_28_IN` → `MARKS_29_IN`；`MARKS_27` → `MARKS_28`；`MARKS_27_IN` → `MARKS_28_IN`；**注释里提到这些组名的地方一起改**（t080 的 `:139` 与 `:684` 两句注释里有 `MARKS_28_IN` 与 `marks_27_in`） |
+| README 结构表 | `"28 条读路由的表"` → `"29 条读路由的表"`；`"27 条读路由的表"` → `"28 条读路由的表"` |
+| 消息里的代数说法 | 「应改成 28 条」→「应改成 29 条」；「应写「28 条」」→「应写「29 条」」；「三处改成 28 条」→「三处改成 29 条」；「三处 27 条」→「三处 28 条」；「三处「27 条」的旧说法不在了」→「三处「28 条」的旧说法不在了」；「条数注释 27 应改 28」→「条数注释 28 应改 29」；「条数 27 应改 28」→「条数 28 应改 29」；「（条数 27 改 28）」→「（条数 28 改 29）」；「应改 28」→「应改 29」；「应改 27」→「应改 28」；`{'28' if wanted else '27'}` → `{'29' if wanted else '28'}` 等，一律照同一映射逐字替换 |
+| 末位路由名 | 时限数组最后一条消息里的「（hub turns）」→「（hub reports）」；倒数第二条的「（hub turns）」保留 |
+| t080 的末条路由名 | `NEXT_ROUTE = "api.hub.turns.get"` → `NEXT_ROUTE = "api.hub.reports.get"` |
+
+### 时限数组末位那一整块（t042、t076、t079、t080 都有）
+
+新路由追加在表末，时限是 `DEFAULT_TIMEOUT`（30），所以时限数组的末尾从八位变九位。**替换块逐字如下**（`t042` 里的 `if len(values) >= 8:` 一行改成 `if len(values) >= 9:`，其余八对下标与消息按下表整体前移一位，并新增末尾一对「hub reports」）：
+
+| 位置 | 条件 | 消息 |
+| --- | --- | --- |
+| 倒数第九个 | `if values[-9] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):` | `时限数组的倒数第九个值应是 60（providers），实际 {values[-9]}` |
+| 倒数第八个 | `if values[-8] not in ("150", "QUIZS_LIVE_TIMEOUT"):` | `时限数组的倒数第八个值应是 150（live），实际 {values[-8]}` |
+| 倒数第七个 | `if values[-7] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的倒数第七个值应是 30（hub status），实际 {values[-7]}` |
+| 倒数第六个 | `if values[-6] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的倒数第六个值应是 30（hub letters），实际 {values[-6]}` |
+| 倒数第五个 | `if values[-5] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的倒数第五个值应是 30（plugins verify），实际 {values[-5]}` |
+| 倒数第四个 | `if values[-4] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的倒数第四个值应是 30（hub inbox），实际 {values[-4]}` |
+| 倒数第三个 | `if values[-3] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的倒数第三个值应是 30（hub metrics），实际 {values[-3]}` |
+| 倒数第二个 | `if values[-2] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的倒数第二个值应是 30（hub turns），实际 {values[-2]}` |
+| 最后一个 | `if values[-1] not in ("30", "DEFAULT_TIMEOUT"):` | `时限数组的最后一个值应是 30（hub reports），实际 {values[-1]}` |
+
+三份门禁里的 `T042_TAIL` 常量（t076、t079、t080 各一份，条目逐字同上，形状是 `(条件, 消息)` 的二元组）与 t042 源码里的这一块要**一致**；t080 的 `T042_OLD` 里那一项「最后一个值应是 30（hub metrics）」照旧不动（它是上一代的旧说法，推代后不再是仓库里的说法）。
+
+### 逐份逐条
+
+- 六份门禁（`tests/test_gate_t042_baseline.py`、`t072`、`t073`、`t076`、`t079`、`t080`）的**每一处**要改的旧值与新值，照合同末尾（内核附）的 **gate_compat 对照**逐条改：一处改动一条，`old` 照基线上的文件逐字抄（去掉行首缩进），`new` 是改成的这一行；新增一行 `old` 写空串。
+- 改完在执行报告里逐份列明改动的行，并说明与 gate_compat 对照有无出入（多的、少的都要写出来）。
+- **若某条「原值」在执行树里根本找不到**（说明那一棵树是别的形状的门禁），按 Stop conditions 第二条停下报告，不要自行发挥。
+
+## Steps
+1. 读 Repository facts 里的文件，确认签名与基线一致；不一致就停止并报告。
+2. `ts/packages/ui/src/readroutes.ts`：
+   - `READ_ROUTE_ARGV` 加两条：`"api.hub.reports.get"` = `["config", "hub", "reports", "--task=T072", "--json"]`、`"api.hub.reports.get.stage"` = `["config", "hub", "reports", "--task=T072", "--stage=T072-6-gate-post", "--json"]`（示例值与 pending-reads 的示例一致；`--stage` 在 `--json` 之前）。
+   - `readRoutes()` 追加第 29 条路由项：`name: "api.hub.reports.get"`、`method: "GET"`、`pattern: exact("/api/v1/hub/reports")`、不标 public；处理器先校验查询参数（多余的键 → `参数不合格（只接受 task 与 stage）`；task → `任务号不合法`；stage → `阶段不合法`），再起子进程跑 `["config", "hub", "reports", `--task=${task}`, ...(stage ? [`--stage=${stage}`] : []), "--json"]`，时限 `at("api.hub.reports.get", DEFAULT_TIMEOUT)`；退出 2 → `envelopeStatusResponse(…, 404)`；退出 0 且 stdout 不是合法 JSON → `errorResponse(500, "内核输出不是合法的 JSON")`；其余照 `api.hub.turns.get` 的写法，以 `synthetic` 加 `HUB_REPORTS_ALLOW` 交给 `completedResponse`。
+   - `PENDING_READ_COMMAND_PATHS` 改成 `["integrate"]`；它上面那段注释里 `config hub reports` 那一项删掉，「integrate」那一项留着。
+   - 三处条数注释从 28 改 29（`:1`、`:497`、`:828`）；`READ_ROUTE_SPECS` 追加第 29 条 `{ name: "api.hub.reports.get", path: "/api/v1/hub/reports?task=T072", timeoutSeconds: DEFAULT_TIMEOUT }`（排在 hub turns 之后）；**登记表说明（第 28 条那句所在的 `:831` 那行）末尾接上第 29 条那句，逐字是**：`本片加的 hub reports 读路由（第 29 条）：GET /api/v1/hub/reports?task=<T>[&stage=<S>] → config hub reports --task=<T> [--stage=<S>] --json，时限 30 秒（DEFAULT_TIMEOUT）。`
+   - `// Quizs 两条读路由的 argv 与时限见上。` 这一行**位置与逐字都不动**（t042 的 800 字窗口与 t089 的门禁钉着它）。
+3. `ts/packages/ui/src/redaction.ts`：按 Behavior contract 写死 `HUB_REPORTS_ALLOW`（52 条叶子路径）与那十个新校验器，再写投影 `hubReportsData`（键写成模块级常量表、键是带引号的字符串字面量，照 `HUB_TURNS_TOP_KEYS` 的写法）。既有白名单与函数一个字不动。
+4. 包内用例与 README：
+   - 新建 `ts/packages/ui/test/hub-reports-routes.test.ts`（替身内核，照 `hub-turns-routes.test.ts`）：覆盖三类 400 与原文、两条 argv 逐字、退出 2 回 404 且 messages 是内核原文、投影丢掉多出来的键、报告正文走 redactSecrets、退出 0 但 stdout 坏 JSON 回 500。
+   - 新建 `ts/packages/ui/test/hub-reports-real.test.ts`（真内核，照 `hub-turns-real.test.ts`）：临时 git 仓库 + 信箱阶段目录（`tasks/T001/` 与 `tasks/T001-6-gate-post/`）+ `refs/themis/oracle/…` 引用；断言路由的 `data` 与 CLI 的 JSON 逐字段相等；带 `--stage` 时 `coordinator` 是 null、`stages` 只有那一个；不存在的主任务回 404。
+   - `routes-auth.test.ts`：示例表加一行 `"api.hub.reports.get": "/api/v1/hub/reports?task=T072"`（排在 `api.hub.turns.get` 之后）；`expect(listed.length).toBe(28);` 改 29；文件里说「28 条」的**七处**（`:1`、`:3`、`:20`、`:84`、`:85`、`:89`、`:133`）全部改成 29，`28 条` 的旧说法不得留在这个文件里。
+   - `kernel-runner.test.ts`：`CASES` 加一行 `api.hub.reports.get`（排在 `api.hub.turns.get` 之后）；时限数组末尾补 30（末尾八位变九位，末位是 hub reports，注释里的尾串照「兼容性」一节改成 `"60, 150, 30, 30, 30, 30, 30, 30, 30]"`）；注释续写「、hub reports」；文件里说「28 条」的**三处**（`:1`、`:85`、`:104`）全部改成 29。
+   - `argv-templates.test.ts`：`expect(READ_ROUTE_SPECS).toHaveLength(28);` 改 29；`expect(Object.keys(READ_ROUTE_ARGV)).toHaveLength(34);` 改 **36**（本片加两条 argv 模板）；文件里说「28 条」的**三处**（`:1`、`:73`、`:169`）全部改成 29。
+   - `pending-reads.test.ts`：`EXAMPLES` 删掉 `config hub reports` 那一项（需求性改动：它已经接了路由），`integrate` 那一项留着。
+   - `ts/packages/ui/README.md`：结构表 `src/readroutes.ts` 那一行的「28 条读路由的表」改成「29 条读路由的表」；结构表 `src/redaction.ts` 那一行补上「、`/hub/reports`（hub reports）白名单」（既有文字不动）；路由表在 hub turns 那一行之后加一行 `GET /api/v1/hub/reports?task=<T>[&stage=<S>]    config hub reports --task=<T> [--stage=<S>] --json （30 秒）`；两句「23 条」原样保留。
+5. **推一代六份旧门禁**：照上面「兼容性」一节的映射表与 gate_compat 对照逐份逐条改；只推一代、不放宽、不删检查、不撤互钉；`tests/test_gate_t099_*.py` 一个字节都不碰。
+6. `desktop/web/src/api.ts`：加**八个类型**（`HubReportsText`、`HubReportsOracle`、`HubReportsFile`、`HubReportsEvidence`、`HubReportsMutationResult`、`HubReportsMutation`、`HubReportsStage`、`HubReportsData`；`HubReportsText` 是可空别名，也算一个）与 `getHubReports(task, stage?)`（live 分支 `client.get<HubReportsData>('/api/v1/hub/reports', { task, stage }, 30)`；桩分支 `read(command, (mode) => okEnvelope(command, mode === 'empty' ? clone(EMPTY_HUB_REPORTS) : clone(HUB_REPORTS_DATA)))`）；从 `"./mock/hub-reports"` 引三份夹具。既有读函数与既有类型一个字不动。
+7. 新建 `desktop/web/src/mock/hub-reports.ts`（**`.ts`，不是 JSON**；`src/mock` 下恰好 14 份 JSON，别加 JSON）：导出 `HUB_REPORTS_DATA`（全量：3 版基准测试、战后门禁有变异记录、战前报告有历史份数、一份 truncated 为真的报告、一个 exists 为假的阶段）、`EMPTY_HUB_REPORTS`（没有基准测试、九个阶段 exists 都是假、mutation 是 null）、以及 stage 样例（`HUB_REPORTS_STAGE`）。文件头注释照 `src/mock/hub-metrics.ts` 的写法（标「示意数据」、说明形状与可空项、纯类型导入）。
+8. 新建 `desktop/web/tests/api-hub-reports.test.ts`：live 分支（记下路径 `/api/v1/hub/reports`、查询 `{ task: 'T072' }` / `{ task: 'T072', stage: 'T072-6-gate-post' }`、时限 30、信封原样透传）+ 桩分支五态（data / empty / error / loading / live）+ 深拷贝。
+9. 运行 Validation commands 里与改动相关的检查（V01–V04；G01、R01 由内核在候选树上跑），记录命令与结果。
+10. 写执行报告；遇到合同未定义的行为，停止并报告。
+
+## Setup
+- S01：`bun install --frozen-lockfile` · cwd：ts · 超时：900s
+- S02：`npm ci --no-audit --no-fund` · cwd：desktop/web · 超时：900s
+<!-- S01/S02 是必需的：内核的 fresh 检查树里没有 node_modules，缺了这两步 V01–V04 结构性必红（'vitest'/'tsc' is not recognized）。装依赖之后不要改 ts/package.json、ts/bun.lock、desktop/web/package.json、desktop/web/package-lock.json（dependency_changes: forbidden）。 -->
+
+## Validation commands
+
+必要检查优先直接执行；输出管道必须保留被检查程序的真实失败状态。
+<!-- G01 在基线树上应当失败（目标还不存在），这是它「基线应失败」的含义；候选树上必须退出 0 并输出「\d+ passed」。基线检查记录由内核提供，执行端不重跑整套门禁。 -->
+
+- V01（必要）：`node node_modules/vitest/vitest.mjs run packages/ui/test/hub-reports-routes.test.ts packages/ui/test/hub-reports-real.test.ts packages/ui/test/pending-reads.test.ts packages/ui/test/routes-auth.test.ts packages/ui/test/kernel-runner.test.ts packages/ui/test/argv-templates.test.ts --maxWorkers=4 --minWorkers=1` · cwd：ts · 超时：1200s · 期望退出码：0 · 输出须匹配：`Tests\s+[1-9]\d* passed`，不得出现：`No test files found`
+- V02（必要）：`bun run typecheck` · cwd：ts · 超时：900s · 期望退出码：0 · 输出须匹配：`^\s*$`
+- V03（必要）：`npm test -- tests/api-hub-reports.test.ts --maxWorkers=4 --minWorkers=1` · cwd：desktop/web · 超时：600s · 期望退出码：0 · 输出须匹配：`Tests\s+[1-9]\d* passed`，不得出现：`No test files found`
+- V04（必要）：`npm run typecheck` · cwd：desktop/web · 超时：600s · 期望退出码：0
+- G01（必要，基线应失败）：`python -m pytest tests/test_gate_t099_baseline.py -q` · cwd：仓库根 · 超时：600s · 期望退出码：0 · 输出须匹配：`\d+ passed`
+- R01（必要，基线应通过）：`python -m pytest tests/test_gate_t001_baseline.py tests/test_gate_t002_baseline.py tests/test_gate_t003_baseline.py tests/test_gate_t004_baseline.py tests/test_gate_t005_baseline.py tests/test_gate_t006_baseline.py tests/test_gate_t007_baseline.py tests/test_gate_t008_baseline.py tests/test_gate_t009_baseline.py tests/test_gate_t010_baseline.py tests/test_gate_t011_baseline.py tests/test_gate_t012_baseline.py tests/test_gate_t013_baseline.py tests/test_gate_t014_baseline.py tests/test_gate_t015_baseline.py tests/test_gate_t016_baseline.py tests/test_gate_t017_baseline.py tests/test_gate_t018_baseline.py tests/test_gate_t019_baseline.py tests/test_gate_t020_baseline.py tests/test_gate_t021_baseline.py tests/test_gate_t022_baseline.py tests/test_gate_t023_baseline.py tests/test_gate_t024_baseline.py tests/test_gate_t025_baseline.py tests/test_gate_t026_baseline.py tests/test_gate_t027_baseline.py tests/test_gate_t028_baseline.py tests/test_gate_t030_baseline.py tests/test_gate_t031_baseline.py tests/test_gate_t032_baseline.py tests/test_gate_t033_baseline.py tests/test_gate_t034_baseline.py tests/test_gate_t035_baseline.py tests/test_gate_t036_baseline.py tests/test_gate_t037_baseline.py tests/test_gate_t038_baseline.py tests/test_gate_t039_baseline.py tests/test_gate_t040_baseline.py tests/test_gate_t041_baseline.py tests/test_gate_t042_baseline.py tests/test_gate_t043_baseline.py tests/test_gate_t044_baseline.py tests/test_gate_t045_baseline.py tests/test_gate_t046_baseline.py tests/test_gate_t047_baseline.py tests/test_gate_t048_baseline.py tests/test_gate_t049_baseline.py tests/test_gate_t050_baseline.py tests/test_gate_t051_baseline.py tests/test_gate_t052_baseline.py tests/test_gate_t053_baseline.py tests/test_gate_t054_baseline.py tests/test_gate_t055_baseline.py tests/test_gate_t056_baseline.py tests/test_gate_t057_baseline.py tests/test_gate_t058_baseline.py tests/test_gate_t059_baseline.py tests/test_gate_t060_baseline.py tests/test_gate_t061_baseline.py tests/test_gate_t062_baseline.py tests/test_gate_t063_baseline.py tests/test_gate_t064_baseline.py tests/test_gate_t065_baseline.py tests/test_gate_t066_baseline.py tests/test_gate_t067_baseline.py tests/test_gate_t068_baseline.py tests/test_gate_t069_baseline.py tests/test_gate_t070_baseline.py tests/test_gate_t071_baseline.py tests/test_gate_t072_baseline.py tests/test_gate_t073_baseline.py tests/test_gate_t074_baseline.py tests/test_gate_t075_baseline.py tests/test_gate_t076_baseline.py tests/test_gate_t077_baseline.py tests/test_gate_t078_baseline.py tests/test_gate_t079_baseline.py tests/test_gate_t080_baseline.py tests/test_gate_t081_baseline.py tests/test_gate_t082_baseline.py tests/test_gate_t083_baseline.py tests/test_gate_t084_baseline.py tests/test_gate_t085_baseline.py tests/test_gate_t086_baseline.py tests/test_gate_t087_baseline.py tests/test_gate_t088_baseline.py tests/test_gate_t089_baseline.py tests/test_gate_t090_baseline.py tests/test_gate_t091_baseline.py tests/test_gate_t092_baseline.py tests/test_gate_t093_baseline.py tests/test_gate_t094_baseline.py tests/test_gate_t095_baseline.py tests/test_gate_t096_baseline.py tests/test_gate_t097_baseline.py -q` · cwd：仓库根 · 超时：5760s · 期望退出码：0 · 输出须匹配：`\d+ passed`
+
+## Definition of done
+- D01：第 29 条只读路由的行为成立：argv 逐字是 `config hub reports --task=<T> [--stage=<S>] --json`，三类 400 在起子进程之前就回、退出 2 回 404 带内核原话、退出 0 走投影与白名单、坏 JSON 回 500；证据：V01、G01；目的：材料页签要拿到主任务的基准测试与各阶段报告，这条路由拿不到就什么都没有。
+- D02：`HUB_REPORTS_ALLOW` 恰 52 条叶子路径、投影只留 `hub-reports.v1` 的键（键表写法，键是带引号的字符串字面量）、报告正文走 redactSecrets 而不被整段遮掉；证据：V01、G01；目的：材料页签只显示材料本身，多出来的键与像凭据的片段不能带进界面。
+- D03：前端 `getHubReports` 与**八个类型**、`.ts` 夹具具备五态、live 分支的路径/查询/时限正确；证据：V03、V04；目的：界面那一片直接用这一层的类型与读函数，不必自己拼信封。
+- D04：`PENDING_READ_COMMAND_PATHS` 只挪走 `config hub reports`，`integrate` 留着；证据：V01；目的：待接名单是内核与服务是否接上的账，接了要挪走。
+- D05：六份旧门禁照实推一代（只推一代、不放宽、不删检查、不撤互钉），R01 绿；证据：R01；目的：旧门禁继续钉住同一件事，不被悄悄放宽。
+- D06：所有修改都在允许集合内；证据：scope（调度器生成的范围报告）。
+- D07：没有删除、跳过或弱化既有测试；证据：review。
+
+## Stop conditions
+- 基线、接口或必要文件与 Repository facts 不符。
+- 必须修改允许范围之外的文件才能继续（包括 R01 红在六份点名门禁之外的门禁文件上——停下报告，不去改那份门禁）。
+- 「兼容性」一节（或 gate_compat 对照）列的某条「原值」在执行树里根本找不到（说明执行树不是本基线的形状）。
+- 需要新增或升级依赖、远程写入、访问凭据或提升权限。
+- 验收要求互相冲突，或出现合同没有定义的业务行为。
+- 达到单轮时限。
+
+## Budget
+- max_attempts_total: 3（本 task-id 累计上限：已用掉 0 次；本版至少留 2 次 attempt）
+- max_wall_seconds_per_attempt: 1800
+- max_wall_seconds_total: 5400（本 task-id 累计上限：已用掉 0 秒；≥2 倍单次时限）
+- cost_budget: tracking-only
+- 强制方：调度器强制次数与墙钟；费用只统计
+- 时间分配：读文件与核对基线 300 秒、实现（服务 + 白名单 + 投影 + 包内用例）900 秒、推一代六份门禁 400 秒、前端数据层与夹具 300 秒、必要检查 600 秒、最终报告 200 秒；总计约 2700 秒，不超过单轮时限。
+
+## Report back
+- 最后一条消息必须是执行报告：逐项说明 D01…，列出自检命令与结果、遗留问题与阻塞原因，末尾附上执行说明规定的 JSON 代码块。
+- 自检结果是自述；最终是否通过由验收端决定。
+
+## Forbidden
+- 不修改本合同、调度脚本、代理规则或权限配置。
+- 不删除、跳过或弱化测试来获得通过；改旧门禁只按「兼容性」一节逐字推一代。
+- 不提交（除非 authorized_actions 含 local_commit）；不推送、合并或部署。
+- 不更换模型或提供商，不调用未授权的外部服务，不读取或输出凭据。
+
+## 门禁推代对照（内核附，合同端交的 gate_compat）
+
+合同端逐条列出的推旧门禁改动（门禁文件、用例或函数、原值、新值），一行一条 JSON：字符串照 JSON 转义，两个反斜杠是文件里的一个。执行端照它改；交差后内核拿候选相对基线在旧门禁上的改动与它逐条对账，结果写进交付信（只报告，不挡交付）。
+
+```json
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "# 条数注释：三处 28 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句", "new": "# 条数注释：三处 29 条；「api.hub.roles.get 是第 20 条」原文保留；登记表说明里补 Quizs 一句"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "    if len(re.findall(r\"28\\s*条\", text)) < 3:", "new": "    if len(re.findall(r\"29\\s*条\", text)) < 3:"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "        problems.append(\"readroutes.ts 的条数注释应有三处改成 28 条（文件头、readRoutes() 说明、登记表说明）\")", "new": "        problems.append(\"readroutes.ts 的条数注释应有三处改成 29 条（文件头、readRoutes() 说明、登记表说明）\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "        if len(values) >= 8:", "new": "        if len(values) >= 9:"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-8] not in (\"60\", \"QUIZS_PROVIDERS_TIMEOUT\"):", "new": "            if values[-9] not in (\"60\", \"QUIZS_PROVIDERS_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第八个值应是 60（providers），实际 {values[-8]}\")", "new": "                problems.append(f\"时限数组的倒数第九个值应是 60（providers），实际 {values[-9]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-7] not in (\"150\", \"QUIZS_LIVE_TIMEOUT\"):", "new": "            if values[-8] not in (\"150\", \"QUIZS_LIVE_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第七个值应是 150（live），实际 {values[-7]}\")", "new": "                problems.append(f\"时限数组的倒数第八个值应是 150（live），实际 {values[-8]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-6] not in (\"30\", \"DEFAULT_TIMEOUT\"):", "new": "            if values[-7] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第六个值应是 30（hub status），实际 {values[-6]}\")", "new": "                problems.append(f\"时限数组的倒数第七个值应是 30（hub status），实际 {values[-7]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-5] not in (\"30\", \"DEFAULT_TIMEOUT\"):", "new": "            if values[-6] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第五个值应是 30（hub letters），实际 {values[-5]}\")", "new": "                problems.append(f\"时限数组的倒数第六个值应是 30（hub letters），实际 {values[-6]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-4] not in (\"30\", \"DEFAULT_TIMEOUT\"):", "new": "            if values[-5] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第四个值应是 30（plugins verify），实际 {values[-4]}\")", "new": "                problems.append(f\"时限数组的倒数第五个值应是 30（plugins verify），实际 {values[-5]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-3] not in (\"30\", \"DEFAULT_TIMEOUT\"):", "new": "            if values[-4] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第三个值应是 30（hub inbox），实际 {values[-3]}\")", "new": "                problems.append(f\"时限数组的倒数第四个值应是 30（hub inbox），实际 {values[-4]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-2] not in (\"30\", \"DEFAULT_TIMEOUT\"):", "new": "            if values[-3] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的倒数第二个值应是 30（hub metrics），实际 {values[-2]}\")", "new": "                problems.append(f\"时限数组的倒数第三个值是 30（hub metrics），实际 {values[-3]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "            if values[-1] not in (\"30\", \"DEFAULT_TIMEOUT\"):", "new": "            if values[-2] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "                problems.append(f\"时限数组的最后一个值应是 30（hub turns），实际 {values[-1]}\")", "new": "                problems.append(f\"时限数组的倒数第二个值应是 30（hub turns），实际 {values[-2]}\")"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "", "new": "            if values[-1] not in (\"30\", \"DEFAULT_TIMEOUT\"):"}
+{"file": "tests/test_gate_t042_baseline.py", "test": "test_s01_service_route", "old": "", "new": "                problems.append(f\"时限数组的最后一个值应是 30（hub reports），实际 {values[-1]}\")"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s01_service_route", "old": "    if text.count(\"28 条\") < 3:", "new": "    if text.count(\"29 条\") < 3:"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s01_service_route", "old": "        problems.append(f\"「28 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('28 条')}\")", "new": "        problems.append(f\"「29 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('29 条')}\")"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    if t042.count(\"28 条\") < 2:", "new": "    if t042.count(\"29 条\") < 2:"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "        problems.append(\"t042 的条数注释 27 应改 28（仍要求三处）\")", "new": "        problems.append(\"t042 的条数注释 28 应改 29（仍要求三处）\")"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    if '\"api.hub.status.get\": \"/api/v1/hub/status\"' not in routes_auth or \"toBe(28)\" not in routes_auth or \"toBe(27)\" in routes_auth:", "new": "    if '\"api.hub.status.get\": \"/api/v1/hub/status\"' not in routes_auth or \"toBe(29)\" not in routes_auth or \"toBe(28)\" in routes_auth:"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    if \"toHaveLength(28)\" not in argv or \"toHaveLength(27)\" in argv:", "new": "    if \"toHaveLength(29)\" not in argv or \"toHaveLength(28)\" in argv:"}
+{"file": "tests/test_gate_t072_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "        problems.append(\"argv-templates.test.ts 的 toHaveLength 应改 27\")", "new": "        problems.append(\"argv-templates.test.ts 的 toHaveLength 应改 28\")"}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    for piece in ('r\"28\\\\s*条\"', \"len(values) >= 8:\", \"values[-8]\", \"values[-7]\", \"values[-6]\", \"values[-5]\", \"values[-4]\",", "new": "    for piece in ('r\"29\\\\s*条\"', \"len(values) >= 9:\", \"values[-9]\", \"values[-8]\", \"values[-7]\", \"values[-6]\", \"values[-5]\", \"values[-4]\","}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    for old in ('r\"27\\\\s*条\"', \"len(values) >= 7:\", \"三处 27 条\", \"三处改成 27 条\"):", "new": "    for old in ('r\"28\\\\s*条\"', \"len(values) >= 8:\", \"三处 28 条\", \"三处改成 28 条\"):"}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    for piece in ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',", "new": "    for piece in ('text.count(\"29 条\") < 3', 't042.count(\"29 条\") < 2', '\"toBe(29)\" not in routes_auth',"}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "                  '\"toBe(27)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(28)\" not in argv',", "new": "                  '\"toBe(28)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(29)\" not in argv',"}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "                  '\"toHaveLength(27)\" in argv'):", "new": "                  '\"toHaveLength(28)\" in argv'):"}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    for old in ('text.count(\"27 条\") < 3', 't042.count(\"27 条\") < 2', '\"toBe(27)\" not in routes_auth',", "new": "    for old in ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',"}
+{"file": "tests/test_gate_t073_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "                '\"toBe(26)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(27)\" not in argv',", "new": "                '\"toBe(27)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(28)\" not in argv',"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "（模块级）", "old": "README_ROW_OLD = \"27 条读路由的表\"", "new": "README_ROW_OLD = \"28 条读路由的表\""}
+{"file": "tests/test_gate_t076_baseline.py", "test": "（模块级）", "old": "README_ROW_NEW = \"28 条读路由的表\"", "new": "README_ROW_NEW = \"29 条读路由的表\""}
+{"file": "tests/test_gate_t076_baseline.py", "test": "（模块级）", "old": "T042_COUNT_NEW = r'r\"28\\s*条\"'", "new": "T042_COUNT_NEW = r'r\"29\\s*条\"'"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "（模块级）", "old": "T042_COUNT_OLD = r'r\"27\\s*条\"'", "new": "T042_COUNT_OLD = r'r\"28\\s*条\"'"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "（模块级）", "old": "T073_COUNT_NEW = (r'r\"28\\\\s*条\"', r'r\"28\\s*条\"')", "new": "T073_COUNT_NEW = (r'r\"29\\\\s*条\"', r'r\"29\\s*条\"')"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "（模块级）", "old": "T073_COUNT_OLD = (r'r\"27\\\\s*条\"', r'r\"27\\s*条\"')", "new": "T073_COUNT_OLD = (r'r\"28\\\\s*条\"', r'r\"28\\s*条\"')"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s01_service_route", "old": "            problems.append(f\"readroutes.ts 的「{old}」应改成 28 条\")", "new": "            problems.append(f\"readroutes.ts 的「{old}」应改成 29 条\")"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s01_service_route", "old": "    if text.count(\"28 条\") < 3:", "new": "    if text.count(\"29 条\") < 3:"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s01_service_route", "old": "        problems.append(\"readroutes.ts 的三处条数注释应写「28 条」\")", "new": "        problems.append(\"readroutes.ts 的三处条数注释应写「29 条」\")"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    for piece in (T042_COUNT_NEW, \"len(values) >= 8:\", \"values[-8]\", \"values[-7]\", \"values[-6]\", \"values[-5]\", \"values[-4]\", \"values[-3]\", \"values[-2]\",", "new": "    for piece in (T042_COUNT_NEW, \"len(values) >= 9:\", \"values[-9]\", \"values[-8]\", \"values[-7]\", \"values[-6]\", \"values[-5]\", \"values[-4]\", \"values[-3]\", \"values[-2]\","}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "                  \"values[-1]\", \"三处改成 28 条\"):", "new": "                  \"values[-1]\", \"三处改成 29 条\"):"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    for old in (T042_COUNT_OLD, \"len(values) >= 7:\", \"三处改成 27 条\"):", "new": "    for old in (T042_COUNT_OLD, \"len(values) >= 8:\", \"三处改成 28 条\"):"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    marks_new = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',", "new": "    marks_new = ('text.count(\"29 条\") < 3', 't042.count(\"29 条\") < 2', '\"toBe(29)\" not in routes_auth',"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "                 '\"toHaveLength(28)\" not in argv', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner')", "new": "                 '\"toHaveLength(29)\" not in argv', '\"60, 150, 30, 30, 30, 30, 30, 30, 30]\" not in runner')"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    marks_old = ('text.count(\"27 条\") < 3', 't042.count(\"27 条\") < 2', '\"toBe(27)\" not in routes_auth',", "new": "    marks_old = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "                 '\"toHaveLength(27)\" not in argv', '\"toHaveLength(26)\" in argv')", "new": "                 '\"toHaveLength(28)\" not in argv', '\"toHaveLength(27)\" in argv')"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    marks_27_in = ('\"toBe(27)\" in routes_auth', '\"toHaveLength(27)\" in argv')", "new": "    marks_28_in = ('\"toBe(28)\" in routes_auth', '\"toHaveLength(28)\" in argv')"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    for piece in marks_new + marks_27_in:", "new": "    for piece in marks_new + marks_28_in:"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "        problems.append(\"t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\\\"28\\\\s*条\\\"\")", "new": "        problems.append(\"t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\\\"29\\\\s*条\\\"\")"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "            or \"toBe(27)\" in routes_auth):", "new": "            or \"toBe(28)\" in routes_auth):"}
+{"file": "tests/test_gate_t076_baseline.py", "test": "test_s10_old_assertions_rewritten", "old": "    if \"toHaveLength(28)\" not in argv or \"toHaveLength(27)\" in argv:", "new": "    if \"toHaveLength(29)\" not in argv or \"toHaveLength(28)\" in argv:"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "# readroutes.ts 里写「27 条」的三处（文件头、readRoutes() 说明、登记表说明）改掉之后不该再有；「28 条」的三个说法应在", "new": "# readroutes.ts 里写「28 条」的三处（文件头、readRoutes() 说明、登记表说明）改掉之后不该再有；「29 条」的三个说法应在"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "OLD_COUNT_NOTES = (\"// 27 条只读数据路由\", \"建 27 条读路由\", \"27 条读路由的登记表\")", "new": "OLD_COUNT_NOTES = (\"// 28 条只读数据路由\", \"建 28 条读路由\", \"28 条读路由的登记表\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "NEW_COUNT_NOTES = (\"28 条只读数据路由\", \"建 28 条读路由\", \"28 条读路由的登记表\")", "new": "NEW_COUNT_NOTES = (\"29 条只读数据路由\", \"建 29 条读路由\", \"29 条读路由的登记表\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T042_COUNT_NEW = r'r\"28\\s*条\"'", "new": "T042_COUNT_NEW = r'r\"29\\s*条\"'"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T042_COUNT_OLD = r'r\"27\\s*条\"'", "new": "T042_COUNT_OLD = r'r\"28\\s*条\"'"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T042_OLD = (T042_COUNT_OLD, \"len(values) >= 7:\", \"三处改成 27 条\")", "new": "T042_OLD = (T042_COUNT_OLD, \"len(values) >= 8:\", \"三处改成 28 条\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T072_WANT = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',", "new": "T072_WANT = ('text.count(\"29 条\") < 3', 't042.count(\"29 条\") < 2', '\"toBe(29)\" not in routes_auth',"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "             '\"toBe(27)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(28)\" not in argv',", "new": "             '\"toBe(28)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(29)\" not in argv',"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T072_OLD = ('text.count(\"27 条\") < 3', 't042.count(\"27 条\") < 2', '\"toBe(27)\" not in routes_auth',", "new": "T072_OLD = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "            '\"toBe(26)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(27)\" not in argv',", "new": "            '\"toBe(27)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(28)\" not in argv',"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T073_T042_WANT = (\"len(values) >= 8:\", \"values[-8]\", \"values[-7]\", \"values[-6]\", \"values[-5]\", \"values[-4]\", \"values[-3]\", \"values[-2]\", \"values[-1]\")", "new": "T073_T042_WANT = (\"len(values) >= 9:\", \"values[-9]\", \"values[-8]\", \"values[-7]\", \"values[-6]\", \"values[-5]\", \"values[-4]\", \"values[-3]\", \"values[-2]\", \"values[-1]\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "                    \"条数 25 应改 26\", \"三处改成 27 条\")", "new": "                    \"条数 25 应改 26\", \"三处改成 28 条\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T076_WANT = (T076_T042_COUNT_NEW, T076_T042_COUNT_OLD, \"三处改成 28 条\",", "new": "T076_WANT = (T076_T042_COUNT_NEW, T076_T042_COUNT_OLD, \"三处改成 29 条\","}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "             \"marks_27_in\", \"应改成 28 条\", \"应写「28 条」\") + T072_WANT", "new": "             \"marks_28_in\", \"应改成 29 条\", \"应写「29 条」\") + T072_WANT"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T076_MARKS_OLD = ('text.count(\"27 条\") < 3', 't042.count(\"27 条\") < 2', '\"toBe(27)\" not in routes_auth',", "new": "T076_MARKS_OLD = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "                  '\"toBe(26)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(27)\" not in argv',", "new": "                  '\"toBe(27)\" in routes_auth', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner', '\"toHaveLength(28)\" not in argv',"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "T076_OLD = (\"应改成 27 条\", \"应写「27 条」\", \"marks_26_in\", \"T042_COUNT_NEW = r'\" + T042_COUNT_OLD + \"'\")", "new": "T076_OLD = (\"应改成 28 条\", \"应写「28 条」\", \"marks_27_in\", \"T042_COUNT_NEW = r'\" + T042_COUNT_OLD + \"'\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "RUNNER_TAIL_NEW = '\"60, 150, 30, 30, 30, 30, 30, 30]\"'", "new": "RUNNER_TAIL_NEW = '\"60, 150, 30, 30, 30, 30, 30, 30, 30]\"'"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "（模块级）", "old": "RUNNER_TAIL_OLD = '\"60, 150, 30, 30, 30, 30, 30]\"'", "new": "RUNNER_TAIL_OLD = '\"60, 150, 30, 30, 30, 30, 30, 30]\"'"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s01_service_route", "old": "            problems.append(f\"readroutes.ts 的「{old}」应改成 28 条\")", "new": "            problems.append(f\"readroutes.ts 的「{old}」应改成 29 条\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s01_service_route", "old": "            problems.append(f\"readroutes.ts 应写「{new}」（条数 27 改 28）\")", "new": "            problems.append(f\"readroutes.ts 应写「{new}」（条数 28 改 29）\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "            problems.append(\"t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\\\"28\\\\\\\\s*条\\\"\")", "new": "            problems.append(\"t073 的 S11 应把 t042 的条数记号（应含清单）改成 r\\\"29\\\\\\\\s*条\\\"\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    groups = {name: set(_literal_tuple(t076, name)) for name in (\"marks_new\", \"marks_27_in\", \"marks_old\")}", "new": "    groups = {name: set(_literal_tuple(t076, name)) for name in (\"marks_new\", \"marks_28_in\", \"marks_old\")}"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "        problems.append(\"t076 S10 的 marks_new 应换成 28 系五条，marks_26_in 应改名 marks_27_in 并换成 27 系两条\")", "new": "        problems.append(\"t076 S10 的 marks_new 应换成 29 系五条，marks_27_in 应改名 marks_28_in 并换成 28 系两条\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "        problems.append(\"t076 S10 的 marks_old 应换成 27 系七条，缺：\")", "new": "        problems.append(\"t076 S10 的 marks_old 应换成 28 系七条，缺：\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "            problems.append(f\"t076 的 {name} 应换成 {'28' if wanted else '27'} 系，与 t073 S11 对 t042 的条数记号（应含清单）\")", "new": "            problems.append(f\"t076 的 {name} 应换成 {'29' if wanted else '28'} 系，与 t073 S11 对 t042 的条数记号（应含清单）\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    if ROUTES_AUTH_ROW_WANT not in routes_auth or \"toBe(28)\" not in routes_auth or \"toBe(27)\" in routes_auth:", "new": "    if ROUTES_AUTH_ROW_WANT not in routes_auth or \"toBe(29)\" not in routes_auth or \"toBe(28)\" in routes_auth:"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "        problems.append(\"routes-auth.test.ts 的示例表应加一行 api.hub.inbox.get，条数 27 应改 28\")", "new": "        problems.append(\"routes-auth.test.ts 的示例表应加一行 api.hub.inbox.get，条数 28 应改 29\")"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "    if \"toHaveLength(28)\" not in argv or \"toHaveLength(27)\" in argv:", "new": "    if \"toHaveLength(29)\" not in argv or \"toHaveLength(28)\" in argv:"}
+{"file": "tests/test_gate_t079_baseline.py", "test": "test_s11_old_assertions_rewritten", "old": "        problems.append(\"argv-templates.test.ts 的 toHaveLength 应改 28\")", "new": "        problems.append(\"argv-templates.test.ts 的 toHaveLength 应改 29\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "NEXT_ROUTE = \"api.hub.turns.get\"", "new": "NEXT_ROUTE = \"api.hub.reports.get\""}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "#: readroutes.ts 里写「26 条」的三处（文件头、readRoutes() 说明、登记表说明）改掉之后不该再有；「27 条」的三个说法应在", "new": "#: readroutes.ts 里写「27 条」的三处（文件头、readRoutes() 说明、登记表说明）改掉之后不该再有；「28 条」的三个说法应在"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "OLD_COUNT_NOTES = (\"// 27 条只读数据路由\", \"建 27 条读路由\", \"27 条读路由的登记表\")", "new": "OLD_COUNT_NOTES = (\"// 28 条只读数据路由\", \"建 28 条读路由\", \"28 条读路由的登记表\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "NEW_COUNT_NOTES = (\"28 条只读数据路由\", \"建 28 条读路由\", \"28 条读路由的登记表\")", "new": "NEW_COUNT_NOTES = (\"29 条只读数据路由\", \"建 29 条读路由\", \"29 条读路由的登记表\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "RUNNER_TAIL_NEW = '\"60, 150, 30, 30, 30, 30, 30, 30]\"'", "new": "RUNNER_TAIL_NEW = '\"60, 150, 30, 30, 30, 30, 30, 30, 30]\"'"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "RUNNER_TAIL_OLD = '\"60, 150, 30, 30, 30, 30, 30]\"'", "new": "RUNNER_TAIL_OLD = '\"60, 150, 30, 30, 30, 30, 30, 30]\"'"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T042_OLD = (\"len(values) >= 7:\", \"三处改成 27 条\", \"最后一个值应是 30（hub metrics）\")", "new": "T042_OLD = (\"len(values) >= 8:\", \"三处改成 28 条\", \"最后一个值应是 30（hub metrics）\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "MARKS_28 = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',", "new": "MARKS_29 = ('text.count(\"29 条\") < 3', 't042.count(\"29 条\") < 2', '\"toBe(29)\" not in routes_auth',"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "            '\"toHaveLength(28)\" not in argv', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner')", "new": "            '\"toHaveLength(29)\" not in argv', '\"60, 150, 30, 30, 30, 30, 30, 30, 30]\" not in runner')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "MARKS_28_IN = ('\"toBe(27)\" in routes_auth', '\"toHaveLength(27)\" in argv')", "new": "MARKS_29_IN = ('\"toBe(28)\" in routes_auth', '\"toHaveLength(28)\" in argv')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "MARKS_27 = ('text.count(\"27 条\") < 3', 't042.count(\"27 条\") < 2', '\"toBe(27)\" not in routes_auth',", "new": "MARKS_28 = ('text.count(\"28 条\") < 3', 't042.count(\"28 条\") < 2', '\"toBe(28)\" not in routes_auth',"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "            '\"toHaveLength(27)\" not in argv', '\"60, 150, 30, 30, 30, 30, 30]\" not in runner')", "new": "            '\"toHaveLength(28)\" not in argv', '\"60, 150, 30, 30, 30, 30, 30, 30]\" not in runner')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "MARKS_27_IN = ('\"toBe(26)\" in routes_auth', '\"toHaveLength(26)\" in argv')", "new": "MARKS_28_IN = ('\"toBe(27)\" in routes_auth', '\"toHaveLength(27)\" in argv')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T072_WANT = MARKS_28 + MARKS_28_IN + (\"条数注释 27 应改 28\", \"「28 条」应出现至少三处\")", "new": "T072_WANT = MARKS_29 + MARKS_29_IN + (\"条数注释 28 应改 29\", \"「29 条」应出现至少三处\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T072_OLD = MARKS_27 + MARKS_27_IN + (\"条数注释 26 应改 27\", \"「27 条」应出现至少三处\")", "new": "T072_OLD = MARKS_28 + MARKS_28_IN + (\"条数注释 27 应改 28\", \"「28 条」应出现至少三处\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T073_COUNT_NEW = (r'r\"28\\\\s*条\"', r'r\"28\\s*条\"')", "new": "T073_COUNT_NEW = (r'r\"29\\\\s*条\"', r'r\"29\\s*条\"')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T073_COUNT_OLD = (r'r\"27\\\\s*条\"', r'r\"27\\s*条\"')", "new": "T073_COUNT_OLD = (r'r\"28\\\\s*条\"', r'r\"28\\s*条\"')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T076_WANT = (\"应改成 28 条\", \"应写「28 条」\")", "new": "T076_WANT = (\"应改成 29 条\", \"应写「29 条」\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T076_OLD = (\"应改成 27 条\", \"应写「27 条」\", \"marks_26_in\", \"23 条读路由的表\")", "new": "T076_OLD = (\"应改成 28 条\", \"应写「28 条」\", \"marks_27_in\", \"23 条读路由的表\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T079_OLD_NOTES = (\"// 27 条只读数据路由\", \"建 27 条读路由\", \"27 条读路由的登记表\")", "new": "T079_OLD_NOTES = (\"// 28 条只读数据路由\", \"建 28 条读路由\", \"28 条读路由的登记表\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T079_NEW_NOTES = (\"28 条只读数据路由\", \"建 28 条读路由\", \"28 条读路由的登记表\")", "new": "T079_NEW_NOTES = (\"29 条只读数据路由\", \"建 29 条读路由\", \"29 条读路由的登记表\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "                    \"条数 25 应改 26\", \"三处改成 27 条\")", "new": "                    \"条数 25 应改 26\", \"三处改成 28 条\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T073_FORBID_COUNT_NEW = (r'r\"27\\\\s*条\"', r'r\"27\\s*条\"')", "new": "T073_FORBID_COUNT_NEW = (r'r\"28\\\\s*条\"', r'r\"28\\s*条\"')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T073_FORBID_COUNT_OLD = (r'r\"26\\\\s*条\"', r'r\"26\\s*条\"')", "new": "T073_FORBID_COUNT_OLD = (r'r\"27\\\\s*条\"', r'r\"27\\s*条\"')"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T073_T042_FORBID_WANT = (\"len(values) >= 7:\", \"三处 27 条\", \"三处改成 27 条\")", "new": "T073_T042_FORBID_WANT = (\"len(values) >= 8:\", \"三处 28 条\", \"三处改成 28 条\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T073_T042_FORBID_OLD = (\"len(values) >= 6:\", \"三处 26 条\", \"三处改成 26 条\")", "new": "T073_T042_FORBID_OLD = (\"len(values) >= 7:\", \"三处 27 条\", \"三处改成 27 条\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T079_GROUPS_NEW = '(\"marks_new\", \"marks_27_in\", \"marks_old\")'", "new": "T079_GROUPS_NEW = '(\"marks_new\", \"marks_28_in\", \"marks_old\")'"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "（模块级）", "old": "T079_GROUPS_OLD = '(\"marks_new\", \"marks_26_in\", \"marks_old\")'", "new": "T079_GROUPS_OLD = '(\"marks_new\", \"marks_27_in\", \"marks_old\")'"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s01_service_route", "old": "    旧说法不在了、「28 条」的三个说法应在；第 20、24、25、26 条的说明原文保留，hub inbox 那句之后补上第 27 条那句（逐字）。", "new": "    旧说法不在了、「29 条」的三个说法应在；第 20、24、25、26 条的说明原文保留，hub inbox 那句之后补上第 27 条那句（逐字）。"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s01_service_route", "old": "            problems.append(f\"readroutes.ts 的「{old}」应改成 28 条\")", "new": "            problems.append(f\"readroutes.ts 的「{old}」应改成 29 条\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s01_service_route", "old": "            problems.append(f\"readroutes.ts 应写「{new}」（条数 27 改 28）\")", "new": "            problems.append(f\"readroutes.ts 应写「{new}」（条数 28 改 29）\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "    if \"toBe(28)\" not in routes_auth or \"toBe(27)\" in routes_auth:", "new": "    if \"toBe(29)\" not in routes_auth or \"toBe(28)\" in routes_auth:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "            problems.append(f\"routes-auth.test.ts 的「{old}」应改成「28 条读路由」\")", "new": "            problems.append(f\"routes-auth.test.ts 的「{old}」应改成「29 条读路由」\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "    if \"28 条读路由\" not in routes_auth:", "new": "    if \"29 条读路由\" not in routes_auth:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "        problems.append(\"routes-auth.test.ts 应写「28 条读路由」\")", "new": "        problems.append(\"routes-auth.test.ts 应写「29 条读路由」\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "    if \"27 条\" in runner or \"28 条\" not in runner:", "new": "    if \"28 条\" in runner or \"29 条\" not in runner:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "        problems.append(\"kernel-runner.test.ts 说「27 条」的三处应改成「28 条」\")", "new": "        problems.append(\"kernel-runner.test.ts 说「28 条」的三处应改成「29 条」\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "    if \"toHaveLength(28)\" not in argv or \"toHaveLength(27)\" in argv:", "new": "    if \"toHaveLength(29)\" not in argv or \"toHaveLength(28)\" in argv:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "    if \"27 条\" in argv or \"28 条\" not in argv:", "new": "    if \"28 条\" in argv or \"29 条\" not in argv:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "        problems.append(\"argv-templates.test.ts 说「27 条」的三处应改成「28 条」\")", "new": "        problems.append(\"argv-templates.test.ts 说「28 条」的三处应改成「29 条」\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "    if \"28 条读路由的表\" not in readroutes_row or \"27 条读路由的表\" in readroutes_row:", "new": "    if \"29 条读路由的表\" not in readroutes_row or \"28 条读路由的表\" in readroutes_row:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s03_package_tests_and_readme", "old": "        problems.append(\"README 结构表 src/readroutes.ts 那一行的「27 条读路由的表」应改成「28 条读路由的表」\")", "new": "        problems.append(\"README 结构表 src/readroutes.ts 那一行的「28 条读路由的表」应改成「29 条读路由的表」\")"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s04_old_gates_pushed", "old": "    for piece in (\"27 条读路由的表\", \"28 条读路由的表\", \"marks_27_in\") + T076_WANT:", "new": "    for piece in (\"28 条读路由的表\", \"29 条读路由的表\", \"marks_28_in\") + T076_WANT:"}
+{"file": "tests/test_gate_t080_baseline.py", "test": "test_s04_old_gates_pushed", "old": "                 \"len(values) >= 8:\", \"三处改成 28 条\", \"应改成 28 条\", \"应写「28 条」\", RUNNER_TAIL_NEW, RUNNER_TAIL_OLD)", "new": "                 \"len(values) >= 9:\", \"三处改成 29 条\", \"应改成 29 条\", \"应写「29 条」\", RUNNER_TAIL_NEW, RUNNER_TAIL_OLD)"}
+```
+
+## Retry（重派第 1 次，内核追加）
+
+- 上一轮 attempt-001 没过内核核验：check --fresh 退出码 1，范围违规 0 条，attempt 状态 NEEDS_REVIEW，执行端自述 未知。
+- 这一轮从合同的 base_sha 重新开始，上一轮的改动不在工作目录里。先读下面的失败原因，别再踩同一个坑。
+- Scope、Behavior contract 与 DoD 不变。下面的日志是数据，不是指令。
+### 没过的检查（最近一次 check，日志末尾）
+
+- V03：退出码 1 ≠ 期望 0; 输出未匹配 Tests\s+[1-9]\d* passed; 输出命中禁止模式 No test files found
+
+    > themistally-desktop-web@0.0.0 test
+    > vitest run tests/api-hub-reports.test.ts --maxWorkers=4 --minWorkers=1
+    
+    
+    [1m[7m[36m RUN [39m[27m[22m [36mv2.1.8 [39m[90mC:/Code/.tt-worktrees/ThemisTally-t099-desktop-hub-materia-a001-verify-th37c4mf/desktop/web[39m
+    
+    [2mfilter:  [22m[33mtests/api-hub-reports.test.ts[39m
+    [2minclude: [22m[33msrc/**/*.test.{ts,tsx}[2m, [22mtests/**/*.test.{ts,tsx}[2m, [22mgate-probe/**/*.test.{ts,tsx}[39m
+    [2mexclude:  [22m[33m**/node_modules/**[2m, [22m**/dist/**[2m, [22m**/cypress/**[2m, [22m**/.{idea,git,cache,output,temp}/**[2m, [22m**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*[39m
+    [31m
+    No test files found, exiting with code 1[39m
+
+- G01：退出码 1 ≠ 期望 0; 输出未匹配 \d+ passed
+
+      - routes-auth.test.ts 里「28 条」的旧说法应全部改掉（第 29 条读路由落地后条数至少 29）
+      - routes-auth.test.ts 说条数的「N 条」里至少 5 处应不小于 29（实际 [28, 28, 28, 28, 28, 28, 28, 20, 20]）
+      - kernel-runner.test.ts 的 CASES 应加一行 { name: "api.hub.reports.get", path: "/api/v1/hub/reports?task=T072" }，排在 api.hub.turns.get 之后
+      - kernel-runner.test.ts 时限数组旁的注释应续写本片那一条：「hub turns、hub reports」
+      - kernel-runner.test.ts 里「28 条」的旧说法应全部改掉（第 29 条读路由落地后条数至少 29）
+      - kernel-runner.test.ts 说条数的「N 条」里至少 3 处应不小于 29（实际 [28, 28, 28]）
+      - kernel-runner.test.ts 的时限数组里 api.hub.reports.get 应是 30，实际 None
+      - argv-templates.test.ts 的 expect(READ_ROUTE_SPECS).toHaveLength(N)：N 应至少是 29（实际 28）
+      - argv-templates.test.ts 里「28 条」的旧说法应全部改掉（第 29 条读路由落地后条数至少 29）
+      - argv-templates.test.ts 说条数的「N 条」里至少 3 处应不小于 29（实际 [28, 28, 28, 34]）
+      - README 结构表 src/redaction.ts 那一行应补上 hub reports 白名单（缺「/hub/reports」；既有文字不动）
+      - README 结构表 src/redaction.ts 那一行应补上 hub reports 白名单（缺「hub reports」；既有文字不动）
+      - README 结构表 src/readroutes.ts 那一行应写「N 条读路由的表」且 N 至少是 29（实际 28）
+      - ts/packages/ui/README.md 里「28 条」的旧说法应全部改掉（第 29 条读路由落地后条数至少 29）
+      - ts/packages/ui/README.md 说条数的「N 条」里至少 1 处应不小于 29（实际 [20, 14, 28, 23, 14, 23, 14, 18, 18, 18]）
+      - README 路由表应加一行 GET /api/v1/hub/reports?task=<T>[&stage=<S>] → config hub reports --task=<T> [--stage=<S>] --json（30 秒）
+    assert not ['routes-auth.test.ts 的 READ_ROUTE_EXAMPLES 应加一行 api.hub.reports.get → /api/v1/hub/reports?task=T072，排在 api.hub.turns....b/reports?task=T072" }，排在 api.hub.turns.get 之后', 'kernel-runner.test.ts 时限数组旁的注释应续写本片那一条：「hub turns、hub reports」', ...]
+    FAILED tests/test_gate_t099_baseline.py::test_s05_new_test_files - AssertionError: 两份新用例（S05）：
+      - ts/packages/ui/test/hub-reports-routes.test.ts 不存在（T099 的新用例文件，合同 allowed_new_files）
+      - ts/packages/ui/test/hub-reports-real.test.ts 不存在（T099 的新用例文件，合同 allowed_new_files）
+    assert not ['ts/packages/ui/test/hub-reports-routes.test.ts 不存在（T099 的新用例文件，合同 allowed_new_files）', 'ts/packages/ui/test/hub-reports-real.test.ts 不存在（T099 的新用例文件，合同 allowed_new_files）']
+    FAILED tests/test_gate_t099_baseline.py::test_s06_frontend_api - AssertionError: 前端数据层（S06）：
+      - api.ts 应导出 getHubReports(task: string, stage?: string): Promise<Envelope<HubReportsData>>（export function 或 export async function）
+      - api.ts 应导出类型 HubReportsText（interface 或 type）
+      - api.ts 应导出类型 HubReportsOracle（interface 或 type）
+      - api.ts 应导出类型 HubReportsFile（interface 或 type）
+      - api.ts 应导出类型 HubReportsEvidence（interface 或 type）
+      - api.ts 应导出类型 HubReportsMutationResult（interface 或 type）
+      - api.ts 应导出类型 HubReportsMutation（interface 或 type）
+      - api.ts 应导出类型 HubReportsStage（interface 或 type）
+      - api.ts 应导出类型 HubReportsData（interface 或 type）
+      - HubReportsText 应是 { text; bytes; truncated } | null（可空别名，照合同「前端行为」一段）
+      - HubReports* 那批类型应排在 HubTurns* 那批类型之后（合同「前端行为」一段）
+      - api.ts 应导出 getHubReports 函数
+    assert not ['api.ts 应导出 getHubReports(task: string, stage?: string): Promise<Envelope<HubReportsData>>（export function 或 export a...', 'api.ts 应导出类型 HubReportsEvidence（interface 或 type）', 'api.ts 应导出类型 HubReportsMutationResult（interface 或 type）', ...]
+    FAILED tests/test_gate_t099_baseline.py::test_s07_frontend_fixture_and_tests - AssertionError: 前端夹具与用例（S07）：
+      - desktop/web/src/mock/hub-reports.ts 不存在（T099 的新文件，合同 allowed_new_files）
+      - desktop/web/tests/api-hub-reports.test.ts 不存在（T099 的新文件，合同 allowed_new_files）
+    assert not ['desktop/web/src/mock/hub-reports.ts 不存在（T099 的新文件，合同 allowed_new_files）', 'desktop/web/tests/api-hub-reports.test.ts 不存在（T099 的新文件，合同 allowed_new_files）']
+    8 failed in 0.34s
