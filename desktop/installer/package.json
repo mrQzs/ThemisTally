@@ -1,7 +1,7 @@
 {
   "name": "themistally-desktop-installer",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "commonjs",
   "description": "Themis Tally 桌面端打包：electron-builder 出 Windows NSIS 安装包与 win-unpacked（只放构建期依赖，运行期依赖仍归 desktop/shell）",
   "scripts": {

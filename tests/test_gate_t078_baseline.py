@@ -63,7 +63,7 @@ RELOAD_EXPORTS = ("export function registerPageReload(fn: () => void | Promise<v
                   "export function reloadCurrentPage(): boolean")
 HELP_ROWS = (("Ctrl+R", "刷新当前页"), ("Ctrl+F", "在当前页查找"), ("Alt+←", "返回上一页"),
              ("?", "显示快捷键说明"), ("Ctrl+加号 / Ctrl+减号 / Ctrl+0", "缩放"))
-PKG_KEEP = {"name": "themistally-desktop-shell", "private": True, "version": "0.0.0", "type": "commonjs",
+PKG_KEEP = {"name": "themistally-desktop-shell", "private": True, "version": "1.0.0", "type": "commonjs",
             "main": "main.js", "scripts.start": "electron .", "devDependencies": {"electron": "44.9.0"}}
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")

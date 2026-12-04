@@ -137,7 +137,7 @@ def test_s01_package_and_lock():
     pkg = json.loads(_shell_read("package.json"))
     assert pkg.get("name") == "themistally-desktop-shell"
     assert pkg.get("private") is True
-    assert pkg.get("version") == "0.0.0"
+    assert pkg.get("version") == "1.0.0"
     assert pkg.get("type") == "commonjs"
     assert pkg.get("main") == "main.js"
     scripts = pkg.get("scripts") or {}

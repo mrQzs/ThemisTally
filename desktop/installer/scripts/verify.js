@@ -12,12 +12,14 @@ const { listPackage, extractFile } = require("@electron/asar");
 
 const INSTALLER = __dirname.endsWith("scripts") ? path.join(__dirname, "..") : __dirname;
 const REPO_ROOT = path.resolve(INSTALLER, "..", "..");
+const SHELL = path.join(REPO_ROOT, "desktop", "shell");
+const SHELL_VERSION = JSON.parse(fs.readFileSync(path.join(SHELL, "package.json"), "utf8")).version;
 const DIST = path.join(INSTALLER, "dist");
 const UNPACKED = path.join(DIST, "win-unpacked");
 const RESOURCES = path.join(UNPACKED, "resources");
 const APP_EXE = path.join(UNPACKED, "Themis Tally.exe");
 const ASAR = path.join(RESOURCES, "app.asar");
-const SETUP_EXE = path.join(DIST, "Themis Tally Setup 0.0.0.exe");
+const SETUP_EXE = path.join(DIST, `Themis Tally Setup ${SHELL_VERSION}.exe`);
 const SERVICE_EXE = path.join(RESOURCES, "service", "themis-ui.exe");
 const BUILD_META = path.join(INSTALLER, "build", "service", "build-meta.json");
 const WEB_RESOURCES = path.join(RESOURCES, "web");
@@ -88,7 +90,7 @@ function checkProducts() {
   for (const [file, label] of [
     [APP_EXE, "win-unpacked/Themis Tally.exe"],
     [ASAR, "win-unpacked/resources/app.asar"],
-    [SETUP_EXE, "Themis Tally Setup 0.0.0.exe"],
+    [SETUP_EXE, `Themis Tally Setup ${SHELL_VERSION}.exe`],
   ]) {
     nonEmpty(file, label);
   }

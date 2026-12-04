@@ -12,7 +12,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(ROOT, "package-lock.json"), "u
 test("package.json 的字段与精确依赖", () => {
   assert.equal(pkg.name, "themistally-desktop-shell");
   assert.equal(pkg.private, true);
-  assert.equal(pkg.version, "0.0.0");
+  assert.equal(pkg.version, "1.0.0");
   assert.equal(pkg.type, "commonjs");
   assert.equal(pkg.main, "main.js");
   assert.equal(pkg.scripts.start, "electron .");

@@ -64,7 +64,7 @@ test("electron-builder.json：electronFuses 只设合同那五项", () => {
 test("installer 的 package.json：三个构建依赖写死，scripts 三条照合同", () => {
   const pkg = loadJson("package.json");
   assert.equal(pkg.private, true);
-  assert.equal(pkg.version, "0.0.0");
+  assert.equal(pkg.version, "1.0.0");
   assert.equal(pkg.type, "commonjs");
   assert.deepEqual(pkg.devDependencies, BUILDER_DEPS);
   assert.deepEqual(pkg.dependencies, undefined);
@@ -100,5 +100,15 @@ test("installer 的 scripts.test 点名 tests/ 下每一个 *.test.js，tap 报�
     const at = script.indexOf(`tests/${name}`);
     assert.notEqual(at, -1, `scripts.test 要列出 tests/${name}`);
     assert.ok(tapAt < at, "--test-reporter=tap 要在文件清单之前");
+  }
+});
+
+test("installer 与 shell 的两包两 lock 版本都是 1.0.0", () => {
+  for (const dir of [INSTALLER, SHELL]) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const lock = JSON.parse(fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"));
+    assert.equal(pkg.version, "1.0.0", `${dir}/package.json`);
+    assert.equal(lock.version, "1.0.0", `${dir}/package-lock.json 顶层`);
+    assert.equal(lock.packages[""].version, "1.0.0", `${dir}/package-lock.json packages[""]`);
   }
 });

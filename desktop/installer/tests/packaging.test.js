@@ -7,8 +7,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
+const { spawnSync } = require("node:child_process");
 
 const INSTALLER = path.resolve(__dirname, "..");
+const BUILD_SCRIPT = path.join(INSTALLER, "scripts", "build.js");
+const { electronCacheZipPath } = require(BUILD_SCRIPT);
 const REPO_ROOT = path.resolve(INSTALLER, "..", "..");
 const SHELL = path.join(REPO_ROOT, "desktop", "shell");
 
@@ -148,5 +152,118 @@ test("desktop/shell/src/paths.js 是纯函数模块：不 require electron、没
     /\bcrashReporter\b/,
   ]) {
     assert.ok(!pattern.test(text), `src/paths.js 里不许出现 ${pattern}`);
+  }
+});
+
+function fakeElectronShell(base, { withInstaller = true, withElectron = false } = {}) {
+  const shell = path.join(base, "shell");
+  const electronDir = path.join(shell, "node_modules", "electron");
+  const marker = path.join(base, "installer-ran");
+  fs.mkdirSync(electronDir, { recursive: true });
+  fs.writeFileSync(path.join(shell, "package.json"), JSON.stringify({ version: "1.0.0" }), "utf8");
+  fs.writeFileSync(path.join(electronDir, "package.json"), JSON.stringify({ version: "44.9.0" }), "utf8");
+  if (withInstaller) {
+    fs.writeFileSync(path.join(electronDir, "install.js"), `
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = __dirname;
+fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+  cache: process.env.electron_config_cache,
+  remaining: Object.keys(process.env).filter((name) => /mirror|custom_dir|custom_filename|custom_version|force_no_cache|remote_checksums/i.test(name)),
+}));
+fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
+fs.writeFileSync(path.join(dir, "dist", "electron.exe"), "fake");
+`, "utf8");
+  }
+  if (withElectron) {
+    fs.mkdirSync(path.join(electronDir, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(electronDir, "dist", "electron.exe"), "fake");
+  }
+  return { shell, marker, electronDir };
+}
+
+function runEnsureElectron(shell, base, cacheRoot = base) {
+  const script = `require(${JSON.stringify(BUILD_SCRIPT)}).ensureElectron(${JSON.stringify(shell)})`;
+  return spawnSync(process.execPath, ["-e", script], {
+    cwd: INSTALLER,
+    encoding: "utf8",
+    env: Object.assign({}, process.env, {
+      electron_config_cache: cacheRoot,
+      LOCALAPPDATA: base,
+      ELECTRON_MIRROR: "https://invalid.example/",
+      npm_config_electron_use_remote_checksums: "1",
+    }),
+  });
+}
+
+test("ensureElectron A：electron.exe 已在，直接返回且不跑 install.js", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t098-ensure-electron-"));
+  try {
+    const { shell, marker } = fakeElectronShell(base, { withElectron: true });
+    assert.equal(runEnsureElectron(shell, base).status, 0);
+    assert.equal(fs.existsSync(marker), false);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensureElectron B：缓存命中才跑 install.js，环境清掉镜像与远程校验和变量", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t098-ensure-electron-"));
+  try {
+    const { shell, marker, electronDir } = fakeElectronShell(base);
+    const cache = path.join(base, "electron-cache");
+    const zip = electronCacheZipPath(shell, { electron_config_cache: cache });
+    assert.ok(zip.length > 0);
+    fs.mkdirSync(path.dirname(zip), { recursive: true });
+    fs.writeFileSync(zip, "cached");
+    assert.equal(runEnsureElectron(shell, base, cache).status, 0);
+    assert.equal(fs.existsSync(marker), true);
+    assert.equal(fs.existsSync(path.join(electronDir, "dist", "electron.exe")), true);
+    const state = JSON.parse(fs.readFileSync(marker, "utf8"));
+    assert.equal(state.cache, cache);
+    assert.deepEqual(state.remaining, []);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensureElectron C：缓存缺失时报原 ERROR，且不跑 install.js", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t098-ensure-electron-"));
+  try {
+    const { shell, marker } = fakeElectronShell(base);
+    const result = runEnsureElectron(shell, base);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /ERROR: 找不到 Electron 运行时/);
+    assert.match(result.stderr, /npm --prefix \.\.\/shell ci/);
+    assert.equal(fs.existsSync(marker), false);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensureElectron D：install.js 不在时报原 ERROR", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t098-ensure-electron-"));
+  try {
+    const { shell } = fakeElectronShell(base, { withInstaller: false });
+    const result = runEnsureElectron(shell, base);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /ERROR: 找不到 Electron 运行时/);
+    assert.match(result.stderr, /npm --prefix \.\.\/shell ci/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("electronCacheZipPath E：44.9.0 的缓存目录名符合 @electron/get 布局", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t098-ensure-electron-"));
+  try {
+    const { shell } = fakeElectronShell(base);
+    const zip = electronCacheZipPath(shell, { electron_config_cache: base });
+    assert.equal(
+      path.basename(path.dirname(zip)),
+      "5ea8d8a9b31b6adae9bf3c2dbe1ac40908da7b96143379b3ba53f43037430952",
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

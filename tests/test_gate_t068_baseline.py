@@ -209,11 +209,11 @@ def _expect_probe_pass(name: str, template: str) -> None:
 # ---------------------------------------------------------------------------
 
 def test_s01_installer_package_json():
-    """S01 / D01：desktop/installer/package.json——private、version 0.0.0、type commonjs，
+    """S01 / D01：desktop/installer/package.json——private、version 1.0.0、type commonjs，
     devDependencies 恰好写死三个构建依赖，scripts 的 test/build/verify 照合同逐字。"""
     pkg = _load_json(INSTALLER / "package.json")
     assert pkg.get("private") is True, "installer 的 package.json 要 private: true"
-    assert pkg.get("version") == "0.0.0", "version 要是 0.0.0"
+    assert pkg.get("version") == "1.0.0", "version 要是 1.0.0"
     assert pkg.get("type") == "commonjs", "type 要是 commonjs"
     assert pkg.get("devDependencies") == BUILDER_DEPS, (
         f"devDependencies 恰好 {BUILDER_DEPS}（版本写死，不加别的）"
@@ -506,7 +506,7 @@ def test_s13_readmes():
     for needle in (
         "npm --prefix ../web ci", "npm --prefix ../web run build", "npm --prefix ../shell ci",
         "npm ci", "test", "build", "verify",
-        "Themis Tally Setup 0.0.0.exe", "win-unpacked", "Themis Tally.exe",
+        "Themis Tally Setup 1.0.0.exe", "win-unpacked", "Themis Tally.exe",
         "app.asar", "web", "service",
         "electron-fuses", "--app",
         "首次启动",

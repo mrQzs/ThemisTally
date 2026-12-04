@@ -4,7 +4,9 @@
 // cwd 约定是 desktop/installer（npm --prefix desktop/installer run build）：全部路径用 path 拼，不经 shell。
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 
 const INSTALLER = __dirname.endsWith("scripts") ? path.join(__dirname, "..") : __dirname;
@@ -15,7 +17,7 @@ const STAGE = path.join(INSTALLER, "build", "app");
 const SERVICE_DIR = path.join(INSTALLER, "build", "service");
 const SERVICE_EXE = path.join(SERVICE_DIR, "themis-ui.exe");
 const DIST = path.join(INSTALLER, "dist");
-const SETUP_EXE = path.join(DIST, "Themis Tally Setup 0.0.0.exe");
+const SETUP_EXE = path.join(DIST, `Themis Tally Setup ${shellVersion()}.exe`);
 const UNPACKED_EXE = path.join(DIST, "win-unpacked", "Themis Tally.exe");
 
 // 只拷外壳自己的文件：别的（tests/、README.md、package-lock.json、node_modules）一概不进包
@@ -26,17 +28,78 @@ function fail(message) {
   process.exit(1);
 }
 
+function shellVersion(shellDir = SHELL) {
+  const file = path.join(shellDir, "package.json");
+  try {
+    const version = JSON.parse(fs.readFileSync(file, "utf8")).version;
+    if (typeof version === "string" && version.length > 0) return version;
+  } catch {
+    // 缺文件或 JSON 不合法都走同一句版本错误。
+  }
+  fail(`ERROR: 读不到桌面端版本（${path.relative(INSTALLER, file)}）`);
+}
+
+function electronCacheRoot(env = process.env) {
+  if (typeof env.electron_config_cache === "string" && env.electron_config_cache.length > 0) {
+    return env.electron_config_cache;
+  }
+  if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.length > 0) {
+    return path.join(env.LOCALAPPDATA, "electron", "Cache");
+  }
+  return path.join(os.homedir(), "AppData", "Local", "electron", "Cache");
+}
+
+function electronArtifactUrl(version) {
+  return `https://github.com/electron/electron/releases/download/v${version}/${electronZipName(version)}`;
+}
+
+function electronZipName(version) {
+  return `electron-v${version}-${process.platform}-${process.arch}.zip`;
+}
+
+function electronCacheZipPath(shellDir = SHELL, env = process.env) {
+  const file = path.join(shellDir, "node_modules", "electron", "package.json");
+  try {
+    const version = JSON.parse(fs.readFileSync(file, "utf8")).version;
+    if (typeof version !== "string" || version.length === 0) return "";
+    const url = new URL(electronArtifactUrl(version));
+    url.pathname = url.pathname.slice(0, url.pathname.lastIndexOf("/"));
+    const digest = crypto.createHash("sha256").update(url.href).digest("hex");
+    return path.resolve(electronCacheRoot(env), digest, electronZipName(version));
+  } catch {
+    return "";
+  }
+}
+
+const ELECTRON_ENV_NAMES = [
+  "ELECTRON_MIRROR", "ELECTRON_NIGHTLY_MIRROR", "ELECTRON_CUSTOM_DIR", "ELECTRON_CUSTOM_FILENAME",
+  "ELECTRON_CUSTOM_VERSION", "force_no_cache", "electron_use_remote_checksums",
+];
+
+function cachedElectronEnv(cacheRoot) {
+  const env = Object.assign({}, process.env);
+  const blocked = new Set(ELECTRON_ENV_NAMES.flatMap((name) => [name, `npm_config_${name}`]).map((name) => name.toUpperCase()));
+  for (const name of Object.keys(env)) {
+    if (blocked.has(name.toUpperCase())) delete env[name];
+  }
+  env.electron_config_cache = cacheRoot;
+  return env;
+}
+
 // 本机 npm 11.17 默认拦 install 脚本：`npm --prefix ../shell ci` 之后 electron/dist 可能还没落下来。
-// 这时候跑 electron 包自带的 install.js（用本机 Electron 缓存，不另下运行时）；还不成再按合同报 ERROR。
-function ensureElectron() {
-  const electron = path.join(SHELL, "node_modules", "electron", "dist", "electron.exe");
+// 只有本机缓存先命中才跑 install.js；它解压缓存，不触发远程下载。
+function ensureElectron(shellDir = SHELL) {
+  const electron = path.join(shellDir, "node_modules", "electron", "dist", "electron.exe");
   if (fs.existsSync(electron)) return;
-  const installer = path.join(SHELL, "node_modules", "electron", "install.js");
-  if (!fs.existsSync(installer)) {
+  const installer = path.join(shellDir, "node_modules", "electron", "install.js");
+  const cachedZip = electronCacheZipPath(shellDir);
+  if (!fs.existsSync(installer) || cachedZip === "" || !fs.existsSync(cachedZip)) {
     fail(`ERROR: 找不到 Electron 运行时：先跑 npm --prefix ../shell ci（${path.relative(INSTALLER, electron)} 不在）`);
   }
   process.stdout.write(`Electron 运行时不在，先落一份（${path.relative(INSTALLER, electron)}）\n`);
-  const installed = spawnSync(process.execPath, [installer], { cwd: path.dirname(installer), stdio: "inherit" });
+  const installed = spawnSync(process.execPath, [installer], {
+    cwd: path.dirname(installer), stdio: "inherit", env: cachedElectronEnv(electronCacheRoot()),
+  });
   if (installed.status !== 0 || !fs.existsSync(electron)) {
     fail(`ERROR: 找不到 Electron 运行时：先跑 npm --prefix ../shell ci（${path.relative(INSTALLER, electron)} 不在）`);
   }
@@ -162,8 +225,19 @@ function checkProducts() {
   }
 }
 
-missingPrerequisites();
-stageApp();
-compileService();
-runElectronBuilder();
-checkProducts();
+if (require.main === module) {
+  missingPrerequisites();
+  stageApp();
+  compileService();
+  runElectronBuilder();
+  checkProducts();
+}
+
+module.exports = {
+  ensureElectron,
+  shellVersion,
+  electronCacheRoot,
+  electronArtifactUrl,
+  electronZipName,
+  electronCacheZipPath,
+};

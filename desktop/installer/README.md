@@ -30,7 +30,7 @@ Bun 单文件程序带进包里，打包态的外壳直接起它（参数、握�
   `package.json`、`src/**`、`assets/**`），编译 `build/service/themis-ui.exe`，再调 electron-builder
   出 `--win nsis --x64 --publish never`；产物齐全时打两行 `OK: <产物路径>`。
 - `npm run verify`：验收产物——`dist/win-unpacked/Themis Tally.exe`、`dist/win-unpacked/resources/app.asar`、
-  `dist/Themis Tally Setup 0.0.0.exe` 都在且非空；asar 里只有外壳自己的文件（没有别的 node_modules）；
+  `dist/Themis Tally Setup 1.0.0.exe` 都在且非空；asar 里只有外壳自己的文件（没有别的 node_modules）；
   `resources/web` 与 `desktop/web/dist` 逐字节相同、恰好两个 `.woff2`、`licenses/OFL.txt` 在；asar 内
   `package.json` 的 `name` 是 `themistally-desktop-shell`、`productName` 是 `Themis Tally`（userData 取
   `%APPDATA%\Themis Tally`）；`resources` 下没有 `app-update.yml`；五个 fuse 逐项读回比对（打包 exe 与开发态
@@ -41,7 +41,7 @@ Bun 单文件程序带进包里，打包态的外壳直接起它（参数、握�
 
 ## 产物位置
 
-- `dist/Themis Tally Setup 0.0.0.exe`：NSIS 安装包（缺省每用户一键安装，不要管理员权限）。
+- `dist/Themis Tally Setup 1.0.0.exe`：NSIS 安装包（缺省每用户一键安装，不要管理员权限）。
 - `dist/win-unpacked/Themis Tally.exe`：免安装目录（验收与冒烟都用它，路径带空格，调用不经 shell）。
 - `dist/win-unpacked/resources/app.asar`：外壳自己的文件。
 - `dist/win-unpacked/resources/web`：前端产物（不进 asar：服务是另一个进程，读不了 asar）。
@@ -71,4 +71,4 @@ Windows 上 `.bin` 里是 `electron-fuses.cmd`；`verify` 不经 shell，用 `pr
    “TS 实现没装好”，按提示在那个 kit 的 `ts/` 下装依赖。
 3. 只核安装包的产出与内容，不真装（站主不在这台机器上写注册表）。
 
-版本先保持 `0.0.0`；`publish: null` + `--publish never`，不装 electron-updater、不生成 `app-update.yml`。
+版本取 `desktop/shell/package.json`（当前 `1.0.0`）；`publish: null` + `--publish never`，不装 electron-updater、不生成 `app-update.yml`。

@@ -46,7 +46,7 @@ REQ_TOKEN = "setPermissionRequestHandler("
 CHECK_TOKEN = "setPermissionCheckHandler("
 REQ_SHAPE = "callback(allowPermission(permission,details?.requestingUrl,allowNavigation))"
 CHECK_SHAPE = "=>allowPermission(permission,details?.requestingUrl??requestingOrigin,allowNavigation)"
-PKG_KEEP = {"name": "themistally-desktop-shell", "private": True, "version": "0.0.0", "type": "commonjs",
+PKG_KEEP = {"name": "themistally-desktop-shell", "private": True, "version": "1.0.0", "type": "commonjs",
             "main": "main.js", "scripts.start": "electron .", "devDependencies": {"electron": "44.9.0"}}
 
 # permissions.js 连注释都不许出现的词：t025 S03 的七条、t026／t030 的「只许在 main.js」、全外壳禁的两个通道字面量，
