@@ -19,7 +19,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { type ContractDeps, REAL_DEPS, acceptContract, acceptGatePre, bumpContractVersion, revalidateContract, setContractBase, syncExecutorLine } from "@themis/hub/accept";
 import {
   type GatePostDeps, REAL_GATE_POST_DEPS, acceptGatePost, applyCandidate, attemptBase, candidateDefects, defectMatchProblems, defectMatches, ensureWorktree,
-  expectedMissedEverywhere, gateSpec, mutantTimeout, mutationProblems, runMutations, seedWhitebox, unchangedMismatches, unmutatedProblems,
+  expectedMissedEverywhere, gateSpec, impliedGateSpec, mutantTimeout, mutationProblems, runMutations, seedWhitebox, unchangedMismatches, unmutatedProblems,
 } from "@themis/hub/gatepost";
 import {
   EXEC_LAND_WAIT_SECONDS, type ExecDeps, LandBusy, REAL_EXEC_DEPS, askSession, dispatchAttempt, ensureReworkScope, finalAuditTurn, finishExec, hotfixRecheck,
@@ -27,11 +27,12 @@ import {
 } from "@themis/hub/runexec";
 import {
   type LandDeps, REAL_LAND_DEPS, commitRecords, finalize, landOracle, landReworkChain, landedMeanwhile, landingBaseProblem, landingBlockers, landingChain, landingRecords,
-  onBranch, ownGatesOnly, recheckWaivers, recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
+  netLandingArgs, netMergeTree, onBranch, ownGatesOnly, recheckWaivers, recordPass, rehearsedWaiver, removeWorkspaces, retireAttempts, tidyFinished, undoLanding,
 } from "@themis/hub/land";
 import {
-  LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, dirtyLandingPaths, gateBaselines, markOwnerMoved, ownerSweep, readOwnerSweep,
-  regressionSweep, rehearsalLetter, rehearsalSeconds, rehearseLanding, rerunNodes, sweepGates, tsInstallIfStale, warnDirtyLanding,
+  LAND_WAIT_SECONDS, REAL_SWEEP_DEPS, SWEEP_SECONDS, SWEEP_WAIT_SECONDS, type SweepDeps, attemptSuperseded, dirtyLandingPaths, gateBaselines, markOwnerMoved, ownerSweep,
+  readOwnerSweep, regressionSweep, rehearsalDropped, rehearsalLetter, rehearsalSeconds, rehearsalSuperseded, rehearseLanding, rerunNodes, sweepGates, tsInstallIfStale,
+  warnDirtyLanding,
 } from "@themis/hub/sweep";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, type StateLike, land, releaseDependents, resumedSession } from "@themis/hub/engine";
 import { HEAVY_WAIT_SECONDS, LAND_TRY_SECONDS, type LaneDeps, REAL_LANE_DEPS } from "@themis/hub/heavy";
@@ -749,6 +750,24 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
         break;
       case "own_gates_only": // 第 233 轮的纯函数
         value = ownGatesOnly(dictOf(a), b as string[]);
+        break;
+      case "implied_gate_spec": // 第 240 轮（候选 #124）：参数是工作目录
+        value = impliedGateSpec(textOf(a));
+        break;
+      case "attempt_superseded": // 第 240 轮（候选 #125）：第一个参数是仓库，最后一个是 attempt 目录
+        value = attemptSuperseded(new Hub(textOf(a)), dictOf(b), textOf(args[2]));
+        break;
+      case "rehearsal_superseded":
+        value = rehearsalSuperseded(new Hub(textOf(a)), dictOf(b));
+        break;
+      case "rehearsal_dropped":
+        value = rehearsalDropped(new Hub(textOf(a)), dictOf(b), textOf(args[2]), textOf(args[3]));
+        break;
+      case "net_merge_tree": // 第 240 轮（候选 #123）：第三个参数是在哪个目录里看
+        value = netMergeTree(dictOf(a), textOf(b), textOf(args[2]));
+        break;
+      case "net_landing_args": // 第 240 轮的纯函数
+        value = netLandingArgs(dictOf(a));
         break;
       case "runner_crashed":
         value = runnerCrashed(a as PyValue[], textOf(b), textOf(args[2]));

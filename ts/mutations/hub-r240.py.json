@@ -1,0 +1,224 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "tests/test_kit_hub.py",
+    "-k",
+    "spec_file_its_output_forgot_to_name or skip_candidates_already_superseded or drops_out_when_it_became_a_duplicate or net_change_when_the_rework_chain_will_not_pick or net_change_in_one_commit_that_lists_the_rework_chain"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 漏了字段不看工作目录里的清单文件",
+      "file": "scripts/kit_hub.py",
+      "old": "    implied = implied_gate_spec(workspace) if neither else None",
+      "new": "    implied = None"
+    },
+    {
+      "name": "P02 没有变异的清单文件也认",
+      "file": "scripts/kit_hub.py",
+      "old": "    return data if isinstance(data, dict) and data.get(\"mutations\") else None",
+      "new": "    return data if isinstance(data, dict) else None"
+    },
+    {
+      "name": "P03 清单文件不在也去读",
+      "file": "scripts/kit_hub.py",
+      "old": "    if path.is_symlink() or not path.is_file():\n        return None\n",
+      "new": "    if False:\n        return None\n"
+    },
+    {
+      "name": "P04 坏 JSON 不当没有",
+      "file": "scripts/kit_hub.py",
+      "old": "    except (UnicodeDecodeError, ValueError):\n        return None\n    return data if",
+      "new": "    except UnicodeDecodeError:\n        return None\n    return data if"
+    },
+    {
+      "name": "P05 交了内联的也看文件",
+      "file": "scripts/kit_hub.py",
+      "old": "    neither = output.get(\"mutation_spec_file\") is None and spec is None",
+      "new": "    neither = output.get(\"mutation_spec_file\") is None"
+    },
+    {
+      "name": "P06 退回的话不写补交那句",
+      "file": "scripts/kit_hub.py",
+      "old": "                + (GATE_SPEC_RESUBMIT if neither else \"\")]",
+      "new": "                + \"\")]"
+    },
+    {
+      "name": "P07 交了空的也写补交那句",
+      "file": "scripts/kit_hub.py",
+      "old": "                + (GATE_SPEC_RESUBMIT if neither else \"\")]",
+      "new": "                + GATE_SPEC_RESUBMIT]"
+    },
+    {
+      "name": "P08 照文件认了不记 spec_implied",
+      "file": "scripts/kit_hub.py",
+      "old": "        ts[\"gate_post\"][\"spec_implied\"] = True\n",
+      "new": ""
+    },
+    {
+      "name": "P09 照文件认了不记账本",
+      "file": "scripts/kit_hub.py",
+      "old": "        hub.append_event(\"gate_post.spec_implied\", task=ts[\"task\"], file=GATE_SPEC_FILE)\n",
+      "new": ""
+    },
+    {
+      "name": "P10 执行端在跑新的 attempt 也排",
+      "file": "scripts/kit_hub.py",
+      "old": "    if exec_stage_status(ts) == \"assigned\":\n        return \"exec_running\"",
+      "new": "    if False:\n        return \"exec_running\""
+    },
+    {
+      "name": "P11 不是目录的 attempt 也算更新的",
+      "file": "scripts/kit_hub.py",
+      "old": "            path.is_dir() and (attempt_name_number(path.name) or 0) > mine for path in runs.glob(\"attempt-*\")):",
+      "new": "            (attempt_name_number(path.name) or 0) > mine for path in runs.glob(\"attempt-*\")):"
+    },
+    {
+      "name": "P12 号相同的也算更新的",
+      "file": "scripts/kit_hub.py",
+      "old": "(attempt_name_number(path.name) or 0) > mine for path",
+      "new": "(attempt_name_number(path.name) or 0) >= mine for path"
+    },
+    {
+      "name": "P13 已从它返工的也排",
+      "file": "scripts/kit_hub.py",
+      "old": "    if any(isinstance(link, dict) and link.get(\"from\") == run_dir.name for link in ts.get(\"rework_chain\") or []):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P14 后台预演不看是否被取代",
+      "file": "scripts/kit_hub.py",
+      "old": "    rehearsed = rehearse_landing(hub, ts) if superseded is None else None",
+      "new": "    rehearsed = rehearse_landing(hub, ts)"
+    },
+    {
+      "name": "P15 被取代的不记账本",
+      "file": "scripts/kit_hub.py",
+      "old": "        hub.append_event(\"landing.rehearsal_skipped\", task=ts[\"task\"], run_dir=ts[\"exec\"][\"run_dir\"], why=superseded)",
+      "new": "        pass"
+    },
+    {
+      "name": "P16 进车道时不合并重复项",
+      "file": "scripts/kit_hub.py",
+      "old": "                dropped = rehearsal_dropped(hub, ts, head, run_dir)  # 第 240 轮（候选 #125）",
+      "new": "                dropped = None"
+    },
+    {
+      "name": "P17 排队期间已预演过的照跑",
+      "file": "scripts/kit_hub.py",
+      "old": "    if seen.get(\"head\") == head and seen.get(\"run_dir\") == str(run_dir):\n        return \"covered\"",
+      "new": "    if False:\n        return \"covered\""
+    },
+    {
+      "name": "P18 执行端交付时那一份也按盘上的状态挡",
+      "file": "scripts/kit_hub.py",
+      "old": "    if exec_stage_status(ts) != \"delivered\" or not disk:",
+      "new": "    if not disk:"
+    },
+    {
+      "name": "P19 进车道时不再看是否被取代",
+      "file": "scripts/kit_hub.py",
+      "old": "    return attempt_superseded(hub, disk, run_dir)",
+      "new": "    return None"
+    },
+    {
+      "name": "P20 进车道时看内存里的旧状态",
+      "file": "scripts/kit_hub.py",
+      "old": "    return attempt_superseded(hub, disk, run_dir)",
+      "new": "    return attempt_superseded(hub, ts, run_dir)"
+    },
+    {
+      "name": "P21 预演挑不上时不按净改动拼",
+      "file": "scripts/kit_hub.py",
+      "old": "        net = net_merge_tree(ts, git([\"rev-parse\", \"HEAD\"], path).strip(), path) if failed is not None else None",
+      "new": "        net = None"
+    },
+    {
+      "name": "P22 预演摘要不说按净改动拼的",
+      "file": "scripts/kit_hub.py",
+      "old": "            if netted:\n                summary += NET_MERGE_NOTE % failed[:12]",
+      "new": "            if False:\n                summary += NET_MERGE_NOTE % failed[:12]"
+    },
+    {
+      "name": "P23 预演按净改动拼了不记账本",
+      "file": "scripts/kit_hub.py",
+      "old": "            hub.append_event(\"landing.net_merged\", task=ts[\"task\"], where=\"rehearsal\", link=failed, tree=net)\n",
+      "new": ""
+    },
+    {
+      "name": "P24 基准测试不在候选的基线里也拼",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ancestor.returncode != 0:\n        return None",
+      "new": "    if False:\n        return None"
+    },
+    {
+      "name": "P25 三方合并有冲突也当干净",
+      "file": "scripts/kit_hub.py",
+      "old": "    if proc.returncode != 0:\n        return None\n    return proc.stdout.decode(\"utf-8\", \"replace\").split(LF)[0].strip()",
+      "new": "    return proc.stdout.decode(\"utf-8\", \"replace\").split(LF)[0].strip()"
+    },
+    {
+      "name": "P26 三方合并拿候选的基线当基准",
+      "file": "scripts/kit_hub.py",
+      "old": "\"--merge-base=%s\" % oracle, ours, tree]",
+      "new": "\"--merge-base=%s\" % base, ours, tree]"
+    },
+    {
+      "name": "P27 结项挑不上时不按净改动拼",
+      "file": "scripts/kit_hub.py",
+      "old": "                    if land_net_change(hub, ts, chain[index:]):  # 第 240 轮（候选 #123）",
+      "new": "                    if False:"
+    },
+    {
+      "name": "P28 合不上也记成按净改动落地",
+      "file": "scripts/kit_hub.py",
+      "old": "    if tree is None:\n        return False\n    for link in rest:",
+      "new": "    if False:\n        return False\n    for link in rest:"
+    },
+    {
+      "name": "P29 按净改动落地的记成 cherry-pick",
+      "file": "scripts/kit_hub.py",
+      "old": "        link.update(landed_at=utc_now(), landed_by=\"net-merge\")",
+      "new": "        link.update(landed_at=utc_now(), landed_by=\"cherry-pick\")"
+    },
+    {
+      "name": "P30 结项按净改动落地不记 rework.landed",
+      "file": "scripts/kit_hub.py",
+      "old": "        hub.append_event(\"rework.landed\", task=ts[\"task\"], sha=link[\"commit\"], how=\"net-merge\")\n",
+      "new": ""
+    },
+    {
+      "name": "P31 结项按净改动落地不记 landing.net_merged",
+      "file": "scripts/kit_hub.py",
+      "old": "    hub.append_event(\"landing.net_merged\", task=ts[\"task\"], where=\"landing\", link=rest[0][\"commit\"], tree=tree)\n",
+      "new": ""
+    },
+    {
+      "name": "P32 integrate 不加净改动的参数",
+      "file": "scripts/kit_hub.py",
+      "old": "    invoke = (lambda hub_, args, timeout: run_pd(hub_, args + net, timeout=timeout)) if net else run_pd",
+      "new": "    invoke = run_pd"
+    },
+    {
+      "name": "P33 提交说明不列返工链",
+      "file": "scripts/kit_hub.py",
+      "old": "    trailers = [arg for link in carried for arg in (\"--trailer\", \"Rework-Chain: %s (%s)\" % (link[\"commit\"], link.get(\"from\")))]",
+      "new": "    trailers = []"
+    },
+    {
+      "name": "P34 integrate 不按基准测试合",
+      "file": "scripts/kit_hub.py",
+      "old": "    return [\"--merge-base\", str(ts[\"oracle\"][\"sha\"])] + trailers",
+      "new": "    return trailers"
+    }
+  ]
+}

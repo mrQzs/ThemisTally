@@ -104,6 +104,49 @@ describe("契约 Schema 在 strict 下能编译", () => {
     }
   });
 
+  it("integrate（第 240 轮）：启动器参数的 json 是布尔、merge_base 是字符串或 null，都要有；integration-preview-v1 的合格与不合格样例", () => {
+    const context = { kit_root: "C:/k", kernel_impl: { readonly: "ts", config: "ts", dispatcher: "ts", hub: "ts" }, platform: "p", python: "3", machine: "m" };
+    const args = {
+      command: ["integrate"], repo: null, run_dir: "t", dry_run: true, json: true, merge_base: null, skip: null, reason: null, skip_if_tree: null, recheck: false,
+      name: null, trailer: [], no_config_trailers: false, keep_worktree: false, keep_workspace: false, while_running: false, timeout_at_least: null, context,
+    };
+    expect(schemaErrors("pyargs-v1", args)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...args, json: false, merge_base: "abc" })).toEqual([]);
+    for (const [key, value] of [["json", "true"], ["json", null], ["merge_base", 1], ["merge_base", false]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...args, [key]: value }), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["json", "merge_base"] as const) {
+      const { [key]: _dropped, ...without } = args;
+      expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+    const sha = (digit: string): string => digit.repeat(40);
+    const check = { id: "V01", required: true, status: "passed", passed: true, seconds: 1.25, log: ".agent/runs/t/attempt-001/integrations/01/V01.log", reused_from: null };
+    const passed = {
+      schema_version: "integration-preview.v1", attempt: "t/attempt-001", run_dir: ".agent/runs/t/attempt-001", contract: "t.v1", target: "refs/heads/master",
+      base: sha("a"), head: sha("b"), merge_base: sha("a"), landing: "merge", candidate_tree: sha("c"), merged_tree: sha("d"), conflicts: [], checks_reused: null,
+      checks: [check], modified_by_checks: [], unexpected_files_by_checks: [], ok: true, reasons: [], record: ".agent/runs/t/attempt-001/integrations/01/integration.json",
+    };
+    const conflict = { ...passed, merged_tree: null, conflicts: ["src/a.ts"], checks: [], ok: false, reasons: ["候选与当前末端 bbbbbbbbbbbb 冲突：src/a.ts"] };
+    const reused = { ...passed, landing: "ff", checks_reused: { record: "checks/02", ended_at: null }, checks: [{ ...check, seconds: null, log: null, reused_from: "checks/02" }] };
+    for (const good of [passed, conflict, reused, { ...passed, landing: "cherry-pick", checks: [{ ...check, status: "skipped", passed: null, seconds: null, log: null }] }]) {
+      expect(schemaErrors("integration-preview-v1", good), JSON.stringify(good).slice(0, 200)).toEqual([]);
+    }
+    for (const bad of [{ ...passed, schema_version: "integration-preview.v2" }, { ...passed, landing: "rebase" }, { ...passed, extra: 1 },
+      { ...passed, reasons: ["多余的原因"] }, { ...conflict, reasons: [] }, { ...passed, head: "HEAD" }, { ...passed, merged_tree: "" },
+      { ...passed, checks: [{ ...check, log_text: "Tests 1 passed" }] }, { ...passed, checks: [{ ...check, seconds: -1 }] }, { ...passed, checks: [{ ...check, passed: "yes" }] },
+      { ...passed, checks_reused: { record: "checks/02" } }, { ...passed, conflicts: "src/a.ts" }, { ...passed, ok: "true" }]) {
+      expect(schemaErrors("integration-preview-v1", bad), JSON.stringify(bad).slice(0, 200)).not.toEqual([]);
+    }
+    for (const key of Object.keys(passed)) {
+      const { [key as keyof typeof passed]: _dropped, ...without } = passed;
+      expect(schemaErrors("integration-preview-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+    for (const key of Object.keys(check)) {
+      const { [key as keyof typeof check]: _dropped, ...without } = check;
+      expect(schemaErrors("integration-preview-v1", { ...passed, checks: [without] }), `检查缺 ${key}`).not.toEqual([]);
+    }
+  });
+
   it("启动器参数：合法的过、多键少键与类型不对的不过", () => {
     expect(schemaErrors("pyargs-v1", { command: ["status"], repo: null, task_id: null, json: true })).toEqual([]);
     expect(schemaErrors("pyargs-v1", { command: ["logs", "show"], repo: "C:/r", target: "a", json: false })).toEqual([]);
@@ -136,6 +179,7 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     ["config", "hub", "unset", "audit", "--dry-run", "--json"], ["config", "hub", "status", "--json"],
     ["config", "hub", "letters", "--task", "T072", "--to", "站主", "--unread", "--last", "5", "--json"], ["config", "hub", "metrics", "--json"],
     ["config", "hub", "turns", "--task", "T072-3-gate-pre", "--last", "5", "--json"],
+    ["config", "hub", "reports", "--task", "T072", "--stage", "T072-6-gate-post", "--json"],
     ["config", "hub", "reply", "--task", "T072", "--reply-to", "m", "--decision", "--rework", "2-contract", "--carry", "attempt-001",
       "--facts-checked", "--body-b64", "QQ==", "--dry-run", "--json"],
     ["config", "hub", "stop", "--task", "T072", "--body-b64", "QQ==", "--expect-state", "v1;task=absent", "--json"],
@@ -209,6 +253,55 @@ describe("pyargs-v1 与第 ③ 步的切换", () => {
     for (const key of ["task", "last", "json"] as const) {
       const { [key]: _dropped, ...without } = base;
       expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+  });
+
+  it("config hub reports（第 240 轮）：task 是字符串，stage 是字符串或 null，json 是布尔；多一个键、缺哪个都不过", () => {
+    const base = { command: ["config", "hub", "reports"], repo: null, task: "T072", stage: null, json: true, context: { kit_root: "C:/k", lock_wait_seconds: 5 } };
+    expect(schemaErrors("pyargs-v1", base)).toEqual([]);
+    expect(schemaErrors("pyargs-v1", { ...base, repo: "C:/r", stage: "T072-6-gate-post", json: false })).toEqual([]);
+    for (const [key, value] of [["task", null], ["task", 72], ["stage", 6], ["stage", false], ["json", "true"], ["last", null]] as const) {
+      expect(schemaErrors("pyargs-v1", { ...base, [key]: value }), `${key} = ${JSON.stringify(value)}`).not.toEqual([]);
+    }
+    for (const key of ["task", "stage", "json"] as const) {
+      const { [key]: _dropped, ...without } = base;
+      expect(schemaErrors("pyargs-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+  });
+
+  it("hub-reports-v1（第 240 轮）：阶段、报告、证据与变异的形状；目录不在的阶段 report、state、mutation 是 null；多键少键都不过", () => {
+    const report = { text: "# 报告", bytes: 9, truncated: false };
+    const file = { name: "report.md", bytes: 9, modified_at: "2026-12-03T06:40:00Z" };
+    const mutation = { record: "evidence/mutate-20261203T060102037365Z/mutations.json", caught: 2, missed: 0, skipped: 0, error: null,
+      results: [{ id: "M01", name: "去掉检查", status: "caught" }, { id: "M02", name: null, status: null }] };
+    const stage = {
+      stage: "T072-6-gate-post", worker: "gate-sonnet", exists: true, report, report_history: 1, state: null, files: [file],
+      evidence: [{ path: "mutate-20261203T060102037365Z/M01.log", bytes: 0, modified_at: "2026-12-03T06:40:00Z" }], mutation,
+    };
+    const absent = { ...stage, stage: "T072-6j-jev", worker: "jev-judge", exists: false, report: null, report_history: 0, state: null, files: [], evidence: [], mutation: null };
+    const coordinator = { ...absent, stage: "T072", worker: "womovie-c8", exists: true, state: { ...report, truncated: true } };
+    const oracle = { ref: "refs/themis/oracle/t072-x/v1", version: 1, commit: "a".repeat(40), committed_at: "2026-12-03T06:00:00Z", gate_file: "tests/test_gate_t072_baseline.py" };
+    const doc = { schema_version: "hub-reports.v1", task: "T072", slug: "x", oracles: [oracle], coordinator, stages: [stage, absent] };
+    expect(schemaErrors("hub-reports-v1", doc)).toEqual([]);
+    expect(schemaErrors("hub-reports-v1", { ...doc, slug: null, oracles: [], coordinator: null, stages: [stage] })).toEqual([]);
+    expect(schemaErrors("hub-reports-v1", { ...doc, oracles: [{ ...oracle, committed_at: null }] })).toEqual([]);
+    const bad: unknown[] = [
+      { ...doc, schema_version: "hub-reports.v2" }, { ...doc, task: "T72" }, { ...doc, slug: 1 }, { ...doc, extra: 1 },
+      { ...doc, oracles: [{ ...oracle, version: "1" }] }, { ...doc, oracles: [{ ...oracle, extra: 1 }] },
+      { ...doc, stages: [{ ...stage, report: { ...report, truncated: "否" } }] }, { ...doc, stages: [{ ...stage, report: { text: "x", bytes: 1 } }] },
+      { ...doc, stages: [{ ...stage, report_history: -1 }] }, { ...doc, stages: [{ ...stage, files: [{ ...file, modified_at: "昨天" }] }] },
+      { ...doc, stages: [{ ...stage, evidence: [{ name: "M01.log", bytes: 0, modified_at: "2026-12-03T06:40:00Z" }] }] },
+      { ...doc, stages: [{ ...stage, mutation: { ...mutation, caught: "2" } }] }, { ...doc, stages: [{ ...stage, mutation: { ...mutation, results: [{ id: "M01" }] } }] },
+      { ...doc, stages: [{ ...stage, worker: 1 }] }, { ...doc, coordinator: "womovie-c8" },
+    ];
+    for (const value of bad) expect(schemaErrors("hub-reports-v1", value), JSON.stringify(value).slice(0, 200)).not.toEqual([]);
+    for (const key of Object.keys(doc)) {
+      const { [key as keyof typeof doc]: _dropped, ...without } = doc;
+      expect(schemaErrors("hub-reports-v1", without), `缺 ${key}`).not.toEqual([]);
+    }
+    for (const key of Object.keys(stage)) {
+      const { [key as keyof typeof stage]: _dropped, ...without } = stage;
+      expect(schemaErrors("hub-reports-v1", { ...doc, stages: [without] }), `阶段缺 ${key}`).not.toEqual([]);
     }
   });
 
@@ -309,6 +402,7 @@ describe("pyargs-v1 与第 ④ 步的切换", () => {
     ["integrate", "t"], ["integrate", "t", "--dry-run", "--skip", "V01", "--reason", "r", "--skip-if-tree", "x", "--recheck", "--name", "n",
       "--trailer", "K: v", "--no-config-trailers", "--keep-worktree", "--keep-workspace", "--while-running", "--timeout-at-least", "R01=2700",
       "--timeout-at-least", "R02=1800"],
+    ["integrate", "t", "--dry-run", "--json", "--merge-base", "abc"],
     ["mark", "t", "ABANDONED"], ["mark", "t", "INTEGRATED", "--ref", "abc", "--reason", "r", "--force"], ["cleanup", "t"], ["cleanup", "t", "--force"],
   ];
 

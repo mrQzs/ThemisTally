@@ -1,11 +1,13 @@
 // integrate（迁移第 ④b8b 片）。每个场景按三份实现各建一份相同的仓库与 attempt（attempt-fixtures 的 fullAttempt），跑同一条
 // integrate，比较退出码、两路输出、.agent/runs 下的全部证据、主工作区的 HEAD 与各分支、登记的 worktree 数。提交身份与时间固定，
 // 候选提交与落地提交的 SHA 才三边相同；验证副本的路径与 mkdtemp 的随机后缀、用时换成占位符。崩溃只比退出码。不写转义序列。
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { FAIL, OK, TS_CONTEXT, fullAttempt, json, py, state, type AttemptOptions } from "./attempt-fixtures.ts";
 import { LF, RUNNERS, type Runner, git, newRepo, normalize, put, removeCreated, runCommand, snapshotDir, tempDir } from "./repo-fixtures.ts";
+import { schemaErrors } from "./schemas.ts";
 
 afterAll(removeCreated);
 
@@ -54,6 +56,10 @@ interface Flags {
   readonly whileRunning?: boolean;
   /** 第 178 轮：每项一个 --timeout-at-least。 */
   readonly timeoutAtLeast?: readonly string[];
+  /** 第 240 轮。 */
+  readonly json?: boolean;
+  /** 第 240 轮：MAIN_HEAD 在跑的时候换成主工作区当时的 HEAD。 */
+  readonly mergeBase?: string;
 }
 
 interface Scenario {
@@ -89,6 +95,7 @@ function argvOf(flags: Flags): string[] {
     ...(flags.noConfig ? ["--no-config-trailers"] : []), ...(flags.keepWorktree ? ["--keep-worktree"] : []),
     ...(flags.keepWorkspace ? ["--keep-workspace"] : []), ...(flags.whileRunning ? ["--while-running"] : []),
     ...(flags.timeoutAtLeast ?? []).flatMap((item) => ["--timeout-at-least", item]),
+    ...(flags.json ? ["--json"] : []), ...(flags.mergeBase !== undefined ? ["--merge-base", flags.mergeBase] : []),
   ];
 }
 
@@ -97,7 +104,8 @@ function pyargsOf(flags: Flags): Record<string, unknown> {
     command: ["integrate"], run_dir: "t1", dry_run: flags.dryRun ?? false, skip: flags.skip ?? null, reason: flags.reason ?? null,
     skip_if_tree: flags.skipIfTree ?? null, recheck: flags.recheck ?? false, name: flags.name ?? null, trailer: [...(flags.trailer ?? [])], no_config_trailers: flags.noConfig ?? false,
     keep_worktree: flags.keepWorktree ?? false, keep_workspace: flags.keepWorkspace ?? false, while_running: flags.whileRunning ?? false,
-    timeout_at_least: flags.timeoutAtLeast ? [...flags.timeoutAtLeast] : null, context: TS_CONTEXT,
+    timeout_at_least: flags.timeoutAtLeast ? [...flags.timeoutAtLeast] : null, json: flags.json ?? false, merge_base: flags.mergeBase ?? null,
+    context: TS_CONTEXT,
   };
 }
 
@@ -119,6 +127,8 @@ function freshRecord(runDir: string, extra: Record<string, unknown> = {}, number
 
 /** --skip-if-tree 的占位：跑的时候换成候选树。 */
 const CANDIDATE_TREE = "<CANDIDATE_TREE>";
+/** --merge-base 的占位（第 240 轮）：跑的时候换成主工作区当时的 HEAD。 */
+const MAIN_HEAD = "<MAIN_HEAD>";
 
 const SCENARIOS: Scenario[] = [
   // --- 落地 ---
@@ -229,6 +239,7 @@ const SCENARIOS: Scenario[] = [
 function scrub(text: string): string {
   return text
     .replace(/"wall_seconds": [0-9.e-]+/gu, '"wall_seconds": <S>')
+    .replace(/"seconds": [0-9.e-]+/gu, '"seconds": <S>') // 第 240 轮：integration-preview.v1 的检查用时
     .replace(/"pid": [0-9]+/gu, '"pid": <PID>')
     .replace(/-integrate-[a-z0-9_]{8}/gu, "-integrate-<R>")
     // 有两个场景的检查里写着各自的仓库路径：冻结合同的哈希三边不同（合同正文换成占位符之后另外比）
@@ -243,7 +254,8 @@ function runScenario(item: Scenario): void {
     // ⑤-影子的输出照真的布局放一份：列 runs 下任务目录的地方（integrate 的 _running_attempts）要跳过它，几套实现的输出照样相同
     put(repo, ".agent/runs/_shadow/latest.json", `{"mismatches": []}${LF}`);
     const candidateTree = (): string => (JSON.parse(readFileSync(join(repo, ".agent", "runs", "t1", "attempt-001", "candidate.json"), "utf8")) as { tree: string }).tree;
-    const flags = item.flags.skipIfTree === CANDIDATE_TREE ? { ...item.flags, skipIfTree: candidateTree() } : item.flags;
+    const skipIfTree = item.flags.skipIfTree === CANDIDATE_TREE ? { ...item.flags, skipIfTree: candidateTree() } : item.flags;
+    const flags = skipIfTree.mergeBase === MAIN_HEAD ? { ...skipIfTree, mergeBase: git(repo, "rev-parse", "HEAD") } : skipIfTree;
     const result = withEnv({ ...IDENTITY, ...item.env }, () => runCommand(runner, repo, argvOf(flags), pyargsOf(flags)));
     const stderr = result.stderr.toString("utf8");
     const show = (text: string): string => scrub(normalize(text, paths));
@@ -265,8 +277,75 @@ function runScenario(item: Scenario): void {
   expect(first.status, first.stdout + first.stderr).toBe(item.status);
   if (item.crash) expect(first.crashed, "崩溃场景两边都要真崩").toBe(true);
   for (const wanted of typeof item.text === "string" ? [item.text] : item.text ?? []) expect(first.stdout + first.stderr).toContain(wanted);
+  // 第 240 轮：--json 交出的文档（几套实现相同）要过 integration-preview-v1；用时换回数字再解析
+  if (item.flags.json && [0, 1].includes(first.status)) {
+    expect(schemaErrors("integration-preview-v1", JSON.parse(first.stdout.replaceAll('"seconds": <S>', '"seconds": 0')) as unknown)).toEqual([]);
+  }
 }
 
 describe("integrate", () => {
   for (const item of SCENARIOS) it(item.label, () => runScenario(item), 240_000);
+});
+
+// 第 240 轮（路线图 D4 第 4 项）：--dry-run --json 交 integration-preview.v1；--dry-run 不预演 hub 登记的 attempt、hub 的落地锁被拿着时
+// 不预演；--merge-base 换合并预演的基线。活着的持有者用跑测试的这个进程，已经不在的用刚跑完的一个子进程。
+const PREVIEW = { dryRun: true, json: true } as const;
+const LEDGER = ".agent/mailbox/ledger/state.json";
+const DEAD_PID = spawnSync(process.execPath, ["-e", ""]).pid;
+const ledger = (tasks: Record<string, unknown>) => ({ repo }: { repo: string }): void => put(repo, LEDGER, json({ tasks }));
+const landLock = (owner: Record<string, unknown> | null) => ({ repo }: { repo: string }): void => {
+  put(repo, ".agent/mailbox/.land/token", "x");
+  if (owner !== null) put(repo, ".agent/mailbox/.land/owner.json", json({ token: "t", at: "2026-12-03T00:00:00Z", ...owner }));
+};
+const conflictingTip = commitInMain("src/a.ts", "export const a = 3;" + LF);
+
+const R240_SCENARIOS: Scenario[] = [
+  // --- integration-preview.v1 ---
+  scenario("--json：末端没动是 ff，ok 为真，检查只给日志路径", landable(), PREVIEW, 0,
+    ['"schema_version": "integration-preview.v1"', '"attempt": "t1/attempt-001"', '"contract": "t1.v1"', '"landing": "ff"', '"ok": true', '"reasons": []',
+      '"log": ".agent/runs/t1/attempt-001/integrations/01/V01.log"', '"record": ".agent/runs/t1/attempt-001/integrations/01/integration.json"']),
+  scenario("--json：末端前进了是 merge", landable({ after: commitInMain("docs/later.md", "x" + LF) }), PREVIEW, 0, ['"landing": "merge"', '"ok": true']),
+  scenario("--json：基线不在当前分支的历史里是 cherry-pick", landable({ after: ({ repo }) => {
+    git(repo, "checkout", "-q", "--orphan", "other");
+    git(repo, "commit", "-q", "-m", "孤立的分支");
+  } }), PREVIEW, 0, ['"target": "refs/heads/other"', '"landing": "cherry-pick"']),
+  scenario("--json：沿用 check --fresh，日志在 checks/ 下", landable({ after: ({ runDir }) => freshRecord(runDir, {
+    results: [{ id: "V01", required: true, passed: true, status: "passed", log: "02/V01.log", wall_seconds: 1.5 }],
+  }) }), PREVIEW, 0,
+    ['"checks_reused": {', '"record": "checks/02"', '"reused_from": "checks/02"', '"log": ".agent/runs/t1/attempt-001/checks/02/V01.log"']),
+  scenario("--json：沿用的记录没写日志与用时", landable({ after: ({ runDir }) => freshRecord(runDir) }), PREVIEW, 0, ['"log": null', '"seconds": null']),
+  scenario("--json：冲突是 ok 为假、merged_tree 为 null，退出 1", landable({ after: conflictingTip }), PREVIEW, 1,
+    ['"merged_tree": null', '"src/a.ts"', '"ok": false', "候选与当前末端 ", " 冲突：src/a.ts"]),
+  scenario("--json：必要检查没过", landable({ checks: [FAIL()] }), PREVIEW, 1, ['"ok": false', '"检查 V01 failed']),
+  scenario("--json：非必要检查没过照样 ok", landable({ checks: [OK(), FAIL("V02", { required: false })] }), PREVIEW, 0, ['"required": false', '"ok": true']),
+  scenario("--json：检查产生了新文件", landable({ checks: [py("V01", "open('made.txt', 'w').write('x')")] }), PREVIEW, 1,
+    ['"unexpected_files_by_checks": [', '"检查产生了新文件：made.txt"']),
+  scenario("--json：验证副本坏了是 ok 为假、退出 1（不是 ERROR 的 3）", landable({ checks: [py("V01", "import os; os.remove('.git')")] }), PREVIEW, 1,
+    ['"ok": false', '"无法在当前末端上验证：']),
+  scenario("--json 不带 --dry-run：用法错误", landable(), { json: true }, 2, "--json 只与 --dry-run 一起用"),
+  // --- 不碰 hub 的事 ---
+  scenario("--dry-run：hub 主任务的合同任务管它下面的 attempt", landable({ after: ledger({ T900: { contract_task: "t1", exec: { run_dir: null } } }) }), PREVIEW, 3,
+    "这个 attempt 由 hub 管，落地由 hub 做（主任务 T900）"),
+  scenario("--dry-run：hub 记的 exec.run_dir（大小写不同）", landable({ after: (at) => ledger({
+    T1: [], T901: { contract_task: "t901-other", exec: { run_dir: process.platform === "win32" ? at.runDir.toUpperCase() : at.runDir } },
+  })(at) }), PREVIEW, 3, "（主任务 T901）"),
+  scenario("--dry-run：账本读不了就分不清，照拒绝", landable({ after: ({ repo }) => put(repo, LEDGER, "{not json") }), PREVIEW, 3,
+    "hub 的账本 .agent/mailbox/ledger/state.json 读不了"),
+  scenario("--dry-run：账本里没有它", landable({ after: ledger({ T902: { contract_task: "t902-other", exec: {} } }) }), PREVIEW, 0, '"ok": true'),
+  scenario("落地（不带 --dry-run）是 hub 自己的结项，不受账本约束", landable({ after: ledger({ T900: { contract_task: "t1" } }) }), {}, 0, "已集成 "),
+  scenario("--dry-run：落地锁有活着的持有者", landable({ after: landLock({ pid: process.pid }) }), PREVIEW, 3,
+    `hub 的落地锁 .agent/mailbox/.land 有人拿着（pid ${process.pid}，<AT> 起）：主任务结项落地与站主的 exclusive 都拿这把锁，等它放开再预演`),
+  scenario("--dry-run：落地锁还没写 owner.json 也算拿着", landable({ after: landLock(null) }), PREVIEW, 3, "有人拿着（pid 未知，时间未知 起）"),
+  scenario("--dry-run：落地锁的持有者已经不在", landable({ after: landLock({ pid: DEAD_PID }) }), PREVIEW, 0, '"ok": true'),
+  // --- --merge-base ---
+  scenario("--merge-base：照合同基线冲突，照末端只合净改动", landable({ after: conflictingTip }), { ...PREVIEW, mergeBase: MAIN_HEAD }, 0,
+    ['"landing": "ff"', '"ok": true']),
+  scenario("--merge-base 文字模式打 NOTE", landable({ after: conflictingTip }), { dryRun: true, mergeBase: MAIN_HEAD }, 0,
+    ["NOTE  按 --merge-base 合并：", " 到候选的净改动合到当前末端（合同基线 ", "验证通过（dry-run"]),
+  scenario("--merge-base 不带 --dry-run 照样落地", landable({ after: conflictingTip }), { mergeBase: MAIN_HEAD }, 0, "已集成 "),
+  scenario("--merge-base 不是提交：用法错误", landable(), { dryRun: true, mergeBase: "f".repeat(40) }, 2, `--merge-base ${"f".repeat(40)} 不是这个仓库里的提交`),
+];
+
+describe("integrate 第 240 轮：--dry-run --json、不碰 hub 的事、--merge-base", () => {
+  for (const item of R240_SCENARIOS) it(item.label, () => runScenario(item), 240_000);
 });

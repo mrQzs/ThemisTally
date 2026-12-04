@@ -308,6 +308,26 @@ export function gateSpec(workspace: string, output: PyValue): [PyValue, string |
   }
 }
 
+/** kit_hub.GATE_SPEC_RESUBMIT（第 240 轮，候选 #124）：两样都没交、工作目录根下也没有能用的清单文件时，退回的话后面接的一句。 */
+export const GATE_SPEC_RESUBMIT = "。上一回合的文件都在工作目录里，只补交缺的字段，不要重跑";
+
+/**
+ * kit_hub.implied_gate_spec（第 240 轮，候选 #124）：mutation_spec 与 mutation_spec_file 都没给时，工作目录根下的 mutation-spec.json 是普通文件、
+ * 内容是带变异的 JSON 对象，就照给了 mutation_spec_file 认它（锚点照旧由 mutate --check-anchors 核）；不是这样的交回 null。
+ */
+export function impliedGateSpec(workspace: string): PyDict | null {
+  const path = purePathStr(workspace, GATE_SPEC_FILE);
+  if (isSymlink(path) || !isFile(path)) return null;
+  let data: PyValue;
+  try {
+    data = loads(pyReadText(path));
+  } catch (error) {
+    if (!(error instanceof PyUnicodeDecodeError) && !isValueError(error)) throw error;
+    return null;
+  }
+  return isDict(data) && pyTruthy(pyGet(data, "mutations")) ? data : null;
+}
+
 /** item in 字典：键要能散列（不能就照 Python 报 TypeError）；JSON 字典的键都是字符串。 */
 function inDict(item: PyValue, container: PyDict): boolean {
   hashKey(item);
@@ -335,9 +355,18 @@ const ANCHOR_FAILED_RE = pyRegex(`${LINE_START}(?:MISMATCH|MISSING)${S}+M(${D}+)
 
 export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stageDir: string, output: PyValue,
   deps: GatePostDeps = REAL_GATE_POST_DEPS): Promise<string[]> {
-  const [given, problem] = gateSpec(workspace, output);
+  let [given, problem] = gateSpec(workspace, output);
   if (problem !== null) return [problem];
-  if (!isDict(given) || !pyTruthy(pyGet(given, "mutations"))) return ["输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file"];
+  const neither = pyGet(output, "mutation_spec_file") === null && given === null;
+  const implied = neither ? impliedGateSpec(workspace) : null;
+  if (implied !== null) {
+    given = implied;
+    dict(pyItem(ts, "gate_post")).set("spec_implied", true);
+    await hub.appendEvent("gate_post.spec_implied", [["task", pyItem(ts, "task")], ["file", GATE_SPEC_FILE]]);
+  }
+  if (!isDict(given) || !pyTruthy(pyGet(given, "mutations"))) {
+    return [`输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file${neither ? GATE_SPEC_RESUBMIT : ""}`];
+  }
   let problems = expectedMissedEverywhere(given);
   if (problems.length) return problems;
   const gatePost = dict(pyItem(ts, "gate_post"));

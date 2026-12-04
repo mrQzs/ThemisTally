@@ -21,6 +21,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1282,7 +1283,8 @@ def _role_set(args: Any) -> int:
 
 def cmd_hub(args: Any) -> int:
     return _run({"show": _hub_show, "set": _hub_set, "unset": _hub_unset, "status": _hub_status,
-                 "letters": _hub_letter_list, "metrics": _hub_metrics, "turns": _hub_turns}[args.hub_action], args)
+                 "letters": _hub_letter_list, "metrics": _hub_metrics, "turns": _hub_turns,
+                 "reports": _hub_reports}[args.hub_action], args)
 
 
 def _hub_rows(config: Dict[str, Any], agent_dir: Path) -> List[Dict[str, Any]]:
@@ -2256,6 +2258,240 @@ def _hub_turns_task(value: str) -> str:
     if not HUB_TURNS_TASK_RE.fullmatch(value):
         raise _error("任务号要是 T 加 3 到 6 位数字，或者再接一个阶段（例如 T087-3-gate-pre）：%s" % value, EXIT_USAGE)
     return value
+
+
+# --- hub reports（一个主任务的阶段报告、门禁证据与变异摘要，r3 第 240 轮）-------------------
+
+HUB_REPORTS_SCHEMA = "hub-reports.v1"
+#: report.md 与 state.md 每份最多交出的字节数（200 KB）：多的截掉、truncated 为真；截点落在一个字符中间时，这个字符整个不交
+HUB_REPORT_LIMIT = 200 * 1024
+#: 阶段目录里的历史报告：report.<N>.md（N 是 ASCII 数字，整串匹配）
+HUB_REPORT_HISTORY_RE = re.compile("report[.][0-9]+[.]md")
+#: 基准测试的 ref：refs/themis/oracle/<合同族>/v<N>，合同族是“主任务号小写-slug”（kit_hub.new_task_state 的 contract_task）
+HUB_ORACLE_RE = re.compile("refs/themis/oracle/([^/]+)/v([0-9]{1,9})")
+#: 变异记录（mutate --out 写的 mutations.json）交出的四个条数
+HUB_MUTATION_COUNTS = ("caught", "missed", "skipped", "error")
+#: 协调人的目录（tasks/<T>/）在 coordinator 一项里写的工人（hub 名册的协调人，HUB_RECIPIENTS 的第一个）
+HUB_COORDINATOR = HUB_RECIPIENTS[0]
+
+
+def _hub_reports(args: Any) -> int:
+    """一个主任务的门禁与审核材料（界面七端版 attempt 页签，路线图 C7）：各版基准测试（git 的 refs/themis/oracle）、协调人与九个阶段的当前
+    报告与断点（每份最多 HUB_REPORT_LIMIT 字节）、历史报告的份数、阶段目录与证据目录的文件清单（只交名字、字节数与修改时刻），以及最近一次
+    变异的摘要。只读信箱的 tasks/<T>/、tasks/<T>-<阶段>/ 与 git 的 ref，不读配置、state.json 与 .agent/runs，不拿锁。任务号照 hub status、
+    letters；--stage 只要一个阶段（全名，例如 T094-6-gate-post），这时不交协调人；用法错误在找仓库之前报。信箱里这个主任务一个目录也没有时
+    退出 2。"""
+    task = _hub_task_arg(args.task)
+    stage = None if args.stage is None else _hub_reports_stage(task, args.stage)
+    repo = _kc()._repo(args.repo)
+    tasks = repo.agent_dir / "mailbox" / "tasks"
+    stages = [("%s-%s" % (task, suffix), worker) for suffix, worker in HUB_STAGES]
+    if not any(_hub_report_dir(tasks / name) for name in [task] + [name for name, _worker in stages]):
+        raise _error("信箱里没有主任务 %s 的目录（tasks/%s 与它的九个阶段都不在）" % (task, task), EXIT_USAGE)
+    slug, oracles = _hub_oracles(repo.root, task)
+    payload = {"schema_version": HUB_REPORTS_SCHEMA, "task": task, "slug": slug, "oracles": oracles,
+               "coordinator": _hub_report_stage(tasks, task, HUB_COORDINATOR) if stage is None else None,
+               "stages": [_hub_report_stage(tasks, name, worker) for name, worker in stages if stage in (None, name)]}
+    if args.json:
+        _print_json(payload)
+    else:
+        _hub_reports_print(payload)
+    return EXIT_OK
+
+
+def _hub_reports_stage(task: str, value: str) -> str:
+    """--stage：这个主任务的一个阶段的全名（HUB_STAGES 的九个之一，含两个 JEV），整串相等。"""
+    if value not in ["%s-%s" % (task, suffix) for suffix, _worker in HUB_STAGES]:
+        raise _error("--stage 要是 %s 的一个阶段的全名，例如 %s-6-gate-post：%s" % (task, task, value), EXIT_USAGE)
+    return value
+
+
+def _hub_report_dir(folder: Path) -> bool:
+    """信箱、tasks 与这一级都是普通目录（不是链接或 junction）；看不了的当作不在。"""
+    try:
+        return all(_plain_dir(level) for level in (folder.parent.parent, folder.parent, folder))
+    except OSError:
+        return False
+
+
+def _hub_oracles(root: Path, task: str) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """（slug, 各版基准测试）：refs/themis/oracle/<合同族>/v<N> 里合同族以“主任务号小写-”开头的（kit_hub 写 ref 用 contract_task），按版本号、
+    再按 ref 排；每版交 ref、版本号、提交号、提交时刻（committer 时刻，UTC）与门禁文件（kit_hub.gate_file 的 baseline）。slug 是最后一版的
+    合同族去掉“主任务号小写-”；没有基准测试时是 None。"""
+    out = pd.git(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)", "refs/themis/oracle/"], root).stdout
+    prefix = task.lower() + "-"
+    found = []
+    for line in out.decode("utf-8", "replace").split(chr(10)):
+        parts = line.split(chr(0))
+        match = HUB_ORACLE_RE.fullmatch(parts[0])
+        if len(parts) == 3 and match is not None and match.group(1).startswith(prefix):
+            found.append((int(match.group(2)), parts[0], match.group(1), parts[1], parts[2]))
+    found.sort(key=lambda item: (item[0], item[1]))
+    gate = "tests/test_gate_%s_baseline.py" % task.lower()
+    oracles = [{"ref": ref, "version": version, "commit": sha, "committed_at": _hub_epoch(when), "gate_file": gate}
+               for version, ref, _family, sha, when in found]
+    return (found[-1][2][len(prefix):] if found else None), oracles
+
+
+def _hub_epoch(value: str) -> Optional[str]:
+    """git 的 unix 秒（committerdate:unix）写成 YYYY-MM-DDTHH:MM:SSZ（UTC）；不是 1 到 10 位 ASCII 数字的（不是提交的对象没有）给 None。"""
+    if not re.fullmatch("[0-9]{1,10}", value):
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(value)))
+
+
+def _hub_report_stage(tasks: Path, name: str, worker: str) -> Dict[str, Any]:
+    """一个阶段（或协调人）的目录：在不在、当前的 report.md 与 state.md（_hub_report_text）、历史报告（report.<N>.md）的份数、目录里的
+    普通文件、evidence/ 下的普通文件与最近一次变异的摘要。目录不在时 report、state、mutation 是 None，清单是空的。"""
+    folder = tasks / name
+    present = _hub_report_dir(folder)
+    files = _hub_report_files(folder) if present else []
+    return {"stage": name, "worker": worker, "exists": present,
+            "report": _hub_report_text(folder / "report.md") if present else None,
+            "report_history": sum(1 for item in files if HUB_REPORT_HISTORY_RE.fullmatch(item["name"])),
+            "state": _hub_report_text(folder / "state.md") if present else None,
+            "files": files, "evidence": _hub_evidence(folder / "evidence") if present else [],
+            "mutation": _hub_mutation(folder / "evidence") if present else None}
+
+
+def _hub_report_text(path: Path) -> Optional[Dict[str, Any]]:
+    """report.md、state.md：普通文件（lstat 看，链接不算）交 text、bytes（文件的字节数）与 truncated；不在、看不了的是 None。超过
+    HUB_REPORT_LIMIT 字节的只交前面的，截点往前退到字符的开头（UTF-8 的后续字节不留半截，最多退 3 个字节）。按 UTF-8 解码，坏字节换成
+    U+FFFD，换行原样。"""
+    try:
+        status = _lstat(path)
+        if status is None or not stat.S_ISREG(status.st_mode):
+            return None
+        with open(str(path), "rb") as handle:
+            data = handle.read(HUB_REPORT_LIMIT + 1)
+    except OSError:
+        return None
+    truncated = len(data) > HUB_REPORT_LIMIT
+    if truncated:
+        cut = HUB_REPORT_LIMIT
+        while cut > HUB_REPORT_LIMIT - 3 and data[cut] & 0xC0 == 0x80:
+            cut -= 1
+        data = data[:cut]
+    return {"text": data.decode("utf-8", "replace"), "bytes": status.st_size, "truncated": truncated}
+
+
+def _hub_file_entry(path: Path) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """（种类, 记录）：普通文件交 ("file", {bytes, modified_at})，普通目录（不是链接或 junction）交 ("dir", {})；别的、不在与看不了的是 None。
+    修改时刻取整秒（st_mtime_ns 向下取整），写成 UTC 的 YYYY-MM-DDTHH:MM:SSZ。"""
+    try:
+        status = _lstat(path)
+        if status is None:
+            return None
+        if stat.S_ISREG(status.st_mode):
+            return "file", {"bytes": status.st_size, "modified_at": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(status.st_mtime_ns // 1000000000))}
+        if stat.S_ISDIR(status.st_mode) and not pd.is_link_or_junction(path):
+            return "dir", {}
+    except OSError:
+        pass
+    return None
+
+
+def _hub_report_files(folder: Path) -> List[Dict[str, Any]]:
+    """阶段目录这一级的普通文件（brief、报告、断点、变异清单等），按名字的码点排；每份交名字、字节数与修改时刻，不交内容。"""
+    try:
+        names = sorted(os.listdir(str(folder)))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        entry = _hub_file_entry(folder / name)
+        if entry is not None and entry[0] == "file":
+            found.append(dict({"name": name}, **entry[1]))
+    return found
+
+
+def _hub_evidence(root: Path) -> List[Dict[str, Any]]:
+    """evidence/ 下的普通文件，逐层往下（不进链接与 junction），路径相对 evidence/、用正斜杠，按路径的码点排；每份交路径、字节数与修改时刻，
+    不交内容。evidence/ 不是普通目录、看不了的层当作没有。"""
+    found: List[Dict[str, Any]] = []
+    if _hub_file_entry(root) != ("dir", {}):
+        return found
+    pending = [("", root)]
+    while pending:
+        prefix, folder = pending.pop()
+        try:
+            names = os.listdir(str(folder))
+        except OSError:
+            continue
+        for name in names:
+            entry = _hub_file_entry(folder / name)
+            if entry is not None and entry[0] == "dir":
+                pending.append((prefix + name + "/", folder / name))
+            elif entry is not None:
+                found.append(dict({"path": prefix + name}, **entry[1]))
+    found.sort(key=lambda item: item["path"])
+    return found
+
+
+def _hub_mutation(root: Path) -> Optional[Dict[str, Any]]:
+    """最近一次变异的摘要：evidence/ 下名字以 mutate- 开头的普通目录里，按名字倒着找第一份读得出的 mutations.json（普通文件、UTF-8、JSON 对象；
+    门禁后段的目录名以 utc_compact 的时刻结尾，名字越大越新）。交它的路径（相对阶段目录）、counts 的四个条数（不是整数的给 None）与每条变异的
+    id、name、status（不是字符串的给 None）；没有就是 None。"""
+    if _hub_file_entry(root) != ("dir", {}):
+        return None
+    try:
+        names = sorted((name for name in os.listdir(str(root)) if name.startswith("mutate-")), reverse=True)
+    except OSError:
+        return None
+    for name in names:
+        record = _hub_mutation_record(root / name)
+        if record is None:
+            continue
+        counts = _object(record.get("counts"))
+        results = record.get("results")
+        summary: Dict[str, Any] = {"record": "evidence/%s/mutations.json" % name}
+        summary.update((key, _int_or_none(counts.get(key))) for key in HUB_MUTATION_COUNTS)
+        summary["results"] = [{key: _str_or_none(item.get(key)) for key in ("id", "name", "status")}
+                              for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
+        return summary
+    return None
+
+
+def _hub_mutation_record(folder: Path) -> Optional[Dict[str, Any]]:
+    path = folder / "mutations.json"
+    if _hub_file_entry(folder) != ("dir", {}) or (_hub_file_entry(path) or ("", {}))[0] != "file":
+        return None
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _hub_reports_print(payload: Dict[str, Any]) -> None:
+    """config hub reports 的文字（照 kit_hub.py status 的写法）：“## 主任务 slug”，一行基准测试（各版的提交号与时刻、门禁文件），再一张表：
+    协调人与各阶段的报告、历史报告的份数、断点、证据文件数与变异的条数。"""
+    def cell(entry: Dict[str, Any], key: str) -> str:
+        if not entry["exists"]:
+            return "目录不在"
+        found = entry[key]
+        return "无" if found is None else "%d 字节%s" % (found["bytes"], "（截断）" if found["truncated"] else "")
+
+    def shown(value: Any) -> str:
+        return "-" if value is None else str(value)
+
+    oracles = payload["oracles"]
+    print("## %s %s" % (payload["task"], shown(payload["slug"])))
+    print("- 基准测试：%s" % ("；".join("v%d %s（%s）" % (item["version"], item["commit"][:10], shown(item["committed_at"]))
+                                       for item in oracles) + "；门禁文件 %s" % oracles[-1]["gate_file"] if oracles else "无"))
+    print("| 阶段 | 工人 | 报告 | 历史报告 | 断点 | 证据文件 | 变异 |")
+    print("|---|---|---|---|---|---|---|")
+    for entry in ([payload["coordinator"]] if payload["coordinator"] is not None else []) + payload["stages"]:
+        mutation = entry["mutation"]
+        print("| %s | %s | %s | %d | %s | %d | %s |" % (
+            entry["stage"], entry["worker"], cell(entry, "report"), entry["report_history"], cell(entry, "state"),
+            len(entry["evidence"]), "-" if mutation is None else "抓住 %s、漏掉 %s、跳过 %s、出错 %s" % tuple(
+                shown(mutation[key]) for key in HUB_MUTATION_COUNTS)))
 
 
 # --- quizs（Quizs 的只读事实，r3 第 165 轮）-------------------------------------

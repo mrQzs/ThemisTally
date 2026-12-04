@@ -1,0 +1,210 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/integrate.contract.test.ts",
+    "packages/contracts/test/schemas.test.ts",
+    "-t",
+    "第 240 轮",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS --json 不带 --dry-run 也放行",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (args.json === true && !args.dry_run) throw",
+      "new": "if (false) throw"
+    },
+    {
+      "name": "T02 TS --json 照样打进度",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "await integrate(args, new SilentOut(), rules, preview);",
+      "new": "await integrate(args, out, rules, preview);"
+    },
+    {
+      "name": "T03 TS --json 的退出码不看 ok",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "return pyTruthy(pyItem(preview, \"ok\")) ? EXIT_OK : EXIT_FAIL;",
+      "new": "return EXIT_OK;"
+    },
+    {
+      "name": "T04 TS --json 时验证副本坏了照样报 ERROR",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "      if (preview !== null) return EXIT_FAIL;\n",
+      "new": ""
+    },
+    {
+      "name": "T05 TS --dry-run 不查 hub 的事",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (args.dry_run) refuseHubBusiness(repo, runDir, meta);",
+      "new": "if (false) refuseHubBusiness(repo, runDir, meta);"
+    },
+    {
+      "name": "T06 TS 不带 --dry-run 也查 hub 的事",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (args.dry_run) refuseHubBusiness(repo, runDir, meta);",
+      "new": "if (true) refuseHubBusiness(repo, runDir, meta);"
+    },
+    {
+      "name": "T07 TS 不认 contract_task",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (pyEq(pyGet(ts, \"contract_task\"), pyItem(meta, \"task_id\")) || (",
+      "new": "if (false || ("
+    },
+    {
+      "name": "T08 TS exec.run_dir 不归一大小写",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "normcase(pyResolve(recorded)) === own",
+      "new": "pyResolve(recorded) === own"
+    },
+    {
+      "name": "T09 TS 账本读不了照样往下走",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (!(tasks instanceof Map)) {",
+      "new": "if (false) {"
+    },
+    {
+      "name": "T10 TS 没有账本也当读不了",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (existsSync(ledger)) {",
+      "new": "if (true) {"
+    },
+    {
+      "name": "T11 TS 持有者已死的落地锁也拦",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (!(typeof pid === \"bigint\" && pidAlive(Number(pid)) === false)) {",
+      "new": "if (true) {"
+    },
+    {
+      "name": "T12 TS 落地锁不拦",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (!(typeof pid === \"bigint\" && pidAlive(Number(pid)) === false)) {",
+      "new": "if (false) {"
+    },
+    {
+      "name": "T13 TS owner.json 还没写好算没人拿",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "typeof pid === \"bigint\" && pidAlive(Number(pid)) === false",
+      "new": "typeof pid !== \"bigint\" || pidAlive(Number(pid)) === false"
+    },
+    {
+      "name": "T14 TS --merge-base 不进合并预演",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "const base = mergeBase ?? contractBase;",
+      "new": "const base = contractBase;"
+    },
+    {
+      "name": "T15 TS --merge-base 不校验",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (args.merge_base != null && mergeBase === null) throw",
+      "new": "if (false) throw"
+    },
+    {
+      "name": "T16 TS --merge-base 不记进 integration.json",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (mergeBase !== null) record.set(\"merge_base\", mergeBase);",
+      "new": "if (false) record.set(\"merge_base\", mergeBase);"
+    },
+    {
+      "name": "T17 TS --merge-base 的 NOTE 不打",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (mergeBase !== null) out.print(",
+      "new": "if (false) out.print("
+    },
+    {
+      "name": "T18 TS base_sha 记成合并基线",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "[\"base_sha\", contractBase]",
+      "new": "[\"base_sha\", base]"
+    },
+    {
+      "name": "T19 TS 末端没动不算 ff",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": ".status === 0) return \"ff\";",
+      "new": ".status === 0) return \"merge\";"
+    },
+    {
+      "name": "T20 TS 末端前进了算 cherry-pick",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": ".status === 0) return \"merge\";",
+      "new": ".status === 0) return \"cherry-pick\";"
+    },
+    {
+      "name": "T21 TS 没过的必要检查不进原因",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": ".filter((item) => pyItem(item, \"status\") !== \"skipped\" && pyTruthy(pyGet(item, \"required\", true)) && !pyTruthy(pyItem(item, \"passed\")))",
+      "new": ".filter(() => false)"
+    },
+    {
+      "name": "T22 TS 检查产生的新文件不进原因",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (unexpected.length) reasons.push(",
+      "new": "if (false) reasons.push("
+    },
+    {
+      "name": "T23 TS 沿用的日志也算在 integrations/ 下",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "pyTruthy(pyGet(item, \"reused_from\")) ? \"checks\" : \"integrations\"",
+      "new": "\"integrations\""
+    },
+    {
+      "name": "T24 TS 不给用时",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "[\"seconds\", pyGet(item, \"wall_seconds\")]",
+      "new": "[\"seconds\", null]"
+    },
+    {
+      "name": "T25 TS ok 总为真",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "[\"ok\", pyEq(pyItem(record, \"outcome\"), \"verified\")]",
+      "new": "[\"ok\", true]"
+    },
+    {
+      "name": "T26 TS 冲突的原因不列文件",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": ".slice(0, 20).join(\", \")}`];",
+      "new": ".slice(0, 0).join(\", \")}`];"
+    },
+    {
+      "name": "T27 TS 验证副本的原因丢了",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (outcome === \"workspace_failed\") return [",
+      "new": "if (false) return ["
+    },
+    {
+      "name": "T28 TS 写完记录不填预览",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "if (preview !== null) for (const [key, value] of integrationPreview(",
+      "new": "if (false) for (const [key, value] of integrationPreview("
+    },
+    {
+      "name": "T29 TS 沿用 check --fresh 不报",
+      "file": "ts/packages/dispatcher/src/integrate.ts",
+      "old": "[\"checks_reused\", pyTruthy(reused) ?",
+      "new": "[\"checks_reused\", false ?"
+    },
+    {
+      "name": "S01 pyargs 的 integrate 分支不要求 json",
+      "file": "ts/packages/contracts/schemas/pyargs-v1.schema.json",
+      "old": "        \"dry_run\",\n        \"json\",\n        \"merge_base\",\n        \"skip\",",
+      "new": "        \"dry_run\",\n        \"merge_base\",\n        \"skip\","
+    },
+    {
+      "name": "S02 integration-preview-v1 ok 为真时容得下原因",
+      "file": "ts/packages/contracts/schemas/integration-preview-v1.schema.json",
+      "old": "\"maxItems\": 0",
+      "new": "\"maxItems\": 9"
+    },
+    {
+      "name": "S03 integration-preview-v1 不限定 landing",
+      "file": "ts/packages/contracts/schemas/integration-preview-v1.schema.json",
+      "old": "        \"cherry-pick\"\n      ]",
+      "new": "        \"cherry-pick\",\n        \"rebase\"\n      ]"
+    }
+  ]
+}

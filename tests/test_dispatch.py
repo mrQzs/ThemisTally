@@ -3377,6 +3377,183 @@ def test_integrate_skip_if_tree_waives_only_on_that_tree():
 
 
 # ---------------------------------------------------------------------------
+# 第 240 轮：integrate --dry-run --json（integration-preview.v1）、--dry-run 不碰 hub 的事、--merge-base
+# ---------------------------------------------------------------------------
+
+R240_PREVIEW_KEYS = ["schema_version", "attempt", "run_dir", "contract", "target", "base", "head", "merge_base", "landing",
+                     "candidate_tree", "merged_tree", "conflicts", "checks_reused", "checks", "modified_by_checks",
+                     "unexpected_files_by_checks", "ok", "reasons", "record"]
+R240_RUN = ".agent/runs/normalize-query/attempt-001"
+
+
+def r240_landable(name, checks=None):
+    """一份可以落地的 attempt：合同授权 local_branch 与 merge，跑完、检查过、结论 PASS。"""
+    landing = {"executor": ["local_edit", "local_test"], "integration": ["local_branch", "merge"]}
+    repo, base = make_repo(name, authorization=landing, checks=checks or default_checks())
+    run_ok(repo)
+    tool(repo, "check", "normalize-query/attempt-001")
+    code, out = tool(repo, "verdict", "normalize-query/attempt-001", "--verdict", "PASS", "--review", review(repo, "PASS"))
+    assert code == 0, out
+    return repo, base
+
+
+def r240_commit(repo, rel, lines, message):
+    """一行一项写进文件（末尾一个换行）再提交。"""
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_bytes((chr(10).join(lines) + chr(10)).encode("utf-8"))
+    git(repo, "add", rel)
+    git(repo, "commit", "-qm", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def r240_preview(repo, *extra):
+    code, out = tool(repo, "integrate", "normalize-query/attempt-001", "--dry-run", "--json", *extra)
+    try:
+        return code, out, json.loads(out)
+    except ValueError:
+        return code, out, None
+
+
+def test_r240_integrate_dry_run_json_previews_the_landing():
+    """--json：stdout 只有一份 integration-preview.v1（没有进度文字、不带日志内容），通过退出 0；冲突、必要检查没过、验证副本
+    建不起来都是 ok 为假、写明原因、退出 1；不带 --dry-run 是用法错误，在找仓库之前报。"""
+    repo, base = r240_landable("r240-json")
+    code, out, doc = r240_preview(repo)
+    check("--dry-run --json on an unmoved tip: one JSON document, the fields in order, ff, exit 0",
+          code == 0 and doc is not None and list(doc) == R240_PREVIEW_KEYS and doc["schema_version"] == "integration-preview.v1"
+          and doc["attempt"] == "normalize-query/attempt-001" and doc["run_dir"] == R240_RUN and doc["contract"] == "normalize-query.v1"
+          and doc["target"].startswith("refs/heads/") and doc["base"] == base and doc["head"] == base and doc["merge_base"] == base
+          and doc["landing"] == "ff" and doc["merged_tree"] == doc["candidate_tree"] and doc["ok"] is True and doc["reasons"] == []
+          and doc["record"] == R240_RUN + "/integrations/01/integration.json", out)
+    item = (doc or {}).get("checks", [{}])[0]
+    check("each check gives id, required, status, passed, seconds and the log path, never the log text",
+          list(item) == ["id", "required", "status", "passed", "seconds", "log", "reused_from"] and item["id"] == "V01"
+          and item["required"] is True and item["status"] == "passed" and item["passed"] is True
+          and isinstance(item["seconds"], float) and item["seconds"] >= 0 and item["log"] == R240_RUN + "/integrations/01/V01.log"
+          and (repo / item["log"]).is_file() and item["reused_from"] is None and doc["checks_reused"] is None
+          and "Tests 1 passed" not in out and "CHECK" not in out and "验证通过" not in out, out)
+    record = jload(rd(repo) / "integrations/01/integration.json")
+    check("the record is written as before and has no merge_base without --merge-base",
+          record["outcome"] == "verified" and record["dry_run"] is True and "merge_base" not in record and state(repo) == "PASS", record)
+    head = r240_commit(repo, "README.md", ["# Test", "", "moved"], "tip")
+    code, out, doc = r240_preview(repo)
+    check("a tip that moved past the base is a merge", code == 0 and doc and doc["head"] == head and doc["landing"] == "merge"
+          and doc["merged_tree"] != doc["candidate_tree"] and doc["ok"] is True, out)
+
+    repo2, _ = r240_landable("r240-json-conflict")
+    head2 = r240_commit(repo2, "src/normalize.py", ["def normalize(q):", "    return q.strip()"], "tip edits the same line")
+    code, out, doc = r240_preview(repo2)
+    check("a conflict: ok false, merged_tree null, the files listed and named in the reason, exit 1",
+          code == 1 and doc and doc["ok"] is False and doc["merged_tree"] is None and doc["conflicts"] == ["src/normalize.py"]
+          and doc["reasons"] == ["候选与当前末端 %s 冲突：src/normalize.py" % head2[:12]] and doc["checks"] == []
+          and jload(rd(repo2) / "integrations/01/integration.json")["outcome"] == "conflict", out)
+
+    repo3, _ = r240_landable("r240-json-fail")
+    r240_commit(repo3, "tests/test_tip.py",
+                ["import unittest", "", "", "class Tip(unittest.TestCase):", "    def test_tip(self):",
+                 "        from normalize import normalize", "        self.assertEqual(normalize('A'), 'A')"], "tip pins the old behaviour")
+    code, out, doc = r240_preview(repo3)
+    item = (doc or {}).get("checks", [{}])[0]
+    check("a failing required check: ok false, the reason names it, exit 1, the log path but not its text",
+          code == 1 and doc and doc["ok"] is False and doc["merged_tree"] is not None and item.get("status") == "failed"
+          and item.get("passed") is False and len(doc["reasons"]) == 1 and doc["reasons"][0].startswith("检查 V01 failed")
+          and (repo3 / item["log"]).is_file() and "FAILED" not in out, out)
+
+    breaker = {"id": "V02", "argv": [PY, "-c", "import os; os.path.exists('BREAK') and os.remove('.git'); print('ok')"], "cwd": ".",
+               "timeout_seconds": 60, "required": True, "expected_exit_code": 0}
+    repo4, _ = r240_landable("r240-json-workspace", checks=default_checks() + [breaker])
+    r240_commit(repo4, "BREAK", ["x"], "the tip breaks the verification copy")
+    code, out, doc = r240_preview(repo4)
+    record = jload(rd(repo4) / "integrations/01/integration.json")
+    check("a broken verification copy in --json mode: ok false with the error as the reason, exit 1 (not the ERROR exit 3)",
+          code == 1 and doc and doc["ok"] is False and len(doc["reasons"]) == 1 and doc["reasons"][0].startswith("无法在当前末端上验证：")
+          and record["outcome"] == "workspace_failed" and doc["reasons"][0] == "无法在当前末端上验证：%s" % record["error"]
+          and [c["id"] for c in doc["checks"]] == ["V01", "V02"] and "ERROR" not in out, out)
+    code, out = tool(repo4, "integrate", "normalize-query/attempt-001", "--dry-run")
+    check("without --json the same failure stays an ERROR with exit 3", code == pd.EXIT_BLOCKED and "无法在当前末端上验证（什么都没落地）" in out, out)
+
+    code, out = tool(repo, "--repo", str(WORK / "r240-no-such-repo"), "integrate", "normalize-query/attempt-001", "--json")
+    check("--json without --dry-run is a usage error reported before looking for the repository",
+          code == pd.EXIT_USAGE and "--json 只与 --dry-run 一起用" in out, out)
+
+
+def test_r240_integrate_dry_run_keeps_out_of_hub_business():
+    """--dry-run 不预演 hub 登记的 attempt（合同任务是主任务的 contract_task，或路径是它记的 exec.run_dir；账本读不了也拒绝），
+    hub 的落地锁有活着的持有者时也不预演；都退出 3、什么都不写。持有者已死的锁不拦；不带 --dry-run 的落地（hub 自己结项）不受约束。"""
+    repo, _ = r240_landable("r240-hub")
+    ledger = repo / ".agent/mailbox/ledger/state.json"
+    ledger.parent.mkdir(parents=True)
+
+    def refused(label, wanted):
+        code, out = tool(repo, "integrate", "normalize-query/attempt-001", "--dry-run", "--json")
+        check(label, code == pd.EXIT_BLOCKED and wanted in out and not (rd(repo) / "integrations").exists()
+              and '"schema_version"' not in out, out)
+        return out
+
+    ledger.write_text(json.dumps({"tasks": {"T900": {"contract_task": "normalize-query", "exec": {"run_dir": None}}}}), encoding="utf-8")
+    refused("a hub task's contract_task owns every attempt under it", "这个 attempt 由 hub 管，落地由 hub 做（主任务 T900）")
+    recorded = str(rd(repo)).upper() if IS_WINDOWS else str(rd(repo))
+    ledger.write_text(json.dumps({"tasks": {"T1": [], "T901": {"contract_task": "t901-other", "exec": {"run_dir": recorded}}}}), encoding="utf-8")
+    refused("a hub task's exec.run_dir owns that attempt (resolved, case-normalized)", "（主任务 T901）")
+    ledger.write_text("{not json", encoding="utf-8")
+    refused("an unreadable ledger cannot tell, so it refuses", "hub 的账本 .agent/mailbox/ledger/state.json 读不了")
+
+    lock = repo / ".agent/mailbox/.land"
+    lock.mkdir()
+    ledger.write_text(json.dumps({"tasks": {"T902": {"contract_task": "t902-other", "exec": {"run_dir": str(WORK)}}}}), encoding="utf-8")
+    refused("a landing lock without owner.json yet counts as held", "有人拿着（pid 未知，时间未知 起）")
+    (lock / "owner.json").write_text(json.dumps({"pid": os.getpid(), "token": "t", "at": "2026-12-03T00:00:00Z"}), encoding="utf-8")
+    out = refused("a live holder of the landing lock refuses the dry run and is named",
+                  "hub 的落地锁 .agent/mailbox/.land 有人拿着（pid %d，2026-12-03T00:00:00Z 起）：主任务结项落地与站主的 exclusive 都拿这把锁" % os.getpid())
+    dead = subprocess.Popen([PY, "-c", "pass"])
+    dead.wait()
+    (lock / "owner.json").write_text(json.dumps({"pid": dead.pid, "token": "t", "at": "2026-12-03T00:00:00Z"}), encoding="utf-8")
+    code, out, doc = r240_preview(repo)
+    check("a dead holder does not block, an unrelated ledger neither; the mailbox is left as it was",
+          code == 0 and doc and doc["ok"] is True and (lock / "owner.json").is_file()
+          and json.loads(ledger.read_text(encoding="utf-8"))["tasks"]["T902"]["contract_task"] == "t902-other", out)
+
+    (lock / "owner.json").unlink()
+    lock.rmdir()
+    ledger.write_text(json.dumps({"tasks": {"T900": {"contract_task": "normalize-query", "exec": {}}}}), encoding="utf-8")
+    code, out = tool(repo, "integrate", "normalize-query/attempt-001")
+    check("integrate without --dry-run is the hub's own landing and is not refused", code == 0 and state(repo) == "INTEGRATED", out)
+
+
+def test_r240_integrate_merge_base_merges_the_net_change():
+    """--merge-base：合并预演用给的提交当基线（照合同基线会冲突、照它不冲突），记进 integration.json，文字模式打 NOTE；
+    带不带 --dry-run 都行；不是这个仓库里的提交是用法错误。"""
+    repo, base = r240_landable("r240-merge-base")
+    head = r240_commit(repo, "src/normalize.py", ["def normalize(q):", "    return q.strip()"], "tip edits the same line")
+    code, out, doc = r240_preview(repo)
+    check("with the contract base the tip conflicts", code == 1 and doc and doc["conflicts"] == ["src/normalize.py"], out)
+    code, out, doc = r240_preview(repo, "--merge-base", head[:12])
+    check("with --merge-base at the tip the net change merges cleanly: base stays the contract's, merge_base is the full sha, ff",
+          code == 0 and doc and doc["ok"] is True and doc["base"] == base and doc["merge_base"] == head and doc["landing"] == "ff"
+          and doc["merged_tree"] == doc["candidate_tree"], out)
+    candidate_tree = (doc or {}).get("candidate_tree")
+    record = jload(rd(repo) / "integrations/02/integration.json")
+    check("integration.json records merge_base and keeps base_sha", record["merge_base"] == head and record["base_sha"] == base
+          and record["outcome"] == "verified", record)
+    code, out = tool(repo, "integrate", "normalize-query/attempt-001", "--dry-run", "--merge-base", head)
+    check("text mode prints the NOTE", code == 0 and "NOTE  按 --merge-base 合并：%s 到候选的净改动合到当前末端（合同基线 %s）"
+          % (head[:12], base[:12]) in out, out)
+    code, out = tool(repo, "integrate", "normalize-query/attempt-001", "--merge-base", head)
+    check("without --dry-run it lands the net change on the tip",
+          code == 0 and state(repo) == "INTEGRATED" and git(repo, "rev-parse", "HEAD^") == head
+          and git(repo, "rev-parse", "HEAD^{tree}") == candidate_tree
+          and jload(rd(repo) / "integrations/04/integration.json")["merge_base"] == head, out)
+
+    repo2, _ = r240_landable("r240-merge-base-bad")
+    tree = git(repo2, "rev-parse", "HEAD^{tree}")
+    for value in ("f" * 40, "no-such-ref", tree):
+        code, out = tool(repo2, "integrate", "normalize-query/attempt-001", "--dry-run", "--merge-base", value)
+        check("--merge-base %s is a usage error and writes nothing" % value[:12],
+              code == pd.EXIT_USAGE and "--merge-base %s 不是这个仓库里的提交" % value in out
+              and not (rd(repo2) / "integrations").exists(), out)
+
+
+# ---------------------------------------------------------------------------
 # 3.0 第二轮：角色绑定（docs/themis-tally-3.0-r2-角色绑定与配置中心.md D3–D6；测试计划 9.4 的 K1–K17）
 # ---------------------------------------------------------------------------
 

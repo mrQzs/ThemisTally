@@ -3952,13 +3952,38 @@ def unchanged_mismatches(ts: Dict[str, Any], spec: Dict[str, Any]) -> List[str]:
             if isinstance(item, dict) and item.get("name") in before and before[item["name"]] == item.get("old")]
 
 
+#: 第 240 轮（候选 #124）：两样都没交、工作目录根下也没有能用的清单文件时，退回的话后面接的一句
+GATE_SPEC_RESUBMIT = "。上一回合的文件都在工作目录里，只补交缺的字段，不要重跑"
+
+
+def implied_gate_spec(workspace: Path) -> Optional[Dict[str, Any]]:
+    """第 240 轮（候选 #124）：输出里 mutation_spec 与 mutation_spec_file 都没给时，工作目录根下的 mutation-spec.json 是普通文件、内容是带
+    变异的 JSON 对象，就照给了 mutation_spec_file 认它（锚点照旧由 mutate --check-anchors 核）。12-03 T093、T096 的战后门禁第一回合白盒与变异都做完了，
+    最后的 JSON 漏了这个字段，退回之后第二回合把整套检查重做一遍、撞时限。不是这样的交回 None。"""
+    path = workspace / GATE_SPEC_FILE
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("mutations") else None
+
+
 def run_mutations(hub: Hub, ts: Dict[str, Any], workspace: Path, stage_dir: Path,
                   output: Dict[str, Any]) -> List[str]:
     spec, problem = gate_spec(workspace, output)
     if problem:
         return [problem]
+    neither = output.get("mutation_spec_file") is None and spec is None
+    implied = implied_gate_spec(workspace) if neither else None
+    if implied is not None:
+        spec = implied
+        ts["gate_post"]["spec_implied"] = True
+        hub.append_event("gate_post.spec_implied", task=ts["task"], file=GATE_SPEC_FILE)
     if not isinstance(spec, dict) or not spec.get("mutations"):
-        return ["输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file"]
+        return ["输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file"
+                + (GATE_SPEC_RESUBMIT if neither else "")]
     problems = expected_missed_everywhere(spec)
     if problems:
         return problems
@@ -5872,8 +5897,10 @@ def finalize(hub: Hub, ts: Dict[str, Any]) -> Tuple[bool, str]:
     head_before = git(["rev-parse", "HEAD"], hub.repo).strip()
     records_before = [dict(record) for record in landing_records(ts)]
     problem = land_oracle(hub, ts) or land_rework_chain(hub, ts)
+    net = net_landing_args(ts)  # 第 240 轮（候选 #123）：返工链按净改动落地，integrate 末尾加上这几个参数
+    invoke = (lambda hub_, args, timeout: run_pd(hub_, args + net, timeout=timeout)) if net else run_pd
     if not problem:
-        code, out = run_pd(hub, ["integrate", str(run_dir), "--while-running"] + rehearsed_waiver(hub, ts)
+        code, out = invoke(hub, ["integrate", str(run_dir), "--while-running"] + rehearsed_waiver(hub, ts)
                            + regression_floors(hub, ts),
                            timeout=checks_seconds(hub, ts, 3600))
         ts["integrated"] = {"exit": code, "tail": tail(out, 15), "at": utc_now()}
@@ -6219,6 +6246,29 @@ def own_gates_only(ts: Dict[str, Any], red: Sequence[str]) -> bool:
 #: 第 233 轮（候选 #114）：预演只红本片自己的门禁时，摘要后面接的一句（%s 是本片门禁的文件），与信末列期间先落地的提交那一段的开头
 OWN_GATES_NOTE = "；红的只有本片自己的门禁（%s）：多半是拼树或候选的问题（返工链缺了一环、候选没收全），不是与新落地的提交冲突"
 OWN_MEANWHILE_LEAD = "任务期间分支上先落地了这些提交（只有本片门禁的断言写得太宽、撞上了它们，才是它们的事；T006 那次就是）："
+#: 第 240 轮（候选 #123）：返工链逐个挑不上、改按净改动拼了树时，预演摘要接的一句
+NET_MERGE_NOTE = "；返工提交 %s 逐个挑不到末端上，改按净改动拼的树（基准测试到候选树的三方合并是干净的）"
+
+
+def net_merge_tree(ts: Dict[str, Any], ours: str, where: Path) -> Optional[str]:
+    """第 240 轮（候选 #123）：返工链逐个挑不上时按净改动拼：在 ours（末端加上基准测试与已挑上的几轮）上，对基准测试与候选树（candidate.json 的 tree）做三方合并
+    （git merge-tree --write-tree --merge-base=<基准测试>）。干净就交回合并出的树；不干净、没有基准测试或候选树、基准测试不在候选的基线里（门禁热修补
+    之后复检的候选，按它的净改动拼会把热修补改回去），都交回 None。12-03 T095 a002 的预演：返工基线 2c1ae944 与先落地的 T094 fefb0f71 在
+    redaction.ts 的同一处各插一段，cherry-pick 冲突；a002 已把那段挪走，基准测试到候选树的净改动 merge-tree 是干净的。"""
+    oracle = ts["oracle"].get("sha")
+    found = landing_candidate(ts)
+    if not oracle or found is None:
+        return None
+    _run_dir, base, tree = found
+    ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", oracle, base], cwd=str(where), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if ancestor.returncode != 0:
+        return None
+    proc = subprocess.run(["git", "merge-tree", "--write-tree", "--merge-base=%s" % oracle, ours, tree], cwd=str(where),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace").split(LF)[0].strip()
 
 
 #: 第 232 轮（候选 #109）：落地预演的合同检查没过时，信里每条附日志的最后几行（同预演门禁红了的 tail(out, 15)），最多附 RETRY_MAX_CHECKS 条
@@ -6331,6 +6381,56 @@ def rehearsal_seconds(hub: Hub) -> int:
     return total
 
 
+ATTEMPT_NAME_RE = re.compile(r"attempt-([0-9]+)")
+
+
+def attempt_name_number(name: str) -> Optional[int]:
+    match = ATTEMPT_NAME_RE.fullmatch(name)
+    return int(match.group(1)) if match else None
+
+
+def exec_stage_status(ts: Dict[str, Any]) -> Any:
+    return ((ts.get("stages") or {}).get("5-exec") or {}).get("status")
+
+
+def attempt_superseded(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> Optional[str]:
+    """第 240 轮（候选 #125）：这个 attempt 已被取代就交回原因：执行端已经派出去在跑新的 attempt（5-exec 是 assigned，exec_running）、同一合同族下
+    有号更大的 attempt 目录（newer_attempt），或返工链里已有从它返工的一环（reworked）。12-03 T094 07:26Z 合入后给 T093 补排的落地预演，
+    08:13–08:35Z 预演的是 attempt-002，那时 attempt-003 已经在跑执行检查：白占车道 22 分钟，后面排着的 T095 基线检查、T096 执行检查都跟着晚。"""
+    if exec_stage_status(ts) == "assigned":
+        return "exec_running"
+    mine = attempt_name_number(run_dir.name)
+    runs = hub.repo / ".agent" / "runs" / ts["contract_task"]
+    if mine is not None and runs.is_dir() and any(
+            path.is_dir() and (attempt_name_number(path.name) or 0) > mine for path in runs.glob("attempt-*")):
+        return "newer_attempt"
+    if any(isinstance(link, dict) and link.get("from") == run_dir.name for link in ts.get("rework_chain") or []):
+        return "reworked"
+    return None
+
+
+def rehearsal_superseded(hub: Hub, ts: Dict[str, Any]) -> Optional[str]:
+    """第 240 轮（候选 #125）：后台的落地预演（别的主任务落地之后、站主提交之后）只给最新、过了检查的 attempt 排车道（见 attempt_superseded）。
+    交回原因，不用排就是 None。"""
+    run_dir = ts["exec"].get("run_dir")
+    if not run_dir or not ts["exec"].get("check_ok"):
+        return None  # rehearse_landing 自己就不预演
+    return attempt_superseded(hub, ts, Path(run_dir))
+
+
+def rehearsal_dropped(hub: Hub, ts: Dict[str, Any], head: str, run_dir: Path) -> Optional[str]:
+    """第 240 轮（候选 #125）：落地预演排到车道时再读一遍盘上的状态。排队期间同一任务的另一份预演已经在这个末端上预演过这个候选
+    （covered），这一份就不跑：车道里同任务、同标签的重复项合成一份。给已交付的候选排的（后台的预演，5-exec 是 delivered）另按盘上的状态
+    再看一遍它有没有在排队期间被取代（见 attempt_superseded）；执行端交付时那一份（5-exec 还是 assigned）预演的就是刚跑完的 attempt。"""
+    disk = hub.load_state()["tasks"].get(ts["task"]) or {}
+    seen = disk.get("rehearsal") or {}
+    if seen.get("head") == head and seen.get("run_dir") == str(run_dir):
+        return "covered"
+    if exec_stage_status(ts) != "delivered" or not disk:
+        return None
+    return attempt_superseded(hub, disk, run_dir)
+
+
 def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]:
     """落地预演（第 30 轮）：在临时 worktree 里照结项的做法拼出“当前末端 + 基准测试 + 返工链 + 候选”，跑全部门禁基准。
     T006 的门禁断言陈列页上没有任何 aria-pressed，T007 先落地的 TextViewer 有两个；T006 的候选在执行端交付时就
@@ -6364,6 +6464,7 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
     problem, flaky = None, False
     own = False  # 第 233 轮（候选 #114）：红的只有本片自己的门禁
     checks: List[Dict[str, Any]] = []
+    oracle, failed, netted = ts["oracle"].get("sha"), None, False  # 第 240 轮（候选 #123）：逐个挑不上的返工提交
     with scratch_worktree(hub, "rehearse", head) as path:
         for sha in commits:
             if on_branch(hub, sha, path) or empty_commit(hub, sha):
@@ -6373,6 +6474,7 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
             if proc.returncode != 0:
                 problem = "提交 %s 挑不到末端 %s 上：\n%s" % (sha[:12], head[:12],
                                                        tail(proc.stdout.decode("utf-8", "replace"), 8))
+                failed = sha if sha != oracle else None
                 break
         # 第 44 轮：T012 的 attempt-006 接着返工提交改，一行没动、只跑检查写报告，补丁是空的；
         # git apply 空补丁报“No valid patches in input”，预演判了失败。活都在返工链里，上面已经挑过了
@@ -6383,11 +6485,23 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
             if proc.returncode != 0:
                 problem = "候选补丁（%s）打不到末端 %s 上：\n%s" % (run_dir.name, head[:12],
                                                              tail(proc.stdout.decode("utf-8", "replace"), 8))
+        # 第 240 轮（候选 #123）：返工链挑不上、在挑到一半的末端上（同结项的 land_net_change）净改动合得上：用合并出的树，候选补丁已在其中
+        net = net_merge_tree(ts, git(["rev-parse", "HEAD"], path).strip(), path) if failed is not None else None
+        if net is not None:
+            subprocess.run(["git", "cherry-pick", "--abort"], cwd=str(path), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            git(["read-tree", "--reset", "-u", net], path)
+            problem, netted = None, True
+            hub.append_event("landing.net_merged", task=ts["task"], where="rehearsal", link=failed, tree=net)
         if problem is None:
             # 拼好就取（git apply --3way 把候选也写进了索引）：门禁在这个 worktree 里跑，跑完的索引不一定还是这棵树
             tree = git(["write-tree"], path).strip()
             contract = attempt_contract(run_dir)
             with heavy_lane(hub, "落地预演", ts["task"]):
+                dropped = rehearsal_dropped(hub, ts, head, run_dir)  # 第 240 轮（候选 #125）
+                if dropped is not None:
+                    hub.append_event("landing.rehearsal_skipped", task=ts["task"], run_dir=str(run_dir), why=dropped)
+                    return None
                 code, out, tests = sweep_gates(path)
                 # 第 208 轮（候选 #87②）：T068（11-22 18:39Z）与 T071（11-23 00:57Z）的预演都红在环境上，T071 那次的全文里
                 # 13 条都是 esbuild 读 %TEMP% 撞上“文件被另一个进程占用”，站主把同样的内容单跑一过就过。红的不多就当场单跑
@@ -6405,6 +6519,8 @@ def rehearse_landing(hub: Hub, ts: Dict[str, Any]) -> Optional[Tuple[bool, str]]
             keep_sweep_output(hub.task_dir(ts["task"]) / "rehearsal.log", log)
             summary = "末端 %s 加上 %s 的候选，全部门禁基准（%d 份）：%s" % (
                 head[:12], run_dir.name, len(tests), tail(out, 1).strip() or "没有输出")
+            if netted:
+                summary += NET_MERGE_NOTE % failed[:12]
             flaky = rerun is not None and rerun[0] == 0
             if flaky:
                 summary += "；红的 %d 条在同一棵树上单跑全部通过：一过性的，多半是环境问题（合入之后照跑回归）" % len(ids)
@@ -6531,7 +6647,10 @@ def rehearse_and_tell(hub: Hub, state: Dict[str, Any], ts: Dict[str, Any], why: 
     却谁也没叫，supervisor 空转到 21:38Z 空闲退出。第 221 轮：预演没预演都查一遍结项要改的文件在主工作区有没有本地改动
     （warn_dirty_landing），ts 变了就存 state。"""
     seen = dict(ts.get("rehearsal") or {})
-    rehearsed = rehearse_landing(hub, ts)
+    superseded = rehearsal_superseded(hub, ts)  # 第 240 轮（候选 #125）
+    if superseded is not None:
+        hub.append_event("landing.rehearsal_skipped", task=ts["task"], run_dir=ts["exec"]["run_dir"], why=superseded)
+    rehearsed = rehearse_landing(hub, ts) if superseded is None else None
     warned = warn_dirty_landing(hub, ts, why)
     if rehearsed is None:
         if warned:
@@ -6715,7 +6834,8 @@ def land_rework_chain(hub: Hub, ts: Dict[str, Any]) -> Optional[str]:
     最后一轮“基线→候选”的改动，前几轮的改动要先在末端上。能 ff 就 ff，不能就挑到末端；重试时跳过已落地的。
     只带 attempt 的基线里有的那几轮（landing_chain，第 60 轮补）。"""
     run_dir = ts["exec"].get("run_dir")
-    for link in landing_chain(hub, ts, Path(run_dir) if run_dir else None):
+    chain = landing_chain(hub, ts, Path(run_dir) if run_dir else None)
+    for index, link in enumerate(chain):
         sha = link["commit"]
         if on_branch(hub, sha):
             if link.get("landed_at"):
@@ -6735,12 +6855,38 @@ def land_rework_chain(hub: Hub, ts: Dict[str, Any]) -> Optional[str]:
                 if proc.returncode != 0:
                     subprocess.run(["git", "cherry-pick", "--abort"], cwd=str(hub.repo), stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if land_net_change(hub, ts, chain[index:]):  # 第 240 轮（候选 #123）
+                        return None
                     return "返工提交 %s（%s 的候选）既不能 ff，也不能干净地挑到当前分支：%s" % (
                         sha[:12], link.get("from"), tail(proc.stdout.decode("utf-8", "replace"), 8))
                 how = "cherry-pick"
         link.update(landed_at=utc_now(), landed_by=how)
         hub.append_event("rework.landed", task=ts["task"], sha=sha, how=how)
     return None
+
+
+def land_net_change(hub: Hub, ts: Dict[str, Any], rest: List[Dict[str, Any]]) -> bool:
+    """第 240 轮（候选 #123）：返工链的 rest[0] 既不能 ff、也挑不上时按净改动落地：在当前末端（基准测试与已挑上的几轮都在上面）上对基准测试
+    与候选树做三方合并（net_merge_tree）。干净就把 rest 里的几轮记成 net-merge、交回 True：结项的 integrate 末尾加上 --merge-base <基准测试>
+    与列出这几轮的尾注（net_landing_args），一个提交落下它们与候选。不干净交回 False，照旧报挑不上。12-03 T095 a002 的情形见 net_merge_tree。"""
+    tree = net_merge_tree(ts, git(["rev-parse", "HEAD"], hub.repo).strip(), hub.repo)
+    if tree is None:
+        return False
+    for link in rest:
+        link.update(landed_at=utc_now(), landed_by="net-merge")
+        hub.append_event("rework.landed", task=ts["task"], sha=link["commit"], how="net-merge")
+    hub.append_event("landing.net_merged", task=ts["task"], where="landing", link=rest[0]["commit"], tree=tree)
+    return True
+
+
+def net_landing_args(ts: Dict[str, Any]) -> List[str]:
+    """第 240 轮（候选 #123）：返工链里有按净改动落地的几轮（land_net_change 记的 net-merge）时，结项的 integrate 末尾加的参数：按基准测试到候选的
+    净改动合（--merge-base），提交说明里逐轮列出（Rework-Chain 尾注）。没有就是空的。"""
+    carried = [link for link in ts.get("rework_chain") or [] if isinstance(link, dict) and link.get("landed_by") == "net-merge"]
+    if not carried:
+        return []
+    trailers = [arg for link in carried for arg in ("--trailer", "Rework-Chain: %s (%s)" % (link["commit"], link.get("from")))]
+    return ["--merge-base", str(ts["oracle"]["sha"])] + trailers
 
 
 def record_pass(hub: Hub, ts: Dict[str, Any], run_dir: Path) -> Optional[str]:

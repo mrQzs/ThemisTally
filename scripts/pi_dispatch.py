@@ -36,8 +36,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as _dt
 import hashlib
+import io
 import json
 import math
 import os
@@ -229,6 +231,7 @@ TS_CONFIG_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
     ("config", "hub", "letters"): ("repo", "task", "to", "unread", "last", "json"),
     ("config", "hub", "metrics"): ("repo", "json"),
     ("config", "hub", "turns"): ("repo", "task", "last", "json"),
+    ("config", "hub", "reports"): ("repo", "task", "stage", "json"),
     ("config", "hub", "reply"): ("repo", "task", "reply_to", "decision", "no_decision", "rework", "carry", "facts_checked", "body_b64",
                                  "dry_run", "expect_state", "json"),
     ("config", "hub", "stop"): ("repo", "task", "body_b64", "dry_run", "expect_state", "json"),
@@ -281,8 +284,9 @@ TS_DISPATCHER_COMMANDS: Dict[Tuple[str, ...], Tuple[str, ...]] = {
     ("metrics",): ("repo", "out"),
     ("branch",): ("repo", "run_dir", "name", "rework", "trailer", "no_config_trailers"),
     ("review-draft",): ("repo", "run_dir", "out", "force"),
-    ("integrate",): ("repo", "run_dir", "dry_run", "skip", "reason", "skip_if_tree", "recheck", "name", "trailer",
-                     "no_config_trailers", "keep_worktree", "keep_workspace", "while_running", "timeout_at_least"),
+    ("integrate",): ("repo", "run_dir", "dry_run", "json", "merge_base", "skip", "reason", "skip_if_tree", "recheck",
+                     "name", "trailer", "no_config_trailers",
+                     "keep_worktree", "keep_workspace", "while_running", "timeout_at_least"),
     ("mark",): ("repo", "run_dir", "state", "ref", "reason", "force"),
     ("cleanup",): ("repo", "run_dir", "force"),
 }
@@ -8680,10 +8684,37 @@ def cmd_integrate(args: argparse.Namespace) -> int:
 
     --skip-if-tree（第 172 轮）：豁免只在合并后的树就是给的那棵时生效。hub 的落地预演已在那棵树上跑过全部
     门禁基准，落地检查不必再跑一遍全量回归；树不是那棵就当没有 --skip。
+
+    第 240 轮：
+    - --json（界面的落地预演用）只与 --dry-run 一起用：不打进度，stdout 只交一份 integration-preview.v1；通过退出 0，
+      冲突、检查没过、验证副本建不起来都是 ok 为假、退出 1。开跑之前的拒绝照旧是 stderr 上的 ERROR。
+    - --dry-run 不碰 hub 的事：hub 登记的 attempt 不预演，hub 的落地锁被拿着时也不预演（都在写任何东西之前拒绝）。
+      hub 自己结项落地不带 --dry-run，拿着落地锁调 integrate，不受这两条约束。
+    - --merge-base：合并预演用给的提交当基线，把它到候选的净改动合到当前末端（hub 的落地按净改动兜底用）。
     """
+    integrate_mode(args)
+    if not args.json:
+        return _integrate(args, None)
+    preview: Dict[str, Any] = {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        _integrate(args, preview)
+    print(json.dumps(preview, ensure_ascii=False, indent=2))
+    return EXIT_OK if preview["ok"] else EXIT_FAIL
+
+
+def integrate_mode(args: argparse.Namespace) -> None:
+    """--json 的规矩（第 240 轮，照配置中心写命令的说法）：只与 --dry-run 一起用。在找仓库之前报。"""
+    if args.json and not args.dry_run:
+        raise DispatchError("--json 只与 --dry-run 一起用", EXIT_USAGE)
+
+
+def _integrate(args: argparse.Namespace, preview: Optional[Dict[str, Any]]) -> int:
+    """integrate 的正文；preview 不是 None 时（--json）每次写完记录都把 integration-preview.v1 填进去。"""
     repo = Repo.discover(args.repo)
     run_dir = resolve_run_dir(repo, args.run_dir)
     meta, contract = load_attempt(repo, run_dir)
+    if args.dry_run:
+        _refuse_hub_business(repo, run_dir, meta)
     publication_errors = planner_attempt_publication_errors(repo, run_dir, contract)
     if publication_errors:
         raise DispatchError("planner-v2 发布门禁拒绝集成：%s" % "；".join(publication_errors), EXIT_BLOCKED)
@@ -8708,6 +8739,9 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         raise DispatchError("--skip 需要 --reason：写明这项检查为什么在当前末端上不成立（例如只对基线成立）", EXIT_USAGE)
     if args.skip_if_tree and not skip:
         raise DispatchError("--skip-if-tree 需要 --skip：它只决定豁免在哪棵树上生效", EXIT_USAGE)
+    merge_base = resolve_commit(repo.root, args.merge_base) if args.merge_base is not None else None
+    if args.merge_base is not None and merge_base is None:
+        raise DispatchError("--merge-base %s 不是这个仓库里的提交" % args.merge_base, EXIT_USAGE)
     raised = raised_checks(contract["checks"], getattr(args, "timeout_at_least", None))
     symbolic = git(["symbolic-ref", "-q", "HEAD"], repo.root, check=False)
     if symbolic.returncode != 0:
@@ -8728,7 +8762,9 @@ def cmd_integrate(args: argparse.Namespace) -> int:
                                create_ref=not args.dry_run, reuse=True)
     if branch["branch"]:
         print("分支 %s → %s%s" % (branch["branch"], branch["commit"][:12], "（复用已有分支）" if branch["reused"] else ""))
-    base = meta["base_sha"]
+    base = merge_base or meta["base_sha"]
+    if merge_base:
+        print("NOTE  按 --merge-base 合并：%s 到候选的净改动合到当前末端（合同基线 %s）" % (merge_base[:12], meta["base_sha"][:12]))
     if git(["merge-base", "--is-ancestor", base, head], repo.root, check=False).returncode != 0:
         print("NOTE  基线 %s 不在当前分支的历史里：按“基线→候选”的改动挑入当前末端（等同 cherry-pick）" % base[:12])
     integrations = run_dir / "integrations"
@@ -8737,16 +8773,20 @@ def cmd_integrate(args: argparse.Namespace) -> int:
     out_dir = integrations / ("%02d" % number)
     out_dir.mkdir()
     record: Dict[str, Any] = {
-        "run": number, "started_at": utc_now(), "target": target, "head": head, "base_sha": base,
+        "run": number, "started_at": utc_now(), "target": target, "head": head, "base_sha": meta["base_sha"],
         "branch": branch["branch"], "candidate_commit": branch["commit"], "candidate_tree": branch["tree"],
         "merge_authorized": may_land, "dry_run": bool(args.dry_run), "skipped_checks": skip,
         "skip_reason": args.reason if skip else None, "landed": False}
+    if merge_base:
+        record["merge_base"] = merge_base
 
     def finish(outcome: str, **extra: Any) -> None:
         record.update(extra, outcome=outcome, ended_at=utc_now())
         write_json(out_dir / "integration.json", record, exclusive=True)
         log_event(run_dir, "integration", run=number, outcome=outcome, head=head, commit=record.get("commit"),
                   target=target)
+        if preview is not None:
+            preview.update(_integration_preview(repo, run_dir, meta, out_dir, record))
 
     merged_tree, conflicts = _merge_preview(repo, base, head, branch["commit"])
     if merged_tree is None:
@@ -8828,6 +8868,8 @@ def cmd_integrate(args: argparse.Namespace) -> int:
             modified = drift["modified"]
         except (DispatchError, OSError) as exc:
             finish("workspace_failed", error=str(exc), results=results)
+            if preview is not None:
+                return EXIT_FAIL
             raise DispatchError("无法在当前末端上验证（什么都没落地）：%s" % exc)
         finally:
             if not args.keep_workspace:
@@ -8892,6 +8934,95 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         except DispatchError as exc:
             print("NOTE  集成已完成；attempt 的 worktree 没有清理：%s" % exc)
     return EXIT_OK
+
+
+INTEGRATION_PREVIEW_SCHEMA = "integration-preview.v1"
+
+
+def _refuse_hub_business(repo: Repo, run_dir: Path, meta: Dict[str, Any]) -> None:
+    """--dry-run 的两条拒绝（第 240 轮，路线图 D4 第 4 项）：只读信箱，不拿锁。
+    - hub 登记的 attempt：合同任务（runs/<task_id>/）是某个主任务的 contract_task（kit_hub.retire_attempts 把这个目录下的
+      attempt 都算作它的），或者路径就是它记的 exec.run_dir。没有账本就不是；账本读不了分不清，照拒绝。
+    - hub 的落地锁 .land 有活着的持有者（判法同 kit_hub.lock_alive：owner.json 还没写好也算拿着）。"""
+    ledger = repo.agent_dir / "mailbox" / "ledger" / "state.json"
+    if ledger.exists():
+        data = read_json_or(ledger, None)
+        tasks = data.get("tasks", {}) if isinstance(data, dict) else None
+        if not isinstance(tasks, dict):
+            raise DispatchError("hub 的账本 %s 读不了或不是账本的样子：分不清这个 attempt 归不归 hub 管，先不预演"
+                                % display_path(ledger, repo.root), EXIT_BLOCKED)
+        own = os.path.normcase(str(run_dir.resolve()))
+        for name, ts in tasks.items():
+            if not isinstance(ts, dict):
+                continue
+            recorded = ts["exec"].get("run_dir") if isinstance(ts.get("exec"), dict) else None
+            if ts.get("contract_task") == meta["task_id"] or (
+                    isinstance(recorded, str) and os.path.normcase(str(Path(recorded).resolve())) == own):
+                raise DispatchError("这个 attempt 由 hub 管，落地由 hub 做（主任务 %s）" % name, EXIT_BLOCKED)
+    lock = repo.agent_dir / "mailbox" / ".land"
+    if lock.is_dir():
+        owner = read_json_or(lock / "owner.json", {})
+        owner = owner if isinstance(owner, dict) else {}
+        pid = owner.get("pid")
+        if not (type(pid) is int and pid_alive(pid) is False):
+            raise DispatchError("hub 的落地锁 %s 有人拿着（pid %s，%s 起）：主任务结项落地与站主的 exclusive 都拿这把锁，"
+                                "等它放开再预演" % (display_path(lock, repo.root), pid or "未知", owner.get("at") or "时间未知"),
+                                EXIT_BLOCKED)
+
+
+def _integration_preview(repo: Repo, run_dir: Path, meta: Dict[str, Any], out_dir: Path,
+                         record: Dict[str, Any]) -> Dict[str, Any]:
+    """integrate --dry-run --json 交的 integration-preview.v1（第 240 轮），由刚写下的记录得出。merge_base 是实际用的基线
+    （没给 --merge-base 就是合同基线）；检查只给日志路径，不给日志内容。"""
+    merge_base = record.get("merge_base") or record["base_sha"]
+    reused = record.get("checks_reused")
+    return {
+        "schema_version": INTEGRATION_PREVIEW_SCHEMA, "attempt": display_path(run_dir, repo.runs_dir),
+        "run_dir": display_path(run_dir, repo.root), "contract": "%s.v%s" % (meta["task_id"], meta["plan_version"]),
+        "target": record["target"], "base": record["base_sha"], "head": record["head"], "merge_base": merge_base,
+        "landing": _landing(repo, merge_base, record["head"]), "candidate_tree": record["candidate_tree"],
+        "merged_tree": record.get("merged_tree"), "conflicts": record.get("conflicts", []),
+        "checks_reused": {"record": reused["record"], "ended_at": reused["ended_at"]} if reused else None,
+        "checks": [_preview_check(repo, run_dir, item) for item in record.get("results", [])],
+        "modified_by_checks": record.get("modified_by_checks", []),
+        "unexpected_files_by_checks": record.get("unexpected_files_by_checks", []),
+        "ok": record["outcome"] == "verified", "reasons": _preview_reasons(record),
+        "record": display_path(out_dir / "integration.json", repo.root)}
+
+
+def _landing(repo: Repo, base: str, head: str) -> str:
+    """ff：末端就是基线或在它之前，合并结果就是候选；merge：基线在末端的历史里，三方合并；cherry-pick：不在，挑入。"""
+    if git(["merge-base", "--is-ancestor", head, base], repo.root, check=False).returncode == 0:
+        return "ff"
+    if git(["merge-base", "--is-ancestor", base, head], repo.root, check=False).returncode == 0:
+        return "merge"
+    return "cherry-pick"
+
+
+def _preview_check(repo: Repo, run_dir: Path, item: Dict[str, Any]) -> Dict[str, Any]:
+    """一条检查的结论。日志路径相对仓库根：沿用的 check --fresh 记在 checks/ 下，重跑的记在 integrations/ 下。"""
+    log = item.get("log")
+    folder = run_dir / ("checks" if item.get("reused_from") else "integrations")
+    return {"id": item.get("id"), "required": item.get("required", True), "status": item.get("status"),
+            "passed": item.get("passed"), "seconds": item.get("wall_seconds"),
+            "log": display_path(folder / log, repo.root) if isinstance(log, str) else None,
+            "reused_from": item.get("reused_from")}
+
+
+def _preview_reasons(record: Dict[str, Any]) -> List[str]:
+    """没过的原因，与文字输出说的一样：冲突的文件、验证副本的错误，或没过的必要检查与检查改动的文件。"""
+    if record["outcome"] == "conflict":
+        return ["候选与当前末端 %s 冲突：%s" % (record["head"][:12], ", ".join(record["conflicts"][:20]))]
+    if record["outcome"] == "workspace_failed":
+        return ["无法在当前末端上验证：%s" % record["error"]]
+    reasons = ["检查 %s %s%s" % (item["id"], item["status"], "：%s" % item["reason"] if item.get("reason") else "")
+               for item in record.get("results", [])
+               if item["status"] != "skipped" and item.get("required", True) and not item["passed"]]
+    if record.get("modified_by_checks"):
+        reasons.append("检查修改了文件：%s" % ", ".join(record["modified_by_checks"][:10]))
+    if record.get("unexpected_files_by_checks"):
+        reasons.append("检查产生了新文件：%s" % ", ".join(record["unexpected_files_by_checks"][:10]))
+    return reasons
 
 
 def cmd_mark(args: argparse.Namespace) -> int:
@@ -10184,6 +10315,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("integrate", help="验证后落地：当前分支末端 + 候选在干净副本上跑合同检查，通过才快进（2.8.0）")
     p.add_argument("run_dir")
     p.add_argument("--dry-run", action="store_true", help="只验证，不建分支与提交、不落地（等于在当前末端上跑检查）")
+    p.add_argument("--json", action="store_true",
+                   help="只与 --dry-run 一起用：不打进度，stdout 只交一份 integration-preview.v1（第 240 轮）")
+    p.add_argument("--merge-base", help="合并预演用这个提交当基线，而不是合同的 base_sha：把它到候选的净改动合到当前末端（第 240 轮）")
     p.add_argument("--skip", help="豁免的检查 ID，逗号分隔（只对基线成立、在当前末端上不成立的检查）；需要 --reason")
     p.add_argument("--reason", help="--skip 的理由，写进记录")
     p.add_argument("--skip-if-tree", help="--skip 只在合并后的树就是这棵时生效（这几条已在这棵树上跑过，例如 hub 的落地预演）；"

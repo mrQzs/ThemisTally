@@ -152,9 +152,11 @@ export async function finalize(hub: Hub, ts: PyDict, deps: LandDeps = REAL_LAND_
   const headBefore = pyStrip(git(["rev-parse", "HEAD"], hub.repo));
   const recordsBefore = landingRecords(ts).map((record) => pyDictOf(record).toDict());
   let problem = (await landOracle(hub, ts)) || (await landReworkChain(hub, ts));
+  const net = netLandingArgs(ts); // 第 240 轮（候选 #123）：返工链按净改动落地，integrate 末尾加上这几个参数
+  const pd: Pick<LandDeps, "runPd"> = net.length ? { runPd: (h, args, seconds) => deps.runPd(h, [...args, ...net], seconds) } : deps;
   let out = "";
   if (!problem) {
-    const [code, text] = await deps.runPd(hub, ["integrate", runDir, "--while-running", ...rehearsedWaiver(hub, ts), ...regressionFloors(hub, ts)], checksSeconds(hub, ts, 3600));
+    const [code, text] = await pd.runPd(hub, ["integrate", runDir, "--while-running", ...rehearsedWaiver(hub, ts), ...regressionFloors(hub, ts)], checksSeconds(hub, ts, 3600));
     out = text;
     ts.set("integrated", new Map<string, PyValue>([["exit", BigInt(code)], ["tail", tail(out, 15n)], ["at", utcNow()]]));
     if (code !== 0) problem = `integrate 没有落地（退出码 ${code}）：${LF}${tail(out, 15n)}${landedMeanwhile(hub, ts, headBefore)}`;
@@ -364,6 +366,42 @@ export function ownGatesOnly(ts: PyDict, red: readonly string[]): boolean {
 export const OWN_GATES_NOTE = "；红的只有本片自己的门禁（%s）：多半是拼树或候选的问题（返工链缺了一环、候选没收全），不是与新落地的提交冲突";
 export const OWN_MEANWHILE_LEAD = "任务期间分支上先落地了这些提交（只有本片门禁的断言写得太宽、撞上了它们，才是它们的事；T006 那次就是）：";
 
+/** kit_hub.NET_MERGE_NOTE（第 240 轮，候选 #123）：返工链逐个挑不上、改按净改动拼了树时，预演摘要接的一句。 */
+export const NET_MERGE_NOTE = "；返工提交 %s 逐个挑不到末端上，改按净改动拼的树（基准测试到候选树的三方合并是干净的）";
+
+/** 过了检查的候选：（attempt 目录, candidate.json 的 base, tree）；没有、读不出或缺 base、tree 时为 null（第 221 轮）。 */
+export function landingCandidate(ts: PyDict): [string, string, string] | null {
+  const given = pyGet(pyItem(ts, "exec"), "run_dir");
+  if (!pyTruthy(given) || !pyTruthy(pyGet(pyItem(ts, "exec"), "check_ok"))) return null;
+  const runDir = pathArg(given);
+  let candidate: PyValue;
+  try {
+    candidate = loads(readText(purePathStr(runDir, "candidate.json")) || "{}");
+  } catch (error) {
+    if (!pyCaught(error, ["ValueError"])) throw error;
+    return null;
+  }
+  const [base, tree] = candidate instanceof Map ? [pyGet(candidate, "base"), pyGet(candidate, "tree")] : [null, null];
+  if (!(typeof base === "string" && base && typeof tree === "string" && tree)) return null;
+  return [runDir, base, tree];
+}
+
+/**
+ * kit_hub.net_merge_tree（第 240 轮，候选 #123）：返工链逐个挑不上时按净改动拼：在 ours（末端加上基准测试与已挑上的几轮）上，对基准测试与候选树（candidate.json 的
+ * tree）做三方合并（git merge-tree --write-tree --merge-base=<基准测试>）。干净就交回合并出的树；不干净、没有基准测试或候选树、基准测试不在候选的
+ * 基线里（门禁热修补之后复检的候选，按它的净改动拼会把热修补改回去），都交回 null。
+ */
+export function netMergeTree(ts: PyDict, ours: string, where: string): string | null {
+  const oracle = pyGet(pyItem(ts, "oracle"), "sha");
+  const found = landingCandidate(ts);
+  if (!pyTruthy(oracle) || found === null) return null;
+  const [, base, tree] = found;
+  if (runGit(["merge-base", "--is-ancestor", argText(oracle), base], where, "ignore").status !== 0) return null;
+  const proc = runGit(["merge-tree", "--write-tree", `--merge-base=${pyStrValue(oracle)}`, ours, tree], where, "pipe");
+  if (proc.status !== 0) return null;
+  return pyStrip(pyDecodeUtf8Replace(proc.stdout).split(LF)[0] as string);
+}
+
 /** 能 ff 就 ff，不能就挑到末端（cherry-pick -x）；挑不上先 --abort，交回 git 的输出（合在一起解码）。 */
 function bringOnto(hub: Hub, sha: string): ["ff" | "cherry-pick", null] | [null, string] {
   try {
@@ -403,7 +441,8 @@ export async function landOracle(hub: Hub, ts: PyDict): Promise<string | null> {
  */
 export async function landReworkChain(hub: Hub, ts: PyDict): Promise<string | null> {
   const runDir = pyGet(pyItem(ts, "exec"), "run_dir");
-  for (const link of landingChain(hub, ts, pyTruthy(runDir) ? pathArg(runDir) : null)) {
+  const chain = landingChain(hub, ts, pyTruthy(runDir) ? pathArg(runDir) : null);
+  for (const [index, link] of chain.entries()) {
     const sha = pyItem(link, "commit");
     let how: string;
     if (onBranch(hub, sha)) {
@@ -415,6 +454,7 @@ export async function landReworkChain(hub: Hub, ts: PyDict): Promise<string | nu
     } else {
       const [made, out] = bringOnto(hub, sha as string);
       if (made === null) {
+        if (await landNetChange(hub, ts, chain.slice(index))) return null; // 第 240 轮（候选 #123）
         return `返工提交 ${short(sha)}（${pyStrValue(pyGet(link, "from"))} 的候选）既不能 ff，也不能干净地挑到当前分支：${tail(out, 8n)}`;
       }
       how = made;
@@ -423,6 +463,33 @@ export async function landReworkChain(hub: Hub, ts: PyDict): Promise<string | nu
     await hub.appendEvent("rework.landed", [["task", pyItem(ts, "task")], ["sha", sha], ["how", how]]);
   }
   return null;
+}
+
+/**
+ * kit_hub.land_net_change（第 240 轮，候选 #123）：返工链的 rest[0] 既不能 ff、也挑不上时按净改动落地：在当前末端（基准测试与已挑上的几轮都在上面）上
+ * 对基准测试与候选树做三方合并（netMergeTree）。干净就把 rest 里的几轮记成 net-merge、交回 true：结项的 integrate 末尾加上 --merge-base <基准测试>
+ * 与列出这几轮的尾注（netLandingArgs），一个提交落下它们与候选。不干净交回 false，照旧报挑不上。
+ */
+async function landNetChange(hub: Hub, ts: PyDict, rest: PyValue[]): Promise<boolean> {
+  const tree = netMergeTree(ts, pyStrip(git(["rev-parse", "HEAD"], hub.repo)), hub.repo);
+  if (tree === null) return false;
+  for (const link of rest) {
+    markLanded(link, "net-merge");
+    await hub.appendEvent("rework.landed", [["task", pyItem(ts, "task")], ["sha", pyItem(link, "commit")], ["how", "net-merge"]]);
+  }
+  await hub.appendEvent("landing.net_merged", [["task", pyItem(ts, "task")], ["where", "landing"], ["link", pyItem(rest[0] as PyValue, "commit")], ["tree", tree]]);
+  return true;
+}
+
+/**
+ * kit_hub.net_landing_args（第 240 轮，候选 #123）：返工链里有按净改动落地的几轮（landNetChange 记的 net-merge）时，结项的 integrate 末尾加的参数：
+ * 按基准测试到候选的净改动合（--merge-base），提交说明里逐轮列出（Rework-Chain 尾注）。没有就是空的。
+ */
+export function netLandingArgs(ts: PyDict): string[] {
+  const carried = pyIter(or(pyGet(ts, "rework_chain"), [])).filter((link) => link instanceof Map && pyEq(link.get("landed_by") ?? null, "net-merge"));
+  if (!carried.length) return [];
+  const trailers = carried.flatMap((link) => ["--trailer", `Rework-Chain: ${pyStrValue(pyItem(link, "commit"))} (${pyStrValue(pyGet(link, "from"))})`]);
+  return ["--merge-base", pyStrValue(pyItem(pyItem(ts, "oracle"), "sha")), ...trailers];
 }
 
 /**

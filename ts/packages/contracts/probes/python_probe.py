@@ -1576,6 +1576,16 @@ def op_hub_contract(request):
             value = kit_hub.landing_base_problem(kit_hub.Hub(Path(args[0])), args[1], Path(args[2]))
         elif fn in ("own_gates_only", "runner_crashed"):  # 第 233 轮的纯函数
             value = getattr(kit_hub, fn)(*args)
+        elif fn == "implied_gate_spec":  # 第 240 轮（候选 #124）：参数是工作目录
+            value = kit_hub.implied_gate_spec(Path(args[0]))
+        elif fn in ("attempt_superseded", "rehearsal_dropped"):  # 第 240 轮（候选 #125）：第一个参数是仓库，最后一个是 attempt 目录
+            value = getattr(kit_hub, fn)(kit_hub.Hub(Path(args[0])), *args[1:-1], Path(args[-1]))
+        elif fn == "rehearsal_superseded":
+            value = kit_hub.rehearsal_superseded(kit_hub.Hub(Path(args[0])), args[1])
+        elif fn == "net_merge_tree":  # 第 240 轮（候选 #123）：第三个参数是在哪个目录里看
+            value = kit_hub.net_merge_tree(args[0], args[1], Path(args[2]))
+        elif fn == "net_landing_args":  # 第 240 轮的纯函数
+            value = kit_hub.net_landing_args(args[0])
         elif fn in ("isolation_event", "rerun_nodes"):  # 第 235 轮的纯函数
             value = getattr(kit_hub, fn)(*args)
         elif fn in ("carry_problem", "latest_carryable"):  # 第 235 轮：第一个参数是仓库

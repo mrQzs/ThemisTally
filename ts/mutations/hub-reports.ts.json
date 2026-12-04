@@ -1,0 +1,124 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "-t",
+    "hub reports",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1200,
+  "mutations": [
+    {
+      "name": "T01 TS 的 schema_version 写错",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "const HUB_REPORTS_SCHEMA = \"hub-reports.v1\";",
+      "new": "const HUB_REPORTS_SCHEMA = \"hub-reports.v0\";"
+    },
+    {
+      "name": "T02 TS 恰好 200 KB 也算截断",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "const truncated = data.length > HUB_REPORT_LIMIT;",
+      "new": "const truncated = data.length >= HUB_REPORT_LIMIT;"
+    },
+    {
+      "name": "T03 TS 截点不退到字符开头",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "    while (cut > HUB_REPORT_LIMIT - 3 && (((data[cut] as number) & 0xc0) === 0x80)) cut -= 1;",
+      "new": "    while (false) cut -= 1;"
+    },
+    {
+      "name": "T04 TS 历史报告不核编号",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "const HUB_REPORT_HISTORY_RE = /^report[.][0-9]+[.]md$/u;",
+      "new": "const HUB_REPORT_HISTORY_RE = /^report[.].+[.]md$/u;"
+    },
+    {
+      "name": "T05 TS 合同族只比主任务号的前缀",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "const prefix = `${task.toLowerCase()}-`;",
+      "new": "const prefix = task.toLowerCase();"
+    },
+    {
+      "name": "T06 TS 基准测试按 ref 的字面排",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : cmpCodePoints(left[1], right[1])",
+      "new": "cmpCodePoints(left[1], right[1])"
+    },
+    {
+      "name": "T07 TS 变异取最早的一份",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": ".sort(cmpCodePoints).reverse();",
+      "new": ".sort(cmpCodePoints);"
+    },
+    {
+      "name": "T08 TS 最新的一份读不出就不往下找",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "if (record === null) continue;",
+      "new": "if (record === null) return null;"
+    },
+    {
+      "name": "T09 TS 条数不核类型",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "summary.set(key, typeof value === \"bigint\" ? value : null);",
+      "new": "summary.set(key, value ?? null);"
+    },
+    {
+      "name": "T10 TS 修改时刻四舍五入",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "utcSeconds(status.mtimeNs / 1000000000n)",
+      "new": "utcSeconds((status.mtimeNs + 500000000n) / 1000000000n)"
+    },
+    {
+      "name": "T11 TS --stage 时也交协调人",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "[\"coordinator\", stage === null ? reportStage(tasks, task, HUB_COORDINATOR) : null],",
+      "new": "[\"coordinator\", reportStage(tasks, task, HUB_COORDINATOR)],"
+    },
+    {
+      "name": "T12 TS 信箱里没有这个主任务也照答",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "if (!hubReportsExist(repo.agentDir, task))",
+      "new": "if (false)"
+    },
+    {
+      "name": "T13 TS 先找仓库再核用法",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  const task = hubTaskArg(env.args.task ?? \"\");\n  const stage = env.args.stage ?? null;",
+      "new": "  env.open();\n  const task = hubTaskArg(env.args.task ?? \"\");\n  const stage = env.args.stage ?? null;"
+    },
+    {
+      "name": "T14 TS evidence 不往下一层",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "if (entry !== null && entry[0] === \"dir\") pending.push",
+      "new": "if (entry !== null && entry[0] === \"dir\") void"
+    },
+    {
+      "name": "T15 TS 坏字节不换成 U+FFFD",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "[\"text\", pyDecodeUtf8Replace(data)]",
+      "new": "[\"text\", data.toString(\"latin1\")]"
+    },
+    {
+      "name": "T16 TS 文字不标截断",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "\"（截断）\" : \"\"",
+      "new": "\"\" : \"\""
+    },
+    {
+      "name": "T17 TS 带 BOM 的 mutations.json 也认",
+      "file": "ts/packages/config/src/roles-reports.ts",
+      "old": "loads(pyDecodeUtf8(pyReadBytes(path)))",
+      "new": "loads(pyDecodeUtf8(pyReadBytes(path)).replace(String.fromCharCode(0xfeff), \"\"))"
+    },
+    {
+      "name": "T18 TS 没登记 hub reports",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "\"hub reports\": hubReportsCommand,",
+      "new": ""
+    }
+  ]
+}

@@ -2151,6 +2151,69 @@
         "command",
         "repo",
         "task",
+        "stage",
+        "json",
+        "context"
+      ],
+      "properties": {
+        "command": {
+          "const": [
+            "config",
+            "hub",
+            "reports"
+          ]
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "type": "string"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kit_root",
+            "lock_wait_seconds"
+          ],
+          "properties": {
+            "kit_root": {
+              "type": "string"
+            },
+            "lock_wait_seconds": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "repo",
+        "task",
         "last",
         "json",
         "context"
@@ -5789,6 +5852,8 @@
         "repo",
         "run_dir",
         "dry_run",
+        "json",
+        "merge_base",
         "skip",
         "reason",
         "skip_if_tree",
@@ -5823,6 +5888,19 @@
         },
         "dry_run": {
           "type": "boolean"
+        },
+        "json": {
+          "type": "boolean"
+        },
+        "merge_base": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "skip": {
           "anyOf": [

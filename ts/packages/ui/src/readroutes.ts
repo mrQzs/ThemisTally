@@ -160,6 +160,16 @@ export const HUB_INBOX_ARGV: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
+ * 内核已经交 JSON、服务还没接路由的读命令（r3 第 240 轮起）：接路由的那一片把它从这里挪走。pending-reads.test.ts 核对它们过内核
+ * 真正的解析器、不与已接的读路由重名。
+ * - config hub reports（hub-reports.v1，路线图 C7）：一个主任务的基准测试、协调人与九个阶段的报告与断点、证据清单与变异摘要；
+ *   报告每份最多 200 KB，整份可能上 MB，接路由时另定白名单与上限。
+ * - integrate --dry-run --json（integration-preview.v1，路线图 D4 第 4 项）：只验证、不落地，但合同的检查要在重活车道里跑（可能几十分钟），
+ *   路由宜走作业；hub 管的 attempt 与 hub 的落地锁被拿着时内核退出 3。
+ */
+export const PENDING_READ_COMMAND_PATHS: readonly string[] = ["config hub reports", "integrate"];
+
+/**
  * status 的运行健康判断（assess=task/attempt）：比缺省读取多一个 --assess 开关。**不并进 READ_ROUTE_ARGV**：
  * --assess 是不含 = 的开关，并进去就破了 argv 模板的既有断言（VALUELESS_FLAGS 只有 --version 与 --json）。
  */

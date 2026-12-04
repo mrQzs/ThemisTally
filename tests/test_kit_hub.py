@@ -31,6 +31,7 @@ import python_kernel  # noqa: E402
 
 BASE = "a" * 40
 LF = chr(10)
+CR = chr(13)
 REAL_PI_SUPPORTED_FLAGS = kh.pi_supported_flags
 REAL_KERNEL_CHANGES = kh.kernel_changes
 
@@ -965,6 +966,53 @@ def test_gate_post_reads_the_spec_file_and_names_entries_left_unchanged(tmp_path
         pytest.skip("本机建不了符号链接")
     assert "不是普通文件" in kh.accept_gate_post(hub, ts, workspace, by_file)[0]
     kh.git(["worktree", "remove", "--force", str(workspace)], repo)
+
+
+def test_gate_post_takes_the_spec_file_its_output_forgot_to_name(tmp_path, monkeypatch):
+    # 第 240 轮（候选 #124）：12-03 T093、T096 的战后门禁第一回合白盒与变异都做完了，最后的 JSON 漏了 mutation_spec_file，退回之后第二回合
+    # 把整套检查重做一遍、撞时限。工作目录根下带变异的 mutation-spec.json 内核直接认（锚点照旧核）；两样都没交、也没有能用的文件，退回的话写明
+    # 只补交缺的字段
+    calls = []
+
+    def fake_pd(hub_, args, timeout=600):
+        calls.append([arg for arg in args if arg.startswith("--")])
+        if "--out" in args:
+            out_dir = Path(args[args.index("--out") + 1])
+            out_dir.mkdir(parents=True)
+            (out_dir / "mutations.json").write_text(json.dumps(mutation_record("caught")), encoding="utf-8")
+        return 0, "ok"
+
+    monkeypatch.setattr(kh, "run_pd", fake_pd)
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    run_dir = tmp_path / "attempt-001"
+    run_dir.mkdir()
+    (run_dir / "scope.json").write_text(json.dumps({"files": [{"path": "src/a.ts", "status": "M"}]}), encoding="utf-8")
+    ts = locked(make_ts())
+    ts["exec"] = {"run_dir": str(run_dir)}
+    ts["gate_post"] = {"ran": True}
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    stage_dir = hub.task_dir("T001-6-gate-post")
+    stage_dir.mkdir(parents=True)
+    bare = "输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file"
+    missing = [bare + "。上一回合的文件都在工作目录里，只补交缺的字段，不要重跑"]
+    assert kh.run_mutations(hub, ts, workspace, stage_dir, {}) == missing
+    assert kh.run_mutations(hub, ts, workspace, stage_dir, {"mutation_spec": None}) == missing
+    assert kh.run_mutations(hub, ts, workspace, stage_dir, {"mutation_spec": {"mutations": []}}) == [bare]  # 交了，只是空的
+    spec_file = workspace / kh.GATE_SPEC_FILE
+    for text in (json.dumps({"mutations": []}), "[1]", "{"):  # 没有变异、不是对象、不是合法 JSON：不认
+        spec_file.write_text(text, encoding="utf-8")
+        assert kh.run_mutations(hub, ts, workspace, stage_dir, {}) == missing
+    assert calls == [] and "spec_implied" not in ts["gate_post"]
+    spec = {"command": ["python", "-c", "pass"], "mutations": [{"name": "改坏", "file": "src/a.ts", "old": "a", "new": "b"}]}
+    spec_file.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+    assert kh.run_mutations(hub, ts, workspace, stage_dir, {"mutation_spec": {"mutations": []}}) == [bare]  # 交了内联的就不看文件
+    assert kh.run_mutations(hub, ts, workspace, stage_dir, {}) == []
+    assert calls == [["--tree", "--spec", "--check-anchors"], ["--tree", "--spec", "--out"]] and ts["gate_post"]["spec_implied"] is True
+    assert json.loads(Path(ts["gate_post"]["mutate_spec"]).read_text(encoding="utf-8"))["mutations"] == spec["mutations"]
+    events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
+    assert [(e["task"], e["file"]) for e in events if e["event"] == "gate_post.spec_implied"] == [("T001", kh.GATE_SPEC_FILE)]
 
 
 def test_contract_title_is_the_registered_task_title(tmp_path, monkeypatch):
@@ -13218,3 +13266,193 @@ def test_the_supervisor_looks_at_the_disk_every_round_and_keeps_scheduling(tmp_p
 
     monkeypatch.setattr(kh, "disk_free", unreadable)
     assert kh.disk_tick(hub) is None
+
+
+# ---------------------------------------------------------------------------
+# 第 240 轮：后台预演只排最新的候选、车道里的重复项合成一份（候选 #125）；返工链挑不上时按净改动拼（候选 #123）
+# ---------------------------------------------------------------------------
+
+def rows(*items):
+    """几行文字，每行以 LF 结尾。"""
+    return "".join(item + LF for item in items)
+
+
+def ledger_events(hub, name):
+    events = [json.loads(line) for line in hub.ledger().read_text(encoding="utf-8").splitlines()]
+    return [event for event in events if event["event"] == name]
+
+
+def test_background_rehearsals_skip_candidates_already_superseded(tmp_path, monkeypatch):
+    # 12-03 T094 07:26Z 合入后给 T093 补排一份落地预演，那时 attempt-003 还在执行检查；08:13–08:35Z 它预演的是 attempt-002，白跑 22 分钟，
+    # 后面排着的 T095 基线检查、T096 执行检查跟着晚 22 分钟
+    hub = two_task_hub(tmp_path)
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "done"
+    for task, slug in (("T002", "x"), ("T003", "y"), ("T004", "z"), ("T005", "w")):
+        ts = state["tasks"].get(task) or kh.new_task_state(task, slug, "一片", BASE, True)
+        run_dir = tmp_path / ".agent" / "runs" / ts["contract_task"] / "attempt-002"
+        run_dir.mkdir(parents=True)
+        ts["exec"] = {"run_dir": str(run_dir), "check_ok": True}
+        state["tasks"][task] = ts
+    state["tasks"]["T002"]["stages"]["5-exec"]["status"] = "assigned"  # 执行端已经派出去在跑下一个 attempt
+    (tmp_path / ".agent" / "runs" / "t003-y" / "attempt-010").mkdir()  # 同一合同族下号更大的 attempt
+    state["tasks"]["T004"]["rework_chain"] = [{"from": "attempt-002", "commit": "c" * 40}]  # 已从它返工
+    (tmp_path / ".agent" / "runs" / "t005-w" / "attempt-001").mkdir()  # 号小的、不是目录的、名字不是 attempt 号的都不算
+    (tmp_path / ".agent" / "runs" / "t005-w" / "attempt-003").write_text("", encoding="utf-8")
+    (tmp_path / ".agent" / "runs" / "t005-w" / "attempt-004x").mkdir()
+    state["tasks"]["T005"]["rework_chain"] = [{"from": "attempt-001", "commit": "c" * 40}, "attempt-002"]
+    hub.save_state(state)
+    calls = []
+    monkeypatch.setattr(kh, "rehearse_landing", lambda hub_, ts: calls.append(ts["task"]))
+    kh.Engine(hub, FakeRunner([])).after_land("T001")
+    assert calls == ["T005"]
+    assert [(e["task"], e["why"]) for e in ledger_events(hub, "landing.rehearsal_skipped")] == [
+        ("T002", "exec_running"), ("T003", "newer_attempt"), ("T004", "reworked")]
+    assert [hub.load_state()["tasks"][task].get("rehearsal") for task in ("T002", "T003", "T004")] == [None, None, None]
+
+
+def test_a_rehearsal_that_waited_for_the_lane_drops_out_when_it_became_a_duplicate(tmp_path, monkeypatch):
+    # 进车道时再读一遍盘上的状态：排队期间同一任务的另一份预演已经在这个末端上预演过这个候选，这一份就不跑；给已交付的候选排的（后台的
+    # 预演）另看它在排队期间有没有被取代。执行端交付时那一份（5-exec 还是 assigned）预演的就是刚跑完的 attempt，盘上的旧状态不挡它
+    repo, hub, ts, run_dir = rehearsal_setup(tmp_path, monkeypatch)
+    tip = land_on_main(repo, "unrelated.txt", "x" + LF, "并行的一片先落地")
+    swept = []
+    monkeypatch.setattr(kh, "sweep_gates", lambda path: swept.append(path) or (0, "1 passed", []))
+
+    def on_disk(stage="delivered", **changes):
+        disk = dict(json.loads(json.dumps(ts)), **changes)
+        disk["stages"]["5-exec"]["status"] = stage
+        hub.save_state({"tasks": {"T001": disk}})
+
+    def rehearse(stage):
+        ts["stages"]["5-exec"]["status"] = stage
+        found = kh.rehearse_landing(hub, ts)
+        assert "rehearsal" not in ts or found is not None
+        return found
+
+    other = {"head": "f" * 40, "run_dir": str(run_dir), "ok": True, "at": "x"}
+    on_disk(rehearsal={"head": tip, "run_dir": str(run_dir), "ok": True, "at": "x"})
+    assert rehearse("assigned") is None and swept == []
+    on_disk(rehearsal=other, rework_chain=ts["rework_chain"] + [{"from": run_dir.name, "commit": "c" * 40}])
+    assert rehearse("delivered") is None and swept == []
+    on_disk(stage="assigned", rehearsal=other)  # 排队期间执行端又派出去跑下一个 attempt 了
+    assert rehearse("delivered") is None and swept == []
+    on_disk(rehearsal=other)
+    (run_dir.parent / "attempt-003").mkdir()
+    assert rehearse("delivered") is None and swept == []
+    ok, _summary = rehearse("assigned")  # 执行端交付时那一份：号更大的目录、盘上的 assigned 都不挡
+    assert ok and len(swept) == 1 and ts["rehearsal"]["head"] == tip
+    assert [e["why"] for e in ledger_events(hub, "landing.rehearsal_skipped")] == ["covered", "reworked", "exec_running", "newer_attempt"]
+    assert len(ledger_events(hub, "heavy.entered")) == 5 and len(ledger_events(hub, "heavy.left")) == 5  # 合掉的那几份也照常进出车道
+    ts.pop("rehearsal")
+    (run_dir.parent / "attempt-003").rmdir()
+    hub.save_state({"tasks": {}})  # 盘上没有这个主任务（手搭的）：照跑
+    ok, _summary = rehearse("delivered")
+    assert ok and len(swept) == 2
+
+
+def net_merge_setup(tmp_path, monkeypatch):
+    """T095 a002 的情形（12-03 10:33Z）：返工提交（a001 的候选）在 notes.txt 第二行之后插一行，任务期间先落地的一片在同一处插了别的一行，
+    逐个挑返工链冲突；a002 的候选把那一行挪到了末尾，基准测试到候选树的净改动与末端合得上。"""
+    repo, _head = git_repo(tmp_path)
+    monkeypatch.setattr(kh, "worktree_root", lambda repo_: tmp_path / "wt")
+    (tmp_path / "wt").mkdir()
+    head = land_on_main(repo, "notes.txt", rows("一", "二", "三", "四", "五"), "五行的共享文件")
+    branch = kh.git(["rev-parse", "--abbrev-ref", "HEAD"], repo).strip()
+    kh.git(["checkout", "-q", "-b", "task"], repo)
+    oracle = land_on_main(repo, "tests/test_gate_t001_baseline.py", rows("def test_feature():", "    pass"), "门禁端基准测试")
+    rework = land_on_main(repo, "notes.txt", rows("一", "二", "插入", "三", "四", "五"), "返工提交")
+    (repo / "notes.txt").write_text(rows("一", "二", "三", "四", "五", "插入"), encoding="utf-8")
+    (repo / "feature.txt").write_text(rows("功能"), encoding="utf-8")
+    kh.git(["add", "notes.txt", "feature.txt"], repo)
+    kh.git(["commit", "-q", "-m", "候选"], repo)
+    tree = kh.git(["rev-parse", "HEAD^{tree}"], repo).strip()
+    patch = kh.git(["diff", "--binary", rework, "HEAD"], repo)
+    kh.git(["checkout", "-q", branch], repo)
+    land_on_main(repo, "notes.txt", rows("一", "二", "并行", "三", "四", "五"), "并行的一片先落地")
+    hub = kh.Hub(repo)
+    hub.ensure()
+    run_dir = repo / ".agent" / "runs" / "t001-doc" / "attempt-002"
+    run_dir.mkdir(parents=True)
+    (run_dir / "meta.json").write_text(json.dumps({"base_sha": rework}), encoding="utf-8")
+    (run_dir / "candidate.patch").write_text(patch, encoding="utf-8", newline=LF)
+    (run_dir / "candidate.json").write_text(json.dumps({"base": rework, "tree": tree}), encoding="utf-8")
+    ts = locked(kh.new_task_state("T001", "doc", "改文档", head, True))
+    ts["oracle"].update(sha=oracle, files=["tests/test_gate_t001_baseline.py"])
+    ts["rework_chain"] = [{"from": "attempt-001", "commit": rework, "contract": "t001-doc.v2"}]
+    ts["exec"] = {"run_dir": str(run_dir), "check_ok": True}
+    return repo, hub, ts, run_dir
+
+
+def test_rehearsal_falls_back_to_the_net_change_when_the_rework_chain_will_not_pick(tmp_path, monkeypatch):
+    repo, hub, ts, run_dir = net_merge_setup(tmp_path, monkeypatch)
+    rework = ts["rework_chain"][0]["commit"]
+    trees = []
+
+    def gates(path):
+        trees.append(((Path(path) / "notes.txt").read_text(encoding="utf-8").replace(CR + LF, LF), (Path(path) / "feature.txt").is_file(),
+                      (Path(path) / "tests" / "test_gate_t001_baseline.py").is_file()))
+        return 0, "1 passed", ["tests/test_gate_t001_baseline.py"]
+
+    monkeypatch.setattr(kh, "sweep_gates", gates)
+    ok, summary = kh.rehearse_landing(hub, ts)
+    assert ok and trees == [(rows("一", "二", "并行", "三", "四", "五", "插入"), True, True)]
+    assert summary.endswith(kh.NET_MERGE_NOTE % rework[:12]) and len(ts["rehearsal"]["tree"]) == 40
+    [event] = ledger_events(hub, "landing.net_merged")
+    assert event == dict(event, task="T001", where="rehearsal", link=rework, tree=ts["rehearsal"]["tree"])
+    # 净改动也合不上（候选还留着那一行）、或基准测试不在候选的基线里（门禁热修补之后复检的候选）：照旧判没过，信与字段不变
+    candidate = json.loads((run_dir / "candidate.json").read_text(encoding="utf-8"))
+    for record, exec_extra in ((dict(candidate, tree=kh.git(["rev-parse", rework + "^{tree}"], repo).strip()), {}),
+                               (dict(candidate, base=ts["base_head"]), {"recheck": {"oracle": ts["oracle"]["sha"]}})):
+        (run_dir / "candidate.json").write_text(json.dumps(record), encoding="utf-8")
+        ts.pop("rehearsal")
+        ts["exec"] = dict({"run_dir": str(run_dir), "check_ok": True}, **exec_extra)
+        ok, summary = kh.rehearse_landing(hub, ts)
+        assert not ok and summary.startswith("提交 %s 挑不到末端" % rework[:12]) and "改按净改动" not in summary
+        assert ts["rehearsal"] == {"head": ts["rehearsal"]["head"], "run_dir": str(run_dir), "ok": False, "at": ts["rehearsal"]["at"]}
+    assert len(trees) == 1 and len(ledger_events(hub, "landing.net_merged")) == 1
+
+
+def test_landing_falls_back_to_the_net_change_in_one_commit_that_lists_the_rework_chain(tmp_path, monkeypatch):
+    # 结项同预演：返工链挑不上、净改动合得上，返工提交不单独落，integrate 加上 --merge-base <基准测试> 与列出返工链的尾注（integrate 按它们合成一个
+    # 提交，见 test_dispatch 第 240 轮的用例）；integrate 没过照旧撤回。假的 integrate 不动分支：契约照记录注入它，重放带不回它做的提交
+    repo, hub, ts, run_dir = net_merge_setup(tmp_path, monkeypatch)
+    rework, oracle = ts["rework_chain"][0]["commit"], ts["oracle"]["sha"]
+    (run_dir / "state.json").write_text(json.dumps({"state": "PASS"}), encoding="utf-8")  # verdict 已经记过
+    (repo / ".agent" / "plans").mkdir(parents=True, exist_ok=True)
+    (repo / ".agent" / "plans" / "t001-doc.v1.md").write_text(rows("# TASK: t001-doc"), encoding="utf-8")
+    head_before = kh.git(["rev-parse", "HEAD"], repo).strip()
+    calls, outcome = [], [0]
+
+    def fake_pd(hub_, args, timeout=600):
+        calls.append(list(args))
+        return (outcome[0], "checks failed") if outcome[0] else (0, "integrated")
+
+    monkeypatch.setattr(kh, "run_pd", fake_pd)
+    outcome[0] = 1
+    ok, detail = kh.finalize(hub, ts)
+    assert not ok and "integrate 没有落地（退出码 1）" in detail
+    assert kh.git(["rev-parse", "HEAD"], repo).strip() == head_before and "landed_by" not in ts["rework_chain"][0]
+    assert calls[-1][:3] == ["integrate", str(run_dir), "--while-running"]
+    assert calls[-1][-4:] == ["--merge-base", oracle, "--trailer", "Rework-Chain: %s (attempt-001)" % rework]
+    outcome[0] = 0
+    ok, detail = kh.finalize(hub, ts)
+    assert ok and ts["rework_chain"][0]["landed_by"] == "net-merge" and ts["oracle"]["landed_by"] == "cherry-pick"
+    assert calls[-1][-4:] == ["--merge-base", oracle, "--trailer", "Rework-Chain: %s (attempt-001)" % rework]
+    assert kh.pd.valid_trailer(calls[-1][-1])  # integrate 认这个尾注
+    subjects = kh.git(["log", "--format=%s", head_before + "..HEAD"], repo).splitlines()
+    assert len(subjects) == 2 and subjects[1] == "门禁端基准测试"  # 基准测试与记录各一个提交，返工提交没有单独落
+    assert [(e["sha"], e["how"]) for e in ledger_events(hub, "rework.landed")] == [(rework, "net-merge")] * 2
+    assert [e["where"] for e in ledger_events(hub, "landing.net_merged")] == ["landing", "landing"]
+    assert len(ledger_events(hub, "landing.undone")) == 1
+    # 净改动也合不上（候选还留着那一行）：照旧报挑不上，不跑 integrate
+    kh.git(["reset", "-q", "--hard", head_before], repo)
+    for record in kh.landing_records(ts):
+        record.pop("landed_at", None)
+        record.pop("landed_by", None)
+    (run_dir / "candidate.json").write_text(json.dumps({"base": rework, "tree": kh.git(["rev-parse", rework + "^{tree}"], repo).strip()}),
+                                            encoding="utf-8")
+    calls.clear()
+    ok, detail = kh.finalize(hub, ts)
+    assert not ok and detail.startswith("返工提交 %s（attempt-001 的候选）既不能 ff" % rework[:12]) and calls == []
+    assert kh.net_landing_args(ts) == [] and kh.git(["rev-parse", "HEAD"], repo).strip() == head_before

@@ -3371,6 +3371,217 @@ class HubTurns(RolesRepo):
         self.assertEqual(snapshot(), before)
 
 
+# --- config hub reports（r3 第 240 轮，路线图 C7：基准测试、门禁报告与变异）---------------------------------------------
+
+REPORTS_KEYS = ["schema_version", "task", "slug", "oracles", "coordinator", "stages"]
+REPORT_STAGE_KEYS = ["stage", "worker", "exists", "report", "report_history", "state", "files", "evidence", "mutation"]
+#: 修改时刻 2025-12-01T00:00:00.75Z：交出的时刻截成整秒、向下取整
+REPORT_MTIME_NS = 1764547200750000000
+REPORT_AT = "2025-12-01T00:00:00Z"
+
+
+def report_file(mailbox, rel, data):
+    path = mailbox / "tasks" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+    os.utime(str(path), ns=(REPORT_MTIME_NS, REPORT_MTIME_NS))
+
+
+def oracle_ref(repo, family, version, when):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.invalid", GIT_AUTHOR_DATE="%d +0000" % when, GIT_COMMITTER_DATE="%d +0000" % when)
+    sha = subprocess.run(["git", "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", family], cwd=str(repo), env=env,
+                         check=True, capture_output=True).stdout.decode("ascii").strip()
+    subprocess.run(["git", "update-ref", "refs/themis/oracle/%s/%s" % (family, version), sha], cwd=str(repo), check=True)
+    return sha
+
+
+def mutations_json(counts, results):
+    return json.dumps({"tree": "C:/wt", "counts": counts, "results": results}, ensure_ascii=False)
+
+
+class HubReports(RolesRepo):
+    """r3 第 240 轮：config hub reports 交一个主任务的各版基准测试、协调人与九个阶段的报告与断点（每份最多 200 KB）、历史报告的份数、阶段目录与
+    evidence/ 的文件清单、最近一次变异的摘要（hub-reports.v1）。只读信箱的 tasks/ 与 git 的 ref，不读配置、不拿锁、不写信箱。"""
+
+    def setUp(self):
+        super().setUp()
+        self.mailbox = self.repo / ".agent" / "mailbox"
+
+    def build(self):
+        """T072：协调人有断点没报告；门禁前段两版 brief、当前与两份历史报告（report.x.md 不算）、evidence 一份 diff；战后门禁报告、空断点、变异清单，
+        evidence 下白盒测试与三次变异（最新的没有 mutations.json、次新的有）；JEV 阶段的目录空着。基准测试 v2、v10、v1 与 T0721 的、名字不合规的。"""
+        files = {"T072/brief.md": "# T072" + LF, "T072/state.md": "断点：等门禁" + LF, "T072-3-gate-pre/brief.md": "二" + LF, "T072-3-gate-pre/brief.1.md": "一" + LF,
+                 "T072-3-gate-pre/report.md": "## 门禁前段" + LF + "通过" + CR + LF, "T072-3-gate-pre/report.1.md": "旧" + LF, "T072-3-gate-pre/report.2.md": "更旧" + LF,
+                 "T072-3-gate-pre/report.x.md": "不算" + LF, "T072-3-gate-pre/evidence/hotfix-1.diff": "diff" + LF,
+                 "T072-6-gate-post/report.md": "## 战后门禁" + LF, "T072-6-gate-post/state.md": "", "T072-6-gate-post/mutation-spec-1.json": "{}",
+                 "T072-6-gate-post/evidence/whitebox-1.py": "x" + LF, "T072-6-gate-post/evidence/mutate-20261203T0/M01.log": "跑" + LF,
+                 "T072-6-gate-post/evidence/mutate-20261202T0/M01.log": "caught" + LF,
+                 "T072-6-gate-post/evidence/mutate-20261202T0/mutations.json": mutations_json(
+                     {"caught": 2, "missed": 1, "skipped": 0, "error": 0},
+                     [{"id": "M01", "name": "去掉检查", "status": "caught", "log": "M01.log"}, {"id": "M02", "name": "改坏次序", "status": "missed"}]),
+                 "T072-6-gate-post/evidence/mutate-20261201T0/mutations.json": mutations_json({"caught": 9}, []),
+                 "T0721-6-gate-post/report.md": "别的主任务" + LF}
+        for rel, data in files.items():
+            report_file(self.mailbox, rel, data)
+        (self.mailbox / "tasks" / "T072-6j-jev").mkdir()
+        shas = {version: oracle_ref(self.repo, "t072-doc", version, when)
+                for version, when in (("v2", 1764550800), ("v10", 1764554400), ("v1", 1764547200))}
+        oracle_ref(self.repo, "t0721-doc", "v1", 1764547200)
+        oracle_ref(self.repo, "t072-doc", "vx", 1764547200)
+        return shas
+
+    def reports(self, *argv):
+        code, out, err = run_config(["hub", "reports", *argv, "--json"], self.repo)
+        self.assertEqual((code, err), (0, ""), argv)
+        payload = json.loads(out)
+        self.assertEqual(list(payload), REPORTS_KEYS)
+        for stage in payload["stages"] + ([payload["coordinator"]] if payload["coordinator"] else []):
+            self.assertEqual(list(stage), REPORT_STAGE_KEYS)
+        return payload
+
+    def stage(self, payload, name):
+        return next(stage for stage in payload["stages"] if stage["stage"] == name)
+
+    def test_a_main_task_has_its_oracles_coordinator_and_nine_stages(self):
+        shas = self.build()
+        payload = self.reports("--task", "T072")
+        self.assertEqual((payload["schema_version"], payload["task"], payload["slug"]), ("hub-reports.v1", "T072", "doc"))
+        # 按版本号排（v10 在 v2 之后），T0721 的与名字不合规的不算；提交时刻是 committer 的 UTC
+        self.assertEqual(payload["oracles"], [
+            {"ref": "refs/themis/oracle/t072-doc/v%d" % version, "version": version, "commit": shas["v%d" % version], "committed_at": at,
+             "gate_file": "tests/test_gate_t072_baseline.py"}
+            for version, at in ((1, "2025-12-01T00:00:00Z"), (2, "2025-12-01T01:00:00Z"), (10, "2025-12-01T02:00:00Z"))])
+        self.assertEqual(payload["coordinator"], {
+            "stage": "T072", "worker": "womovie-c8", "exists": True, "report": None, "report_history": 0,
+            "state": {"text": "断点：等门禁" + LF, "bytes": 19, "truncated": False},
+            "files": [{"name": "brief.md", "bytes": 7, "modified_at": REPORT_AT}, {"name": "state.md", "bytes": 19, "modified_at": REPORT_AT}],
+            "evidence": [], "mutation": None})
+        self.assertEqual([(stage["stage"], stage["worker"], stage["exists"]) for stage in payload["stages"]], [
+            ("T072-1-plan", "planner-opus", False), ("T072-2-contract", "contract-glm", False), ("T072-3-gate-pre", "gate-sonnet", True),
+            ("T072-3j-jev", "jev-judge", False), ("T072-4-audit-pre", "audit-sonnet", False), ("T072-5-exec", "exec-step", False),
+            ("T072-6-gate-post", "gate-sonnet", True), ("T072-6j-jev", "jev-judge", True), ("T072-7-audit-post", "audit-sonnet", False)])
+        pre = self.stage(payload, "T072-3-gate-pre")
+        self.assertEqual((pre["report"], pre["report_history"], pre["state"], pre["mutation"]),
+                         ({"text": "## 门禁前段" + LF + "通过" + CR + LF, "bytes": 24, "truncated": False}, 2, None, None))
+        self.assertEqual([item["name"] for item in pre["files"]],
+                         ["brief.1.md", "brief.md", "report.1.md", "report.2.md", "report.md", "report.x.md"])
+        self.assertEqual(pre["evidence"], [{"path": "hotfix-1.diff", "bytes": 5, "modified_at": REPORT_AT}])
+        post = self.stage(payload, "T072-6-gate-post")
+        self.assertEqual([item["path"] for item in post["evidence"]], [
+            "mutate-20261201T0/mutations.json", "mutate-20261202T0/M01.log", "mutate-20261202T0/mutations.json", "mutate-20261203T0/M01.log",
+            "whitebox-1.py"])
+        # 最新的那次没有 mutations.json：取次新的；每条只交 id、name、status
+        self.assertEqual(post["mutation"], {
+            "record": "evidence/mutate-20261202T0/mutations.json", "caught": 2, "missed": 1, "skipped": 0, "error": 0,
+            "results": [{"id": "M01", "name": "去掉检查", "status": "caught"}, {"id": "M02", "name": "改坏次序", "status": "missed"}]})
+        self.assertEqual(self.stage(payload, "T072-6j-jev"), {
+            "stage": "T072-6j-jev", "worker": "jev-judge", "exists": True, "report": None, "report_history": 0, "state": None, "files": [],
+            "evidence": [], "mutation": None})
+        self.assertEqual(self.stage(payload, "T072-1-plan"), {
+            "stage": "T072-1-plan", "worker": "planner-opus", "exists": False, "report": None, "report_history": 0, "state": None, "files": [],
+            "evidence": [], "mutation": None})
+        # --stage 只交那一个阶段，不交协调人
+        one = self.reports("--task", "T072", "--stage", "T072-6-gate-post")
+        self.assertEqual((one["coordinator"], one["stages"], one["oracles"]), (None, [post], payload["oracles"]))
+
+    def test_the_text_lists_oracles_and_a_row_per_stage(self):
+        shas = self.build()
+        code, out, err = run_config(["hub", "reports", "--task", "T072"], self.repo)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.split(LF)
+        self.assertEqual(lines[:6], [
+            "## T072 doc",
+            "- 基准测试：v1 %s（2025-12-01T00:00:00Z）；v2 %s（2025-12-01T01:00:00Z）；v10 %s（2025-12-01T02:00:00Z）；门禁文件 "
+            "tests/test_gate_t072_baseline.py" % (shas["v1"][:10], shas["v2"][:10], shas["v10"][:10]),
+            "| 阶段 | 工人 | 报告 | 历史报告 | 断点 | 证据文件 | 变异 |", "|---|---|---|---|---|---|---|",
+            "| T072 | womovie-c8 | 无 | 0 | 19 字节 | 0 | - |", "| T072-1-plan | planner-opus | 目录不在 | 0 | 目录不在 | 0 | - |"])
+        self.assertEqual(len(lines), 4 + 10 + 1)
+        self.assertIn("| T072-3-gate-pre | gate-sonnet | 24 字节 | 2 | 无 | 1 | - |", lines)
+        self.assertIn("| T072-6-gate-post | gate-sonnet | 16 字节 | 0 | 0 字节 | 5 | 抓住 2、漏掉 1、跳过 0、出错 0 |", lines)
+        self.assertEqual(run_config(["hub", "reports", "--task", "T072", "--stage", "T072-6j-jev"], self.repo)[1].split(LF)[4:],
+                         ["| T072-6j-jev | jev-judge | 无 | 0 | 无 | 0 | - |", ""])
+        # 没有基准测试时 slug 是 None，写成 -
+        report_file(self.mailbox, "T080-1-plan/report.md", "x")
+        self.assertEqual(run_config(["hub", "reports", "--task", "T080"], self.repo)[1].split(LF)[:2], ["## T080 -", "- 基准测试：无"])
+
+    def test_reports_are_capped_at_200_kb_on_a_character_boundary(self):
+        limit = kit_roles.HUB_REPORT_LIMIT
+        self.assertEqual(limit, 200 * 1024)
+        report_file(self.mailbox, "T080-1-plan/report.md", "a" * (limit - 1) + "中" + "b" * 10)
+        report_file(self.mailbox, "T080-1-plan/state.md", "c" * limit)
+        report_file(self.mailbox, "T080-2-contract/report.md", "a" * (limit - 2) + "中")
+        report_file(self.mailbox, "T080-2-contract/state.md", bytes([0x41, 0xFF, 0xE4, 0xB8, 0x41, 0xED, 0xA0, 0x80, 0x0A]))
+        (self.mailbox / "tasks" / "T080-3-gate-pre" / "report.md").mkdir(parents=True)
+        payload = self.reports("--task", "T080")
+        plan = self.stage(payload, "T080-1-plan")
+        # 截点落在“中”的第二个字节：退到它的开头，整个字不交；bytes 是文件的字节数
+        self.assertEqual((plan["report"]["text"], plan["report"]["bytes"], plan["report"]["truncated"]), ("a" * (limit - 1), limit + 12, True))
+        self.assertEqual((len(plan["state"]["text"]), plan["state"]["bytes"], plan["state"]["truncated"]), (limit, limit, False))
+        contract = self.stage(payload, "T080-2-contract")
+        # 超出一个字节、截点落在最后一个字的末字节上：退两个字节
+        self.assertEqual((contract["report"]["text"], contract["report"]["truncated"]), ("a" * (limit - 2), True))
+        self.assertEqual(contract["state"]["text"], "A" + chr(0xFFFD) * 2 + "A" + chr(0xFFFD) * 3 + LF)
+        self.assertIsNone(self.stage(payload, "T080-3-gate-pre")["report"])  # 目录冒充的 report.md 不算
+        # 文字照样标出截断（字节数是文件的）；正好 200 KB 的不标
+        lines = run_config(["hub", "reports", "--task", "T080"], self.repo)[1].split(LF)
+        self.assertIn("| T080-1-plan | planner-opus | %d 字节（截断） | 0 | %d 字节 | 0 | - |" % (limit + 12, limit), lines)
+
+    def test_the_mutation_summary_takes_the_newest_readable_record(self):
+        report_file(self.mailbox, "T080-6-gate-post/evidence/mutate-5/mutations.json", bytes([0xEF, 0xBB, 0xBF, 0x7B, 0x7D]))  # BOM
+        report_file(self.mailbox, "T080-6-gate-post/evidence/mutate-4/mutations.json", "[1, 2]")
+        report_file(self.mailbox, "T080-6-gate-post/evidence/mutate-3/mutations.json", bytes([0x7B, 0xFF, 0x7D]))
+        (self.mailbox / "tasks" / "T080-6-gate-post" / "evidence" / "mutate-6" / "mutations.json").mkdir(parents=True)
+        report_file(self.mailbox, "T080-6-gate-post/evidence/mutate-2/mutations.json", mutations_json(
+            {"caught": "2", "missed": 1.0, "skipped": True, "error": 12345678901234567890},
+            [{"id": 1, "name": None, "status": "caught"}, "不是对象", {"id": "M02"}]))
+        report_file(self.mailbox, "T080-6-gate-post/evidence/mutate-1/mutations.json", mutations_json({"caught": 1}, []))
+        report_file(self.mailbox, "T080-6j-jev/evidence/mutate-1/mutations.json", mutations_json("不是对象", "不是列表"))
+        report_file(self.mailbox, "T080-7-audit-post/evidence/mutate-1", "不是目录")
+        payload = self.reports("--task", "T080")
+        self.assertEqual(self.stage(payload, "T080-6-gate-post")["mutation"], {
+            "record": "evidence/mutate-2/mutations.json", "caught": None, "missed": None, "skipped": None, "error": 12345678901234567890,
+            "results": [{"id": None, "name": None, "status": "caught"}, {"id": "M02", "name": None, "status": None}]})
+        self.assertEqual(self.stage(payload, "T080-6j-jev")["mutation"], {
+            "record": "evidence/mutate-1/mutations.json", "caught": None, "missed": None, "skipped": None, "error": None, "results": []})
+        self.assertIsNone(self.stage(payload, "T080-7-audit-post")["mutation"])
+
+    def test_usage_errors_come_before_the_repository_and_unknown_tasks_exit_2(self):
+        self.build()
+        plain = self.work / "plain"
+        plain.mkdir()
+        for value in ("T07", "T0721234", "t072", "T072" + LF, "T072-6-gate-post"):
+            for repo in (self.repo, plain):
+                self.assertEqual(run_config(["hub", "reports", "--task", value], repo),
+                                 (2, "", "ERROR: 任务号要是 T 加 3 到 6 位数字：%s" % value + LF), (value, repo))
+        for value in ("T073-6-gate-post", "6-gate-post", "T072", "T072-8-x", "T072-6-gate-post" + LF, "t072-6-gate-post"):
+            for repo in (self.repo, plain):
+                self.assertEqual(run_config(["hub", "reports", "--task", "T072", "--stage", value], repo),
+                                 (2, "", "ERROR: --stage 要是 T072 的一个阶段的全名，例如 T072-6-gate-post：%s" % value + LF), (value, repo))
+        code, out, err = run_config(["hub", "reports", "--task", "T072", "--json"], plain)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("ERROR: 不在 Git 仓库里", err)
+        self.assertEqual(run_config(["hub", "reports", "--json"], self.repo)[0], 2)  # --task 是必填的，argparse 拦下
+        report_file(self.mailbox, "T090", "不是目录")
+        for task in ("T073", "T090"):
+            self.assertEqual(run_config(["hub", "reports", "--task", task, "--json"], self.repo),
+                             (2, "", "ERROR: 信箱里没有主任务 %s 的目录（tasks/%s 与它的九个阶段都不在）" % (task, task) + LF), task)
+
+    def test_it_reads_no_config_waits_for_no_lock_and_writes_nothing(self):
+        self.build()
+        self.write({"runtimes": {"pi": {"adapter": "nope"}}})
+
+        def snapshot():
+            return sorted((str(path.relative_to(self.repo / ".agent")), path.read_bytes() if path.is_file() else None)
+                          for path in (self.repo / ".agent").rglob("*"))
+
+        before = snapshot()
+        with kit_config.ConfigLock(pd.Repo.discover(str(self.repo))):
+            for argv in (["--task", "T072"], ["--task", "T072", "--json"], ["--task", "T072", "--stage", "T072-3-gate-pre", "--json"]):
+                self.assertEqual(run_config(["hub", "reports", *argv], self.repo)[0], 0, argv)
+        self.assertEqual(snapshot(), before)
+
+
 # --- config hub reply（r3 第 231 轮，站主回信）--------------------------------------------------------
 
 #: 站主收件箱里的信：(msg-id, 盒子, 发信人, task-id, 类型)；task-id 是 None 的那封头部没有这一行

@@ -4,14 +4,14 @@
 // deps 只给契约用：用例当时换掉的 sweep_gates、rehearse_landing、调度器的 find_bun 与 read_kernel_impl、ts_install_if_stale 的 runner，以及
 // 几个时限照记录注入；生产调用方不传。门禁基准在临时 worktree 里真跑：Python 是 subprocess.run 加 timeout（超时只杀 pytest 本身），这里照
 // accept.ts 的先例经 runSupervised，超时整棵树一起结束（计划第 10 节）。
-import { mkdtempSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { readText, removeTempDir, writeTextAtomic } from "@themis/base/fsutil";
 import { findBunOnPath, withFileLock } from "@themis/base/native";
 import { pyCaught } from "@themis/base/pyexc";
-import { PyCrash, pyGet, pyItem, pyPercentD, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
+import { PyCrash, pyGet, pyItem, pyIter, pyPercentD, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { pyDecodeUtf8Replace } from "@themis/base/pyio";
 import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { pathMkdir } from "@themis/base/pyos";
@@ -30,11 +30,11 @@ import { HubError } from "./errors.ts";
 import { attemptBase } from "./gatepost.ts";
 import { regressionCheckIds, withHeavyLane } from "./heavy.ts";
 import { git, hubImpl } from "./kernel.ts";
-import { OWN_GATES_NOTE, coveredChecks, landedMeanwhile, landingBaseProblem, landingChain, onBranch, ownGatesOnly } from "./land.ts";
+import { NET_MERGE_NOTE, OWN_GATES_NOTE, coveredChecks, landedMeanwhile, landingBaseProblem, landingCandidate, landingChain, netMergeTree, onBranch, ownGatesOnly } from "./land.ts";
 import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { REGRESSION_SECONDS_PER_GATE } from "./prompt.ts";
 import { KERNEL_IMPL_PATH, kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
-import { type ExecDeps, REAL_EXEC_DEPS, attemptContract, checkLabel, checksLog, execMarks, runMerged, scratchWorktree } from "./runexec.ts";
+import { type ExecDeps, REAL_EXEC_DEPS, attemptContract, checkLabel, checksLog, execMarks, runGit, runMerged, scratchWorktree } from "./runexec.ts";
 import { gateFile } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
@@ -341,6 +341,54 @@ export function rehearsalSeconds(hub: Hub): number {
   return Number(total);
 }
 
+const ATTEMPT_NAME_RE = /^attempt-([0-9]+)$/;
+
+function attemptNameNumber(name: string): bigint | null {
+  const match = ATTEMPT_NAME_RE.exec(name);
+  return match ? BigInt(match[1] as string) : null;
+}
+
+const execStageStatus = (ts: PyDict): PyValue => pyGet(or(pyGet(or(pyGet(ts, "stages"), new Map()), "5-exec"), new Map()), "status");
+
+/**
+ * kit_hub.attempt_superseded（第 240 轮，候选 #125）：这个 attempt 已被取代就交回原因：执行端已经派出去在跑新的 attempt（5-exec 是 assigned，exec_running）、
+ * 同一合同族下有号更大的 attempt 目录（newer_attempt），或返工链里已有从它返工的一环（reworked）。12-03 T094 合入后给 T093 补排的落地预演，预演的是
+ * attempt-002，那时 attempt-003 已经在跑执行检查，白占车道 22 分钟。
+ */
+export function attemptSuperseded(hub: Hub, ts: PyDict, runDir: string): string | null {
+  if (execStageStatus(ts) === "assigned") return "exec_running";
+  const mine = attemptNameNumber(purePathName(runDir));
+  const runs = purePathStr(hub.repo, ".agent", "runs", pyStrValue(pyItem(ts, "contract_task")));
+  if (mine !== null && isKind(runs, "dir") && readdirSync(runs).some((name) => (attemptNameNumber(name) ?? 0n) > mine && isKind(purePathStr(runs, name), "dir"))) {
+    return "newer_attempt";
+  }
+  if (pyIter(or(pyGet(ts, "rework_chain"), [])).some((link) => link instanceof Map && pyEq(link.get("from") ?? null, purePathName(runDir)))) return "reworked";
+  return null;
+}
+
+/**
+ * kit_hub.rehearsal_superseded（第 240 轮，候选 #125）：后台的落地预演只给最新、过了检查的 attempt 排车道（见 attemptSuperseded）。交回原因，不用排就是 null。
+ */
+export function rehearsalSuperseded(hub: Hub, ts: PyDict): string | null {
+  const exec = pyItem(ts, "exec");
+  const runDir = pyGet(exec, "run_dir");
+  if (!pyTruthy(runDir) || !pyTruthy(pyGet(exec, "check_ok"))) return null; // rehearseLanding 自己就不预演
+  return attemptSuperseded(hub, ts, pathArg(runDir));
+}
+
+/**
+ * kit_hub.rehearsal_dropped（第 240 轮，候选 #125）：落地预演排到车道时再读一遍盘上的状态。排队期间同一任务的另一份预演已经在这个末端上预演过这个候选
+ * （covered），这一份就不跑：车道里同任务、同标签的重复项合成一份。给已交付的候选排的（后台的预演，5-exec 是 delivered）另按盘上的状态再看一遍它有没有
+ * 在排队期间被取代；执行端交付时那一份（5-exec 还是 assigned）预演的就是刚跑完的 attempt。
+ */
+export function rehearsalDropped(hub: Hub, ts: PyDict, tip: string, runDir: string): string | null {
+  const disk = or(pyGet(hub.loadState().tasks(), pyItem(ts, "task") as string), new Map()) as PyDict;
+  const seen = or(pyGet(disk, "rehearsal"), new Map());
+  if (pyEq(pyGet(seen, "head"), tip) && pyEq(pyGet(seen, "run_dir"), runDir)) return "covered";
+  if (execStageStatus(ts) !== "delivered" || !pyTruthy(disk)) return null;
+  return attemptSuperseded(hub, disk, runDir);
+}
+
 /**
  * 落地预演（第 30 轮）：在临时 worktree 里照结项的做法拼出“当前末端 + 基准测试 + 返工链 + 候选”，跑全部门禁基准。分支在任务期间没动、
  * 或者这个候选在这个末端上预演过，就不预演（交回 None）；否则交回（通过与否, 摘要），结果记在 ts["rehearsal"]。
@@ -374,12 +422,18 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
   let flaky = false;
   let rerunCount = 0;
   let ranChecks: string[] = []; // 第 232 轮：门禁基准之后接着跑过的合同检查
+  let dropped: string | null = null;
+  // 第 240 轮（候选 #123）：逐个挑不上的返工提交、是否按净改动拼了树
+  const oracle = pyGet(pyItem(ts, "oracle"), "sha");
+  let failed: PyValue = null;
+  let netted = false;
   await scratchWorktree(hub, "rehearse", tip, async (path) => {
     for (const sha of commits) {
       if (onBranch(hub, sha, path) || emptyCommit(hub, sha as string)) continue;
       const [code, out] = runMerged(["git", "cherry-pick", "-x", sha as string], path);
       if (code !== 0) {
         problem = `提交 ${short(sha)} 挑不到末端 ${short(tip)} 上：${LF}${tail(pyDecodeUtf8Replace(out), 8n)}`;
+        failed = pyEq(sha, oracle) ? null : sha;
         break;
       }
     }
@@ -389,11 +443,24 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
       const [code, out] = runMerged(["git", "apply", "--3way", "--whitespace=nowarn", patch], path);
       if (code !== 0) problem = `候选补丁（${purePathName(runDir)}）打不到末端 ${short(tip)} 上：${LF}${tail(pyDecodeUtf8Replace(out), 8n)}`;
     }
+    // 第 240 轮（候选 #123）：返工链挑不上、在挑到一半的末端上（同结项的 landNetChange）净改动合得上：用合并出的树，候选补丁已在其中
+    const net = failed !== null ? netMergeTree(ts, pyStrip(git(["rev-parse", "HEAD"], path)), path) : null;
+    if (net !== null) {
+      runGit(["cherry-pick", "--abort"], path, "ignore");
+      git(["read-tree", "--reset", "-u", net], path);
+      [problem, netted] = [null, true];
+      await hub.appendEvent("landing.net_merged", [["task", pyItem(ts, "task")], ["where", "rehearsal"], ["link", failed], ["tree", net]]);
+    }
     if (problem === null) {
       // 拼好就取（git apply --3way 把候选也写进了索引）：门禁在这个 worktree 里跑，跑完的索引不一定还是这棵树
       tree = pyStrip(git(["write-tree"], path));
       const contract = attemptContract(runDir);
-      const [code, out, tests, ids, rerun, checks, results] = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => {
+      const swept = await withHeavyLane(hub, "落地预演", pyItem(ts, "task"), async () => {
+        dropped = rehearsalDropped(hub, ts, tip, runDir); // 第 240 轮（候选 #125）
+        if (dropped !== null) {
+          await hub.appendEvent("landing.rehearsal_skipped", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["why", dropped]]);
+          return null;
+        }
         const [gateCode, gateOut, gateTests] = await deps.sweepGates(path, deps.sweepSeconds);
         // 第 208 轮（候选 #87②）：T068 与 T071 的预演都红在环境上（T071 那次 13 条都是 esbuild 读 %TEMP% 撞上占用），红的不多就当场单跑
         const failed = gateCode > 0 ? failedGateIds(gateOut) : [];
@@ -403,6 +470,8 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
         const checked = picked.length ? await deps.runContractChecks(hub, path, (contract as PyDict).get("setup") as PyValue[], picked) : [];
         return [gateCode, gateOut, gateTests, failed, again, picked, checked] as const;
       }, deps);
+      if (swept === null) return;
+      const [code, out, tests, ids, rerun, checks, results] = swept;
       ranTests = tests;
       // 第 205 轮（候选 #87）：全文每次覆盖写一份。T068 在 11-22 18:39Z 的预演红了 17 条，信里只有最后 15 行、临时 worktree 跑完就删
       const task = pyStrValue(pyItem(ts, "task"));
@@ -410,6 +479,7 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
       keepSweepOutput(purePathStr(hub.taskDir(task), "rehearsal.log"),
         results.length ? `${log}${LF}=== 合同的检查（integrate 在这棵树上还要跑的）===${LF}${checksLog(results)}` : log);
       summary =`末端 ${short(tip)} 加上 ${purePathName(runDir)} 的候选，全部门禁基准（${tests.length} 份）：${pyStrip(tail(out, 1n)) || "没有输出"}`;
+      if (netted) summary += NET_MERGE_NOTE.replace("%s", short(failed));
       flaky = rerun !== null && rerun[0] === 0;
       rerunCount = ids.length;
       if (flaky) {
@@ -429,6 +499,7 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
       }
     }
   }, deps);
+  if (dropped !== null) return null;
   const ok = problem === null;
   const record = new Map<string, PyValue>([["head", tip], ["run_dir", runDir], ["ok", ok], ["at", utcNow()]]);
   if (ok && flaky) {
@@ -497,23 +568,6 @@ export function dirtyLandingPaths(hub: Hub, ts: PyDict): string[] {
   return [...landing].filter((name) => dirty.has(name)).sort(cmpCodePoints);
 }
 
-/** 过了检查的候选：（attempt 目录, candidate.json 的 base, tree）；没有、读不出或缺 base、tree 时为 null（第 221 轮）。 */
-function landingCandidate(ts: PyDict): [string, string, string] | null {
-  const given = pyGet(pyItem(ts, "exec"), "run_dir");
-  if (!pyTruthy(given) || !pyTruthy(pyGet(pyItem(ts, "exec"), "check_ok"))) return null;
-  const runDir = pathArg(given);
-  let candidate: PyValue;
-  try {
-    candidate = loads(readText(purePathStr(runDir, "candidate.json")) || "{}");
-  } catch (error) {
-    if (!pyCaught(error, ["ValueError"])) throw error;
-    return null;
-  }
-  const [base, tree] = candidate instanceof Map ? [pyGet(candidate, "base"), pyGet(candidate, "tree")] : [null, null];
-  if (!(typeof base === "string" && base && typeof tree === "string" && tree)) return null;
-  return [runDir, base, tree];
-}
-
 /** 在主工作区跑一条带 -z、列文件名的 git 命令，交回按 NUL 切开的名字（不受 core.quotepath 影响）；失败抛 HubError（第 221 轮）。 */
 function gitNames(hub: Hub, args: readonly string[]): string[] {
   return git(args, hub.repo).split(NUL).filter((name) => name !== "");
@@ -549,7 +603,11 @@ export async function warnDirtyLanding(hub: Hub, ts: PyDict, why: string): Promi
 export async function rehearseAndTell(hub: Hub, state: HubState, ts: PyDict, why: string,
   deps: Pick<SweepDeps, "rehearseLanding"> = REAL_SWEEP_DEPS): Promise<void> {
   const seen = new Map(or(pyGet(ts, "rehearsal"), new Map()) as PyDict);
-  const rehearsed = await deps.rehearseLanding(hub, ts);
+  const superseded = rehearsalSuperseded(hub, ts); // 第 240 轮（候选 #125）
+  if (superseded !== null) {
+    await hub.appendEvent("landing.rehearsal_skipped", [["task", pyItem(ts, "task")], ["run_dir", pyItem(pyItem(ts, "exec"), "run_dir")], ["why", superseded]]);
+  }
+  const rehearsed = superseded === null ? await deps.rehearseLanding(hub, ts) : null;
   const warned = await warnDirtyLanding(hub, ts, why);
   if (rehearsed === null) {
     if (warned) await hub.saveState(state);

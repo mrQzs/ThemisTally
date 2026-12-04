@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://themis-tally.invalid/schemas/hub-reports-v1.schema.json",
+  "title": "config hub reports --json（第 240 轮，路线图 C7）：一个主任务的各版基准测试、协调人与九个阶段的报告与断点（每份最多 200 KB）、历史报告的份数、阶段目录与证据目录的文件清单、最近一次变异的摘要；--stage 时 coordinator 是 null、stages 只有那一个",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task",
+    "slug",
+    "oracles",
+    "coordinator",
+    "stages"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "hub-reports.v1"
+    },
+    "task": {
+      "type": "string",
+      "pattern": "^T[0-9]{3,6}$"
+    },
+    "slug": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "oracles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/oracle"
+      }
+    },
+    "coordinator": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/stage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/stage"
+      }
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "oracle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "version",
+        "commit",
+        "committed_at",
+        "gate_file"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^refs/themis/oracle/[^/]+/v[0-9]+$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "commit": {
+          "type": "string"
+        },
+        "committed_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/utc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gate_file": {
+          "type": "string"
+        }
+      }
+    },
+    "text": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "bytes",
+            "truncated"
+          ],
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "bytes",
+        "modified_at"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modified_at": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "bytes",
+        "modified_at"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modified_at": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    },
+    "count": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mutation": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "record",
+            "caught",
+            "missed",
+            "skipped",
+            "error",
+            "results"
+          ],
+          "properties": {
+            "record": {
+              "type": "string"
+            },
+            "caught": {
+              "$ref": "#/$defs/count"
+            },
+            "missed": {
+              "$ref": "#/$defs/count"
+            },
+            "skipped": {
+              "$ref": "#/$defs/count"
+            },
+            "error": {
+              "$ref": "#/$defs/count"
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/label"
+                  },
+                  "name": {
+                    "$ref": "#/$defs/label"
+                  },
+                  "status": {
+                    "$ref": "#/$defs/label"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "worker",
+        "exists",
+        "report",
+        "report_history",
+        "state",
+        "files",
+        "evidence",
+        "mutation"
+      ],
+      "properties": {
+        "stage": {
+          "type": "string"
+        },
+        "worker": {
+          "type": "string"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "report": {
+          "$ref": "#/$defs/text"
+        },
+        "report_history": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/text"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        },
+        "mutation": {
+          "$ref": "#/$defs/mutation"
+        }
+      }
+    }
+  }
+}

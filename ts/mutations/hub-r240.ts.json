@@ -1,0 +1,213 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r240.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS 漏了字段不看工作目录里的清单文件",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "  const implied = neither ? impliedGateSpec(workspace) : null;",
+      "new": "  const implied = null;"
+    },
+    {
+      "name": "T02 TS 没有变异的清单文件也认",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "  return isDict(data) && pyTruthy(pyGet(data, \"mutations\")) ? data : null;",
+      "new": "  return isDict(data) ? data : null;"
+    },
+    {
+      "name": "T03 TS 清单文件不在也去读",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "  if (isSymlink(path) || !isFile(path)) return null;",
+      "new": "  if (false) return null;"
+    },
+    {
+      "name": "T04 TS 坏 JSON 不当没有",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "    if (!(error instanceof PyUnicodeDecodeError) && !isValueError(error)) throw error;\n    return null;\n  }\n  return isDict(data)",
+      "new": "    if (!(error instanceof PyUnicodeDecodeError)) throw error;\n    return null;\n  }\n  return isDict(data)"
+    },
+    {
+      "name": "T05 TS 交了内联的也看文件",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "  const neither = pyGet(output, \"mutation_spec_file\") === null && given === null;",
+      "new": "  const neither = pyGet(output, \"mutation_spec_file\") === null;"
+    },
+    {
+      "name": "T06 TS 退回的话不写补交那句",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "${neither ? GATE_SPEC_RESUBMIT : \"\"}`",
+      "new": "`"
+    },
+    {
+      "name": "T07 TS 照文件认了不记 spec_implied",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "    dict(pyItem(ts, \"gate_post\")).set(\"spec_implied\", true);\n",
+      "new": ""
+    },
+    {
+      "name": "T08 TS 照文件认了不记账本",
+      "file": "ts/packages/hub/src/gatepost.ts",
+      "old": "    await hub.appendEvent(\"gate_post.spec_implied\", [[\"task\", pyItem(ts, \"task\")], [\"file\", GATE_SPEC_FILE]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T09 TS 执行端在跑新的 attempt 也排",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  if (execStageStatus(ts) === \"assigned\") return \"exec_running\";\n",
+      "new": ""
+    },
+    {
+      "name": "T10 TS 不是目录的 attempt 也算更新的",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "(attemptNameNumber(name) ?? 0n) > mine && isKind(purePathStr(runs, name), \"dir\")",
+      "new": "(attemptNameNumber(name) ?? 0n) > mine"
+    },
+    {
+      "name": "T11 TS 号相同的也算更新的",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "(attemptNameNumber(name) ?? 0n) > mine &&",
+      "new": "(attemptNameNumber(name) ?? 0n) >= mine &&"
+    },
+    {
+      "name": "T12 TS 已从它返工的也排",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  if (pyIter(or(pyGet(ts, \"rework_chain\"), [])).some((link) => link instanceof Map && pyEq(link.get(\"from\") ?? null, purePathName(runDir)))) return \"reworked\";\n",
+      "new": ""
+    },
+    {
+      "name": "T13 TS 后台预演不看是否被取代",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  const rehearsed = superseded === null ? await deps.rehearseLanding(hub, ts) : null;",
+      "new": "  const rehearsed = await deps.rehearseLanding(hub, ts);"
+    },
+    {
+      "name": "T14 TS 被取代的不记账本",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "    await hub.appendEvent(\"landing.rehearsal_skipped\", [[\"task\", pyItem(ts, \"task\")], [\"run_dir\", pyItem(pyItem(ts, \"exec\"), \"run_dir\")], [\"why\", superseded]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T15 TS 进车道时不合并重复项",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "        dropped = rehearsalDropped(hub, ts, tip, runDir); // 第 240 轮（候选 #125）",
+      "new": "        dropped = null;"
+    },
+    {
+      "name": "T16 TS 合掉的不记账本",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "          await hub.appendEvent(\"landing.rehearsal_skipped\", [[\"task\", pyItem(ts, \"task\")], [\"run_dir\", runDir], [\"why\", dropped]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T17 TS 排队期间已预演过的照跑",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  if (pyEq(pyGet(seen, \"head\"), tip) && pyEq(pyGet(seen, \"run_dir\"), runDir)) return \"covered\";\n",
+      "new": ""
+    },
+    {
+      "name": "T18 TS 执行端交付时那一份也按盘上的状态挡",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  if (execStageStatus(ts) !== \"delivered\" || !pyTruthy(disk)) return null;",
+      "new": "  if (!pyTruthy(disk)) return null;"
+    },
+    {
+      "name": "T19 TS 进车道时不再看是否被取代",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  return attemptSuperseded(hub, disk, runDir);",
+      "new": "  return null;"
+    },
+    {
+      "name": "T20 TS 进车道时看内存里的旧状态",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "  return attemptSuperseded(hub, disk, runDir);",
+      "new": "  return attemptSuperseded(hub, ts, runDir);"
+    },
+    {
+      "name": "T21 TS 预演挑不上时不按净改动拼",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "    const net = failed !== null ? netMergeTree(ts, pyStrip(git([\"rev-parse\", \"HEAD\"], path)), path) : null;",
+      "new": "    const net = null;"
+    },
+    {
+      "name": "T22 TS 预演摘要不说按净改动拼的",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "      if (netted) summary += NET_MERGE_NOTE.replace(\"%s\", short(failed));\n",
+      "new": ""
+    },
+    {
+      "name": "T23 TS 预演按净改动拼了不记账本",
+      "file": "ts/packages/hub/src/sweep.ts",
+      "old": "      await hub.appendEvent(\"landing.net_merged\", [[\"task\", pyItem(ts, \"task\")], [\"where\", \"rehearsal\"], [\"link\", failed], [\"tree\", net]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T24 TS 基准测试不在候选的基线里也拼",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  if (runGit([\"merge-base\", \"--is-ancestor\", argText(oracle), base], where, \"ignore\").status !== 0) return null;\n",
+      "new": ""
+    },
+    {
+      "name": "T25 TS 三方合并有冲突也当干净",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  if (proc.status !== 0) return null;\n  return pyStrip(pyDecodeUtf8Replace(proc.stdout)",
+      "new": "  return pyStrip(pyDecodeUtf8Replace(proc.stdout)"
+    },
+    {
+      "name": "T26 TS 三方合并拿候选的基线当基准",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "`--merge-base=${pyStrValue(oracle)}`",
+      "new": "`--merge-base=${base}`"
+    },
+    {
+      "name": "T27 TS 结项挑不上时不按净改动拼",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "        if (await landNetChange(hub, ts, chain.slice(index))) return null; // 第 240 轮（候选 #123）\n",
+      "new": ""
+    },
+    {
+      "name": "T28 TS 合不上也记成按净改动落地",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  if (tree === null) return false;\n",
+      "new": ""
+    },
+    {
+      "name": "T29 TS 按净改动落地的记成 cherry-pick",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "    markLanded(link, \"net-merge\");",
+      "new": "    markLanded(link, \"cherry-pick\");"
+    },
+    {
+      "name": "T30 TS 结项按净改动落地不记 rework.landed",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "    await hub.appendEvent(\"rework.landed\", [[\"task\", pyItem(ts, \"task\")], [\"sha\", pyItem(link, \"commit\")], [\"how\", \"net-merge\"]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T31 TS 结项按净改动落地不记 landing.net_merged",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  await hub.appendEvent(\"landing.net_merged\", [[\"task\", pyItem(ts, \"task\")], [\"where\", \"landing\"], [\"link\", pyItem(rest[0] as PyValue, \"commit\")], [\"tree\", tree]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T32 TS integrate 不加净改动的参数",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  const pd: Pick<LandDeps, \"runPd\"> = net.length ? { runPd: (h, args, seconds) => deps.runPd(h, [...args, ...net], seconds) } : deps;",
+      "new": "  const pd: Pick<LandDeps, \"runPd\"> = deps;"
+    },
+    {
+      "name": "T33 TS integrate 不按基准测试合",
+      "file": "ts/packages/hub/src/land.ts",
+      "old": "  return [\"--merge-base\", pyStrValue(pyItem(pyItem(ts, \"oracle\"), \"sha\")), ...trailers];",
+      "new": "  return trailers;"
+    }
+  ]
+}

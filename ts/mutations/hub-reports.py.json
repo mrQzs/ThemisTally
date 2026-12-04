@@ -1,0 +1,123 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "tests/test_kernel_impl.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "HubReports or config_handoff or config_and_plugins_leaf"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "P01 schema_version 写错",
+      "file": "scripts/kit_roles.py",
+      "old": "HUB_REPORTS_SCHEMA = \"hub-reports.v1\"",
+      "new": "HUB_REPORTS_SCHEMA = \"hub-reports.v0\""
+    },
+    {
+      "name": "P02 恰好 200 KB 也算截断",
+      "file": "scripts/kit_roles.py",
+      "old": "truncated = len(data) > HUB_REPORT_LIMIT",
+      "new": "truncated = len(data) >= HUB_REPORT_LIMIT"
+    },
+    {
+      "name": "P03 截点不退到字符开头（留下半个字）",
+      "file": "scripts/kit_roles.py",
+      "old": "while cut > HUB_REPORT_LIMIT - 3 and data[cut] & 0xC0 == 0x80:",
+      "new": "while False:"
+    },
+    {
+      "name": "P04 历史报告不核编号（report.x.md 也算）",
+      "file": "scripts/kit_roles.py",
+      "old": "HUB_REPORT_HISTORY_RE = re.compile(\"report[.][0-9]+[.]md\")",
+      "new": "HUB_REPORT_HISTORY_RE = re.compile(\"report[.].+[.]md\")"
+    },
+    {
+      "name": "P05 合同族只比主任务号的前缀（T0721 的基准测试也算进来）",
+      "file": "scripts/kit_roles.py",
+      "old": "prefix = task.lower() + \"-\"",
+      "new": "prefix = task.lower()"
+    },
+    {
+      "name": "P06 基准测试按 ref 的字面排（v10 排到 v2 前面）",
+      "file": "scripts/kit_roles.py",
+      "old": "found.sort(key=lambda item: (item[0], item[1]))",
+      "new": "found.sort(key=lambda item: item[1])"
+    },
+    {
+      "name": "P07 变异取最早的一份",
+      "file": "scripts/kit_roles.py",
+      "old": "names = sorted((name for name in os.listdir(str(root)) if name.startswith(\"mutate-\")), reverse=True)",
+      "new": "names = sorted(name for name in os.listdir(str(root)) if name.startswith(\"mutate-\"))"
+    },
+    {
+      "name": "P08 最新的一份读不出就不往下找",
+      "file": "scripts/kit_roles.py",
+      "old": "        record = _hub_mutation_record(root / name)\n        if record is None:\n            continue",
+      "new": "        record = _hub_mutation_record(root / name)\n        if record is None:\n            return None"
+    },
+    {
+      "name": "P09 布尔也算条数",
+      "file": "scripts/kit_roles.py",
+      "old": "return value if isinstance(value, int) and not isinstance(value, bool) else None",
+      "new": "return value if isinstance(value, int) else None"
+    },
+    {
+      "name": "P10 修改时刻四舍五入",
+      "file": "scripts/kit_roles.py",
+      "old": "time.gmtime(status.st_mtime_ns // 1000000000)",
+      "new": "time.gmtime(round(status.st_mtime_ns / 1000000000))"
+    },
+    {
+      "name": "P11 --stage 时也交协调人",
+      "file": "scripts/kit_roles.py",
+      "old": "\"coordinator\": _hub_report_stage(tasks, task, HUB_COORDINATOR) if stage is None else None,",
+      "new": "\"coordinator\": _hub_report_stage(tasks, task, HUB_COORDINATOR),"
+    },
+    {
+      "name": "P12 信箱里没有这个主任务也照答",
+      "file": "scripts/kit_roles.py",
+      "old": "    if not any(_hub_report_dir(tasks / name) for name in [task] + [name for name, _worker in stages]):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P13 先找仓库再核 --stage",
+      "file": "scripts/kit_roles.py",
+      "old": "    stage = None if args.stage is None else _hub_reports_stage(task, args.stage)\n    repo = _kc()._repo(args.repo)",
+      "new": "    repo = _kc()._repo(args.repo)\n    stage = None if args.stage is None else _hub_reports_stage(task, args.stage)"
+    },
+    {
+      "name": "P14 evidence 不往下一层",
+      "file": "scripts/kit_roles.py",
+      "old": "pending.append((prefix + name + \"/\", folder / name))",
+      "new": "pass"
+    },
+    {
+      "name": "P15 文字不标截断",
+      "file": "scripts/kit_roles.py",
+      "old": "\"（截断）\" if found[\"truncated\"] else \"\"",
+      "new": "\"\""
+    },
+    {
+      "name": "P16 转交名单漏了 stage",
+      "file": "scripts/pi_dispatch.py",
+      "old": "(\"config\", \"hub\", \"reports\"): (\"repo\", \"task\", \"stage\", \"json\"),",
+      "new": "(\"config\", \"hub\", \"reports\"): (\"repo\", \"task\", \"json\"),"
+    },
+    {
+      "name": "P17 坏字节不换成 U+FFFD",
+      "file": "scripts/kit_roles.py",
+      "old": "return {\"text\": data.decode(\"utf-8\", \"replace\"), \"bytes\": status.st_size, \"truncated\": truncated}",
+      "new": "return {\"text\": data.decode(\"latin-1\"), \"bytes\": status.st_size, \"truncated\": truncated}"
+    }
+  ]
+}

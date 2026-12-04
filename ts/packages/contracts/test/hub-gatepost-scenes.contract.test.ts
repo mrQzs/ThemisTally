@@ -160,11 +160,12 @@ describe("第 ⑤f 片：run_mutations（手写，注入 run_pd）", () => {
     expect(gate(0).get("equivalent")).toEqual(["等价：同一个字"]);
   });
 
-  it("清单：没有、空的、列满 expect_missed、交文件、孤立代理项（写存档时报 UnicodeEncodeError、留下空文件）", () => {
+  it("清单：没有（第 240 轮起工作目录里有清单文件就照它）、空的、列满 expect_missed、交文件、孤立代理项（写存档时报 UnicodeEncodeError、留下空文件）", () => {
     const sc = scene(BASE_FILES, (repo, wt) => {
       attempt(repo, []);
       put(wt, SPEC_FILE, JSON.stringify(SPEC2, null, 2));
     });
+    const bare = scene(BASE_FILES, (repo) => attempt(repo, []));
     const gate = { ran: true, ok: false, whitebox_seconds: 12.5 };
     const run = (output: Record<string, unknown>, inner: unknown[] = []): ProbeRequest =>
       flow("run_mutations", sc, [postTs(sc, { gate_post: gate }), sc.wt, stageDir(sc), output], { inner, replaced: ["run_pd"] });
@@ -173,15 +174,18 @@ describe("第 ⑤f 片：run_mutations（手写，注入 run_pd）", () => {
       { name: "改标题", file: "src/doc.py", old: "'old'", new: "'x'", expect_missed: ["W1", "W2"] },
       { name: "改返回", file: "src/doc.py", old: "return", new: "return ", expect_missed: ["W3", 1] }] };
     const results = agreeFlow([
-      run({}), run({ mutation_spec: { mutations: [] } }), run({ mutation_spec: [1] }), run({ mutation_spec: everywhere }),
+      run({}, [anchors(sc, 0, ANCHORS_OK), mutateCall(sc, 3600, RECORD_OK)]), run({ mutation_spec: { mutations: [] } }), run({ mutation_spec: [1] }),
+      run({ mutation_spec: everywhere }),
       run({ mutation_spec_file: SPEC_FILE }, [anchors(sc, 0, ANCHORS_OK), mutateCall(sc, 3600, RECORD_OK)]),
       run({ mutation_spec: { mutations: [{ name: `等价${C(0xd800)}`, file: "src/doc.py", old: "a", new: "b" }] } }),
       run({ mutation_spec: partly }, [anchors(sc, 0, ANCHORS_OK), mutateCall(sc, 3600, RECORD_OK)]),
+      flow("run_mutations", bare, [postTs(bare, { gate_post: gate }), bare.wt, stageDir(bare), {}], { replaced: ["run_pd"] }),
     ]);
     const shown = results.map((state) => returned(state));
-    expect(shown[0]).toEqual(["输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file"]);
-    expect(shown[1]).toEqual(shown[0]);
-    expect(shown[2]).toEqual(shown[0]);
+    expect([shown[0], (tsAfter(results[0]).get("gate_post") as PyDict).get("spec_implied")]).toEqual([[], true]);
+    expect(shown[1]).toEqual(["输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file"]);
+    expect(shown[2]).toEqual(shown[1]);
+    expect(shown[7]).toEqual(["输出里没有 mutation_spec（mutate --spec 的格式，至少一条变异），也没有 mutation_spec_file。上一回合的文件都在工作目录里，只补交缺的字段，不要重跑"]);
     expect(String((shown[3] as string[])[0])).toContain("等于声明等价：全漏。");
     expect(shown[4]).toEqual([]);
     expect(shown[5]).toBe("UnicodeEncodeError");

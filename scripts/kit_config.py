@@ -1727,7 +1727,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_roles_command("cmd_role"))
 
     p = sub.add_parser("hub", help="七端各岗位的绑定：show、set、unset；status 读 hub 的主任务与未读，letters 读一个主任务或一个收件人的信，"
-                                   "metrics 读各工人、各主任务的回合用量，turns 读一个主任务的逐回合记录；reply 是站主回一封站主收件箱里的信，"
+                                   "metrics 读各工人、各主任务的回合用量，turns 读一个主任务的逐回合记录，reports 读一个主任务的阶段报告与门禁证据；"
+                                   "reply 是站主回一封站主收件箱里的信，"
                                    "stop 停止一个主任务，"
                                    "budget 追加主任务的 attempt 预算，recheck 对主任务最近一次 attempt 重新核验，sweep 手动触发一次站主回归")
     actions = p.add_subparsers(dest="hub_action", required=True)
@@ -1750,6 +1751,12 @@ def build_parser() -> argparse.ArgumentParser:
                                          "花费与 token（数同 config hub metrics），载体照回合记录；--json 交 hub-turns.v1；只读回合记录与账本，不读配置")
     q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字，连同它九个阶段的回合；也可以给一个阶段，例如 T087-3-gate-pre")
     q.add_argument("--last", metavar="N", help="只要最后 N 个回合（1 到 1000，仍按时间先后）；合计照旧数全部")
+    q.add_argument("--json", action="store_true")
+    q = actions.add_parser("reports", help="一个主任务的门禁与审核材料（r3 第 240 轮）：各版基准测试、协调人与九个阶段的报告与断点（每份最多 "
+                                           "200 KB）、历史报告的份数、证据文件清单与最近一次变异的摘要；--json 交 hub-reports.v1；只读信箱的 "
+                                           "tasks/ 与 git 的 ref，不读配置")
+    q.add_argument("--task", required=True, help="主任务号：T 加 3 到 6 位数字，例如 T094")
+    q.add_argument("--stage", help="只要一个阶段：写全名，例如 T094-6-gate-post（这时不交协调人）")
     q.add_argument("--json", action="store_true")
     q = actions.add_parser("reply", help="站主回一封站主收件箱里的信（r3 第 231 轮）：校验与落信同 kit_hub.py send --type 回复，正文经 "
                                          "--body-b64 交；--dry-run --json 预览，--expect-state 带预览给的令牌执行；落信后记审计 .agent/audit/hub.jsonl")

@@ -19,6 +19,7 @@ import {
   QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
   adapterOf, entries, hubBinding, hubSide, idOk, shownValue,
 } from "./roles-check.ts";
+import { hubReportStages, hubReports, hubReportsExist, printHubReports } from "./roles-reports.ts";
 import { LOCAL_NAME, LOCAL_REL, type LocalRepo, checkLocal, lexists, localErrors, readLocal, runtimeCommand, shownCommand } from "./roles-local.ts";
 import { type ConfigTransaction, type WriteContext, withConfigTransaction, withConfigTransactions } from "./transaction.ts";
 import { ConfigError, loadConfig, validateConfig } from "./validate.ts";
@@ -64,6 +65,8 @@ export interface RolesArgs {
   readonly reason_b64?: string;
   /** hub recheck 的 --attempt（attempt 的目录名，没给是 null），r3 第 239 轮 */
   readonly attempt?: string | null;
+  /** hub reports 的 --stage（阶段的全名，没给是 null），r3 第 240 轮 */
+  readonly stage?: string | null;
   /** 启动器的 context：hub budget 与 hub recheck 另带 executable（pi_dispatch.TS_CONFIG_PYTHON：追加、重新核验时跑调度器用的 Python） */
   readonly context?: { readonly executable?: unknown };
   readonly host?: string | null;
@@ -701,6 +704,24 @@ function hubTurns(env: RolesEnv): number {
   return EXIT_OK;
 }
 
+/**
+ * kit_roles._hub_reports（r3 第 240 轮，路线图 C7）：一个主任务的基准测试、协调人与九个阶段的报告与断点、证据清单与变异摘要（roles-reports）。
+ * 用法错误（任务号、--stage）在找仓库之前报；信箱里这个主任务一个目录也没有时退出 2。
+ */
+function hubReportsCommand(env: RolesEnv): number {
+  const task = hubTaskArg(env.args.task ?? "");
+  const stage = env.args.stage ?? null;
+  if (stage !== null && !hubReportStages(task).includes(stage)) {
+    throw new ConfigError(`--stage 要是 ${task} 的一个阶段的全名，例如 ${task}-6-gate-post：${stage}`, EXIT_USAGE);
+  }
+  const { repo } = env.open();
+  if (!hubReportsExist(repo.agentDir, task)) throw new ConfigError(`信箱里没有主任务 ${task} 的目录（tasks/${task} 与它的九个阶段都不在）`, EXIT_USAGE);
+  const payload = hubReports(repo.root, repo.agentDir, task, stage);
+  if (env.args.json) return printJson(env.out, payload);
+  printHubReports(payload, env.out);
+  return EXIT_OK;
+}
+
 /** kit_roles._hub_letters_args：先核组合（--task、--to 至少给一个；--unread、--last 要和 --to 一起用），再依次核任务号、收件人、封数，都在找仓库之前。 */
 function hubLettersArgs(args: RolesArgs): { task: string | null; to: string | null; last: bigint | null } {
   const task = args.task ?? null;
@@ -999,6 +1020,7 @@ const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "hub letters": hubLetterList,
   "hub metrics": hubMetrics,
   "hub turns": hubTurns,
+  "hub reports": hubReportsCommand,
   "hub set": hubSet,
   "hub unset": hubUnset,
   "preset list": presetList,

@@ -7,7 +7,7 @@
 // PATH 前面放临时目录里的假 pi、claude（只解析、不运行），后面接原来的 PATH（git、python 要用）。凭据库设 off。
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { BODY_LIMIT } from "@themis/config/roles-binding";
@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Command, CONTEXT, RUNNERS, type Runner, gitRepo, normalize, run, shown, state } from "./config-cli.ts";
 import { REPO, removeDir, scratchDir } from "./harness.ts";
 import { git as fixtureGit } from "./repo-fixtures.ts";
+import { schemaErrors } from "./schemas.ts";
 
 const ROOT = realpathSync.native(scratchDir("roles-cmd"));
 const BIN = join(ROOT, "bin");
@@ -2169,4 +2170,251 @@ describe("hub recheck、hub sweep（r3 第 239 轮，站主重新核验 attempt�
   for (const [index, scene] of SOLVE_SCENES.entries()) {
     it(scene.name, () => agreeOnScene(scene, index), 600_000);
   }
+});
+
+// --- hub reports（r3 第 240 轮，路线图 C7）：一个主任务的基准测试、协调人与九个阶段的报告与断点、证据清单与变异摘要；只读信箱的 tasks/ 与
+// git 的 ref。输出里没有随机的部分，四种实现逐字节比（不经 normalize：修改时刻换成 <AT> 就比不出格式差异） -------------------------------------
+
+/** 修改时刻（秒，带小数：截成整秒向下取整）。 */
+const REPORT_MTIME = 1764547200.75;
+const REPORTS_KEYS = ["schema_version", "task", "slug", "oracles", "coordinator", "stages"];
+const REPORT_STAGE_KEYS = ["stage", "worker", "exists", "report", "report_history", "state", "files", "evidence", "mutation"];
+const REPORT_LIMIT = 200 * 1024;
+const FFFD = String.fromCharCode(0xfffd);
+const BOM = String.fromCharCode(0xfeff);
+
+const hubReports = (task: string, options: { stage?: string; json?: boolean } = {}): Command =>
+  roles(["hub", "reports"], ["--task", task, ...(options.stage !== undefined ? ["--stage", options.stage] : []), ...(options.json ? ["--json"] : [])],
+    { task, stage: options.stage ?? null, json: Boolean(options.json) });
+
+/** 信箱 tasks/ 下的一个文件，修改时刻定成 REPORT_MTIME。 */
+function reportFile(repo: string, rel: string, data: string | Uint8Array): void {
+  const path = join(mailboxOf(repo), "tasks", rel);
+  put(path, data);
+  utimesSync(path, REPORT_MTIME, REPORT_MTIME);
+}
+
+/** refs/themis/oracle/<族>/<版> 指向一个空树的提交，提交时刻是 unix 秒 when。 */
+function oracleRef(repo: string, family: string, version: string, when: number): void {
+  const done = spawnSync("git", ["commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `${family} ${version}`], {
+    cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_AUTHOR_DATE: `${when} +0000`, GIT_COMMITTER_DATE: `${when} +0000` },
+  });
+  if (done.status !== 0) throw new Error(`git commit-tree 失败：${done.stderr}`);
+  fixtureGit(repo, "update-ref", `refs/themis/oracle/${family}/${version}`, done.stdout.trim());
+}
+
+/** 一份 mutate --out 写的 mutations.json（只留本命令读的 counts 与 results，外加一项不读的 tree）。 */
+const mutationsJson = (counts: unknown, results: unknown): string => JSON.stringify({ tree: "C:/wt", counts, results }, null, 2);
+
+/**
+ * T072 的一套材料：协调人（brief、state）；门禁前段（两版 brief、当前与两份历史报告、evidence 下一份 diff）；战后门禁（报告、断点、变异清单，
+ * evidence 下白盒测试、三次变异：最新的没有 mutations.json、次新的有、最早的也有）；JEV 阶段的目录空着；别的阶段没有目录。基准测试 v1、v2、
+ * v10（按版本号排）与 T0721 的、名字不合规的各一个。
+ */
+function reportsMailbox(repo: string): void {
+  reportFile(repo, "T072/brief.md", "# T072 协调人" + LF);
+  reportFile(repo, "T072/state.md", "断点：等门禁" + LF);
+  reportFile(repo, "T072-3-gate-pre/brief.md", "第二版" + LF);
+  reportFile(repo, "T072-3-gate-pre/brief.1.md", "第一版" + LF);
+  reportFile(repo, "T072-3-gate-pre/report.md", "## 门禁前段" + LF + "通过" + CR + LF);
+  reportFile(repo, "T072-3-gate-pre/report.1.md", "旧" + LF);
+  reportFile(repo, "T072-3-gate-pre/report.2.md", "更旧" + LF);
+  reportFile(repo, "T072-3-gate-pre/report.x.md", "不算历史" + LF);
+  reportFile(repo, "T072-3-gate-pre/evidence/hotfix-20261201T000000Z.diff", "diff --git a/x b/x" + LF);
+  reportFile(repo, "T072-6-gate-post/report.md", "## 战后门禁" + LF);
+  reportFile(repo, "T072-6-gate-post/state.md", "");
+  reportFile(repo, "T072-6-gate-post/mutation-spec-20261202T000000000000Z.json", "{}");
+  reportFile(repo, "T072-6-gate-post/evidence/whitebox-20261202T000000000000Z.py", "def test_x(): pass" + LF);
+  reportFile(repo, "T072-6-gate-post/evidence/mutate-20261203T000000000000Z/M01.log", "还在跑" + LF);
+  reportFile(repo, "T072-6-gate-post/evidence/mutate-20261202T000000000000Z/M01.log", "caught" + LF);
+  reportFile(repo, "T072-6-gate-post/evidence/mutate-20261202T000000000000Z/mutations.json", mutationsJson(
+    { caught: 2, missed: 1, skipped: 0, error: 0 },
+    [{ id: "M01", name: "去掉检查", status: "caught", log: "M01.log" }, { id: "M02", name: "改坏次序", status: "missed" }, { id: "M03", name: "换掉常量", status: "caught" }]));
+  reportFile(repo, "T072-6-gate-post/evidence/mutate-20261201T000000000000Z/mutations.json", mutationsJson({ caught: 9, missed: 9, skipped: 9, error: 9 }, []));
+  mkdirSync(join(mailboxOf(repo), "tasks", "T072-6j-jev"), { recursive: true });
+  reportFile(repo, "T0721-6-gate-post/report.md", "别的主任务" + LF);
+  oracleRef(repo, "t072-doc", "v2", 1764550800);
+  oracleRef(repo, "t072-doc", "v10", 1764554400);
+  oracleRef(repo, "t072-doc", "v1", 1764547200);
+  oracleRef(repo, "t0721-doc", "v1", 1764547200);
+  oracleRef(repo, "t072-doc", "vx", 1764547200);
+}
+
+/** 边界：超过上限的报告（截点落在一个汉字中间）、恰好上限的断点、坏 UTF-8、目录冒充 report.md、多层 evidence、几种读不出或形状不对的 mutations.json。 */
+function reportsEdgeMailbox(repo: string): void {
+  reportFile(repo, "T080-1-plan/report.md", `${"a".repeat(REPORT_LIMIT - 1)}中${"b".repeat(10)}`);
+  reportFile(repo, "T080-1-plan/state.md", "c".repeat(REPORT_LIMIT));
+  reportFile(repo, "T080-2-contract/report.md", Buffer.from([0x41, 0xff, 0xe4, 0xb8, 0x41, 0xed, 0xa0, 0x80, 0x0a]));
+  reportFile(repo, "T080-2-contract/state.md", `${BOM}断点${LF}`);
+  mkdirSync(join(mailboxOf(repo), "tasks", "T080-3-gate-pre", "report.md"), { recursive: true });
+  reportFile(repo, "T080-3-gate-pre/evidence/a/b/深.log", "x");
+  reportFile(repo, "T080-3-gate-pre/evidence/a/浅.log", "xy");
+  reportFile(repo, "T080-3-gate-pre/evidence/Z.log", "");
+  reportFile(repo, "T080-6-gate-post/evidence/mutate-5/mutations.json", Buffer.from([0xef, 0xbb, 0xbf, 0x7b, 0x7d]));
+  reportFile(repo, "T080-6-gate-post/evidence/mutate-4/mutations.json", "[1, 2]");
+  reportFile(repo, "T080-6-gate-post/evidence/mutate-3/mutations.json", Buffer.from([0x7b, 0xff, 0x7d]));
+  // 照原文写：JSON.stringify 会把 1.0 写成 1、把超出安全整数的数写丢精度
+  reportFile(repo, "T080-6-gate-post/evidence/mutate-2/mutations.json", '{"counts": {"caught": "2", "missed": 1.0, "skipped": true, "error": 12345678901234567890}, '
+    + '"results": [{"id": 1, "name": null, "status": "caught"}, "不是对象", {"id": "M02"}]}');
+  reportFile(repo, "T080-6-gate-post/evidence/mutate-1/mutations.json", mutationsJson({ caught: 1, missed: 0, skipped: 0, error: 0 }, []));
+  reportFile(repo, "T080-6j-jev/evidence/mutate-1/mutations.json", mutationsJson("不是对象", "不是列表"));
+}
+
+interface ReportsScene {
+  readonly name: string;
+  readonly setup: (repo: string) => void;
+  readonly commands: readonly Command[];
+  /** Python 每一步的退出码 */
+  readonly exit: readonly number[];
+  readonly check: (stdouts: readonly string[], stderrs: readonly string[]) => void;
+}
+
+const reportsOf = (stdout: string | undefined): Record<string, unknown> => JSON.parse(stdout ?? "{}") as Record<string, unknown>;
+const stageOf = (payload: Record<string, unknown>, name: string): Record<string, unknown> =>
+  (payload["stages"] as Record<string, unknown>[]).find((stage) => stage["stage"] === name) ?? {};
+const REPORT_AT = "2025-12-01T00:00:00Z";
+
+const REPORTS_SCENES: readonly ReportsScene[] = [
+  {
+    name: "一个主任务的全套：基准测试按版本号排、slug 取最后一版；协调人与九个阶段各一项；历史报告只数 report.<N>.md；变异取最新的一份读得出的；--stage 只交一个阶段",
+    setup: reportsMailbox,
+    commands: [hubReports("T072", { json: true }), hubReports("T072"), hubReports("T072", { stage: "T072-6-gate-post", json: true }),
+      hubReports("T072", { stage: "T072-6j-jev" }), hubReports("T072", { stage: "T072-5-exec", json: true })],
+    exit: [0, 0, 0, 0, 0],
+    check: (stdouts) => {
+      const all = reportsOf(stdouts[0]);
+      expect(Object.keys(all)).toEqual(REPORTS_KEYS);
+      for (const index of [0, 2, 4]) expect(schemaErrors("hub-reports-v1", reportsOf(stdouts[index])), `第 ${index} 步过 hub-reports-v1`).toEqual([]);
+      expect([all["schema_version"], all["task"], all["slug"]]).toEqual(["hub-reports.v1", "T072", "doc"]);
+      const oracles = all["oracles"] as Record<string, unknown>[];
+      expect(oracles.map((item) => [item["ref"], item["version"], item["committed_at"], item["gate_file"]])).toEqual([
+        ["refs/themis/oracle/t072-doc/v1", 1, "2025-12-01T00:00:00Z", "tests/test_gate_t072_baseline.py"],
+        ["refs/themis/oracle/t072-doc/v2", 2, "2025-12-01T01:00:00Z", "tests/test_gate_t072_baseline.py"],
+        ["refs/themis/oracle/t072-doc/v10", 10, "2025-12-01T02:00:00Z", "tests/test_gate_t072_baseline.py"]]);
+      const coordinator = all["coordinator"] as Record<string, unknown>;
+      expect(Object.keys(coordinator)).toEqual(REPORT_STAGE_KEYS);
+      expect([coordinator["stage"], coordinator["worker"], coordinator["report"], coordinator["state"]]).toEqual(
+        ["T072", "womovie-c8", null, { text: "断点：等门禁" + LF, bytes: 19, truncated: false }]);
+      const stages = all["stages"] as Record<string, unknown>[];
+      expect(stages.map((stage) => [stage["stage"], stage["worker"], stage["exists"]])).toEqual([
+        ["T072-1-plan", "planner-opus", false], ["T072-2-contract", "contract-glm", false], ["T072-3-gate-pre", "gate-sonnet", true],
+        ["T072-3j-jev", "jev-judge", false], ["T072-4-audit-pre", "audit-sonnet", false], ["T072-5-exec", "exec-step", false],
+        ["T072-6-gate-post", "gate-sonnet", true], ["T072-6j-jev", "jev-judge", true], ["T072-7-audit-post", "audit-sonnet", false]]);
+      const pre = stageOf(all, "T072-3-gate-pre");
+      expect([pre["report"], pre["report_history"], pre["state"], pre["mutation"]]).toEqual([{ text: "## 门禁前段" + LF + "通过" + CR + LF, bytes: 24, truncated: false }, 2, null, null]);
+      expect((pre["files"] as Record<string, unknown>[]).map((item) => item["name"])).toEqual(["brief.1.md", "brief.md", "report.1.md", "report.2.md", "report.md", "report.x.md"]);
+      expect(pre["evidence"]).toEqual([{ path: "hotfix-20261201T000000Z.diff", bytes: 19, modified_at: REPORT_AT }]);
+      const post = stageOf(all, "T072-6-gate-post");
+      expect(post["state"]).toEqual({ text: "", bytes: 0, truncated: false });
+      expect((post["evidence"] as Record<string, unknown>[]).map((item) => item["path"])).toEqual([
+        "mutate-20261201T000000000000Z/mutations.json", "mutate-20261202T000000000000Z/M01.log", "mutate-20261202T000000000000Z/mutations.json",
+        "mutate-20261203T000000000000Z/M01.log", "whitebox-20261202T000000000000Z.py"]);
+      expect(post["mutation"]).toEqual({ record: "evidence/mutate-20261202T000000000000Z/mutations.json", caught: 2, missed: 1, skipped: 0, error: 0,
+        results: [{ id: "M01", name: "去掉检查", status: "caught" }, { id: "M02", name: "改坏次序", status: "missed" }, { id: "M03", name: "换掉常量", status: "caught" }] });
+      const jev = stageOf(all, "T072-6j-jev");
+      expect([jev["report"], jev["state"], jev["files"], jev["evidence"], jev["mutation"], jev["report_history"]]).toEqual([null, null, [], [], null, 0]);
+      expect(stageOf(all, "T072-1-plan")).toEqual({ stage: "T072-1-plan", worker: "planner-opus", exists: false, report: null, report_history: 0, state: null,
+        files: [], evidence: [], mutation: null });
+      expect(stdouts[1]?.split(CR + LF).join(LF).split(LF).slice(0, 6)).toEqual([
+        "## T072 doc", `- 基准测试：v1 ${String(oracles[0]?.["commit"]).slice(0, 10)}（2025-12-01T00:00:00Z）；v2 ${String(oracles[1]?.["commit"]).slice(0, 10)}`
+          + `（2025-12-01T01:00:00Z）；v10 ${String(oracles[2]?.["commit"]).slice(0, 10)}（2025-12-01T02:00:00Z）；门禁文件 tests/test_gate_t072_baseline.py`,
+        "| 阶段 | 工人 | 报告 | 历史报告 | 断点 | 证据文件 | 变异 |", "|---|---|---|---|---|---|---|",
+        "| T072 | womovie-c8 | 无 | 0 | 19 字节 | 0 | - |", "| T072-1-plan | planner-opus | 目录不在 | 0 | 目录不在 | 0 | - |"]);
+      expect(stdouts[1]).toContain("| T072-6-gate-post | gate-sonnet | 16 字节 | 0 | 0 字节 | 5 | 抓住 2、漏掉 1、跳过 0、出错 0 |");
+      const one = reportsOf(stdouts[2]);
+      expect([one["coordinator"], (one["stages"] as unknown[]).length, stageOf(one, "T072-6-gate-post")]).toEqual([null, 1, post]);
+      expect(stdouts[3]?.split(CR + LF).join(LF).split(LF).slice(4)).toEqual(["| T072-6j-jev | jev-judge | 无 | 0 | 无 | 0 | - |", ""]);
+      expect(stageOf(reportsOf(stdouts[4]), "T072-5-exec")["exists"]).toBe(false);
+    },
+  },
+  {
+    name: "边界：截在 200 KB、退到字符开头；恰好 200 KB 不截；坏 UTF-8 换成 U+FFFD、BOM 留着；目录冒充 report.md 是 null；evidence 逐层往下、按路径排；读不出或不是对象的 mutations.json 跳过",
+    setup: reportsEdgeMailbox,
+    commands: [hubReports("T080", { json: true }), hubReports("T080")],
+    exit: [0, 0],
+    check: (stdouts) => {
+      const all = reportsOf(stdouts[0]);
+      expect(schemaErrors("hub-reports-v1", all)).toEqual([]);
+      expect([all["slug"], all["oracles"], (all["coordinator"] as Record<string, unknown>)["exists"]]).toEqual([null, [], false]);
+      const plan = stageOf(all, "T080-1-plan");
+      const report = plan["report"] as Record<string, unknown>;
+      expect([String(report["text"]).length, report["bytes"], report["truncated"]]).toEqual([REPORT_LIMIT - 1, REPORT_LIMIT + 12, true]);
+      expect([(plan["state"] as Record<string, unknown>)["bytes"], (plan["state"] as Record<string, unknown>)["truncated"]]).toEqual([REPORT_LIMIT, false]);
+      const contract = stageOf(all, "T080-2-contract");
+      expect([(contract["report"] as Record<string, unknown>)["text"], (contract["state"] as Record<string, unknown>)["text"]]).toEqual(
+        [`A${FFFD.repeat(2)}A${FFFD.repeat(3)}${LF}`, `${BOM}断点${LF}`]);
+      const pre = stageOf(all, "T080-3-gate-pre");
+      expect([pre["report"], (pre["evidence"] as Record<string, unknown>[]).map((item) => [item["path"], item["bytes"]])]).toEqual(
+        [null, [["Z.log", 0], ["a/b/深.log", 1], ["a/浅.log", 2]]]);
+      // 超出 JS 安全整数的条数照 Python 的 int 原样写出：JSON.parse 会丢精度，所以 error 只比文字
+      const { error: _error, ...mutation } = stageOf(all, "T080-6-gate-post")["mutation"] as Record<string, unknown>;
+      expect(mutation).toEqual({ record: "evidence/mutate-2/mutations.json", caught: null, missed: null, skipped: null,
+        results: [{ id: null, name: null, status: "caught" }, { id: "M02", name: null, status: null }] });
+      expect(stdouts[0]).toContain('"error": 12345678901234567890,');
+      expect(stageOf(all, "T080-6j-jev")["mutation"]).toEqual({ record: "evidence/mutate-1/mutations.json", caught: null, missed: null, skipped: null, error: null, results: [] });
+      expect(stdouts[1]).toContain("| T080-1-plan | planner-opus | 204812 字节（截断） | 0 | 204800 字节 | 0 | - |");
+      expect(stdouts[1]).toContain("| T080-6-gate-post | gate-sonnet | 无 | 0 | 无 | 5 | 抓住 -、漏掉 -、跳过 -、出错 12345678901234567890 |");
+    },
+  },
+  {
+    name: "用法错误在找仓库之前报；信箱里一个目录也没有的主任务、tasks/T 是文件的退出 2；配置无效也照答（不读配置）",
+    setup: (repo) => {
+      reportsMailbox(repo);
+      writeFileSync(join(repo, ".agent", "dispatch.config.json"), JSON.stringify({ runtimes: { pi: { adapter: "nope" } } }));
+      put(join(mailboxOf(repo), "tasks", "T090"), "不是目录");
+    },
+    commands: [hubReports("T073", { json: true }), hubReports("T090"), hubReports("T07"), hubReports("T072", { stage: "T073-6-gate-post" }),
+      hubReports("T072", { stage: "6-gate-post", json: true }), hubReports("T072", { stage: "T072" }), hubReports("T072", { stage: "T072-6-gate-post" + LF }),
+      hubReports("T072", { json: true })],
+    exit: [2, 2, 2, 2, 2, 2, 2, 0],
+    check: (stdouts, stderrs) => {
+      expect(stderrs.slice(0, 7).map((text) => text.split(CR + LF).join(LF))).toEqual([
+        "ERROR: 信箱里没有主任务 T073 的目录（tasks/T073 与它的九个阶段都不在）" + LF, "ERROR: 信箱里没有主任务 T090 的目录（tasks/T090 与它的九个阶段都不在）" + LF,
+        "ERROR: 任务号要是 T 加 3 到 6 位数字：T07" + LF, "ERROR: --stage 要是 T072 的一个阶段的全名，例如 T072-6-gate-post：T073-6-gate-post" + LF,
+        "ERROR: --stage 要是 T072 的一个阶段的全名，例如 T072-6-gate-post：6-gate-post" + LF, "ERROR: --stage 要是 T072 的一个阶段的全名，例如 T072-6-gate-post：T072" + LF,
+        "ERROR: --stage 要是 T072 的一个阶段的全名，例如 T072-6-gate-post：T072-6-gate-post" + LF + LF]);
+      expect(stdouts.slice(0, 7)).toEqual(["", "", "", "", "", "", ""]);
+      expect(reportsOf(stdouts[7])["slug"]).toBe("doc");
+    },
+  },
+];
+
+describe("hub reports（r3 第 240 轮，路线图 C7：基准测试、门禁报告与变异）", () => {
+  for (const [index, scene] of REPORTS_SCENES.entries()) {
+    it(scene.name, () => {
+      const repo = gitRepo(join(ROOT, `hub-reports-${index}`));
+      scene.setup(repo);
+      const before = mailboxSnapshot(repo);
+      const [python, ...others] = RUNNERS.map((runner) => scene.commands.map((command) => {
+        const done = run(runner, repo, command);
+        return { command: command.label, status: done.status, stdout: done.stdout.toString("utf8"), stderr: done.stderr.toString("utf8") };
+      }));
+      const steps = python as { status: number | null; stdout: string; stderr: string }[];
+      expect(steps.map((step) => step.status), "Python 的退出码").toEqual(scene.exit);
+      scene.check(steps.map((step) => step.stdout), steps.map((step) => step.stderr));
+      for (const [at, other] of others.entries()) {
+        const differ = other.findIndex((step, position) => JSON.stringify(step) !== JSON.stringify(steps[position]));
+        expect(differ === -1 ? null : { runner: RUNNERS[at + 1], python: steps[differ], other: other[differ] }).toEqual(null);
+      }
+      expect(mailboxSnapshot(repo), "四种实现跑完，信箱原样不动").toEqual(before);
+    }, 300_000);
+  }
+
+  it("不在 Git 仓库里：任务号、--stage 不合规的先报，合规的报找不到仓库", () => {
+    const plain = join(ROOT, "hub-reports-plain");
+    mkdirSync(plain, { recursive: true });
+    const problems: unknown[] = [];
+    for (const command of [hubReports("T07", { json: true }), hubReports("T072", { stage: "T072-8-x" }), hubReports("T072", { json: true })]) {
+      const python = run("python", plain, command);
+      expect(python.status, command.label).toBe(2);
+      for (const runner of ["node", "bun", "launcher"] as const) {
+        const other = run(runner, plain, command);
+        if (other.status !== python.status || !other.stdout.equals(python.stdout) || !other.stderr.equals(python.stderr)) {
+          problems.push({ command: command.label, runner, python: python.stderr.toString("utf8"), other: other.stderr.toString("utf8") });
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
 });

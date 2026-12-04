@@ -1,0 +1,189 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "tests/test_dispatch.py",
+    "tests/test_kernel_impl.py",
+    "-k",
+    "test_r240_ or test_the_dispatcher_handoff_keys_match_argparse"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 --json 不带 --dry-run 也放行",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if args.json and not args.dry_run:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P02 --json 照样打进度",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    with contextlib.redirect_stdout(io.StringIO()):\n        _integrate(args, preview)",
+      "new": "    if True:\n        _integrate(args, preview)"
+    },
+    {
+      "name": "P03 --json 的退出码不看 ok",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    return EXIT_OK if preview[\"ok\"] else EXIT_FAIL",
+      "new": "    return EXIT_OK"
+    },
+    {
+      "name": "P04 --json 时验证副本坏了照样报 ERROR",
+      "file": "scripts/pi_dispatch.py",
+      "old": "            if preview is not None:\n                return EXIT_FAIL\n",
+      "new": ""
+    },
+    {
+      "name": "P05 --dry-run 不查 hub 的事",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if args.dry_run:\n        _refuse_hub_business(repo, run_dir, meta)",
+      "new": "    if False:\n        _refuse_hub_business(repo, run_dir, meta)"
+    },
+    {
+      "name": "P06 不带 --dry-run 也查 hub 的事",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if args.dry_run:\n        _refuse_hub_business(repo, run_dir, meta)",
+      "new": "    if True:\n        _refuse_hub_business(repo, run_dir, meta)"
+    },
+    {
+      "name": "P07 不认 contract_task",
+      "file": "scripts/pi_dispatch.py",
+      "old": "            if ts.get(\"contract_task\") == meta[\"task_id\"] or (",
+      "new": "            if False or ("
+    },
+    {
+      "name": "P08 exec.run_dir 不归一大小写",
+      "file": "scripts/pi_dispatch.py",
+      "old": "os.path.normcase(str(Path(recorded).resolve())) == own",
+      "new": "str(Path(recorded).resolve()) == own"
+    },
+    {
+      "name": "P09 账本读不了照样往下走",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if not isinstance(tasks, dict):\n            raise DispatchError(\"hub 的账本",
+      "new": "        if False:\n            raise DispatchError(\"hub 的账本"
+    },
+    {
+      "name": "P10 没有账本也当读不了",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if ledger.exists():",
+      "new": "    if True:"
+    },
+    {
+      "name": "P11 持有者已死的落地锁也拦",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if not (type(pid) is int and pid_alive(pid) is False):",
+      "new": "        if True:"
+    },
+    {
+      "name": "P12 落地锁不拦",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if not (type(pid) is int and pid_alive(pid) is False):",
+      "new": "        if False:"
+    },
+    {
+      "name": "P13 owner.json 还没写好算没人拿",
+      "file": "scripts/pi_dispatch.py",
+      "old": "type(pid) is int and pid_alive(pid) is False",
+      "new": "type(pid) is not int or pid_alive(pid) is False"
+    },
+    {
+      "name": "P14 --merge-base 不进合并预演",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    base = merge_base or meta[\"base_sha\"]",
+      "new": "    base = meta[\"base_sha\"]"
+    },
+    {
+      "name": "P15 --merge-base 不校验",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if args.merge_base is not None and merge_base is None:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P16 --merge-base 不记进 integration.json",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if merge_base:\n        record[\"merge_base\"] = merge_base",
+      "new": "    if False:\n        record[\"merge_base\"] = merge_base"
+    },
+    {
+      "name": "P17 --merge-base 的 NOTE 写错",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        print(\"NOTE  按 --merge-base 合并：%s 到候选的净改动合到当前末端（合同基线 %s）\"",
+      "new": "        print(\"NOTE  --merge-base：%s（合同基线 %s）\""
+    },
+    {
+      "name": "P18 base_sha 记成合并基线",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"head\": head, \"base_sha\": meta[\"base_sha\"],",
+      "new": "\"head\": head, \"base_sha\": base,"
+    },
+    {
+      "name": "P19 末端没动不算 ff",
+      "file": "scripts/pi_dispatch.py",
+      "old": ".returncode == 0:\n        return \"ff\"",
+      "new": ".returncode == 0:\n        return \"merge\""
+    },
+    {
+      "name": "P20 末端前进了算 cherry-pick",
+      "file": "scripts/pi_dispatch.py",
+      "old": ".returncode == 0:\n        return \"merge\"\n    return \"cherry-pick\"",
+      "new": ".returncode == 0:\n        return \"cherry-pick\"\n    return \"cherry-pick\""
+    },
+    {
+      "name": "P21 没过的必要检查不进原因",
+      "file": "scripts/pi_dispatch.py",
+      "old": "if item[\"status\"] != \"skipped\" and item.get(\"required\", True) and not item[\"passed\"]]",
+      "new": "if False]"
+    },
+    {
+      "name": "P22 重跑的日志也算在 checks/ 下",
+      "file": "scripts/pi_dispatch.py",
+      "old": "folder = run_dir / (\"checks\" if item.get(\"reused_from\") else \"integrations\")",
+      "new": "folder = run_dir / \"checks\""
+    },
+    {
+      "name": "P23 不给用时",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"seconds\": item.get(\"wall_seconds\"),",
+      "new": "\"seconds\": None,"
+    },
+    {
+      "name": "P24 ok 总为真",
+      "file": "scripts/pi_dispatch.py",
+      "old": "\"ok\": record[\"outcome\"] == \"verified\",",
+      "new": "\"ok\": True,"
+    },
+    {
+      "name": "P25 冲突的原因不列文件",
+      "file": "scripts/pi_dispatch.py",
+      "old": "冲突：%s\" % (record[\"head\"][:12], \", \".join(record[\"conflicts\"][:20]))]",
+      "new": "冲突：%s\" % (record[\"head\"][:12], \"\")]"
+    },
+    {
+      "name": "P26 验证副本的原因丢了",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        return [\"无法在当前末端上验证：%s\" % record[\"error\"]]",
+      "new": "        return []"
+    },
+    {
+      "name": "P27 写完记录不填预览",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if preview is not None:\n            preview.update(",
+      "new": "        if False:\n            preview.update("
+    },
+    {
+      "name": "P28 转交名单丢了 json 与 merge_base",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    (\"integrate\",): (\"repo\", \"run_dir\", \"dry_run\", \"json\", \"merge_base\",",
+      "new": "    (\"integrate\",): (\"repo\", \"run_dir\", \"dry_run\","
+    }
+  ]
+}

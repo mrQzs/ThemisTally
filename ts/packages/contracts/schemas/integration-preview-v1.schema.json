@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://themis-tally.invalid/schemas/integration-preview-v1.schema.json",
+  "title": "pi_dispatch integrate --dry-run --json（第 240 轮）：当前末端 + 候选的落地预演；ok 为假时 reasons 写明没过的原因，检查只给日志路径",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "attempt",
+    "run_dir",
+    "contract",
+    "target",
+    "base",
+    "head",
+    "merge_base",
+    "landing",
+    "candidate_tree",
+    "merged_tree",
+    "conflicts",
+    "checks_reused",
+    "checks",
+    "modified_by_checks",
+    "unexpected_files_by_checks",
+    "ok",
+    "reasons",
+    "record"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "integration-preview.v1"
+    },
+    "attempt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "run_dir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contract": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1
+    },
+    "base": {
+      "$ref": "#/$defs/sha"
+    },
+    "head": {
+      "$ref": "#/$defs/sha"
+    },
+    "merge_base": {
+      "$ref": "#/$defs/sha"
+    },
+    "landing": {
+      "enum": [
+        "ff",
+        "merge",
+        "cherry-pick"
+      ]
+    },
+    "candidate_tree": {
+      "$ref": "#/$defs/sha"
+    },
+    "merged_tree": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha"
+        }
+      ]
+    },
+    "conflicts": {
+      "$ref": "#/$defs/paths"
+    },
+    "checks_reused": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "record",
+            "ended_at"
+          ],
+          "properties": {
+            "record": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ended_at": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "required",
+          "status",
+          "passed",
+          "seconds",
+          "log",
+          "reused_from"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "number",
+                "minimum": 0
+              }
+            ]
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ]
+          },
+          "reused_from": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "modified_by_checks": {
+      "$ref": "#/$defs/paths"
+    },
+    "unexpected_files_by_checks": {
+      "$ref": "#/$defs/paths"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "record": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "reasons": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "reasons": {
+            "type": "array",
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
