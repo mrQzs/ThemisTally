@@ -1,4 +1,4 @@
-// 28 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
+// 29 条只读数据路由（桌面端设计第 7 版 §5.3、D05/D11/D12/D13）：每条起一个内核子进程跑只读 CLI，全部 GET、全部要
 // 会话（T17），查询参数与路径参数在起子进程之前校验，不合格回 400。命令行是 [python, kernel, "--repo", repo, ...argv]
 // （组装在 kernel.ts），argv 是列表、不经 shell；选项的值一律写成 --opt=值；所有位置参数都由正则保证不以 - 开头。
 // 响应先过 redactJson，再按路由登记的白名单做约束校验（redaction.ts）；file 路由给界面的是随机不透明句柄，内核
@@ -12,6 +12,7 @@ import type { Route, RouteInput } from "./routes.ts";
 import { CursorTable, validHandle } from "./cursors.ts";
 import type { RunKernel, RunOutcome } from "./kernel.ts";
 import {
+  completedEnvelope,
   completedResponse,
   envelopeStatusResponse,
   parseJsonData,
@@ -26,8 +27,10 @@ import {
   HUB_INBOX_ALLOW,
   HUB_LETTERS_ALLOW,
   HUB_METRICS_ALLOW,
+  HUB_REPORTS_ALLOW,
   HUB_ROLES_ALLOW,
   HUB_TURNS_ALLOW,
+  hubReportsData,
   hubTurnsData,
   PLUGINS_VERIFY_ALLOW,
   HUB_STATUS_ALLOW,
@@ -136,6 +139,8 @@ export const READ_ROUTE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "api.hub.metrics.get": ["config", "hub", "metrics", "--json"],
   "api.hub.turns.get": ["config", "hub", "turns", "--task=T072", "--json"],
   "api.hub.turns.get.last": ["config", "hub", "turns", "--task=T072", "--last=20", "--json"],
+  "api.hub.reports.get": ["config", "hub", "reports", "--task=T072", "--json"],
+  "api.hub.reports.get.stage": ["config", "hub", "reports", "--task=T072", "--stage=T072-6-gate-post", "--json"],
 };
 
 /**
@@ -162,12 +167,10 @@ export const HUB_INBOX_ARGV: Readonly<Record<string, readonly string[]>> = {
 /**
  * 内核已经交 JSON、服务还没接路由的读命令（r3 第 240 轮起）：接路由的那一片把它从这里挪走。pending-reads.test.ts 核对它们过内核
  * 真正的解析器、不与已接的读路由重名。
- * - config hub reports（hub-reports.v1，路线图 C7）：一个主任务的基准测试、协调人与九个阶段的报告与断点、证据清单与变异摘要；
- *   报告每份最多 200 KB，整份可能上 MB，接路由时另定白名单与上限。
  * - integrate --dry-run --json（integration-preview.v1，路线图 D4 第 4 项）：只验证、不落地，但合同的检查要在重活车道里跑（可能几十分钟），
  *   路由宜走作业；hub 管的 attempt 与 hub 的落地锁被拿着时内核退出 3。
  */
-export const PENDING_READ_COMMAND_PATHS: readonly string[] = ["config hub reports", "integrate"];
+export const PENDING_READ_COMMAND_PATHS: readonly string[] = ["integrate"];
 
 /**
  * status 的运行健康判断（assess=task/attempt）：比缺省读取多一个 --assess 开关。**不并进 READ_ROUTE_ARGV**：
@@ -494,7 +497,7 @@ function withHandle(state: ReadRoutesState, task: string, attempt: string, path:
 }
 
 /**
- * 建 28 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
+ * 建 29 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
  * （路由名 → 秒），CLI 与环境变量碰不到。
  */
 export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
@@ -821,14 +824,51 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         });
       },
     },
+    {
+      name: "api.hub.reports.get",
+      method: "GET",
+      pattern: exact("/api/v1/hub/reports"),
+      handle: async (_state, _params, input) => {
+        const params = new URL(input.request.url).searchParams;
+        if ([...params.keys()].some((key) => key !== "task" && key !== "stage")) return badParam("参数不合格（只接受 task 与 stage）");
+        const tasks = params.getAll("task");
+        const task = tasks[0] ?? "";
+        if (tasks.length !== 1 || !/^T[0-9]{3,6}$/u.test(task)) return badParam("任务号不合法");
+        const stages = params.getAll("stage");
+        const stage = stages[0] ?? "";
+        if (stages.length > 1 || (stages.length === 1 && !/^T[0-9]{3,6}-(1-plan|2-contract|3-gate-pre|3j-jev|4-audit-pre|5-exec|6-gate-post|6j-jev|7-audit-post)$/u.test(stage))) return badParam("阶段不合法");
+        const prefix = `${task}-`;
+        if (stages.length === 1 && !stage.startsWith(prefix)) return badParam("阶段不合法");
+        const argv = ["config", "hub", "reports", `--task=${task}`, ...(stages.length === 1 ? [`--stage=${stage}`] : []), "--json"];
+        const timeoutSeconds = at("api.hub.reports.get", DEFAULT_TIMEOUT);
+        const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
+        if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
+        const parsed = parseJsonData(outcome.stdout);
+        if (outcome.result.exit_code === 2) {
+          const envelope = completedEnvelope(outcome, argv, undefined);
+          return envelope.kind === "envelope" ? envelopeStatusResponse(envelope.envelope, 404) : errorResponse(500, "内核输出不是合法的 JSON");
+        }
+        if (parsed === undefined && outcome.result.exit_code === 0) return errorResponse(500, "内核输出不是合法的 JSON");
+        return completedResponse({
+          argv,
+          exitCode: outcome.result.exit_code,
+          wallSeconds: outcome.result.wall_seconds,
+          stdout: outcome.stdout,
+          stderr: outcome.stderr,
+          json: false,
+          synthetic: parsed === undefined ? null : hubReportsData(parsed),
+          allow: HUB_REPORTS_ALLOW,
+        });
+      },
+    },
   ];
 }
 
 /**
- * 28 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
+ * 29 条读路由的登记表：一条不多、一条不少（顺序即上面 readRoutes() 的路由表顺序）。api.hub.roles.get 是第 20 条
  * （追加在表末）：GET /api/v1/hub/roles → config hub show --json，时限 30 秒（DEFAULT_TIMEOUT）。后面两条是本片加的
  * Quizs 读路由（第 21、22 两条）：GET /api/v1/quizs/providers → config quizs providers --json（60 秒）与
- * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub inbox 读路由（第 26 条）：GET /api/v1/hub/inbox[?unread=1] → config hub letters --to=站主 --last=200 [--unread] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub metrics 读路由（第 27 条）：GET /api/v1/hub/metrics → config hub metrics --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub turns 读路由（第 28 条）：GET /api/v1/hub/turns?task=<T>[&last=<N>] → config hub turns --task=<T> [--last=<N>] --json，时限 30 秒（DEFAULT_TIMEOUT）。
+ * GET /api/v1/quizs/live → config quizs live --json（150 秒）。本片加的 hub status 读路由（第 23 条）：GET /api/v1/hub/status → config hub status --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters --task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → plugins verify [--id] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub inbox 读路由（第 26 条）：GET /api/v1/hub/inbox[?unread=1] → config hub letters --to=站主 --last=200 [--unread] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub metrics 读路由（第 27 条）：GET /api/v1/hub/metrics → config hub metrics --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub turns 读路由（第 28 条）：GET /api/v1/hub/turns?task=<T>[&last=<N>] → config hub turns --task=<T> [--last=<N>] --json，时限 30 秒（DEFAULT_TIMEOUT）。本片加的 hub reports 读路由（第 29 条）：GET /api/v1/hub/reports?task=<T>[&stage=<S>] → config hub reports --task=<T> [--stage=<S>] --json，时限 30 秒（DEFAULT_TIMEOUT）。
  */
 // Quizs 两条读路由的 argv 与时限见上。
 export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
@@ -860,4 +900,5 @@ export const READ_ROUTE_SPECS: readonly ReadRouteSpec[] = [
   { name: "api.hub.inbox.get", path: "/api/v1/hub/inbox", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.hub.metrics.get", path: "/api/v1/hub/metrics", timeoutSeconds: DEFAULT_TIMEOUT },
   { name: "api.hub.turns.get", path: "/api/v1/hub/turns?task=T072", timeoutSeconds: DEFAULT_TIMEOUT },
+  { name: "api.hub.reports.get", path: "/api/v1/hub/reports?task=T072", timeoutSeconds: DEFAULT_TIMEOUT },
 ];

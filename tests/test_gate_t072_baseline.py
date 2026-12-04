@@ -278,8 +278,8 @@ def test_s01_service_route():
             problems.append("路由项的路径应逐字是 /api/v1/hub/status")
     if not re.search(r"import\s*\{[^}]*\bHUB_STATUS_ALLOW\b[^}]*\}\s*from\s*['\"]\./redaction(?:\.ts)?['\"]", code):
         problems.append('readroutes.ts 应从 "./redaction" 引入 HUB_STATUS_ALLOW')
-    if text.count("28 条") < 3:
-        problems.append(f"「28 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('28 条')}")
+    if text.count("29 条") < 3:
+        problems.append(f"「29 条」应出现至少三处（文件头、readRoutes() 说明、登记表说明），实际 {text.count('29 条')}")
     if "22 条" in text:
         problems.append("「22 条」应全部改成「23 条」")
     if "api.hub.roles.get 是第 20 条" not in text:
@@ -635,8 +635,8 @@ def test_s11_old_assertions_rewritten():
         if keep not in digests:
             problems.append(f"t047 的 BASELINE_DIGESTS 其余条目应一字不动：{keep}")
     t042 = read_rel("tests/test_gate_t042_baseline.py")
-    if t042.count("28 条") < 2:
-        problems.append("t042 的条数注释 27 应改 28（仍要求三处）")
+    if t042.count("29 条") < 2:
+        problems.append("t042 的条数注释 28 应改 29（仍要求三处）")
     # t042 这几条消息的原文是「不应少于 22」（合同逐字改成「不应少于 23」），不是「不少于 22」；至少两处改过
     if t042.count("不应少于 23") < 2 or "60, 150, 30" not in t042 and "60、150、30" not in t042 or "60, 150]" in t042:
         problems.append("t042 的「不应少于 22」应改 23，时限数组末三位应是 60、150、30")
@@ -647,12 +647,12 @@ def test_s11_old_assertions_rewritten():
     routes_auth = read_rel(ROUTES_TEST_REL)
     runner = read_rel(RUNNER_TEST_REL)
     argv = read_rel(ARGV_TEST_REL)
-    if '"api.hub.status.get": "/api/v1/hub/status"' not in routes_auth or "toBe(28)" not in routes_auth or "toBe(27)" in routes_auth:
+    if '"api.hub.status.get": "/api/v1/hub/status"' not in routes_auth or "toBe(29)" not in routes_auth or "toBe(28)" in routes_auth:
         problems.append("routes-auth.test.ts 的示例表与条数应按兼容性一节改")
-    if "api.hub.status.get" not in runner or "60, 150, 30, 30, 30, 30, 30, 30]" not in runner:
+    if "api.hub.status.get" not in runner or "60, 150, 30, 30, 30, 30, 30, 30, 30]" not in runner:
         problems.append("kernel-runner.test.ts 的 CASES 应加一行，时限数组末尾补 30")
-    if "toHaveLength(28)" not in argv or "toHaveLength(27)" in argv:
-        problems.append("argv-templates.test.ts 的 toHaveLength 应改 27")
+    if "toHaveLength(29)" not in argv or "toHaveLength(28)" in argv:
+        problems.append("argv-templates.test.ts 的 toHaveLength 应改 28")
     if "七端与信箱" not in read_rel(f"{WEB_REL}/tests/shell-tabbar.test.tsx"):
         problems.append("shell-tabbar.test.tsx 的两个列表应在 roles 后插 hub（七端与信箱）")
     if "#/hub" not in read_rel(f"{WEB_REL}/tests/shell-router.test.ts"):

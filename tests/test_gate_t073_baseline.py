@@ -633,24 +633,24 @@ def test_s11_old_assertions_rewritten():
     的 30；三份包内用例加 api.hub.letters.get 一行。只核对这些记号，不逐字钉整行。"""
     problems = []
     t042 = read_rel(T042_REL)
-    for piece in ('r"28\\s*条"', "len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]",
+    for piece in ('r"29\\s*条"', "len(values) >= 9:", "values[-9]", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]",
                   "values[-3]", "values[-2]", "values[-1]"):
         if piece not in t042:
             problems.append(f"t042 应含「{piece}」")
-    for old in ('r"27\\s*条"', "len(values) >= 7:", "三处 27 条", "三处改成 27 条"):
+    for old in ('r"28\\s*条"', "len(values) >= 8:", "三处 28 条", "三处改成 28 条"):
         if old in t042:
             problems.append(f"t042 的「{old}」应按兼容性一节改掉")
     if t042.count("不应少于 23") < 2 or "60、150、30" not in t042:
         problems.append("t042 的下限「不应少于 23」与消息「末尾补 60、150、30」不应改动")
     t072 = read_rel(T072_REL)
-    for piece in ('text.count("28 条") < 3', 't042.count("28 条") < 2', '"toBe(28)" not in routes_auth',
-                  '"toBe(27)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(28)" not in argv',
-                  '"toHaveLength(27)" in argv'):
+    for piece in ('text.count("29 条") < 3', 't042.count("29 条") < 2', '"toBe(29)" not in routes_auth',
+                  '"toBe(28)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(29)" not in argv',
+                  '"toHaveLength(28)" in argv'):
         if piece not in t072:
             problems.append(f"t072 应含「{piece}」")
-    for old in ('text.count("27 条") < 3', 't042.count("27 条") < 2', '"toBe(27)" not in routes_auth',
-                '"toBe(26)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(27)" not in argv',
-                '"toHaveLength(26)" in argv'):
+    for old in ('text.count("28 条") < 3', 't042.count("28 条") < 2', '"toBe(28)" not in routes_auth',
+                '"toBe(27)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(28)" not in argv',
+                '"toHaveLength(27)" in argv'):
         if old in t072:
             problems.append(f"t072 的「{old}」应按兼容性一节改掉")
     routes_auth = read_rel(ROUTES_TEST_REL)

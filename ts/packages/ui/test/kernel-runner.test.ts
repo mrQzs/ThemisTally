@@ -1,4 +1,4 @@
-// 内核子进程执行器与 28 条读路由的替身用例（桌面端 §5.3、D05/D06/D08/D09/D10/D12/D13、U28）：每条路由各一条
+// 内核子进程执行器与 29 条读路由的替身用例（桌面端 §5.3、D05/D06/D08/D09/D10/D12/D13、U28）：每条路由各一条
 // （argv、时限、错误映射），加并发上限与排队、队列满 503 带 Retry-After、超时 504、断开与关停的取消、开始之前就
 // 取消、输出超限、起不了子进程、meta 的 data 合成与合成的 /secrets 的编排。子进程是 node 跑的 fake-kernel.mjs。
 import { pidAlive } from "@themis/base/process";
@@ -80,9 +80,10 @@ const CASES: readonly { readonly name: string; readonly path: string; readonly a
   { name: "api.hub.inbox.get", path: "/api/v1/hub/inbox", argv: READ_ROUTE_ARGV["api.hub.inbox.get"] ?? [] },
   { name: "api.hub.metrics.get", path: "/api/v1/hub/metrics", argv: READ_ROUTE_ARGV["api.hub.metrics.get"] ?? [] },
   { name: "api.hub.turns.get", path: "/api/v1/hub/turns?task=T072", argv: READ_ROUTE_ARGV["api.hub.turns.get"] ?? [] },
+  { name: "api.hub.reports.get", path: "/api/v1/hub/reports?task=T072", argv: READ_ROUTE_ARGV["api.hub.reports.get"] ?? [] },
 ];
 
-describe("28 条读路由各一条替身用例", () => {
+describe("29 条读路由各一条替身用例", () => {
   it("每条路由跑一次内核子进程，argv 与时限照合同", async () => {
     started = await startApp({ transcript: ["transcript.jsonl"] });
     const seen = new Set<string>();
@@ -101,9 +102,9 @@ describe("28 条读路由各一条替身用例", () => {
         expect(last?.argv, item.name).toEqual([...item.argv]);
       }
     }
-    // 表里正好覆盖 28 条读路由；时限数组末尾是 "60, 150, 30, 30, 30, 30, 30, 30]"（providers、live、hub status、hub letters、plugins verify、hub inbox、hub metrics、hub turns）
+    // 表里正好覆盖 29 条读路由；时限数组末尾是 "60, 150, 30, 30, 30, 30, 30, 30, 30]"（providers、live、hub status、hub letters、plugins verify、hub inbox、hub metrics、hub turns、hub reports）
     expect([...seen].sort()).toEqual(READ_ROUTE_SPECS.map((spec) => spec.name).sort());
-    expect(READ_ROUTE_SPECS.map((spec) => spec.timeoutSeconds)).toEqual([15, 30, 30, 30, 60, 120, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 120, 30, 30, 60, 150, 30, 30, 30, 30, 30, 30]);
+    expect(READ_ROUTE_SPECS.map((spec) => spec.timeoutSeconds)).toEqual([15, 30, 30, 30, 60, 120, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 120, 30, 30, 60, 150, 30, 30, 30, 30, 30, 30, 30]);
   });
 
   it("时限照合同：15/30/60/120/150 五档（meta 15、file 60、usage 与 secrets 120、quizs 60 与 150、hub status 与其余 30）", () => {

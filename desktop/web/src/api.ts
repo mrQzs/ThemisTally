@@ -55,6 +55,7 @@ import { CONFIG_MOCK } from './mock/config';
 import { EMPTY_HUB_STATUS, HUB_STATUS_DATA } from './mock/hub-status';
 import { EMPTY_HUB_METRICS, HUB_METRICS_DATA } from './mock/hub-metrics';
 import { EMPTY_HUB_TURNS, HUB_TURNS_DATA, HUB_TURNS_TRUNCATED } from './mock/hub-turns';
+import { EMPTY_HUB_REPORTS, HUB_REPORTS_DATA } from './mock/hub-reports';
 import { EMPTY_HUB_LETTERS, HUB_LETTERS_DATA } from './mock/hub-letters';
 import { EMPTY_HUB_INBOX, HUB_INBOX_DATA, HUB_INBOX_UNREAD } from './mock/hub-inbox';
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
@@ -416,6 +417,45 @@ export interface HubTurnsData {
   turns: HubTurn[];
   totals: HubTurnsTotals;
   truncated: boolean;
+}
+
+export type HubReportsText = { text: string; bytes: number; truncated: boolean } | null;
+export interface HubReportsOracle {
+  ref: string;
+  version: number;
+  commit: string;
+  committed_at: string | null;
+  gate_file: string;
+}
+export interface HubReportsFile { name: string; bytes: number; modified_at: string; }
+export interface HubReportsEvidence { path: string; bytes: number; modified_at: string; }
+export interface HubReportsMutationResult { id: string | null; name: string | null; status: string | null; }
+export interface HubReportsMutation {
+  record: string;
+  caught: number | null;
+  missed: number | null;
+  skipped: number | null;
+  error: number | null;
+  results: HubReportsMutationResult[];
+}
+export interface HubReportsStage {
+  stage: string;
+  worker: string;
+  exists: boolean;
+  report: HubReportsText;
+  state: HubReportsText;
+  report_history: number;
+  files: HubReportsFile[];
+  evidence: HubReportsEvidence[];
+  mutation: HubReportsMutation | null;
+}
+export interface HubReportsData {
+  schema_version: string;
+  task: string;
+  slug: string | null;
+  oracles: HubReportsOracle[];
+  coordinator: HubReportsStage | null;
+  stages: HubReportsStage[];
 }
 
 // 七端与信箱一封信（GET /api/v1/hub/letters/<T> 的 data.letters[]）：内核 _hub_letter 交出的十个键。at、from、to、
@@ -945,6 +985,16 @@ export function getHubTurns(task: string, last?: number): Promise<Envelope<HubTu
   const command = ['config', 'hub', 'turns', `--task=${task}`, ...(last === undefined ? [] : [`--last=${last}`]), '--json'];
   return read(command, (mode) =>
     okEnvelope(command, mode === 'empty' ? clone(EMPTY_HUB_TURNS) : clone(last === undefined ? HUB_TURNS_DATA : HUB_TURNS_TRUNCATED)),
+  );
+}
+
+// 一个主任务的材料：真实模式 GET /api/v1/hub/reports（30 秒），信封原样透传、失败不回落桩。
+export function getHubReports(task: string, stage?: string): Promise<Envelope<HubReportsData>> {
+  const client = liveClient();
+  if (client) return client.get<HubReportsData>('/api/v1/hub/reports', { task, stage }, 30);
+  const command = ['config', 'hub', 'reports', `--task=${task}`, ...(stage === undefined ? [] : [`--stage=${stage}`]), '--json'];
+  return read(command, (mode) =>
+    okEnvelope(command, mode === 'empty' ? clone(EMPTY_HUB_REPORTS) : clone(HUB_REPORTS_DATA)),
   );
 }
 

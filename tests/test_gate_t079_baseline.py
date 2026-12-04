@@ -65,9 +65,9 @@ INBOX_ARGV_DECL = "export const HUB_INBOX_ARGV: Readonly<Record<string, readonly
 INBOX_ARGV_UNREAD_WANT = ('"api.hub.inbox.get.unread": ["config", "hub", "letters", "--to=站主", "--last=200", "--unread", '
                           '"--json"]')
 SPEC_WANT = '{ name: "api.hub.inbox.get", path: "/api/v1/hub/inbox", timeoutSeconds: DEFAULT_TIMEOUT }'
-# readroutes.ts 里写「27 条」的三处（文件头、readRoutes() 说明、登记表说明）改掉之后不该再有；「28 条」的三个说法应在
-OLD_COUNT_NOTES = ("// 27 条只读数据路由", "建 27 条读路由", "27 条读路由的登记表")
-NEW_COUNT_NOTES = ("28 条只读数据路由", "建 28 条读路由", "28 条读路由的登记表")
+# readroutes.ts 里写「28 条」的三处（文件头、readRoutes() 说明、登记表说明）改掉之后不该再有；「29 条」的三个说法应在
+OLD_COUNT_NOTES = ("// 28 条只读数据路由", "建 28 条读路由", "28 条读路由的登记表")
+NEW_COUNT_NOTES = ("29 条只读数据路由", "建 29 条读路由", "29 条读路由的登记表")
 LETTERS_NOTE_KEEP = ("本片加的 hub letters 读路由（第 24 条）：GET /api/v1/hub/letters/<T> → config hub letters "
                      "--task=<T> --json，时限 30 秒（DEFAULT_TIMEOUT）。")
 VERIFY_NOTE_KEEP = ("本片加的 plugins verify 读路由（第 25 条）：GET /api/v1/plugins-verify?id=<插件 id> → "
@@ -324,11 +324,11 @@ def _literal_tuple(text, name):
 
 # S11：四份旧门禁与三份包内用例按合同「兼容性」一节改过的记号（只核对「含这几项」「旧值已经不在」，不逐字钉整行）
 #: t042 源码里的条数正则是原始字符串，文件文本里只有一个反斜杠：这里也用原始字符串写（T076 热修补的教训）。
-T042_COUNT_NEW = r'r"28\s*条"'
-T042_COUNT_OLD = r'r"27\s*条"'
+T042_COUNT_NEW = r'r"29\s*条"'
+T042_COUNT_OLD = r'r"28\s*条"'
 T042_WANT = (T042_COUNT_NEW, "len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]",
              "values[-1]", "三处改成 28 条")
-T042_OLD = (T042_COUNT_OLD, "len(values) >= 7:", "三处改成 27 条")
+T042_OLD = (T042_COUNT_OLD, "len(values) >= 8:", "三处改成 28 条")
 #: 时限数组末七位的条件与消息（t042 与 t076 的 T042_TAIL 都是这一组；条件逐字、空白不敏感）
 T042_TAIL = (
     ('if values[-8] not in ("60", "QUIZS_PROVIDERS_TIMEOUT"):', "倒数第八个值应是 60（providers），实际 {values[-8]}"),
@@ -341,15 +341,15 @@ T042_TAIL = (
     ('if values[-1] not in ("30", "DEFAULT_TIMEOUT"):', "最后一个值应是 30（hub turns），实际 {values[-1]}"),
 )
 # t072：这些记号都写在它自己的 S11 里，整份文件查（与 t076 S10 对 t072 的应含、禁含清单同一组）
-T072_WANT = ('text.count("28 条") < 3', 't042.count("28 条") < 2', '"toBe(28)" not in routes_auth',
-             '"toBe(27)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(28)" not in argv',
-             '"toHaveLength(27)" in argv')
-T072_OLD = ('text.count("27 条") < 3', 't042.count("27 条") < 2', '"toBe(27)" not in routes_auth',
-            '"toBe(26)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(27)" not in argv',
-            '"toHaveLength(26)" in argv')
+T072_WANT = ('text.count("29 条") < 3', 't042.count("29 条") < 2', '"toBe(29)" not in routes_auth',
+             '"toBe(28)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(29)" not in argv',
+             '"toHaveLength(28)" in argv')
+T072_OLD = ('text.count("28 条") < 3', 't042.count("28 条") < 2', '"toBe(28)" not in routes_auth',
+            '"toBe(27)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(28)" not in argv',
+            '"toHaveLength(27)" in argv')
 #: 同一个条数正则记号写在 t073 的 Python 源码里：非原始字符串（文件文本里两个反斜杠）或原始字符串（一个），两种都认。
 T073_COUNT_NEW = (r'r"28\\s*条"', r'r"28\s*条"')
-T073_T042_WANT = ("len(values) >= 8:", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]", "values[-1]")
+T073_T042_WANT = ("len(values) >= 9:", "values[-9]", "values[-8]", "values[-7]", "values[-6]", "values[-5]", "values[-4]", "values[-3]", "values[-2]", "values[-1]")
 #: t073 自己的三条直查与对 t042 的禁含清单（26 系留在禁含清单里）
 T073_DIRECT_WANT = ('"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30]" in runner', '"toHaveLength(25)" in argv',
                     "条数 25 应改 26", "三处改成 27 条")
@@ -357,20 +357,20 @@ T073_DIRECT_WANT = ('"toBe(25)" in routes_auth', '"60, 150, 30, 30, 30]" in runn
 #: t076 的源码里这两条常量是单引号原始字符串（T042_COUNT_NEW = r'r"26\s*条"'），外层的 r'…' 也是记号的一部分
 T076_T042_COUNT_NEW = "T042_COUNT_NEW = r'" + T042_COUNT_NEW + "'"
 T076_T042_COUNT_OLD = "T042_COUNT_OLD = r'" + T042_COUNT_OLD + "'"
-T076_WANT = (T076_T042_COUNT_NEW, T076_T042_COUNT_OLD, "三处改成 28 条",
-             "marks_27_in", "应改成 28 条", "应写「28 条」") + T072_WANT
+T076_WANT = (T076_T042_COUNT_NEW, T076_T042_COUNT_OLD, "三处改成 29 条",
+             "marks_28_in", "应改成 29 条", "应写「29 条」") + T072_WANT
 #: t076 S10 的 marks_old 换成 27 系七条（照 T073→T076 的先例：上一代的 marks_new 五条与 marks_<旧>_in 两条搬进 marks_old）。
 #: 这七条基线的 t076 里就有（在 marks_new 与 marks_26_in 里），不能整份文件禁，只核对它们落在了 marks_old 里。
-T076_MARKS_OLD = ('text.count("27 条") < 3', 't042.count("27 条") < 2', '"toBe(27)" not in routes_auth',
-                  '"toBe(26)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(27)" not in argv',
-                  '"toHaveLength(26)" in argv')
+T076_MARKS_OLD = ('text.count("28 条") < 3', 't042.count("28 条") < 2', '"toBe(28)" not in routes_auth',
+                  '"toBe(27)" in routes_auth', '"60, 150, 30, 30, 30, 30, 30, 30]" not in runner', '"toHaveLength(28)" not in argv',
+                  '"toHaveLength(27)" in argv')
 #: t076 里整份文件禁的只有这几条（S01 的两条消息、T042_COUNT_NEW 与改名了的 marks_26_in），合同都改成 28 系或新名
-T076_OLD = ("应改成 27 条", "应写「27 条」", "marks_26_in", "T042_COUNT_NEW = r'" + T042_COUNT_OLD + "'")
+T076_OLD = ("应改成 28 条", "应写「28 条」", "marks_27_in", "T042_COUNT_NEW = r'" + T042_COUNT_OLD + "'")
 # 三份包内用例
 ROUTES_AUTH_ROW_WANT = '"api.hub.inbox.get": "/api/v1/hub/inbox"'
 RUNNER_ROW_WANT = 'name: "api.hub.inbox.get"'
-RUNNER_TAIL_NEW = '"60, 150, 30, 30, 30, 30, 30, 30]"'
-RUNNER_TAIL_OLD = '"60, 150, 30, 30, 30, 30, 30]"'
+RUNNER_TAIL_NEW = '"60, 150, 30, 30, 30, 30, 30, 30, 30]"'
+RUNNER_TAIL_OLD = '"60, 150, 30, 30, 30, 30, 30, 30]"'
 
 
 def test_s01_service_route():
@@ -432,10 +432,10 @@ def test_s01_service_route():
         problems.append('readroutes.ts 应从 "./redaction" 引入 HUB_INBOX_ALLOW')
     for old in OLD_COUNT_NOTES:
         if old in text:
-            problems.append(f"readroutes.ts 的「{old}」应改成 28 条")
+            problems.append(f"readroutes.ts 的「{old}」应改成 29 条")
     for new in NEW_COUNT_NOTES:
         if new not in text:
-            problems.append(f"readroutes.ts 应写「{new}」（条数 27 改 28）")
+            problems.append(f"readroutes.ts 应写「{new}」（条数 28 改 29）")
     notes_at = [text.find(note) for note in (LETTERS_NOTE_KEEP, VERIFY_NOTE_KEEP, INBOX_NOTE_WANT)]
     if min(notes_at) < 0 or notes_at != sorted(notes_at):
         problems.append("登记表说明里第 24、25 条那两句原文保留，并在其后补上逐字的一句：" + INBOX_NOTE_WANT)
@@ -809,12 +809,12 @@ def test_s11_old_assertions_rewritten():
         if _flat(cond) not in t076_flat or label not in t076:
             problems.append(f"t076 的 T042_TAIL 应按合同钉死的七条改：{cond}，消息「{label}」")
     # t076 S10 的三组记号换一代：值从 t076 自己的元组字面里读出来比（不逐字钉整行）
-    groups = {name: set(_literal_tuple(t076, name)) for name in ("marks_new", "marks_27_in", "marks_old")}
+    groups = {name: set(_literal_tuple(t076, name)) for name in ("marks_new", "marks_28_in", "marks_old")}
     new_marks = groups["marks_new"]
-    if not new_marks or new_marks & set(T072_OLD) or set(T072_WANT) - new_marks - groups["marks_27_in"]:
-        problems.append("t076 S10 的 marks_new 应换成 28 系五条，marks_26_in 应改名 marks_27_in 并换成 27 系两条")
+    if not new_marks or new_marks & set(T072_OLD) or set(T072_WANT) - new_marks - groups["marks_28_in"]:
+        problems.append("t076 S10 的 marks_new 应换成 29 系五条，marks_27_in 应改名 marks_28_in 并换成 28 系两条")
     if not set(T076_MARKS_OLD) <= groups["marks_old"]:
-        problems.append("t076 S10 的 marks_old 应换成 27 系七条，缺："
+        problems.append("t076 S10 的 marks_old 应换成 28 系七条，缺："
                         + "、".join(sorted(set(T076_MARKS_OLD) - groups["marks_old"])))
     # 互钉链：t076 S10 拿 T073_COUNT_NEW / OLD 到 t073 S11 对 t042 的应含清单里查——NEW 至少一条在、OLD 一条也不在
     for name, wanted in (("T073_COUNT_NEW", True), ("T073_COUNT_OLD", False)):

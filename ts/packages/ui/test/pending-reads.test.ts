@@ -11,7 +11,6 @@ const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
 const SCRIPTS = join(REPO_ROOT, "scripts");
 /** 各条的示例参数（照 READ_ROUTE_ARGV 的示例值：主任务 T072、attempt demo-task/attempt-001）。 */
 const EXAMPLES: Readonly<Record<string, readonly string[]>> = {
-  "config hub reports": ["config", "hub", "reports", "--task=T072", "--stage=T072-6-gate-post", "--json"],
   integrate: ["integrate", "demo-task/attempt-001", "--dry-run", "--json"],
 };
 
