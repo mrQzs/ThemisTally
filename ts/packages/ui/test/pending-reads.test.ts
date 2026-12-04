@@ -10,9 +10,7 @@ import { REPO_ROOT } from "./harness.ts";
 const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
 const SCRIPTS = join(REPO_ROOT, "scripts");
 /** 各条的示例参数（照 READ_ROUTE_ARGV 的示例值：主任务 T072、attempt demo-task/attempt-001）。 */
-const EXAMPLES: Readonly<Record<string, readonly string[]>> = {
-  integrate: ["integrate", "demo-task/attempt-001", "--dry-run", "--json"],
-};
+const EXAMPLES: Readonly<Record<string, readonly string[]>> = {};
 
 /** argv 的命令路径：config 与 plugins 取到子命令为止（config hub reports），别的取第一项。 */
 function commandPath(argv: readonly string[]): string {

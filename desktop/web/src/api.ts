@@ -43,6 +43,7 @@ import {
 } from './mock/writes';
 import { mockCancelJob, mockGetJob, mockStartJob } from './mock/jobs';
 import { mockPreviewSmoke, mockStartSmokeJob } from './mock/smoke';
+import { mockCancelIntegratePreviewJob, mockGetIntegratePreviewJob, mockStartIntegratePreviewJob } from './mock/integrate-preview';
 import { mockHubReplyPreview, mockHubReplySend } from './mock/hub-reply';
 import { mockHubStopPreview, mockHubStopSend } from './mock/hub-task-ops';
 import { mockHubBudgetPreview, mockHubBudgetSend } from './mock/hub-budget';
@@ -181,13 +182,50 @@ export interface SmokePreview {
   notice: string;
 }
 
+export interface IntegrationPreviewCheck {
+  id: string;
+  required: boolean;
+  status: string;
+  passed: boolean | null;
+  seconds: number | null;
+  log: string | null;
+  reused_from: string | null;
+}
+
+export interface IntegrationPreviewChecksReused {
+  record: string;
+  ended_at: string | null;
+}
+
+export interface IntegrationPreview {
+  schema_version: string;
+  attempt: string;
+  run_dir: string;
+  contract: string;
+  target: string;
+  base: string;
+  head: string;
+  merge_base: string;
+  landing: 'ff' | 'merge' | 'cherry-pick';
+  candidate_tree: string;
+  merged_tree: string | null;
+  conflicts: string[];
+  checks_reused: IntegrationPreviewChecksReused | null;
+  checks: IntegrationPreviewCheck[];
+  modified_by_checks: string[];
+  unexpected_files_by_checks: string[];
+  ok: boolean;
+  reasons: string[];
+  record: string;
+}
+
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
 
 // 作业暴露给界面的八键投影（照 ts/packages/ui/src/jobs.ts 的 jobView，八键一个不能少；
 // envelope 不是合法七字段信封时取 null，作业被取消时服务给的就是 null）。
 export interface JobView {
   id: string;
-  kind: JobKind;
+  kind: JobKind | 'integrate-preview';
   state: JobState;
   reason: string | null;
   created_ms: number;
@@ -758,7 +796,7 @@ function toJobView(body: unknown): JobView | null {
   if (typeof row.kind !== 'string' || typeof row.state !== 'string') return null;
   return {
     id: textOf(row.id),
-    kind: row.kind as JobKind,
+    kind: row.kind as JobKind | 'integrate-preview',
     state: row.state as JobState,
     reason: textOf(row.reason) === '' ? null : textOf(row.reason),
     created_ms: typeof row.created_ms === 'number' ? row.created_ms : 0,
@@ -1180,6 +1218,7 @@ export function getJob(id: string): Promise<HttpReply<JobView>> {
           : { status: reply.status, body: reply.body as Envelope<JobView> },
       );
   }
+  if (id.startsWith('mock-integrate-')) return mockGetIntegratePreviewJob(id);
   return mockGetJob(id);
 }
 
@@ -1194,6 +1233,7 @@ export function cancelJob(id: string): Promise<HttpReply<JobView>> {
           : { status: reply.status, body: reply.body as Envelope<JobView> },
       );
   }
+  if (id.startsWith('mock-integrate-')) return mockCancelIntegratePreviewJob(id);
   return mockCancelJob(id);
 }
 
@@ -1212,6 +1252,17 @@ export function startSmokeJob(params: SmokeParams): Promise<HttpReply<JobView>> 
         : { status: reply.status, body: reply.body as Envelope<JobView> });
   }
   return mockStartSmokeJob(params);
+}
+
+export function startIntegratePreviewJob(task: string, attempt: string): Promise<HttpReply<JobView>> {
+  const client = liveClient();
+  if (client) {
+    return client.postRaw<unknown>(`/api/v1/attempts/${encodeURIComponent(task)}/${encodeURIComponent(attempt)}/integrate-preview`, {}, 15)
+      .then((reply) => reply.status === 201
+        ? { status: 201, body: okEnvelope<JobView>([], toJobView(reply.body)) }
+        : { status: reply.status, body: reply.body as Envelope<JobView> });
+  }
+  return mockStartIntegratePreviewJob(task, attempt);
 }
 
 export function usePreset(name: string, confirmation: string): Promise<HttpReply<null>> {

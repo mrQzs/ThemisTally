@@ -1000,3 +1000,86 @@ export function smokePreviewData(parsed: PyValue): PyValue {
 export function smokeResultData(parsed: PyValue): PyValue {
   return projectKeys(parsed, SMOKE_RESULT_KEYS) ?? parsed;
 }
+
+function allowIntegrateSha(value: PyValue): boolean {
+  return typeof value === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(value);
+}
+function allowIntegrateNullableSha(value: PyValue): boolean {
+  return value === null || allowIntegrateSha(value);
+}
+function allowIntegrateNullableText(value: PyValue): boolean {
+  return value === null || allowPreviewText(value);
+}
+function allowIntegrateNullableSeconds(value: PyValue): boolean {
+  if (value === null) return true;
+  return typeof value === "bigint" ? value >= 0n : typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** 集成预演的十九个顶层键；日志只登记路径字符串，不登记内容。 */
+export const INTEGRATE_PREVIEW_ALLOW: AllowList = [
+  [["schema_version"], allowEnum("integration-preview.v1")],
+  [["attempt"], allowPreviewText],
+  [["run_dir"], allowPreviewText],
+  [["contract"], allowPreviewText],
+  [["target"], allowPreviewText],
+  [["base"], allowIntegrateSha],
+  [["head"], allowIntegrateSha],
+  [["merge_base"], allowIntegrateSha],
+  [["landing"], allowEnum("ff", "merge", "cherry-pick")],
+  [["candidate_tree"], allowIntegrateSha],
+  [["merged_tree"], allowIntegrateNullableSha],
+  [["conflicts", "*"], allowPreviewText],
+  [["checks_reused", "record"], allowPreviewText],
+  [["checks_reused", "ended_at"], allowIntegrateNullableText],
+  [["checks", "*", "id"], allowPreviewText],
+  [["checks", "*", "required"], allowEnum(true, false)],
+  [["checks", "*", "status"], allowPreviewText],
+  [["checks", "*", "passed"], allowEnum(true, false, null)],
+  [["checks", "*", "seconds"], allowIntegrateNullableSeconds],
+  [["checks", "*", "log"], allowIntegrateNullableText],
+  [["checks", "*", "reused_from"], allowIntegrateNullableText],
+  [["modified_by_checks", "*"], allowPreviewText],
+  [["unexpected_files_by_checks", "*"], allowPreviewText],
+  [["ok"], allowEnum(true, false)],
+  [["reasons", "*"], allowPreviewText],
+  [["record"], allowPreviewText],
+];
+
+/** 只留 schema 登记的键，检查与沿用记录也只留各自登记的叶子。 */
+export function integratePreviewData(parsed: PyValue): PyValue {
+  if (!(parsed instanceof Map)) return parsed;
+  const checks = parsed.get("checks");
+  const reused = parsed.get("checks_reused");
+  return new Map<string, PyValue>([
+    ["schema_version", parsed.get("schema_version") as PyValue],
+    ["attempt", parsed.get("attempt") as PyValue],
+    ["run_dir", parsed.get("run_dir") as PyValue],
+    ["contract", parsed.get("contract") as PyValue],
+    ["target", parsed.get("target") as PyValue],
+    ["base", parsed.get("base") as PyValue],
+    ["head", parsed.get("head") as PyValue],
+    ["merge_base", parsed.get("merge_base") as PyValue],
+    ["landing", parsed.get("landing") as PyValue],
+    ["candidate_tree", parsed.get("candidate_tree") as PyValue],
+    ["merged_tree", parsed.get("merged_tree") as PyValue],
+    ["conflicts", parsed.get("conflicts") as PyValue],
+    ["checks_reused", reused instanceof Map ? new Map<string, PyValue>([
+      ["record", reused.get("record") as PyValue],
+      ["ended_at", reused.get("ended_at") as PyValue],
+    ]) : reused as PyValue],
+    ["checks", Array.isArray(checks) ? checks.map((check) => check instanceof Map ? new Map<string, PyValue>([
+      ["id", check.get("id") as PyValue],
+      ["required", check.get("required") as PyValue],
+      ["status", check.get("status") as PyValue],
+      ["passed", check.get("passed") as PyValue],
+      ["seconds", check.get("seconds") as PyValue],
+      ["log", check.get("log") as PyValue],
+      ["reused_from", check.get("reused_from") as PyValue],
+    ]) : check) as PyValue : checks as PyValue],
+    ["modified_by_checks", parsed.get("modified_by_checks") as PyValue],
+    ["unexpected_files_by_checks", parsed.get("unexpected_files_by_checks") as PyValue],
+    ["ok", parsed.get("ok") as PyValue],
+    ["reasons", parsed.get("reasons") as PyValue],
+    ["record", parsed.get("record") as PyValue],
+  ]);
+}

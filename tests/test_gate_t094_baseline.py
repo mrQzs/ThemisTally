@@ -268,7 +268,7 @@ def test_s02_kind_and_allowlists():
     for key in PREVIEW_KEYS + RESULT_KEYS + ("credential_env", "prompt_tokens", "cache_read_tokens", "output_tokens", "workspace", "pi_version"):
         if not re.search(r"[\"']" + re.escape(key) + r"[\"']", red):
             problems.append(f"redaction.ts 里没有逐条登记 {key}（像凭据的键名不登记会被整片遮掉）")
-    if re.search(r"[\"']reasons[\"']", red):
+    if re.search(r"[\"']reasons[\"']", "".join(re.findall(r"export const SMOKE_(?:PREVIEW|RESULT)_ALLOW[^=]*=\s*\[.*?\];", red, re.S))):
         problems.append("steps.*.reasons 不登记（登记成 allowPreviewText 会让整句在像凭据时被遮，丢原文）")
     if re.search(r"allowEnum\s*\(\s*0n\s*,\s*1n\s*,\s*0\s*,\s*1\s*\)", red) is None:
         problems.append("exit_code 应写 allowEnum(0n, 1n, 0, 1)（bigint 与 number 都收）")

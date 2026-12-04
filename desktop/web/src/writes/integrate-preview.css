@@ -1,0 +1,8 @@
+.integrate-confirm p { margin: var(--tt-space-1) 0; }
+.integrate-result { margin-top: var(--tt-space-3); }
+.integrate-result p { margin: var(--tt-space-1) 0; }
+.integrate-result h3 { margin: var(--tt-space-2) 0 var(--tt-space-1); }
+.integrate-result pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--tt-space-1) 0; }
+.integrate-result ul { margin: var(--tt-space-1) 0; padding-left: var(--tt-space-4); }
+.integrate-result__checks { width: 100%; border-collapse: collapse; margin-top: var(--tt-space-3); }
+.integrate-result__checks th, .integrate-result__checks td { text-align: left; border-bottom: 1px solid var(--tt-border); padding: var(--tt-space-1) var(--tt-space-2); }

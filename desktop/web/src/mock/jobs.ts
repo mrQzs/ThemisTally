@@ -168,7 +168,7 @@ function recordEnvelope(record: string, odd: boolean): Envelope<unknown> {
 }
 
 // error 开关对两类新作业的失败信封：没有 data，一行示意原文。
-function kindFailedEnvelope(kind: JobKind, runtime: string | null): Envelope<unknown> {
+function kindFailedEnvelope(kind: JobKind | 'integrate-preview', runtime: string | null): Envelope<unknown> {
   if (kind === 'runtime-probe') {
     return { ok: false, exit_code: 1, data: null, output: [], messages: ['ERROR 探测失败：内核报错（示意）'], command: ['config', 'runtime', 'probe', runtime ?? '', '--json'], elapsed_ms: 0 };
   }

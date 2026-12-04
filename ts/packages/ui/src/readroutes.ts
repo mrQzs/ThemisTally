@@ -165,12 +165,9 @@ export const HUB_INBOX_ARGV: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * 内核已经交 JSON、服务还没接路由的读命令（r3 第 240 轮起）：接路由的那一片把它从这里挪走。pending-reads.test.ts 核对它们过内核
- * 真正的解析器、不与已接的读路由重名。
- * - integrate --dry-run --json（integration-preview.v1，路线图 D4 第 4 项）：只验证、不落地，但合同的检查要在重活车道里跑（可能几十分钟），
- *   路由宜走作业；hub 管的 attempt 与 hub 的落地锁被拿着时内核退出 3。
+ * 待接的只读命令：空（都接了路由或作业）。pending-reads.test.ts 保留空表以核对以后新增的待接项。
  */
-export const PENDING_READ_COMMAND_PATHS: readonly string[] = ["integrate"];
+export const PENDING_READ_COMMAND_PATHS: readonly string[] = [];
 
 /**
  * status 的运行健康判断（assess=task/attempt）：比缺省读取多一个 --assess 开关。**不并进 READ_ROUTE_ARGV**：

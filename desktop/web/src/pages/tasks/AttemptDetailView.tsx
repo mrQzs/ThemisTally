@@ -15,6 +15,8 @@ import { TabReport } from './tab-Report';
 import { TabEvents } from './tab-Events';
 import { TabFiles } from './tab-Files';
 import { checksSummary, nextStepOf, taskRow } from './tasks-model';
+import { groupOfState } from './tasks-groups';
+import { IntegratePreviewAction } from '../../writes/IntegratePreviewAction';
 import { formatDuration, formatLocalTime, formatThousands } from './tasks-format';
 import { crumbHandler, hrefWithMock, TASK_TABS, type TaskTabId } from './tasks-route';
 import { copyText, type CopyResult } from '../../components';
@@ -147,6 +149,9 @@ export function AttemptDetailView({
         </div>
         <HeadCommits task={task} attempt={attempt} evidence={evidence} />
       </dl>
+      {groupOfState(state) === 'integrate' && (
+        <div className="tasks-detail__integrate"><IntegratePreviewAction task={task} attempt={attempt} /></div>
+      )}
       <div className="tasks-detail__next">
         {next != null &&
           (next.command == null ? (

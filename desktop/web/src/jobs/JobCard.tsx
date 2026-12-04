@@ -17,6 +17,7 @@ const JOB_FAILED_TITLES: Record<string, string> = {
   doctor: '就绪检查失败',
   'doctor-record': '核验失败',
   smoke: '冒烟失败',
+  'integrate-preview': '集成预演失败',
 };
 const JOB_PROGRESS_LABELS: Record<string, string> = {
   'runtime-scan': '扫描进行中',
@@ -25,6 +26,7 @@ const JOB_PROGRESS_LABELS: Record<string, string> = {
   doctor: '就绪检查进行中',
   'doctor-record': '核验进行中',
   smoke: '冒烟进行中',
+  'integrate-preview': '集成预演进行中',
 };
 
 export interface JobCardProps {
@@ -35,11 +37,13 @@ export interface JobCardProps {
   onCancel: () => void;
   children?: ReactNode;
   /** 作业类型：缺省 runtime-scan（T054 的扫描对话框一个字不改）。 */
-  kind?: JobKind;
+  kind?: JobKind | 'integrate-preview';
   /** failed 时在内核报错原文之前显示的那一块（探测没过的那一项等）。 */
   failedDetail?: ReactNode;
   /** 动态作业时限（冒烟按每步时限计算）。 */
   timeoutSeconds?: number;
+  /** failed 但 data 是一份可展示的结果时，隐藏失败块、改渲染 children。 */
+  suppressFailure?: boolean;
 }
 
 // 内核报错原文：messages 逐行照显示；为空时按退出码给占位（退出码为 null 时只给「内核报错」）。
@@ -50,7 +54,7 @@ function errorText(env: Envelope<unknown> | null): string {
   return code == null ? '内核报错' : `内核报错（退出码 ${code}）`;
 }
 
-export function JobCard({ title, job, elapsedSeconds, createError, onCancel, children, kind = 'runtime-scan', failedDetail, timeoutSeconds: overrideTimeout }: JobCardProps) {
+export function JobCard({ title, job, elapsedSeconds, createError, onCancel, children, kind = 'runtime-scan', failedDetail, timeoutSeconds: overrideTimeout, suppressFailure = false }: JobCardProps) {
   // 取消请求发出去后就地禁用 [取消]（不重复发）；终态由下一次查询给出。
   const [cancelSent, setCancelSent] = useState(false);
   const state = job?.state ?? null;
@@ -76,11 +80,12 @@ export function JobCard({ title, job, elapsedSeconds, createError, onCancel, chi
         <div className="jc-running">
           <div className="jc-progress" role="progressbar" aria-label={JOB_PROGRESS_LABELS[kind]} />
           <p className="jc-elapsed">{`已用 ${elapsedSeconds} 秒`}</p>
+          {kind === 'integrate-preview' && <p className="jc-state">{state === 'queued' ? '排队中' : '运行中'}</p>}
           <Button variant="secondary" size="sm" className="jc-cancel" disabled={cancelSent} onClick={() => { setCancelSent(true); onCancel(); }}>取消</Button>
         </div>
       )}
-      {job != null && state === 'succeeded' && <div className="jc-result">{children}</div>}
-      {job != null && state === 'failed' && (
+      {job != null && (state === 'succeeded' || (state === 'failed' && suppressFailure)) && <div className="jc-result">{children}</div>}
+      {job != null && state === 'failed' && !suppressFailure && (
         <div className="jc-error">
           <p className="jc-failed">{JOB_FAILED_TITLES[kind]}</p>
           {failedDetail}
