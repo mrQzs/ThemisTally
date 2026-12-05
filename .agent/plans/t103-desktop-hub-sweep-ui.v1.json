@@ -1,0 +1,438 @@
+{
+  "schema_version": 1,
+  "task_id": "t103-desktop-hub-sweep-ui",
+  "plan_version": 1,
+  "title": "七端页页头的 [跑站主回归…]（路线图 D2c 片 B 之二）",
+  "repository": "ThemisTally",
+  "base_sha": "0c0390ec1ae41e7ceda5e10b73ac43187159006a",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/readonly1/hub-logic.ts",
+      "desktop/web/src/pages/HubStatusPage.tsx"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/mock/hub-sweep.ts",
+      "desktop/web/src/writes/HubSweepDialog.tsx",
+      "desktop/web/src/writes/hub-sweep-dialog.css",
+      "desktop/web/tests/hub-sweep-api.test.ts",
+      "desktop/web/tests/hub-sweep-logic.test.ts",
+      "desktop/web/tests/hub-sweep-dialog.test.tsx",
+      "desktop/web/tests/page-hub-sweep.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t103_*.py",
+      "tests/test_gate_t101_baseline.py",
+      "tests/test_gate_t090_baseline.py",
+      "scripts/**",
+      "ts/**",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "desktop/web/src/shell/**",
+      "desktop/web/src/components/**",
+      "desktop/web/src/live/**",
+      "desktop/web/src/jobs/**",
+      "desktop/web/src/mock/writes.ts",
+      "desktop/web/src/pages/readonly1/hub-StatusView.tsx",
+      "desktop/web/src/pages/readonly1/hub-styles.css",
+      "desktop/web/src/pages/readonly1/hub-TurnsPanel.tsx",
+      "desktop/web/src/pages/readonly1/hub-LettersDrawer.tsx",
+      "desktop/web/src/pages/readonly1/hub-InboxDrawer.tsx",
+      "desktop/web/tests/page-hub-status.test.tsx",
+      "desktop/web/tests/hub-turns-panel.test.tsx",
+      "desktop/web/tests/hub-recheck-api.test.ts",
+      "desktop/web/tests/hub-recheck-logic.test.ts",
+      "desktop/web/tests/hub-recheck-store.test.ts",
+      "desktop/web/tests/hub-recheck-dialog.test.tsx",
+      "desktop/web/tests/hub-recheck-view.test.tsx"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1",
+        "tests/hub-sweep-api.test.ts",
+        "tests/hub-sweep-logic.test.ts",
+        "tests/hub-sweep-dialog.test.tsx",
+        "tests/page-hub-sweep.test.tsx"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t103_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "tests/test_gate_t088_baseline.py",
+        "tests/test_gate_t089_baseline.py",
+        "tests/test_gate_t090_baseline.py",
+        "tests/test_gate_t091_baseline.py",
+        "tests/test_gate_t092_baseline.py",
+        "tests/test_gate_t093_baseline.py",
+        "tests/test_gate_t094_baseline.py",
+        "tests/test_gate_t095_baseline.py",
+        "tests/test_gate_t096_baseline.py",
+        "tests/test_gate_t097_baseline.py",
+        "tests/test_gate_t098_baseline.py",
+        "tests/test_gate_t099_baseline.py",
+        "tests/test_gate_t100_baseline.py",
+        "tests/test_gate_t101_baseline.py",
+        "tests/test_gate_t102_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 6060,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "七端与信箱页页头有一枚「跑站主回归…」按钮，loading、data、empty、error 四态的 .tt-page__actions 里都看得见",
+      "evidence": [
+        "V04",
+        "G01"
+      ],
+      "intent": "入口在页头，不依赖任务行"
+    },
+    {
+      "id": "D02",
+      "text": "点开自动预览，预览逐字显示六行（当前末端、上次回归、结论、上次末端、门禁份数、在跑或待跑）与 notes",
+      "evidence": [
+        "V04",
+        "G01"
+      ],
+      "intent": "能不能标由内核说，界面不自己判"
+    },
+    {
+      "id": "D03",
+      "text": "预览请求逐字是 POST /api/v1/preview、正文只有 action 与 args、args 是空对象、时限 30 秒；确认请求逐字是 POST /api/v1/hub/sweep、正文只有 {confirmation}、时限 90 秒",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "多一个键就 400"
+    },
+    {
+      "id": "D04",
+      "text": "预览说正在跑或待跑时 [确认标记] 禁用，页头按钮本身不按预览禁用（四态都可点）",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "禁用的落点由站主的原话与实现成本定：每次载入页面都起一次 dry-run 会白发确认号"
+    },
+    {
+      "id": "D05",
+      "text": "确认成功后显示「已标好站主回归（末端 …）：supervisor 下一轮起回归，审计 aud-…」，回执解析不出时降级到「supervisor 下一轮起回归」为止；不重读页面",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "HubStatusData 里没有站主回归的信息，重读也看不到"
+    },
+    {
+      "id": "D06",
+      "text": "409 的四档各有说法：退出 4 是「预览之后站主回归的标记或末端变了，请重新预览」、退出 3 是内核原文、确认号失效是内核原文、200 但 ok 假是内核原文；Promise 被拒是「结果未知，请重新预览核对」；五种都清掉预览",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "409 的几档下一步不同，不能靠猜"
+    },
+    {
+      "id": "D07",
+      "text": "夹具模式与真实模式都有用例（真实模式含 409 退出 3、409 退出 4、409 确认号失效与 Promise 被拒）；四份新用例各不少于 3 条、不用 skip / only / todo",
+      "evidence": [
+        "V01",
+        "V04"
+      ],
+      "intent": "两条路都站得住"
+    },
+    {
+      "id": "D08",
+      "text": "api.ts 新增三个接口与三个函数，全部 export function；文件头「14 个读函数」、既有导出、WriteAction、JobKind 一字不动；hub-logic.ts 新增四个纯函数、既有导出一字不改",
+      "evidence": [
+        "V02",
+        "R01",
+        "G01"
+      ],
+      "intent": "不推翻既有常设断言"
+    },
+    {
+      "id": "D09",
+      "text": "HubStatusPage 只多一个 import 与一个 actions 属性；children、title、load、isEmpty、空态 title 一字不动；去掉注释后不出现 description",
+      "evidence": [
+        "R01",
+        "G01",
+        "scope"
+      ],
+      "intent": "t072/t073/t079/t085/t087 的页面记号照旧成立"
+    },
+    {
+      "id": "D10",
+      "text": "新夹具只用 .ts、src/mock 的 JSON 仍 14 份、src/pages 顶层 *Page.tsx 仍 10 个、WriteScenario 仍 27 个、依赖与锁文件一个字节没动",
+      "evidence": [
+        "R01",
+        "scope"
+      ],
+      "intent": "不扩散约定"
+    },
+    {
+      "id": "D11",
+      "text": "新 CSS 只用设计令牌、hsp- 前缀、无十六进制与颜色函数",
+      "evidence": [
+        "G01",
+        "R01",
+        "review"
+      ],
+      "intent": "样式不合规会被门禁打回"
+    },
+    {
+      "id": "D12",
+      "text": "desktop/web 全量用例、typecheck、build 通过",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03"
+      ],
+      "intent": "这一片自己站得住"
+    },
+    {
+      "id": "D13",
+      "text": "所有修改都在允许集合内",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D14",
+      "text": "没有删除、跳过或弱化既有测试；没有改任何 tests/test_gate_*_baseline.py",
+      "evidence": [
+        "review",
+        "scope"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 4,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 14400,
+    "cost_budget": null
+  }
+}
