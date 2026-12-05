@@ -116,10 +116,7 @@ export function HubRecheckDialog({ task, onClose }: { task: string; onClose: (fi
           <pre className="hr-error">{(job?.envelope?.messages ?? []).join('\n')}</pre>
           <p>稍后再试</p>
         </>}
-        {exit4 && <>
-          <p>预览之后 attempt 或主任务变了，请重新预览</p>
-          <Button variant="secondary" onClick={restart} disabled={busy || creating}>重新预览</Button>
-        </>}
+        {exit4 && <p>预览之后 attempt 或主任务变了，请重新预览</p>}
       </div>
     </Dialog>
   );

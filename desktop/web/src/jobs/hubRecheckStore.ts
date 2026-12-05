@@ -90,7 +90,9 @@ export function clearRecheckJob(task: string): void {
   const rt = slots.get(task);
   if (rt === undefined) return;
   if (rt.timer !== null) clearTimeout(rt.timer);
-  slots.delete(task);
+  rt.timer = null;
+  rt.slot = empty();
+  rt.inflight = null;
   listeners.forEach((listener) => listener());
 }
 

@@ -58,6 +58,21 @@ describe('重新核验作业槽', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('清槽后再确认仍能在原订阅者下轮询到终态', async () => {
+    const hook = renderHook(() => useRecheckJob('T071'));
+    await act(async () => { await startRecheckJob('T071', 'cf'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(hook.result.current.job?.state).toBe('succeeded');
+    act(() => clearRecheckJob('T071'));
+    expect(hook.result.current.job).toBeNull();
+    await act(async () => { await startRecheckJob('T071', 'cf'); });
+    expect(hook.result.current.job?.state).toBe('queued');
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(hook.result.current.job?.state).toBe('succeeded');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('clearRecheckJob 只清指定槽，不影响别的任务计时器', async () => {
     const a = renderHook(() => useRecheckJob('T071'));
     const b = renderHook(() => useRecheckJob('T072'));

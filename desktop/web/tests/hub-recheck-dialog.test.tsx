@@ -91,9 +91,23 @@ describe('重新核验对话框', () => {
     setLiveClientForTests(client);
     await open(); await confirm(); await poll(); await poll();
     expect(screen.getByRole('dialog').textContent).toContain('预览之后 attempt 或主任务变了，请重新预览');
-    fireEvent.click(screen.getAllByRole('button', { name: '重新预览' })[0]!);
+    expect(screen.getAllByRole('button', { name: '重新预览' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '重新预览' }));
     await flush();
     expect(screen.getByRole('button', { name: '确认重新核验' })).toBeDefined();
+  });
+
+  it('再核验一次清槽后再次确认仍能轮询到终态', async () => {
+    await open(); await confirm(); await poll(); await poll();
+    expect(screen.getByText('核验通过')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: '再核验一次' }));
+    await flush();
+    await confirm();
+    expect(screen.getByRole('progressbar', { name: '重新核验进行中' })).toBeDefined();
+    await poll(); await poll();
+    expect(screen.getByText('核验通过')).toBeDefined();
+    expect(screen.getByRole('button', { name: '再核验一次' })).toBeDefined();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('取消后显示已取消，关框把终态交给视图', async () => {
