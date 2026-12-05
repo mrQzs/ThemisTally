@@ -1,0 +1,453 @@
+{
+  "schema_version": 1,
+  "task_id": "t100-desktop-integrate-preview",
+  "plan_version": 3,
+  "title": "attempt 的集成预演（路线图 D4 第 4 项）：从界面跑 integrate --dry-run，只对 hub 之外的 attempt",
+  "repository": "ThemisTally",
+  "base_sha": "562d2c68f04e174e85bc005a97a8f52b24734771",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/ui/src/jobs.ts",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/src/server.ts",
+      "ts/packages/ui/src/readroutes.ts",
+      "ts/packages/ui/test/pending-reads.test.ts",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/jobs/JobCard.tsx",
+      "desktop/web/src/pages/tasks/AttemptDetailView.tsx",
+      "desktop/web/src/mock/jobs.ts",
+      "tests/test_gate_t099_baseline.py",
+      "tests/test_gate_t094_baseline.py",
+      "desktop/web/src/jobs/integrateStore.ts",
+      "desktop/web/src/mock/integrate-preview.ts",
+      "desktop/web/src/writes/IntegratePreviewAction.tsx",
+      "desktop/web/src/writes/integrate-preview.css",
+      "desktop/web/tests/integrate-preview.test.tsx",
+      "ts/packages/ui/src/integrateroutes.ts",
+      "ts/packages/ui/test/integrate-routes.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/ui/src/integrateroutes.ts",
+      "ts/packages/ui/test/integrate-routes.test.ts",
+      "desktop/web/src/writes/IntegratePreviewAction.tsx",
+      "desktop/web/src/writes/integrate-preview.css",
+      "desktop/web/src/jobs/integrateStore.ts",
+      "desktop/web/src/mock/integrate-preview.ts",
+      "desktop/web/tests/integrate-preview.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t100_*.py",
+      "scripts",
+      "ts/packages/contracts",
+      "docs"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "packages/ui/test/integrate-routes.test.ts",
+        "packages/ui/test/pending-reads.test.ts",
+        "packages/ui/test/jobs.test.ts",
+        "packages/ui/test/redaction.test.ts",
+        "packages/ui/test/routes-auth.test.ts",
+        "packages/ui/test/kernel-runner.test.ts",
+        "packages/ui/test/argv-templates.test.ts",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "^\\s*$"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "tests/integrate-preview.test.tsx",
+        "tests/tasks-app.test.tsx",
+        "tests/tasks-tabs.test.tsx",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t100_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "tests/test_gate_t088_baseline.py",
+        "tests/test_gate_t089_baseline.py",
+        "tests/test_gate_t090_baseline.py",
+        "tests/test_gate_t091_baseline.py",
+        "tests/test_gate_t092_baseline.py",
+        "tests/test_gate_t093_baseline.py",
+        "tests/test_gate_t094_baseline.py",
+        "tests/test_gate_t095_baseline.py",
+        "tests/test_gate_t096_baseline.py",
+        "tests/test_gate_t097_baseline.py",
+        "tests/test_gate_t098_baseline.py",
+        "tests/test_gate_t099_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 5880,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "服务接成作业：POST /api/v1/attempts/<task>/<attempt>/integrate-preview 接受空 JSON 正文，argv 逐字是 integrate <task>/<attempt> --dry-run --json",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "内核真的按预演跑，不建分支、不落地"
+    },
+    {
+      "id": "D02",
+      "text": "白名单与400：task 不合法回「任务 ID 不合法」、attempt 不合法回「attempt 编号不合法」、正文不是对象回「请求体必须是 JSON 对象」、正文有键回「请求体含有未知键」，四条都在起子进程之前",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "不合格的输入不碰内核"
+    },
+    {
+      "id": "D03",
+      "text": "同一 attempt 已有未终态预演作业时回 409「这个 attempt 已经有一个集成预演在跑」，不同 attempt 不挡",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "同一份 attempt 不重复预演，也不误伤别的 attempt"
+    },
+    {
+      "id": "D04",
+      "text": "执行器忙或作业表满时回 503（「服务繁忙，请稍后重试」/「作业表已满，请稍后重试」，带 retry-after: 2）",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "容量不足时说得清，不假装成功"
+    },
+    {
+      "id": "D05",
+      "text": "作业落定七态齐：退出 0 成功；退出 1（ok 为假）带预览、退出 3 两种 hub 拒绝、退出 2 都按 failed/exit 处理，退出 3 的两种拒绝与退出 2 的 messages 是内核原文、data 为 null；超时 timed_out、取消 cancelled、spawn-error/output-too-large/closing 各有自己的服务信封",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "内核的拒绝不被误读成服务故障"
+    },
+    {
+      "id": "D06",
+      "text": "投影只放 integration-preview.v1 的 19 个顶层键、checks 每项 7 个键、checks_reused 只留 record 与 ended_at，日志只给路径串，投影结果能被 JSON.stringify（整数归一成 number）",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "不把内核输出里没登记的东西带到界面上"
+    },
+    {
+      "id": "D07",
+      "text": "待接名单里的 integrate 挪走：PENDING_READ_COMMAND_PATHS 变成空数组、它上面的注释不再列任何待接项，pending-reads.test.ts 的 EXAMPLES 同步",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "已接的读命令不再被当成待接"
+    },
+    {
+      "id": "D08",
+      "text": "旧门禁推到新一代且只推该推的那些处：t099 的 7 处与 t094 的 1 处，逐字照 gate_compat",
+      "evidence": [
+        "R01",
+        "review"
+      ],
+      "intent": "断言跟得上新事实，又不被顺手放宽"
+    },
+    {
+      "id": "D09",
+      "text": "界面在待集成组给「集成预演…」按钮，确认框写明「只预演，不建分支、不落地。」与「可能要排队跑检查，可能要二十分钟以上。」，按钮与确认框的文字逐字",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "站主点之前就知道会发生什么"
+    },
+    {
+      "id": "D10",
+      "text": "作业卡与结果块逐字（能落地/不能落地、方式、没过的原因、冲突文件、检查表五列「编号」「必需」「结论」「用时」「沿用」），结果块在 Dialog 内：确认后 Dialog 不关，在跑时 Dialog 内是作业卡且「集成预演…」按钮不渲染，终态后 Dialog 内换成结果块、按钮回来",
+      "evidence": [
+        "V03",
+        "G01"
+      ],
+      "intent": "结果一眼能读，不靠猜"
+    },
+    {
+      "id": "D11",
+      "text": "退出 1 带预览时不出现「集成预演失败」与「内核报错（退出码 1）」；hub 的两种拒绝照内核原文显示",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "ok 为假不是服务故障，拒绝也不是服务故障"
+    },
+    {
+      "id": "D12",
+      "text": "夹具模式与真实模式各有用例（真实模式注入假 live client 并核对请求的路径与正文 {}）",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "真服务与夹具两路都验过"
+    },
+    {
+      "id": "D13",
+      "text": "既有门禁与类型检查照旧通过：t011/t055/t056/t075/t077/t094/t095/t097 与读 readroutes.ts 的 16 份门禁照旧绿，两个包的 typecheck 与 web 的 build 通过；本片自己的门禁 G01 在候选树上通过",
+      "evidence": [
+        "R01",
+        "G01",
+        "V02",
+        "V04",
+        "V05"
+      ],
+      "intent": "不靠改门禁过关"
+    },
+    {
+      "id": "D14",
+      "text": "所有修改都在允许集合内（`desktop/web/src/mock/jobs.ts` 只改那一行，两份旧门禁只改 gate_compat 点名的行）",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D15",
+      "text": "没有删除、跳过或弱化既有测试（兼容性一节的三处逐条列出、逐条改）",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 4,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 9600,
+    "cost_budget": null
+  }
+}
