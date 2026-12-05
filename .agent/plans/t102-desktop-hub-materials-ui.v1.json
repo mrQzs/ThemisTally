@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "task_id": "t102-desktop-hub-materials-ui",
+  "plan_version": 1,
+  "title": "七端主任务的材料页签（路线图 C7 片 B）：界面",
+  "repository": "ThemisTally",
+  "base_sha": "603293d75084c897352b6ff3a7ad7003ef20a66d",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/pages/readonly1/hub-TurnsPanel.tsx",
+      "desktop/web/tests/hub-turns-panel.test.tsx",
+      "desktop/web/tests/page-hub-status.test.tsx",
+      "tests/test_gate_t090_baseline.py"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/pages/readonly1/hub-reports-logic.ts",
+      "desktop/web/src/pages/readonly1/hub-ReportsPanel.tsx",
+      "desktop/web/src/pages/readonly1/hub-reports.css",
+      "desktop/web/tests/hub-reports-logic.test.ts",
+      "desktop/web/tests/hub-reports-panel.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t102_*.py",
+      "desktop/web/src/components/**",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/pages/readonly1/hub-LettersDrawer.tsx",
+      "desktop/web/src/pages/readonly1/hub-StatusView.tsx",
+      "desktop/web/src/pages/readonly1/hub-logic.ts",
+      "desktop/web/src/pages/readonly1/hub-styles.css",
+      "scripts/**",
+      "ts/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t102_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "tests/test_gate_t030_baseline.py",
+        "tests/test_gate_t031_baseline.py",
+        "tests/test_gate_t032_baseline.py",
+        "tests/test_gate_t033_baseline.py",
+        "tests/test_gate_t034_baseline.py",
+        "tests/test_gate_t035_baseline.py",
+        "tests/test_gate_t036_baseline.py",
+        "tests/test_gate_t037_baseline.py",
+        "tests/test_gate_t038_baseline.py",
+        "tests/test_gate_t039_baseline.py",
+        "tests/test_gate_t040_baseline.py",
+        "tests/test_gate_t041_baseline.py",
+        "tests/test_gate_t042_baseline.py",
+        "tests/test_gate_t043_baseline.py",
+        "tests/test_gate_t044_baseline.py",
+        "tests/test_gate_t045_baseline.py",
+        "tests/test_gate_t046_baseline.py",
+        "tests/test_gate_t047_baseline.py",
+        "tests/test_gate_t048_baseline.py",
+        "tests/test_gate_t049_baseline.py",
+        "tests/test_gate_t050_baseline.py",
+        "tests/test_gate_t051_baseline.py",
+        "tests/test_gate_t052_baseline.py",
+        "tests/test_gate_t053_baseline.py",
+        "tests/test_gate_t054_baseline.py",
+        "tests/test_gate_t055_baseline.py",
+        "tests/test_gate_t056_baseline.py",
+        "tests/test_gate_t057_baseline.py",
+        "tests/test_gate_t058_baseline.py",
+        "tests/test_gate_t059_baseline.py",
+        "tests/test_gate_t060_baseline.py",
+        "tests/test_gate_t061_baseline.py",
+        "tests/test_gate_t062_baseline.py",
+        "tests/test_gate_t063_baseline.py",
+        "tests/test_gate_t064_baseline.py",
+        "tests/test_gate_t065_baseline.py",
+        "tests/test_gate_t066_baseline.py",
+        "tests/test_gate_t067_baseline.py",
+        "tests/test_gate_t068_baseline.py",
+        "tests/test_gate_t069_baseline.py",
+        "tests/test_gate_t070_baseline.py",
+        "tests/test_gate_t071_baseline.py",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t073_baseline.py",
+        "tests/test_gate_t074_baseline.py",
+        "tests/test_gate_t075_baseline.py",
+        "tests/test_gate_t076_baseline.py",
+        "tests/test_gate_t077_baseline.py",
+        "tests/test_gate_t078_baseline.py",
+        "tests/test_gate_t079_baseline.py",
+        "tests/test_gate_t080_baseline.py",
+        "tests/test_gate_t081_baseline.py",
+        "tests/test_gate_t082_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t084_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "tests/test_gate_t086_baseline.py",
+        "tests/test_gate_t087_baseline.py",
+        "tests/test_gate_t088_baseline.py",
+        "tests/test_gate_t089_baseline.py",
+        "tests/test_gate_t090_baseline.py",
+        "tests/test_gate_t091_baseline.py",
+        "tests/test_gate_t092_baseline.py",
+        "tests/test_gate_t093_baseline.py",
+        "tests/test_gate_t094_baseline.py",
+        "tests/test_gate_t095_baseline.py",
+        "tests/test_gate_t096_baseline.py",
+        "tests/test_gate_t097_baseline.py",
+        "tests/test_gate_t098_baseline.py",
+        "tests/test_gate_t099_baseline.py",
+        "tests/test_gate_t100_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 5940,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "抽屉正文顶部是六段切换，逐字「信件、回合、基准测试、门禁、审核、其余」，同一行；默认选中「信件」；切换的 aria-label 逐字「信件、回合与材料」；选中语义仍是组件库的 radiogroup + radio + aria-checked",
+      "evidence": [
+        "V01",
+        "G01"
+      ],
+      "intent": "读屏也知道这一行是六段里选一段，不是六个并列入口"
+    },
+    {
+      "id": "D02",
+      "text": "默认不发材料请求；第一次切到任一材料段只读一次（请求逐字 `/api/v1/hub/reports`、`{task, stage: undefined}`、30 秒）；四个材料段之间切换不重读；切回信件再切来不重读；换任务复位到「信件」且不自动读",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "不白读一次，也不让用户以为看到的是最新材料"
+    },
+    {
+      "id": "D03",
+      "text": "四个材料段的内容逐字——基准测试（版本/提交/时刻/门禁文件四列）、门禁（战前与战后两段，后带变异表）、审核（一审与终审两段）、其余（规划、合同、执行、JEV 战前、JEV 战后、协调）；阶段块标题逐字形如「门禁（战后） · 门禁端」；空态逐字「这个主任务还没有基准测试」「这个阶段没有材料」「这个阶段没有报告」「没有变异记录」",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "读得懂这个主任务走到哪一步了"
+    },
+    {
+      "id": "D04",
+      "text": "报告按纯文本显示（不渲染 Markdown、不生成元素）；截断行逐字「报告过长，原文 {bytes} 字节，只显示了前 204800 字节」；历史行逐字「历史报告 {N} 份」；不显示 state；文件与证据只列名字与大小",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "不可信内容不被当代码执行，过长的报告与旧报告说清楚是截过的、有几份"
+    },
+    {
+      "id": "D05",
+      "text": "变异表三列逐字「编号、名字、结果」，计数行逐字「抓住 · 漏掉 · 跳过 · 出错」（null 写「—」），状态中文抓住/漏掉/跳过/出错、集合外原样；真实模式用一份带战后变异记录的数据（T094 那样）断言请求与表格",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "门禁到底抓住了什么，看得见也说得准"
+    },
+    {
+      "id": "D06",
+      "text": "既有断言与门禁照旧通过——hub-turns-panel 与 page-hub-status 的其余用例、hub-letters-drawer 的 13 条、page-app 与 readonly2-app 的写入口计数、t073/t079/t085/t099，以及按 gate_compat 改过四行代码的 t090",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "需求变了只改被需求推翻的那几处断言，其余一条不删不放宽"
+    },
+    {
+      "id": "D07",
+      "text": "材料段这一行放得下——100% 与 200% 缩放下抽屉内与整页都不出横向滚动条（必要时这一行换行，不缩短段名、不加第二层页签）；界面照 AGENTS.md「涉及 UI」两条（不加多余的说明标签，精简可见标签时保留无障碍名称）",
+      "evidence": [
+        "review",
+        "G01"
+      ],
+      "intent": "六段一行不是纸面上的设计"
+    },
+    {
+      "id": "D08",
+      "text": "所有修改都在允许集合内（新增只限五个新文件、修改只限四个允许文件），没有删除、跳过或弱化既有测试，没有加依赖",
+      "evidence": [
+        "scope",
+        "review"
+      ]
+    },
+    {
+      "id": "D09",
+      "text": "类型检查与构建通过（`tsc --noEmit`、`vite build`）；新 CSS 只用设计令牌、能从 `src/main.tsx` 顺 import 到达",
+      "evidence": [
+        "V02",
+        "V03"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 7200,
+    "cost_budget": null
+  }
+}
