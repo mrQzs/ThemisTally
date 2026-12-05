@@ -46,8 +46,8 @@
     {
       "name": "V06 TS send 不在状态锁里核对",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "{ check: (_state, ts) => refuseStop(owner, ts) }",
-      "new": "{}"
+      "old": "{ check: (_state, ts) => refuseStop(owner, ts), voided }",
+      "new": "{ voided }"
     }
   ]
 }

@@ -728,8 +728,8 @@
   {
    "name": "H06 收尾没做完截 1499 字",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "head(`结项收尾没做完：${leftover.join(\"；\")}`, 1500)",
-   "new": "head(`结项收尾没做完：${leftover.join(\"；\")}`, 1499)"
+   "old": "head(notes.join(\"；\"), 1500)",
+   "new": "head(notes.join(\"；\"), 1499)"
   },
   {
    "name": "H07 结项失败的偏离不写原因",

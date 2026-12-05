@@ -4014,6 +4014,8 @@ REASON = "内核用掉了一次"
 RAISED = "T001 的预算追加到 5 次（合同 %s）。接着用 send 回复协调人，让它给执行端重发返工"
 EXEC_BUSY = "T001 的执行端正在办：等它交付再追加"
 RUNNER_BUSY = "T001 的 runner 正在办手上这一步（不等它让出锁）：稍后再试"
+#: 第 242 轮（候选 #130）：带令牌确认时执行端或 runner 正在办就排队，执行端正在办时预览的 notes 说确认后会排队
+EXEC_QUEUE_NOTE = "T001 的执行端正在办：确认后会排队，等它交付、runner 在下一步开始前取走再追加"
 
 
 def derive_budget(plans, key):
@@ -4462,11 +4464,14 @@ class HubBudget(HubOwnerBase):
         mark = kh.exec_marks(hub) / "T001.json"
         mark.write_text(json.dumps({"pid": os.getpid(), "task": "T001"}), encoding="utf-8")
         payload = self.preview()
-        self.assertEqual(payload["notes"], [EXEC_BUSY + "（这时确认会被拒绝，稍后再试）"])
+        self.assertEqual(payload["notes"], [EXEC_QUEUE_NOTE])
         before = self.snapshot()
-        for flags in (["--expect-state", payload["state"]], ["--json"]):  # 照 task budget 拒绝：文字与退出码相同
+        for flags in (["--json"],):  # 不带令牌照 task budget 拒绝：文字与退出码相同
             self.assertEqual(self.budget(*flags), (3, "", "ERROR: " + EXEC_BUSY + LF), flags)
         self.assertEqual(self.snapshot(), before)
+        code, out, err = self.budget("--expect-state", payload["state"])  # 第 242 轮：带令牌的排队
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("已排队，runner 在下一步开始前取走", out)
         mark.unlink()
         # 预览之后执行端开了工：带令牌确认是退出 4（不是“正在办”）；不带令牌照 task budget 拒绝
         token = self.preview()["state"]
@@ -4482,9 +4487,10 @@ class HubBudget(HubOwnerBase):
         with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
             before = self.snapshot()
             started = time.monotonic()
-            self.assertEqual(self.budget("--expect-state", token), (3, "", "ERROR: " + RUNNER_BUSY + LF))
+            self.assertEqual(self.budget("--json"), (3, "", "ERROR: " + RUNNER_BUSY + LF))  # 第 242 轮：不带令牌的照旧拒绝
             self.assertLess(time.monotonic() - started, 5)  # 不等它让出锁
             self.assertEqual(self.snapshot(), before)  # 也不挂暂停标记
+            self.assertEqual(self.budget("--expect-state", token)[0], 0)  # 第 242 轮：带令牌的排队
         self.assertEqual(self.budget("--expect-state", token)[0], 0)
 
     def test_an_exec_stage_running_under_its_runner_is_reported_before_the_runner_lock(self):
@@ -4497,7 +4503,7 @@ class HubBudget(HubOwnerBase):
         with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
             self.assertEqual(self.budget("--expect-state", token), (4, "", "ERROR: 主任务 T001 的状态" + STALE_TAIL + LF))
             self.assertEqual(self.budget("--json"), (3, "", "ERROR: " + EXEC_BUSY + LF))
-            self.assertEqual(self.preview()["notes"], [EXEC_BUSY + "（这时确认会被拒绝，稍后再试）"])
+            self.assertEqual(self.preview()["notes"], [EXEC_QUEUE_NOTE])
         self.assertEqual(self.calls, [])
 
     def test_refusals_are_the_ones_task_budget_gives(self):
@@ -5007,6 +5013,87 @@ class HubSweep(HubOwnerBase):
             self.assertEqual(self.sweep("--json"),
                              (1, "", "ERROR: config hub sweep 要用 hub 的内核（scripts/kit_hub.py），这个 kit 里没有" + LF))
         self.assertEqual(self.audit_lines(), [])
+
+
+
+class HubBudgetQueue(HubOwnerBase):
+    """r3 第 242 轮（候选 #130）：config hub budget 带 --expect-state 确认时碰上 runner 正在办手上这一步、或执行端正在办，不再拒绝、改为排队：待办记在
+    主任务目录下（请求的上限、理由、预览令牌、时刻），退出 0，文字写明“已排队，runner 在下一步开始前取走”；再排就覆盖，并说明覆盖了。排队时照旧核
+    令牌与上限规则（不合的照旧退出 4 或 3、不排）；审计记一条 queued（不记理由原文）；不带令牌的照旧拒绝。"""
+
+    def setUp(self):
+        super().setUp()
+        import kit_hub as kh  # noqa: PLC0415
+        self.calls = []
+        patcher = mock.patch.object(kh, "run_pd", lambda hub_, args, timeout=600: self.calls.append(args[0]) or (0, "ok"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        build_budget(self.repo)
+        self.queue_file = self.mailbox / "tasks" / "T001" / "budget-queue.json"
+
+    def budget(self, *flags, attempts="5"):
+        return run_config(["hub", "budget", "--task", "T001", "--attempts", attempts, "--reason-b64", b64(REASON), *flags], self.repo)
+
+    def preview(self):
+        code, out, err = self.budget("--dry-run", "--json")
+        self.assertEqual((code, err), (0, ""), out)
+        return json.loads(out)
+
+    def test_a_confirm_while_the_runner_is_at_work_is_queued_for_its_next_step(self):
+        import kit_hub as kh  # noqa: PLC0415
+        token = self.preview()["state"]
+        state_before = self.state()
+        with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
+            self.assertEqual(self.preview()["notes"], [])  # 预览照旧不看 runner 的锁
+            code, out, err = self.budget("--expect-state", token)
+            first = json.loads(self.queue_file.read_text(encoding="utf-8"))
+            said = "T001 的预算追加（到 5 次）已排队，runner 在下一步开始前取走，取走之后内核写信告诉站主追加了没有"
+            self.assertEqual((code, out, err), (0, said + LF, ""))
+            self.assertEqual((first["task"], first["attempts"], first["reason"], first["state"], first["contract"]),
+                             ("T001", 5, REASON, token, "t001-doc.v3"))
+            code, out, err = self.budget("--expect-state", token, "--json", attempts="6")  # 再排就覆盖，说明覆盖了
+            self.assertEqual((code, err), (0, ""))
+            payload = json.loads(out)
+            second = json.loads(self.queue_file.read_text(encoding="utf-8"))
+            self.assertEqual(list(payload), ["queued", "contract", "attempts", "audit", "replaced", "notes"])
+            self.assertEqual((payload["queued"], payload["contract"], payload["attempts"], payload["replaced"], payload["audit"]),
+                             (True, "t001-doc.v3", 6, first["at"], second["audit"]))
+            self.assertEqual(payload["notes"], ["T001 的预算追加（到 6 次）已排队，runner 在下一步开始前取走，取走之后内核写信告诉站主追加了没有"
+                                                "；覆盖了 %s 排的那一份（到 5 次）" % first["at"]])
+        self.assertEqual(self.state(), state_before)  # 排队不改合同、不改状态，也不跑调度器
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.repo / ".agent" / "plans" / "t001-doc.v4.md").exists())
+        audits = [json.loads(line) for line in self.audit_lines()]
+        self.assertEqual([(item["action"], item["queued"], item["validated"], item["attempts"]) for item in audits],
+                         [("hub.budget", True, None, [3, 5]), ("hub.budget", True, None, [3, 6])])
+        self.assertNotIn(REASON, "".join(self.audit_lines()))
+        self.assertEqual([event["attempts"] for event in self.events() if event["event"] == "budget.queued"], [5, 6])
+
+    def test_a_confirm_while_the_exec_stage_is_at_work_is_queued_too(self):
+        import kit_hub as kh  # noqa: PLC0415
+        hub = kh.Hub(self.repo)
+        kh.exec_marks(hub).mkdir(parents=True)
+        (kh.exec_marks(hub) / "T001.json").write_text(json.dumps({"pid": os.getpid(), "task": "T001"}), encoding="utf-8")
+        payload = self.preview()
+        self.assertEqual(payload["notes"], [EXEC_QUEUE_NOTE])
+        code, out, err = self.budget("--expect-state", payload["state"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith("T001 的预算追加（到 5 次）已排队，runner 在下一步开始前取走") and self.queue_file.exists())
+        self.assertEqual(self.budget(), (3, "", "ERROR: " + EXEC_BUSY + LF))  # 不带令牌的照 task budget 拒绝
+
+    def test_queueing_keeps_the_token_and_limit_checks(self):
+        import kit_hub as kh  # noqa: PLC0415
+        token = self.preview()["state"]
+        small = "预算没有追加成：--attempts 要大于现在的 3、不超过 20，而且至少 5（已用掉 3 次，返工之后还要留一次）"
+        with kh.DirLock(kh.runner_lock(kh.Hub(self.repo), "T001")):
+            for attempts in ("4", "21"):
+                self.assertEqual(self.budget("--expect-state", token, attempts=attempts), (3, "", "ERROR: " + small + LF), attempts)
+            self.edit_state(lambda tasks: tasks["T001"].update(owner_carry={"attempt": "attempt-001"}))
+            self.assertEqual(self.budget("--expect-state", token), (4, "", "ERROR: 主任务 T001 的状态" + STALE_TAIL + LF))
+            self.assertEqual(self.budget("--json"), (3, "", "ERROR: " + RUNNER_BUSY + LF))
+        self.assertFalse(self.queue_file.exists())
+        self.assertEqual(self.audit_lines(), [])
+        self.assertEqual([event for event in self.events() if event["event"] == "budget.queued"], [])
 
 
 if __name__ == "__main__":

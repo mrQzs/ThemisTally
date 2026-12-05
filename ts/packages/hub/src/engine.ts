@@ -17,6 +17,7 @@ import { pyEq } from "@themis/base/pyvalue";
 import { pathArg } from "@themis/dispatcher/evidence";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { acceptContract, acceptGatePre } from "./accept.ts";
+import { voidBudgetQueue } from "./budgetqueue.ts";
 import {
   AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_BLOCKED, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
   READ_TOOLS, ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
@@ -35,7 +36,7 @@ import { spendCapProblem } from "./spend.ts";
 import { letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
 import { isolationAsk, repairIsolation } from "./quizs.ts";
 import { runnerElsewhere } from "./requeue.ts";
-import { EXEC_LAND_RETRY_SECONDS, LandBusy, finishExec, runExec, runJev } from "./runexec.ts";
+import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
 import { REDELIVER_CLOCK, REDELIVER_TIMEOUT_LETTER, lastPlan, redeliveryLimit } from "./redeliver.ts";
@@ -539,6 +540,11 @@ export class Engine implements Landing {
       try {
         fields = await this.deps.runExec(this.hub, ts, this.deps, state); // 第 233 轮：派遣之前先落盘要用这一步的 state
       } catch (error) {
+        if (error instanceof ExecEnvFailed) { // 第 242 轮（候选 #129）：不进车道，扣信重开或交站主
+          await execEnvFailed(this.hub, ts, agent, taken.map((path) => purePathName(path)), suffix, error, this.deps);
+          await this.hub.saveState(state);
+          return;
+        }
         if (!(error instanceof LandBusy)) throw error;
         const until = Math.floor(nowMicros() / 1_000_000) + EXEC_LAND_RETRY_SECONDS;
         await holdLetters(this.hub, ts, agent, taken.map((path) => purePathName(path)), until, suffix, "",
@@ -964,11 +970,13 @@ export class Engine implements Landing {
         + "这一轮没有复审结论，由后面的 attempt 取代", this.deps)
       : [];
     await this.hub.saveState(state);
+    const voided = ok ? await voidBudgetQueue(this.hub, main as string, "主任务已结项") : null; // 第 242 轮（候选 #130）
+    const notes = [...(leftover.length > 0 ? [`结项收尾没做完：${leftover.join("；")}`] : []), ...(voided !== null ? [voided] : [])];
     const lines = detail ? pySplitlines(detail) : [];
     await this.hub.deliver(letterMeta(KERNEL, OWNER, main, ok ? "核验" : "阻塞"), new Map<string, PyValue>([
       ["摘要", `${main} 结项${ok ? "：verdict PASS，已 integrate" : "失败"}`],
       ["提交", detail ? head(lines[lines.length - 1] ?? indexError(), 200) : "无"], ["验证", "内核 verdict 与 integrate"],
-      ["偏离", ok ? (leftover.length > 0 ? head(`结项收尾没做完：${leftover.join("；")}`, 1500) : "无") : head(detail, 1500)],
+      ["偏离", ok ? (notes.length > 0 ? head(notes.join("；"), 1500) : "无") : head(detail, 1500)],
       ["需协调人决定", ok ? "无" : "请站主处理"], ["证据", `.agent/reviews/${pyStrValue(pyItem(ts, "contract_task"))}/`],
     ]));
   }
@@ -1162,7 +1170,7 @@ const QUALIFIED: Readonly<Record<string, string>> = {
 
 /** step 接住的异常在 Python 里叫什么：交回（type(exc).__name__, traceback 最后一行写的类名）。认不出来的用 JS 的 name。 */
 export function pyErrorNames(error: unknown): [string, string] {
-  const name = error instanceof LandBusy ? "LandBusy" : error instanceof HubError ? "HubError" : error instanceof DispatchError ? "DispatchError"
+  const name = error instanceof LandBusy ? "LandBusy" : error instanceof ExecEnvFailed ? "ExecEnvFailed" : error instanceof HubError ? "HubError" : error instanceof DispatchError ? "DispatchError"
     : pyExceptionName(error) ?? (error instanceof Error ? error.name : "Exception");
   return [name, QUALIFIED[name] ?? name];
 }

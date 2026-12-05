@@ -53,8 +53,8 @@
     {
       "name": "T07 TS stop 的预览也落信",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "    stopped = await ownerSend(hub, owner, { dryRun: args.dry_run === true, check, after });",
-      "new": "    stopped = await ownerSend(hub, owner, { dryRun: false, check, after });"
+      "old": "    stopped = await ownerSend(hub, owner, { dryRun: args.dry_run === true, check, after, voided });",
+      "new": "    stopped = await ownerSend(hub, owner, { dryRun: false, check, after, voided });"
     },
     {
       "name": "T08 TS budget 的令牌不算合同",
@@ -77,8 +77,8 @@
     {
       "name": "T11 TS 确认时不先核执行端",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "args.dry_run === true ? { dryRun: true, check, notes } : { dryRun: true, check });",
-      "new": "{ dryRun: true, check, notes });"
+      "old": "token ? { dryRun: true, check, notes: execNotes } : { dryRun: true, check });",
+      "new": "{ dryRun: true, check, notes: execNotes });"
     },
     {
       "name": "T12 TS runner 正在办也等",

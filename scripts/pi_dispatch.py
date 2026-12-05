@@ -4241,11 +4241,27 @@ def task_attempts(repo: Repo, task_id: str) -> List[Path]:
     return sorted(found, key=lambda d: int(ATTEMPT_DIR_RE.match(d.name).group("n")))  # type: ignore[union-attr]
 
 
+#: 第 242 轮（候选 #129）：执行端一开头就撞上环境类错误（断网、提供方出错）、候选为空、没有执行报告的 attempt，内核用 mark 记成 ABANDONED，
+#: --reason 以这个记号打头。这种 attempt 不计入预算（budget_usage）：不新增状态（attempt 状态的十七种由桌面端与门禁钉着）
+ENV_FAILED_REASON = "env_failed"
+
+
+def env_failed(attempt: Path) -> bool:
+    """attempt 是内核记下的环境失败（第 242 轮）：state.json 是 ABANDONED、reason 以 ENV_FAILED_REASON 打头。"""
+    record = read_json_or(attempt / "state.json", {})
+    if not isinstance(record, dict) or record.get("state") != "ABANDONED":
+        return False
+    reason = record.get("reason")
+    return isinstance(reason, str) and reason.startswith(ENV_FAILED_REASON)
+
+
 def budget_usage(repo: Repo, task_id: str, exclude: Optional[Path] = None) -> Dict[str, Any]:
     started = 0
     wall = 0.0
     for attempt in task_attempts(repo, task_id):
         if exclude is not None and norm_case(str(attempt)) == norm_case(str(exclude)):
+            continue
+        if env_failed(attempt):  # 第 242 轮（候选 #129）：环境失败的不占 attempt，也不算墙钟
             continue
         if (attempt / "claim").is_dir():
             started += 1

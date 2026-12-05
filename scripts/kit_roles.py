@@ -1856,13 +1856,8 @@ def _hub_replies(kh: Any, hub: Any, msg_id: str) -> List[str]:
 def _hub_reply_task(kh: Any, ts: Any) -> str:
     """令牌的 task 一项：主任务的 status、九个阶段各自的 status、待用的 owner_rework 与 owner_carry、合同版本，照 kit_hub.canonical_json
     写出来取 sha256；没有登记这个主任务时是 absent。阶段的时刻、备注这类每回合都在变的键不算。"""
-    if not isinstance(ts, dict):
-        return "absent"
-    stages = _object(ts.get("stages"))
-    facts = {"status": ts.get("status"), "stages": {suffix: _object(stages.get(suffix)).get("status") for suffix in kh.STAGE_ORDER},
-             "owner_rework": ts.get("owner_rework"), "owner_carry": ts.get("owner_carry"),
-             "contract_version": _object(ts.get("contract")).get("version")}
-    return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
+    facts = kh.task_facts(ts)  # 第 242 轮挪进 kit_hub：排队的预算追加在 runner 里重算
+    return "absent" if facts is None else hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
 
 
 def _hub_reply_stale(token: str, expected: Optional[str], task: str, msg_id: str,
@@ -1926,6 +1921,7 @@ def _hub_stop(args: Any) -> int:
     request = argparse.Namespace(task=task, type="停止", reply_to=None, rework=None, carry=None, facts_checked=False, decision=False,
                                  no_decision=False)
     seen: Dict[str, Any] = {}
+    voided: List[str] = []
     try:
         meta, fields = kh.owner_letter(request, text)
         repo = _kc()._repo(args.repo)
@@ -1942,16 +1938,18 @@ def _hub_stop(args: Any) -> int:
             seen["audit"] = _kc().append_hub_audit(repo, HUB_STOP_ACTION, {
                 "task": task, "delivered": msg, "expect_state": args.expect_state, "chars": len(body), "sha256": digest})
 
-        msg = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after)[0]
+        msg = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after, voided=voided)[0]
     except kh.HubError as exc:
         raise _error(str(exc), exc.code)
     if args.dry_run:
         _print_json({"dry_run": True, "action": HUB_STOP_ACTION, "preview": _hub_stop_preview(meta, fields), "needs_yes": False,
                      "notes": [], "state": seen["state"]})
     elif args.json:
-        _print_json({"delivered": msg, "audit": seen["audit"], "notes": []})
+        _print_json({"delivered": msg, "audit": seen["audit"], "notes": voided})
     else:
         kh.owner_sent(msg, False, None, [])
+        for line in voided:  # 第 242 轮（候选 #130）：站主排队的预算追加作废
+            print(line)
     return EXIT_OK
 
 
@@ -1975,7 +1973,9 @@ def cmd_hub_budget(args: Any) -> int:
     """config hub budget（r3 第 234 轮，界面“追加 attempt 预算”的内核一半）：做的事同 kit_hub.py task budget（同一份 owner_budget、
     raise_budget：合同出下一版，max_attempts_total 改成 N，最小值“已用 + 2”与累计墙钟补足照旧）。理由从 --reason-b64 解码；--dry-run --json
     交预览与令牌，执行端正在办写进 notes。确认时先不拿锁核一遍（预览之后执行端开了工、合同出了新版本的退出 4，执行端还在办的照 task budget
-    拒绝），runner 正在办手上这一步也不等、拒绝；拿到它的锁之后照 task budget 在信箱的状态锁里重新核对、追加，记审计。"""
+    拒绝），runner 正在办手上这一步也不等、拒绝；拿到它的锁之后照 task budget 在信箱的状态锁里重新核对、追加，记审计。
+    第 242 轮（候选 #130）：带 --expect-state 确认时碰上执行端正在办或 runner 正在办手上这一步，不再拒绝，排队（kit_hub.queue_budget）：退出 0，
+    runner 在下一步开始前取走、照原规则重核，结果写信告诉站主；预览的 notes 写“确认后会排队”。"""
     return _run(_hub_budget, args)
 
 
@@ -1986,6 +1986,7 @@ def _hub_budget(args: Any) -> int:
     kh = _kit_hub("config hub budget")
     seen: Dict[str, Any] = {}
     notes: List[str] = []
+    queued: Optional[Tuple[Dict[str, Any], Optional[Dict[str, Any]]]] = None
     try:
         repo = _kc()._repo(args.repo)
         hub = kh.Hub(repo.root)
@@ -2000,8 +2001,21 @@ def _hub_budget(args: Any) -> int:
                 "task": task, "expect_state": args.expect_state, "contract": change["key"], "attempts": change["attempts"],
                 "wall_total": change["wall_total"], "validated": not problems, "chars": len(reason), "sha256": digest})
 
-        plan = kh.owner_budget(hub, task, args.attempts, reason, dry_run=True, check=check, notes=notes if args.dry_run else None)
-        if not args.dry_run:
+        def queued_audit(record: Dict[str, Any]) -> str:
+            # 第 242 轮：排上队时记的审计，同追加时的 hub.budget，多 queued 一项；validated 是 None（取走时 runner 才照原规则重核）
+            digest = hashlib.sha256(reason.encode("utf-8")).hexdigest()
+            return _kc().append_hub_audit(repo, HUB_BUDGET_ACTION, {
+                "task": task, "expect_state": args.expect_state, "contract": record["contract"], "attempts": record["plan"]["attempts"],
+                "wall_total": record["plan"]["wall_total"], "validated": None, "queued": True, "chars": len(reason), "sha256": digest})
+
+        # 第 242 轮（候选 #130）：带令牌确认时执行端正在办（exec_notes 收到 owner_budget 的那条 notes）、或 runner 正在办手上这一步，就排队
+        exec_notes: List[str] = []
+        token = args.expect_state is not None
+        plan = kh.owner_budget(hub, task, args.attempts, reason, dry_run=True, check=check,
+                               notes=notes if args.dry_run else exec_notes if token else None)
+        if not args.dry_run and token and (exec_notes or kh.runner_busy(hub, task)):
+            queued = kh.queue_budget(hub, task, args.attempts, reason, args.expect_state, check, queued_audit)
+        elif not args.dry_run:
             with kh.task_quiet(hub, task, wait=1.0, busy=HUB_RUNNER_BUSY % task):
                 plan = kh.owner_budget(hub, task, args.attempts, reason, check=check, after=after)
     except kh.HubError as exc:
@@ -2009,6 +2023,13 @@ def _hub_budget(args: Any) -> int:
     if args.dry_run:
         _print_json({"dry_run": True, "action": HUB_BUDGET_ACTION, "preview": _hub_budget_preview(task, plan, reason), "needs_yes": False,
                      "notes": notes, "state": seen["state"]})
+    elif queued is not None:
+        said = kh.budget_queued(task, *queued)
+        if args.json:
+            _print_json({"queued": True, "contract": queued[0]["contract"], "attempts": args.attempts, "audit": queued[0]["audit"],
+                         "replaced": queued[1].get("at") if queued[1] else None, "notes": [said]})
+        else:
+            print(said)
     elif args.json:
         _print_json({"contract": plan["key"], "attempts": args.attempts, "audit": seen["audit"], "notes": []})
     else:
@@ -2019,12 +2040,8 @@ def _hub_budget(args: Any) -> int:
 def _hub_budget_contract(kh: Any, hub: Any, ts: Any) -> str:
     """hub budget 令牌的 contract 一项：现在的合同键、派遣过没有（决定追加时出不出下一版）、合同 JSON 的 Budget 段（raise_budget 读的那一份），
     照 kit_hub.canonical_json 写出来取 sha256；没登记、合同还没写的是 absent。"""
-    contract = _object(ts.get("contract")) if isinstance(ts, dict) else {}
-    if not contract.get("key"):
-        return "absent"
-    budget = json.loads(kh.read_text(kh.contract_paths(hub, ts)[1]) or "{}").get("budget")
-    facts = {"key": contract["key"], "dispatched": bool(contract.get("dispatched")), "budget": budget}
-    return hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
+    facts = kh.budget_contract_facts(hub, ts)  # 第 242 轮挪进 kit_hub
+    return "absent" if facts is None else hashlib.sha256(kh.canonical_json(facts).encode("utf-8")).hexdigest()
 
 
 def _hub_budget_preview(task: str, plan: Dict[str, Any], reason: str) -> Dict[str, Any]:

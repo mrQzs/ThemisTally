@@ -1,0 +1,249 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r242.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1200,
+  "mutations": [
+    {
+      "name": "T01 TS 环境类错误不认 UPSTREAM_CONNECTION",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "export const EXEC_ENV_ERRORS: readonly string[] = [\"UPSTREAM_CONNECTION\", \"UPSTREAM\", ",
+      "new": "export const EXEC_ENV_ERRORS: readonly string[] = [\"UPSTREAM\", "
+    },
+    {
+      "name": "T02 TS 写到单次输出上限也算环境失败",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "    || (errorClass === \"UPSTREAM\" && pyEq(pyGet(quizs, \"reason\"), QUIZS_OUTPUT_CUT))) return null;",
+      "new": "    ) return null;"
+    },
+    {
+      "name": "T03 TS 候选不为空也算环境失败",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  if (!isFile(patch) || statSync(patch).size || pyTruthy(collectErrors)",
+      "new": "  if (!isFile(patch) || pyTruthy(collectErrors)"
+    },
+    {
+      "name": "T04 TS 交了执行报告也算环境失败",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": " || existsSync(join(runDir, \"executor-report.json\"))) return null;",
+      "new": ") return null;"
+    },
+    {
+      "name": "T05 TS 收集出错也算环境失败",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "statSync(patch).size || pyTruthy(collectErrors) || existsSync",
+      "new": "statSync(patch).size || existsSync"
+    },
+    {
+      "name": "T06 TS 候选补丁不在也照算",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  if (!isFile(patch) || statSync(patch).size",
+      "new": "  if (statSync(patch).size"
+    },
+    {
+      "name": "T07 TS 环境失败照旧进车道跑检查",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  if (env !== null) throw new ExecEnvFailed(runDir, env);",
+      "new": "  if (false) throw new ExecEnvFailed(runDir, env);"
+    },
+    {
+      "name": "T08 TS 执行端真跑了也不清连着的失败",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  ts.delete(\"exec_env\"); // 执行端真跑了：连着的环境失败到此为止",
+      "new": ""
+    },
+    {
+      "name": "T09 TS 环境失败也占预算",
+      "file": "ts/packages/dispatcher/src/prepare.ts",
+      "old": "    if (envFailed(attempt)) continue; // 第 242 轮（候选 #129）：环境失败的不占 attempt，也不算墙钟",
+      "new": ""
+    },
+    {
+      "name": "T10 TS 别的结论带 env_failed 理由也不占预算",
+      "file": "ts/packages/dispatcher/src/prepare.ts",
+      "old": "  if (!isDict(record) || record.get(\"state\") !== \"ABANDONED\") return false;",
+      "new": "  if (!isDict(record)) return false;"
+    },
+    {
+      "name": "T11 TS 理由不看前缀",
+      "file": "ts/packages/dispatcher/src/prepare.ts",
+      "old": "  return typeof reason === \"string\" && reason.startsWith(ENV_FAILED_REASON);",
+      "new": "  return typeof reason === \"string\" && reason.includes(ENV_FAILED_REASON);"
+    },
+    {
+      "name": "T12 TS 退避不加倍",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "Math.min(THROTTLE_BACKOFF_SECONDS * 2 ** (count - 1), THROTTLE_BACKOFF_MAX);\n    await holdLetters",
+      "new": "THROTTLE_BACKOFF_SECONDS;\n    await holdLetters"
+    },
+    {
+      "name": "T13 TS 第三次也照旧重开",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  if (count < EXEC_ENV_LIMIT) {",
+      "new": "  if (count <= EXEC_ENV_LIMIT) {"
+    },
+    {
+      "name": "T14 TS 合同换了版本也接着数",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  const kept = pyEq(pyGet(or(previous, new Map()), \"key\"), key) ? previous : null;",
+      "new": "  const kept = previous;"
+    },
+    {
+      "name": "T15 TS 阻塞之后不清失败记录",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  record.set(\"failures\", []); // 站主回信、协调人重开之后重新起算",
+      "new": ""
+    },
+    {
+      "name": "T16 TS 环境失败不用 mark 记 ABANDONED",
+      "file": "ts/packages/hub/src/runexec.ts",
+      "old": "  const [marked] = await deps.runPd(hub, [\"mark\", runDir, \"ABANDONED\", \"--reason\", reason]);",
+      "new": "  const marked = 0;"
+    },
+    {
+      "name": "T17 TS worker_job 不接 ExecEnvFailed",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "if (error instanceof ExecEnvFailed)",
+      "new": "if (false)"
+    },
+    {
+      "name": "T18 TS 执行端在办时取走也照办",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": " && execRunning(hub, task, ts, deps)) return null;",
+      "new": " && false) return null;"
+    },
+    {
+      "name": "T19 TS 变了别的也追加",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    if (drift.length > 0) throw new HubError(",
+      "new": "    if (false) throw new HubError("
+    },
+    {
+      "name": "T20 TS 执行阶段的状态变了也算别的变化",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "          if (suffix !== \"5-exec\" && !pyEq(",
+      "new": "          if (!pyEq("
+    },
+    {
+      "name": "T21 TS 合同派遣与否变了也算别的变化",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      if (part === \"contract\" && key === \"dispatched\") continue;",
+      "new": ""
+    },
+    {
+      "name": "T22 TS 取走之后不删待办",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    if (pyEq(readBudgetQueue(hub, task), record)) unlinkSync(budgetQueuePath(hub, task));",
+      "new": "    if (false) unlinkSync(budgetQueuePath(hub, task));"
+    },
+    {
+      "name": "T23 TS 取走时只变了执行端的进度也不说",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "至少已用加 2、不超过 20${pyEq(facts, pyGet(record, \"facts\")) ? \"\" : \"；预览之后变的只有执行端的进度，照新状态重核\"}",
+      "new": "至少已用加 2、不超过 20"
+    },
+    {
+      "name": "T24 TS 停止时不作废待办",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      const dropped = await voidBudgetQueue(hub, task, \"主任务已停止\"); // 第 242 轮（候选 #130）",
+      "new": "      const dropped = null;"
+    },
+    {
+      "name": "T25 TS 接手结项时不作废待办",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    return [left, await voidBudgetQueue(hub, task, \"主任务已由站主接手结项\")] as const; // 第 242 轮（候选 #130）",
+      "new": "    return [left, null] as const;"
+    },
+    {
+      "name": "T26 TS 结项时不作废待办",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    const voided = ok ? await voidBudgetQueue(this.hub, main as string, \"主任务已结项\") : null; // 第 242 轮（候选 #130）",
+      "new": "    const voided = null;"
+    },
+    {
+      "name": "T27 TS 作废不记账本",
+      "file": "ts/packages/hub/src/budgetqueue.ts",
+      "old": "  await hub.appendEvent(\"budget.queue_voided\", ",
+      "new": "  void (\"budget.queue_voided\", "
+    },
+    {
+      "name": "T28 TS 正常退出不写 supervisor.exited",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    await supervisorExited(hub, beat, EXIT_OK, reason, deps, { restart });",
+      "new": ""
+    },
+    {
+      "name": "T29 TS 自重启记成不重启",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    await supervisorExited(hub, beat, EXIT_OK, reason, deps, { restart });",
+      "new": "    await supervisorExited(hub, beat, EXIT_OK, reason, deps, {});"
+    },
+    {
+      "name": "T30 TS 轮数不加",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "        beat.set(\"tick\", (beat.get(\"tick\") as bigint) + 1n);",
+      "new": ""
+    },
+    {
+      "name": "T31 TS 留下了退出记录的也补记",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (pyTruthy(last.get(\"pid\") ?? null) && !pyTruthy(last.get(\"exited\") ?? null)) {",
+      "new": "  if (pyTruthy(last.get(\"pid\") ?? null)) {"
+    },
+    {
+      "name": "T32 TS 补记不在 stdout 说",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    out.print(`上一个 supervisor（pid",
+      "new": "    void (`上一个 supervisor（pid"
+    },
+    {
+      "name": "T33 TS 车道锁的持有者活着也当丢了",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (isDirectory(holder) && !lockAlive(holder, deps)) {",
+      "new": "  if (isDirectory(holder)) {"
+    },
+    {
+      "name": "T34 TS 站主经 in_lane 排的也重排",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  return found.filter((item) => [...RUNNER_LANE_LABELS, ...SWEEP_LANE_LABELS].some((label) => pyEq(item.get(\"label\") ?? null, label)));",
+      "new": "  return found;"
+    },
+    {
+      "name": "T35 TS 重复的不合成一份",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (live.has(keyOf(task, label))) return",
+      "new": "  if (false) return"
+    },
+    {
+      "name": "T36 TS 主任务不在进行中也重排",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    if (pyTruthy(task) && (!(ts instanceof Map) || !pyEq(ts.get(\"status\") ?? null, \"active\"))) {",
+      "new": "    if (false) {"
+    },
+    {
+      "name": "T37 TS 后台的几样不挂站主回归",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "  if (done.some((item) => item.get(\"outcome\") === \"sweep\")) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "T38 TS 持有者已退出的车道锁目录留着",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    else if (pyEq(laneJson(purePathStr(hub.root, \".heavy\", \"owner.json\")).get(\"pid\") ?? null, item.get(\"pid\") ?? null)) {",
+      "new": "    else if (false) {"
+    },
+    {
+      "name": "T39 TS 死号牌不删",
+      "file": "ts/packages/hub/src/runner.ts",
+      "old": "    if (ticket !== null) dropLaneTicket(ticket as string);",
+      "new": "    if (false) dropLaneTicket(ticket as string);"
+    }
+  ]
+}

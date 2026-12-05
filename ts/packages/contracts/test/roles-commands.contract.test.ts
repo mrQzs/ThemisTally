@@ -11,7 +11,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, join } from "node:path";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { BODY_LIMIT } from "@themis/config/roles-binding";
+import { queueBudget } from "@themis/hub/commands";
 import { CONTRACT_EXECUTOR_LINE } from "@themis/hub/constants";
+import { HubError } from "@themis/hub/errors";
 import { Hub, canonicalState } from "@themis/hub/mailbox";
 import { newTaskState } from "@themis/hub/taskstate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -1695,6 +1697,9 @@ const REASON = "内核用掉了一次";
 const EXEC_BUSY = "T001 的执行端正在办：等它交付再追加";
 const TOO_FEW = "预算没有追加成：--attempts 要大于现在的 3、不超过 20，而且至少 5（已用掉 3 次，返工之后还要留一次）";
 const TOKEN_SHAPE = "ERROR: --expect-state 的令牌格式不对：只接受预览（--dry-run --json）给的 state";
+/** 第 242 轮（候选 #130）：执行端正在办时预览的 notes 说确认后会排队；带令牌确认排上之后的一句 */
+const EXEC_QUEUE_NOTE = "T001 的执行端正在办：确认后会排队，等它交付、runner 在下一步开始前取走再追加";
+const QUEUED = (attempts: number): string => `T001 的预算追加（到 ${attempts} 次）已排队，runner 在下一步开始前取走，取走之后内核写信告诉站主追加了没有`;
 
 interface StopOptions {
   readonly task?: string;
@@ -1878,7 +1883,7 @@ const OWNER_SCENES: readonly ReplyScene[] = [
       "ERROR: --dry-run 与 --expect-state 不能一起用", TOKEN_SHAPE, "ERROR: 任务号要是 T 加 3 到 6 位数字：T001-5-exec",
       "ERROR: --reason-b64 不是标准的 base64（字母表 A–Z、a–z、0–9、+、/，末尾用 = 补齐到 4 的倍数）", "ERROR: --reason-b64 解出来不是 UTF-8",
       "ERROR: 理由是空的：--reason-b64 解出来去掉首尾空白之后一个字也没有", "ERROR: 没有登记主任务 T003", "ERROR: T002 是 active、合同 还没写：没有可追加预算的执行阶段",
-      `ERROR: ${TOO_FEW}`, `"${EXEC_BUSY}（这时确认会被拒绝，稍后再试）"`, `ERROR: ${EXEC_BUSY}`,
+      `ERROR: ${TOO_FEW}`, `"${EXEC_QUEUE_NOTE}"`, `ERROR: ${EXEC_BUSY}`,
       "ERROR: T001 的 runner 正在办手上这一步（不等它让出锁）：稍后再试", "ERROR: T001 是 done、合同 t001-doc.v3：没有可追加预算的执行阶段",
     ],
     absent: ['"contract": "t001-doc', "budget.raised"],
@@ -1923,12 +1928,57 @@ const OWNER_SCENES: readonly ReplyScene[] = [
       expect(lines.join(LF), "审计不记理由原文").not.toContain(REASON);
     },
   },
+  {
+    name: "第 242 轮：带令牌确认碰上 runner 或执行端正在办就排队（退出 0，再排覆盖并说明），排队时照旧核上限；不跑调度器、不出新版本，审计记 queued",
+    prefix: "hub-budget",
+    setup: (repo) => budgetMailbox(repo),
+    files: budgetFiles,
+    steps: [
+      budgetCommand({ dryRun: true }),
+      { act: (repo) => put(join(runnerHeld(repo), "owner.json"), JSON.stringify({ pid: process.pid, token: "contract", at: REPLY_AT })) },
+      (stdouts) => budgetCommand({ expectState: tokenOf(stdouts[0]) }), (stdouts) => budgetCommand({ json: true, attempts: 6, expectState: tokenOf(stdouts[0]) }),
+      (stdouts) => budgetCommand({ attempts: 4, expectState: tokenOf(stdouts[0]) }),
+      { act: (repo) => {
+        removeDir(runnerHeld(repo));
+        put(execMark(repo), JSON.stringify({ pid: process.pid, task: "T001" }));
+      } },
+      budgetCommand({ dryRun: true }), (stdouts) => budgetCommand({ attempts: 7, expectState: tokenOf(stdouts[6]) }),
+      { act: (repo) => unlinkSync(execMark(repo)) },
+    ],
+    exits: [0, null, 0, 0, 3, null, 0, 0, null],
+    expect: [QUEUED(5), '"queued": true', '"replaced": "', `ERROR: ${TOO_FEW}`, `"${EXEC_QUEUE_NOTE}"`, `${QUEUED(7)}；覆盖了 `, '"event": "budget.queued"',
+      "budget-queue.json", '"attempts": 7'],
+    absent: ["budget.raised", "t001-doc.v4"],
+    check: (stdouts, repo) => {
+      const queued = JSON.parse(stdouts[3] ?? "{}") as Record<string, unknown>;
+      expect(Object.keys(queued), "--json 的键与次序").toEqual(["queued", "contract", "attempts", "audit", "replaced", "notes"]);
+      expect([queued["queued"], queued["contract"], queued["attempts"]]).toEqual([true, "t001-doc.v3", 6]);
+      const lines = readFileSync(join(repo, ".agent", "audit", "hub.jsonl"), "utf8").split(LF).filter((line) => line !== "");
+      const audits = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(audits.map((item) => [item["queued"], item["validated"], item["attempts"]])).toEqual([[true, null, [3, 5]], [true, null, [3, 6]], [true, null, [3, 7]]]);
+      expect(lines.join(LF), "审计不记理由原文").not.toContain(REASON);
+    },
+  },
 ];
 
 describe("hub stop、hub budget（r3 第 234 轮，站主停止主任务、追加 attempt 预算）", () => {
   for (const [index, scene] of OWNER_SCENES.entries()) {
     it(scene.name, () => agreeOnScene(scene, index), 600_000);
   }
+});
+
+describe("第 242 轮：queueBudget 自己也照上限规则核（config hub budget 先预览、后排队，两步之间已用的次数多了时才走得到这一条；同 test_kit_hub 直接调 queue_budget）", () => {
+  it("第 242 轮：上限不合就拒（退出码 3，文字同预览），不写待办、不记 budget.queued", async () => {
+    const dir = join(ROOT, "r242-queue-limit");
+    removeDir(dir);
+    const repo = gitRepo(dir);
+    budgetMailbox(repo);
+    const caught = await queueBudget(new Hub(repo), "T001", 4n, REASON, "v1;token", () => undefined, () => "audit").then(() => null, (error: unknown) => error);
+    expect([caught instanceof HubError, (caught as HubError | null)?.message, (caught as HubError | null)?.code]).toEqual([true, TOO_FEW, 3]);
+    const ledger = join(mailboxOf(repo), "ledger", "events.jsonl");
+    expect([existsSync(join(mailboxOf(repo), "tasks", "T001", "budget-queue.json")), (existsSync(ledger) ? readFileSync(ledger, "utf8") : "").includes("budget.queued")])
+      .toEqual([false, false]);
+  });
 });
 
 // --- hub recheck、hub sweep（r3 第 239 轮，站主解卡）：recheck 做的事同 kit_hub.py exec-recheck（同一份 recheck_target 与 Engine.recheck_exec），

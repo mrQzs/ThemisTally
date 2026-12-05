@@ -8,7 +8,7 @@ import {
   cmdTaskCleanup, cmdTaskClose, cmdTaskNew, cmdTaskRebase, cmdTaskUnstick,
 } from "./commands.ts";
 import { HubError } from "./errors.ts";
-import { cmdExclusive, cmdOwnerSweep, cmdRun, setKitHub } from "./runner.ts";
+import { armProcessGuard, cmdExclusive, cmdOwnerSweep, cmdRun, setKitHub } from "./runner.ts";
 import { setKernelPython } from "./runpd.ts";
 
 type HubCommand = (args: CommandArgs, out: CommandOut) => number | Promise<number>;
@@ -53,6 +53,7 @@ export async function runHub(path: readonly string[], namespace: CommandArgs, co
     return 2;
   }
   useLauncherContext(context);
+  if (path.join(" ") === "run") armProcessGuard(); // 第 242 轮（候选 #128）：supervisor 在生产上挂进程级的钩子
   try {
     return await command(namespace, out);
   } catch (error) {

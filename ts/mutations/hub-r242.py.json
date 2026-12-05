@@ -1,0 +1,267 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_hub.py",
+    "tests/test_kit_roles.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "cut_off_by_the_network or only_an_env_error or env_failed_attempt or after_an_env_failure or queued_budget or takes_a_queued or records_its_exit or requeues_the_lane_jobs or owner_raises_the_attempt_budget or HubBudget or env_failure_under_a_new_contract or budget_drift_leaves_out or restarting_on_new_code or holder_still_alive"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 环境类错误不认 UPSTREAM_CONNECTION",
+      "file": "scripts/kit_hub.py",
+      "old": "EXEC_ENV_ERRORS = (\"UPSTREAM_CONNECTION\", \"UPSTREAM\", ",
+      "new": "EXEC_ENV_ERRORS = (\"UPSTREAM\", "
+    },
+    {
+      "name": "P02 写到单次输出上限也算环境失败",
+      "file": "scripts/kit_hub.py",
+      "old": "    if error_class not in EXEC_ENV_ERRORS or (error_class == \"UPSTREAM\" and quizs.get(\"reason\") == QUIZS_OUTPUT_CUT):",
+      "new": "    if error_class not in EXEC_ENV_ERRORS:"
+    },
+    {
+      "name": "P03 候选不为空也算环境失败",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not patch.is_file() or patch.stat().st_size or collect_errors or (run_dir / \"executor-report.json\").exists():",
+      "new": "    if not patch.is_file() or collect_errors or (run_dir / \"executor-report.json\").exists():"
+    },
+    {
+      "name": "P04 交了执行报告也算环境失败",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not patch.is_file() or patch.stat().st_size or collect_errors or (run_dir / \"executor-report.json\").exists():",
+      "new": "    if not patch.is_file() or patch.stat().st_size or collect_errors:"
+    },
+    {
+      "name": "P05 收集出错也算环境失败",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not patch.is_file() or patch.stat().st_size or collect_errors or (run_dir / \"executor-report.json\").exists():",
+      "new": "    if not patch.is_file() or patch.stat().st_size or (run_dir / \"executor-report.json\").exists():"
+    },
+    {
+      "name": "P06 环境失败照旧进车道跑检查",
+      "file": "scripts/kit_hub.py",
+      "old": "    if env is not None:\n        raise ExecEnvFailed(run_dir, env)",
+      "new": "    if False:\n        raise ExecEnvFailed(run_dir, env)"
+    },
+    {
+      "name": "P07 执行端真跑了也不清连着的失败",
+      "file": "scripts/kit_hub.py",
+      "old": "    ts.pop(\"exec_env\", None)  # 执行端真跑了：连着的环境失败到此为止\n",
+      "new": ""
+    },
+    {
+      "name": "P08 环境失败也占预算",
+      "file": "scripts/pi_dispatch.py",
+      "old": "        if env_failed(attempt):  # 第 242 轮（候选 #129）：环境失败的不占 attempt，也不算墙钟\n            continue",
+      "new": "        if False:\n            continue"
+    },
+    {
+      "name": "P09 别的结论带 env_failed 理由也不占预算",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    if not isinstance(record, dict) or record.get(\"state\") != \"ABANDONED\":",
+      "new": "    if not isinstance(record, dict):"
+    },
+    {
+      "name": "P10 理由不看前缀（含 env_failed 就算）",
+      "file": "scripts/pi_dispatch.py",
+      "old": "    return isinstance(reason, str) and reason.startswith(ENV_FAILED_REASON)",
+      "new": "    return isinstance(reason, str) and ENV_FAILED_REASON in reason"
+    },
+    {
+      "name": "P11 退避不加倍",
+      "file": "scripts/kit_hub.py",
+      "old": "        until = int(time.time()) + min(THROTTLE_BACKOFF_SECONDS * 2 ** (count - 1), THROTTLE_BACKOFF_MAX)",
+      "new": "        until = int(time.time()) + THROTTLE_BACKOFF_SECONDS"
+    },
+    {
+      "name": "P12 第三次也照旧重开",
+      "file": "scripts/kit_hub.py",
+      "old": "    if count < EXEC_ENV_LIMIT:\n        until = int(time.time())",
+      "new": "    if count <= EXEC_ENV_LIMIT:\n        until = int(time.time())"
+    },
+    {
+      "name": "P13 合同换了版本也接着数",
+      "file": "scripts/kit_hub.py",
+      "old": "    record = ts.get(\"exec_env\") if (ts.get(\"exec_env\") or {}).get(\"key\") == ts[\"contract\"][\"key\"] else None",
+      "new": "    record = ts.get(\"exec_env\")"
+    },
+    {
+      "name": "P14 重开时照旧再建返工版本",
+      "file": "scripts/kit_hub.py",
+      "old": "        if (ts.get(\"exec_env\") or {}).get(\"key\") == ts[\"contract\"][\"key\"]:\n            # 第 242 轮",
+      "new": "        if False:\n            # 第 242 轮"
+    },
+    {
+      "name": "P15 阻塞之后不清失败记录",
+      "file": "scripts/kit_hub.py",
+      "old": "    record[\"failures\"] = []  # 站主回信、协调人重开之后重新起算\n",
+      "new": ""
+    },
+    {
+      "name": "P16 环境失败不用 mark 记 ABANDONED",
+      "file": "scripts/kit_hub.py",
+      "old": "    marked, _out = run_pd(hub, [\"mark\", str(run_dir), \"ABANDONED\", \"--reason\", reason])",
+      "new": "    marked = 0"
+    },
+    {
+      "name": "P17 执行端在办时取走也照办",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ts is not None and ts.get(\"status\") not in (\"done\", \"stopped\") and exec_running(hub, task, ts):\n        return None",
+      "new": "    if False:\n        return None"
+    },
+    {
+      "name": "P18 变了别的也追加",
+      "file": "scripts/kit_hub.py",
+      "old": "        if drift:\n            raise HubError(\"预览之后变的不只是执行端的进度",
+      "new": "        if False:\n            raise HubError(\"预览之后变的不只是执行端的进度"
+    },
+    {
+      "name": "P19 执行阶段的状态变了也算别的变化",
+      "file": "scripts/kit_hub.py",
+      "old": "                            if suffix != \"5-exec\" and old[key].get(suffix) != new[key].get(suffix)]",
+      "new": "                            if old[key].get(suffix) != new[key].get(suffix)]"
+    },
+    {
+      "name": "P20 合同派遣与否变了也算别的变化",
+      "file": "scripts/kit_hub.py",
+      "old": "            if (part, key) == (\"contract\", \"dispatched\"):\n                continue\n",
+      "new": ""
+    },
+    {
+      "name": "P21 取走时不照原规则重核（直接写合同）",
+      "file": "scripts/kit_hub.py",
+      "old": "        change = owner_budget(hub, task, attempts, str(record.get(\"reason\") or \"\"))",
+      "new": "        change = {\"key\": record.get(\"contract\"), \"attempts\": [0, attempts]}"
+    },
+    {
+      "name": "P22 取走之后不删待办",
+      "file": "scripts/kit_hub.py",
+      "old": "        if read_budget_queue(hub, task) == record:\n            budget_queue_path(hub, task).unlink()",
+      "new": "        if False:\n            budget_queue_path(hub, task).unlink()"
+    },
+    {
+      "name": "P23 没追加不写信",
+      "file": "scripts/kit_hub.py",
+      "old": "    else:\n        hub.deliver({\"from\": KERNEL, \"to\": OWNER, \"task-id\": task, \"in-reply-to\": \"none\", \"type\": \"阻塞\"},\n                    {\"摘要\": \"排队的预算追加没办",
+      "new": "    elif False:\n        hub.deliver({\"from\": KERNEL, \"to\": OWNER, \"task-id\": task, \"in-reply-to\": \"none\", \"type\": \"阻塞\"},\n                    {\"摘要\": \"排队的预算追加没办"
+    },
+    {
+      "name": "P24 排队时不核上限",
+      "file": "scripts/kit_hub.py",
+      "old": "        plan, problems = budget_plan(hub, ts, attempts)\n        if problems:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)\n        previous = read_budget_queue(hub, task)",
+      "new": "        plan, problems = budget_plan(hub, ts, attempts)\n        previous = read_budget_queue(hub, task)"
+    },
+    {
+      "name": "P25 覆盖时不记前一份",
+      "file": "scripts/kit_hub.py",
+      "old": "                         replaced=previous.get(\"at\") if previous else None)",
+      "new": "                         replaced=None)"
+    },
+    {
+      "name": "P26 停止时不作废待办",
+      "file": "scripts/kit_hub.py",
+      "old": "            dropped = void_budget_queue(hub, args.task, \"主任务已停止\")  # 第 242 轮（候选 #130）",
+      "new": "            dropped = None"
+    },
+    {
+      "name": "P27 接手结项时不作废待办",
+      "file": "scripts/kit_hub.py",
+      "old": "            voided = void_budget_queue(hub, args.task, \"主任务已由站主接手结项\")  # 第 242 轮（候选 #130）",
+      "new": "            voided = None"
+    },
+    {
+      "name": "P28 结项时不作废待办",
+      "file": "scripts/kit_hub.py",
+      "old": "        voided = void_budget_queue(self.hub, main, \"主任务已结项\") if ok else None  # 第 242 轮（候选 #130）",
+      "new": "        voided = None"
+    },
+    {
+      "name": "P29 runner 两步之间不取待办",
+      "file": "scripts/kit_hub.py",
+      "old": "                take_budget_queue(hub, queued)  # 第 242 轮（候选 #130）：站主排队的预算追加，两步之间取走",
+      "new": "                pass"
+    },
+    {
+      "name": "P30 正常退出不写 supervisor.exited",
+      "file": "scripts/kit_hub.py",
+      "old": "        supervisor_exited(hub, beat, EXIT_OK, reason, restart=restart)\n",
+      "new": ""
+    },
+    {
+      "name": "P31 自重启记成不重启",
+      "file": "scripts/kit_hub.py",
+      "old": "        supervisor_exited(hub, beat, EXIT_OK, reason, restart=restart)",
+      "new": "        supervisor_exited(hub, beat, EXIT_OK, reason)"
+    },
+    {
+      "name": "P32 Ctrl+C 不记信号",
+      "file": "scripts/kit_hub.py",
+      "old": "            signal_name = \"SIGINT\" if isinstance(exc, KeyboardInterrupt) else None",
+      "new": "            signal_name = None"
+    },
+    {
+      "name": "P33 轮数不加",
+      "file": "scripts/kit_hub.py",
+      "old": "                beat[\"tick\"] += 1\n",
+      "new": ""
+    },
+    {
+      "name": "P34 留下了退出记录的也补记",
+      "file": "scripts/kit_hub.py",
+      "old": "    if last.get(\"pid\") and not last.get(\"exited\"):",
+      "new": "    if last.get(\"pid\"):"
+    },
+    {
+      "name": "P35 不补记没留下记录的",
+      "file": "scripts/kit_hub.py",
+      "old": "    if last.get(\"pid\") and not last.get(\"exited\"):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P36 车道锁的持有者活着也当丢了",
+      "file": "scripts/kit_hub.py",
+      "old": "    if holder.is_dir() and not lock_alive(holder):",
+      "new": "    if holder.is_dir():"
+    },
+    {
+      "name": "P37 站主经 in_lane 排的也重排",
+      "file": "scripts/kit_hub.py",
+      "old": "    return [item for item in found if item[\"label\"] in RUNNER_LANE_LABELS + SWEEP_LANE_LABELS]",
+      "new": "    return found"
+    },
+    {
+      "name": "P38 重复的不合成一份",
+      "file": "scripts/kit_hub.py",
+      "old": "    if (item[\"task\"], item[\"label\"]) in live:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P39 主任务不在进行中也重排",
+      "file": "scripts/kit_hub.py",
+      "old": "        if item[\"task\"] and (not isinstance(ts, dict) or ts.get(\"status\") != \"active\"):",
+      "new": "        if False:"
+    },
+    {
+      "name": "P40 后台的几样不挂站主回归",
+      "file": "scripts/kit_hub.py",
+      "old": "    if any(item[\"outcome\"] == \"sweep\" for item in done):",
+      "new": "    if False:"
+    },
+    {
+      "name": "P41 持有者已退出的车道锁目录留着",
+      "file": "scripts/kit_hub.py",
+      "old": "        elif lane_json(hub.root / \".heavy\" / \"owner.json\").get(\"pid\") == item[\"pid\"]:  # 还是那个已退出的持有者",
+      "new": "        elif False:"
+    }
+  ]
+}

@@ -7,7 +7,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mtimeUtcSeconds, utcCompact, utcNow } from "@themis/base/clock";
+import { mtimeUtcSeconds, nowMicros, utcCompact, utcNow } from "@themis/base/clock";
 import { readText, writeText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyCaught } from "@themis/base/pyexc";
 import {
@@ -19,6 +19,7 @@ import { pathMkdir } from "@themis/base/pyos";
 import { purePathName, purePathParent, purePathStr, pyResolve } from "@themis/base/pypath";
 import { cmpCodePoints, codePoints, pySplit, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { compilePy, fromPoints, toPoints } from "@themis/base/pyregex";
+import { pyEq } from "@themis/base/pyvalue";
 import { pyWinErrorMessage } from "@themis/base/supervise";
 import { type Battery, DEFAULT_API_KEY_ENV, batteryDict, loadBatteries, loadLockedBatteries, type Settings, settingsFromConfig } from "@themis/config/decisions";
 import { Session } from "@themis/config/decisions-client";
@@ -30,10 +31,11 @@ import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import { readRecords } from "@themis/dispatcher/metrics";
 import { compilePatterns, matches } from "@themis/dispatcher/patterns";
 import { childEnv } from "@themis/dispatcher/pi-cli";
+import { ENV_FAILED_REASON } from "@themis/dispatcher/prepare";
 import { Repo } from "@themis/dispatcher/repo";
 import { getState } from "@themis/dispatcher/status";
 import { type ContractDeps, REAL_DEPS, bumpContractVersion, setContractBase, syncExecutorLine } from "./accept.ts";
-import { DECISIONS_KEY_ENV, EXIT_BLOCKED, KERNEL, OWNER } from "./constants.ts";
+import { DECISIONS_KEY_ENV, EXIT_BLOCKED, KERNEL, OWNER, QUIZS_OUTPUT_CUT, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS } from "./constants.ts";
 import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
@@ -43,7 +45,7 @@ import {
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
 import { LaneBusy, checkMismatches, checkedInLane, checksSeconds, regressionFloors, withHeavyLane } from "./heavy.ts";
 import { TEMPLATE_DIR, git } from "./kernel.ts";
-import { DirLock, type Hub, type HubState } from "./mailbox.ts";
+import { DirLock, type Hub, type HubState, holdLetters } from "./mailbox.ts";
 import { relativeTo } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
@@ -154,6 +156,10 @@ export async function runExec(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_D
   const stop = (problem: string): void => void ts.set("exec", new Map<string, PyValue>([["run_dir", null], ["check_ok", false], ["error", problem]]));
   // 第 35 轮：先挂执行标记、再建返工版本与重派合同。落地锁等不到时（LandBusy）还没有任何副作用，信扣一会儿再办
   return execWindow(hub, ts, async () => {
+    if (pyEq(pyGet(or(pyGet(ts, "exec_env"), new Map()), "key"), pyItem(pyItem(ts, "contract"), "key"))) {
+      // 第 242 轮（候选 #129）：上一次派这一版合同时执行端撞上环境类错误：返工版本、重派说明、补范围都做过了，直接重派（再走一遍会第二次 branch --rework）
+      return dispatchAttempt(hub, ts, deps, state);
+    }
     const carry = carrySource(hub, ts);
     // 第 232 轮（候选 #107）：门禁热修补之后先在新的基准测试上复检现成的候选，全过就直接用它交差、不重派；没过照旧重派，返工节里附上复检没过的检查
     const recheck = carry !== null ? await hotfixRecheck(hub, ts, carry[0], carry[1], deps) : null;
@@ -221,8 +227,98 @@ export async function dispatchAttempt(hub: Hub, ts: PyDict, deps: ExecDeps = REA
   }
   await hub.appendEvent("exec.started", [["task", pyItem(ts, "task")], ["run_dir", runDir]]);
   const [runCode] = await deps.runPd(hub, ["run", runDir], Number(budget));
+  const env = execEnvFailure(runDir); // 第 242 轮（候选 #129）：开头就断了的不进车道
+  if (env !== null) throw new ExecEnvFailed(runDir, env);
+  ts.delete("exec_env"); // 执行端真跑了：连着的环境失败到此为止
   return finishExec(hub, ts, runDir, BigInt(runCode), deps);
 }
+
+/**
+ * 第 242 轮（候选 #129）：执行端的 quizs 回合以这些错误类别结束、候选为空、又没有执行报告时，是环境出了事（断网、提供方出错、限流、排不上名额），
+ * 执行端还没来得及干活：不进车道跑检查，attempt 记成环境失败（不计入预算），照工人回合的退避规矩重开执行端。清单与不算的几类见 kit_hub.py 的
+ * EXEC_ENV_ERRORS。
+ */
+export const EXEC_ENV_ERRORS: readonly string[] = ["UPSTREAM_CONNECTION", "UPSTREAM", "TIMEOUT", "PROVIDER_CLOSED", "PROVIDER_FORMAT", "RATE_LIMIT", "QUOTA",
+  "PROVIDER_QUEUE_FULL", "QUEUE_TIMEOUT"];
+/** 连着几次环境失败就不再重开执行端，写阻塞信给站主。 */
+export const EXEC_ENV_LIMIT = 3;
+
+/** 执行端的回合一开头就撞上环境类错误（第 242 轮）：dispatchAttempt 抛出，Engine.workerJob 接住、扣信重开。 */
+export class ExecEnvFailed extends HubError {
+  readonly runDir: string;
+  readonly env: PyDict;
+
+  constructor(runDir: string, env: PyDict) {
+    super(`${purePathName(runDir)} 的执行端撞上环境类错误：${pyStrValue(env.get("error_class") ?? null)}`);
+    this.runDir = runDir;
+    this.env = env;
+  }
+}
+
+/**
+ * attempt 是不是开头就断了的环境失败（第 242 轮）：events-summary.json 的 quizs 段的错误类别在 EXEC_ENV_ERRORS 里，候选补丁在、是空的，收集没出错，
+ * 没有执行报告。是就交回 {error_class, exit_code}，否则 null。执行端干了一半才断的（候选不为空，或者交了报告）照旧走检查。
+ */
+export function execEnvFailure(runDir: string): PyDict | null {
+  let quizs = pyGet(loads(readText(join(runDir, "events-summary.json")) || "{}"), "quizs");
+  quizs = quizs instanceof Map ? quizs : new Map();
+  const errorClass = pyGet(quizs, "error_class");
+  if (typeof errorClass !== "string" || !EXEC_ENV_ERRORS.includes(errorClass)
+    || (errorClass === "UPSTREAM" && pyEq(pyGet(quizs, "reason"), QUIZS_OUTPUT_CUT))) return null;
+  const patch = join(runDir, "candidate.patch");
+  const collectErrors = pyGet(loads(readText(join(runDir, "observations.json")) || "{}"), "collect_errors");
+  if (!isFile(patch) || statSync(patch).size || pyTruthy(collectErrors) || existsSync(join(runDir, "executor-report.json"))) return null;
+  return new Map<string, PyValue>([["error_class", errorClass], ["exit_code", pyGet(quizs, "exit_code")]]);
+}
+
+/**
+ * 接住 ExecEnvFailed（第 242 轮）：attempt 用调度器的 mark 记成 ABANDONED（reason 以 ENV_FAILED_REASON 打头，不计入预算），失败记进
+ * ts["exec_env"]（同一合同版本连着的几次）。不到 EXEC_ENV_LIMIT 次就照工人回合的退避（THROTTLE_BACKOFF_SECONDS 起加倍）扣信，到点重开执行端（runExec
+ * 认得 exec_env，直接重派这一版合同）；到了就把阶段标成 failed、主任务转 blocked，写阻塞信给站主，列出每次的错误码与时刻。
+ */
+export async function execEnvFailed(hub: Hub, ts: PyDict, agent: string, names: readonly string[], suffix: string, error: ExecEnvFailed,
+  deps: ExecDeps = REAL_EXEC_DEPS): Promise<void> {
+  const { env, runDir } = error;
+  const errorClass = pyStrValue(env.get("error_class") ?? null);
+  const exitCode = env.get("exit_code") ?? null;
+  const reason = `${ENV_FAILED_REASON}：${errorClass}（quizs 退出码 ${pyStrValue(exitCode)}），候选为空、没有执行报告；内核没跑检查，这一次不计入 attempt 预算`;
+  const [marked] = await deps.runPd(hub, ["mark", runDir, "ABANDONED", "--reason", reason]);
+  const key = pyItem(pyItem(ts, "contract"), "key");
+  const previous = pyGet(ts, "exec_env");
+  const kept = pyEq(pyGet(or(previous, new Map()), "key"), key) ? previous : null;
+  const record = (pyTruthy(kept) ? kept : new Map<string, PyValue>([["key", key], ["failures", []]])) as PyDict;
+  pyListOf(pyItem(record, "failures"), "append").push(new Map<string, PyValue>([["at", utcNow()], ["attempt", purePathName(runDir)],
+    ["error_class", env.get("error_class") ?? null], ["exit_code", exitCode]]));
+  ts.set("exec_env", record);
+  const failures = pyListOf(pyItem(record, "failures"), "append");
+  const count = failures.length;
+  await hub.appendEvent("exec.env_failed", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["error_class", env.get("error_class") ?? null],
+    ["exit_code", exitCode], ["failures", BigInt(count)], ["marked", marked === 0]]);
+  if (count < EXEC_ENV_LIMIT) {
+    const until = Math.floor(nowMicros() / 1_000_000) + Math.min(THROTTLE_BACKOFF_SECONDS * 2 ** (count - 1), THROTTLE_BACKOFF_MAX);
+    await holdLetters(hub, ts, agent, names, until, suffix, "", `执行端撞上环境类错误（${errorClass}）`);
+    return;
+  }
+  record.set("failures", []); // 站主回信、协调人重开之后重新起算
+  const listing = failures.map((item) => `${pyStrValue(pyItem(item, "at"))} ${pyStrValue(pyItem(item, "error_class"))}（quizs 退出码 `
+    + `${pyStrValue(pyItem(item, "exit_code"))}，${pyStrValue(pyItem(item, "attempt"))}）`).join("；");
+  const text = `执行端连着 ${count} 次一开头就撞上环境类错误（候选为空、没有执行报告），内核不再重开：${listing}`;
+  dict(pyItem(pyItem(ts, "stages"), suffix)).set("status", "failed").set("note", sliceText(text, 600));
+  pyListOf(pyItem(ts, "notes"), "append").push(new Map<string, PyValue>([["at", utcNow()], ["text", text]]));
+  ts.set("status", "blocked");
+  const task = pyStrValue(pyItem(ts, "task"));
+  await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", task], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
+    ["摘要", `${task} 的执行端连着 ${count} 次撞上环境类错误，内核不再重开`], ["提交", "无"],
+    ["验证", sliceText(`每次的错误码与时刻：${listing}。这几次都没跑检查，调度器记成 ABANDONED（${ENV_FAILED_REASON}），不计入 attempt 预算`, 1500)],
+    ["偏离", "无"],
+    ["需协调人决定", `请站主查网络与模型接口（上游连接、额度、提供方的状态），好了之后用 kit_hub.py send ${task} --type 回复 恢复，`
+      + "协调人重开执行端时内核直接重派这一版合同"],
+    ["证据", sliceText(failures.map((item) => `.agent/runs/${pyStrValue(pyItem(ts, "contract_task"))}/${pyStrValue(pyItem(item, "attempt"))}`).join("、"), 600)],
+  ]));
+}
+
+/** text[:size]（按码点）。 */
+const sliceText = (text: string, size: number): string => codePoints(text).slice(0, size).join("");
 
 /**
  * 返工版本（第 10 轮）：上一轮记 REVISE、建返工提交；合同复制成下一版，base_sha 指向返工提交，末尾追加终审的阻塞项。第 35 轮：上一轮跑满

@@ -19,39 +19,39 @@
   "mutations": [
     {
       "name": "P01 令牌不算主任务的 status",
-      "file": "scripts/kit_roles.py",
-      "old": "    facts = {\"status\": ts.get(\"status\"), \"stages\": {suffix: _object(stages.get(suffix)).get(\"status\") for suffix in kh.STAGE_ORDER},",
-      "new": "    facts = {\"stages\": {suffix: _object(stages.get(suffix)).get(\"status\") for suffix in kh.STAGE_ORDER},"
+      "file": "scripts/kit_hub.py",
+      "old": "    return {\"status\": ts.get(\"status\"),",
+      "new": "    return {"
     },
     {
       "name": "P02 令牌只算第一个阶段的 status",
-      "file": "scripts/kit_roles.py",
-      "old": "for suffix in kh.STAGE_ORDER},",
-      "new": "for suffix in kh.STAGE_ORDER[:1]},"
+      "file": "scripts/kit_hub.py",
+      "old": "                       for suffix in STAGE_ORDER},",
+      "new": "                       for suffix in STAGE_ORDER[:1]},"
     },
     {
       "name": "P03 令牌算进阶段的时刻与备注（整个阶段）",
-      "file": "scripts/kit_roles.py",
-      "old": "\"stages\": {suffix: _object(stages.get(suffix)).get(\"status\") for",
-      "new": "\"stages\": {suffix: _object(stages.get(suffix)) for"
+      "file": "scripts/kit_hub.py",
+      "old": "\"stages\": {suffix: (stages.get(suffix) if isinstance(stages.get(suffix), dict) else {}).get(\"status\")",
+      "new": "\"stages\": {suffix: (stages.get(suffix) if isinstance(stages.get(suffix), dict) else {})"
     },
     {
       "name": "P04 令牌不算待用的 owner_rework",
-      "file": "scripts/kit_roles.py",
-      "old": "             \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"),",
-      "new": "             \"owner_carry\": ts.get(\"owner_carry\"),"
+      "file": "scripts/kit_hub.py",
+      "old": "            \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"), \"contract_version\": contract.get(\"version\")}",
+      "new": "            \"owner_carry\": ts.get(\"owner_carry\"), \"contract_version\": contract.get(\"version\")}"
     },
     {
       "name": "P05 令牌不算待用的 owner_carry",
-      "file": "scripts/kit_roles.py",
-      "old": "             \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"),",
-      "new": "             \"owner_rework\": ts.get(\"owner_rework\"),"
+      "file": "scripts/kit_hub.py",
+      "old": "            \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"), \"contract_version\": contract.get(\"version\")}",
+      "new": "            \"owner_rework\": ts.get(\"owner_rework\"), \"contract_version\": contract.get(\"version\")}"
     },
     {
       "name": "P06 令牌不算合同版本",
-      "file": "scripts/kit_roles.py",
-      "old": "             \"contract_version\": _object(ts.get(\"contract\")).get(\"version\")}",
-      "new": "             }"
+      "file": "scripts/kit_hub.py",
+      "old": "            \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\"), \"contract_version\": contract.get(\"version\")}",
+      "new": "            \"owner_rework\": ts.get(\"owner_rework\"), \"owner_carry\": ts.get(\"owner_carry\")}"
     },
     {
       "name": "P07 令牌不算被回的信",

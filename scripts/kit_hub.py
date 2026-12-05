@@ -4455,6 +4455,10 @@ def run_exec(hub: Hub, ts: Dict[str, Any], state: Optional["HubState"] = None) -
     # 第 35 轮：先挂执行标记、再建返工版本与重派合同。落地锁等不到时（LandBusy）还没有任何副作用，信扣一会儿
     # 再办，不会第二次建返工提交（branch --rework 第二次会因为分支已存在而失败）
     with exec_window(hub, ts):
+        if (ts.get("exec_env") or {}).get("key") == ts["contract"]["key"]:
+            # 第 242 轮（候选 #129）：上一次派这一版合同时执行端撞上环境类错误：返工版本、重派说明、补范围都做过了，直接重派（再走一遍会第二次
+            # branch --rework）
+            return dispatch_attempt(hub, ts, state)
         carry = carry_source(hub, ts)
         # 第 232 轮（候选 #107）：门禁热修补之后先在新的基准测试上复检现成的候选，全过就直接用它交差、不重派；没过照旧重派，返工节里附上
         # 复检没过的检查
@@ -4517,7 +4521,86 @@ def dispatch_attempt(hub: Hub, ts: Dict[str, Any], state: Optional["HubState"] =
         pass
     hub.append_event("exec.started", task=ts["task"], run_dir=str(run_dir))
     run_code, _run_out = run_pd(hub, ["run", str(run_dir)], timeout=budget)
+    env = exec_env_failure(run_dir)  # 第 242 轮（候选 #129）：开头就断了的不进车道
+    if env is not None:
+        raise ExecEnvFailed(run_dir, env)
+    ts.pop("exec_env", None)  # 执行端真跑了：连着的环境失败到此为止
     return finish_exec(hub, ts, run_dir, run_code)
+
+
+#: 第 242 轮（候选 #129）：执行端的 quizs 回合以这些错误类别结束、候选为空、又没有执行报告时，是环境出了事（断网、提供方出错、限流、排不上
+#: 名额），执行端还没来得及干活：不进车道跑检查，attempt 记成环境失败（不计入预算），照工人回合的退避规矩重开执行端。按 Quizs 的退出码表核过：
+#: 退出码 4 的 UPSTREAM_CONNECTION、UPSTREAM（error_details 是 OUTPUT_TOKEN_LIMIT 的除外：那是模型这一次写到了单次输出上限）、TIMEOUT（提供方的
+#: 408、504）、PROVIDER_CLOSED、PROVIDER_FORMAT；退出码 3 的 RATE_LIMIT、QUOTA；退出码 5 的 PROVIDER_QUEUE_FULL、QUEUE_TIMEOUT。不算的：AUTH、
+#: BILLING 与退出码 2 的配置类（PROVIDER_CAPACITY_MISMATCH 也在其中）、退出码 6 的策略与凭据边界、退出码 7 的隔离与内部错误（等也等不好），
+#: 模型的做法（TOOL_ERROR、FINAL_OUTPUT_FORMAT、MODEL_MISMATCH 一类）与这一回合自己的预算（BUDGET_*、CANCELLED、OUTPUT_BUDGET_EXCEEDED）。
+#: 2026-12-04 03:45Z 本机上游断了几分钟，T099 a001 的执行端跑了 47 秒就断（UPSTREAM_CONNECTION），候选为空，内核照样排进车道跑了 20 分钟检查，
+#: 还占掉一次 attempt
+EXEC_ENV_ERRORS = ("UPSTREAM_CONNECTION", "UPSTREAM", "TIMEOUT", "PROVIDER_CLOSED", "PROVIDER_FORMAT", "RATE_LIMIT", "QUOTA",
+                   "PROVIDER_QUEUE_FULL", "QUEUE_TIMEOUT")
+#: 连着几次环境失败就不再重开执行端，写阻塞信给站主
+EXEC_ENV_LIMIT = 3
+
+
+class ExecEnvFailed(HubError):
+    """执行端的回合一开头就撞上环境类错误（第 242 轮，见 EXEC_ENV_ERRORS）：dispatch_attempt 抛出，Engine.worker_job 接住、扣信重开。"""
+
+    def __init__(self, run_dir: Path, env: Dict[str, Any]) -> None:
+        super().__init__("%s 的执行端撞上环境类错误：%s" % (run_dir.name, env["error_class"]))
+        self.run_dir, self.env = run_dir, env
+
+
+def exec_env_failure(run_dir: Path) -> Optional[Dict[str, Any]]:
+    """attempt 是不是开头就断了的环境失败（第 242 轮）：events-summary.json 的 quizs 段的错误类别在 EXEC_ENV_ERRORS 里，候选补丁在、是空的，
+    收集没出错，没有执行报告。是就交回 {error_class, exit_code}，否则 None。执行端干了一半才断的（候选不为空，或者交了报告）照旧走检查。"""
+    quizs = json.loads(read_text(run_dir / "events-summary.json") or "{}").get("quizs")
+    quizs = quizs if isinstance(quizs, dict) else {}
+    error_class = quizs.get("error_class")
+    if error_class not in EXEC_ENV_ERRORS or (error_class == "UPSTREAM" and quizs.get("reason") == QUIZS_OUTPUT_CUT):
+        return None
+    patch = run_dir / "candidate.patch"
+    collect_errors = json.loads(read_text(run_dir / "observations.json") or "{}").get("collect_errors")
+    if not patch.is_file() or patch.stat().st_size or collect_errors or (run_dir / "executor-report.json").exists():
+        return None
+    return {"error_class": error_class, "exit_code": quizs.get("exit_code")}
+
+
+def exec_env_failed(hub: Hub, ts: Dict[str, Any], agent: str, names: List[str], suffix: str, exc: ExecEnvFailed) -> None:
+    """接住 ExecEnvFailed（第 242 轮）：attempt 用调度器的 mark 记成 ABANDONED（reason 以 pd.ENV_FAILED_REASON 打头，不计入预算），失败记进
+    ts["exec_env"]（同一合同版本连着的几次）。不到 EXEC_ENV_LIMIT 次就照工人回合的退避（THROTTLE_BACKOFF_SECONDS 起加倍）扣信，到点重开执行端
+    （run_exec 认得 exec_env，直接重派这一版合同）；到了就把阶段标成 failed、主任务转 blocked，写阻塞信给站主，列出每次的错误码与时刻。"""
+    env, run_dir = exc.env, exc.run_dir
+    reason = "%s：%s（quizs 退出码 %s），候选为空、没有执行报告；内核没跑检查，这一次不计入 attempt 预算" % (
+        pd.ENV_FAILED_REASON, env["error_class"], env["exit_code"])
+    marked, _out = run_pd(hub, ["mark", str(run_dir), "ABANDONED", "--reason", reason])
+    record = ts.get("exec_env") if (ts.get("exec_env") or {}).get("key") == ts["contract"]["key"] else None
+    record = record or {"key": ts["contract"]["key"], "failures": []}
+    record["failures"].append({"at": utc_now(), "attempt": run_dir.name, "error_class": env["error_class"],
+                               "exit_code": env["exit_code"]})
+    ts["exec_env"] = record
+    count = len(record["failures"])
+    hub.append_event("exec.env_failed", task=ts["task"], run_dir=str(run_dir), error_class=env["error_class"],
+                     exit_code=env["exit_code"], failures=count, marked=marked == 0)
+    if count < EXEC_ENV_LIMIT:
+        until = int(time.time()) + min(THROTTLE_BACKOFF_SECONDS * 2 ** (count - 1), THROTTLE_BACKOFF_MAX)
+        hold_letters(hub, ts, agent, names, until, suffix, "", reason="执行端撞上环境类错误（%s）" % env["error_class"])
+        return
+    failures = record["failures"]
+    record["failures"] = []  # 站主回信、协调人重开之后重新起算
+    listing = "；".join("%s %s（quizs 退出码 %s，%s）" % (item["at"], item["error_class"], item["exit_code"], item["attempt"])
+                        for item in failures)
+    text = "执行端连着 %d 次一开头就撞上环境类错误（候选为空、没有执行报告），内核不再重开：%s" % (count, listing)
+    ts["stages"][suffix].update(status="failed", note=text[:600])
+    ts["notes"].append({"at": utc_now(), "text": text})
+    ts["status"] = "blocked"
+    hub.deliver({"from": KERNEL, "to": OWNER, "task-id": ts["task"], "in-reply-to": "none", "type": "阻塞"},
+                {"摘要": "%s 的执行端连着 %d 次撞上环境类错误，内核不再重开" % (ts["task"], count), "提交": "无",
+                 "验证": ("每次的错误码与时刻：%s。这几次都没跑检查，调度器记成 ABANDONED（%s），不计入 attempt 预算" % (
+                     listing, pd.ENV_FAILED_REASON))[:1500],
+                 "偏离": "无",
+                 "需协调人决定": "请站主查网络与模型接口（上游连接、额度、提供方的状态），好了之后用 kit_hub.py send %s --type 回复 恢复，"
+                                "协调人重开执行端时内核直接重派这一版合同" % ts["task"],
+                 "证据": "、".join(".agent/runs/%s/%s" % (ts["contract_task"], item["attempt"]) for item in failures)[:600]})
 
 
 #: 已有结论的 attempt：不是被打断的那一个
@@ -8545,6 +8628,10 @@ class Engine:
                              suffix, "", reason="落地锁被占（%s）" % str(exc)[:160])
                 self.hub.save_state(state)
                 return
+            except ExecEnvFailed as exc:  # 第 242 轮（候选 #129）：不进车道，扣信重开或交站主
+                exec_env_failed(self.hub, ts, agent, [p.name for p in taken], suffix, exc)
+                self.hub.save_state(state)
+                return
             rehearsed = rehearse_landing(self.hub, ts)  # 执行窗口外：不挡别的主任务落地
             if rehearsed is not None:
                 fields["落地预演"] = ("通过：%s" % rehearsed[1] if rehearsed[0] else
@@ -8927,11 +9014,13 @@ class Engine:
         leftover = tidy_finished(self.hub, ts, "%s 已由 hub 结项（%s 通过并合入）：这一轮没有复审结论，"
                                  "由后面的 attempt 取代" % (main, Path(ts["exec"]["run_dir"]).name)) if ok else []
         self.hub.save_state(state)
+        voided = void_budget_queue(self.hub, main, "主任务已结项") if ok else None  # 第 242 轮（候选 #130）
+        notes = (["结项收尾没做完：%s" % "；".join(leftover)] if leftover else []) + ([voided] if voided else [])
         self.hub.deliver({"from": KERNEL, "to": OWNER, "task-id": main, "in-reply-to": "none",
                           "type": "核验" if ok else "阻塞"},
                          {"摘要": "%s 结项%s" % (main, "：verdict PASS，已 integrate" if ok else "失败"),
                           "提交": detail.splitlines()[-1][:200] if detail else "无", "验证": "内核 verdict 与 integrate",
-                          "偏离": (("结项收尾没做完：%s" % "；".join(leftover))[:1500] if leftover else "无")
+                          "偏离": ("；".join(notes)[:1500] if notes else "无")
                           if ok else detail[:1500], "需协调人决定": "无" if ok else "请站主处理",
                           "证据": ".agent/reviews/%s/" % ts["contract_task"]})
 
@@ -9079,9 +9168,12 @@ def cmd_task_close(args: argparse.Namespace) -> int:
             leftover = tidy_finished(hub, ts, "%s 已由站主接手结项（%s）：这一轮没有复审结论" % (args.task, sha[:12]))
             release_dependents(hub, state, args.task)  # 站主接手结项也算结项：依赖它的主任务照样放行
             hub.save_state(state)
+            voided = void_budget_queue(hub, args.task, "主任务已由站主接手结项")  # 第 242 轮（候选 #130）
     print("%s 已由站主接手结项（%s）" % (args.task, sha[:12]))
     for item in leftover:
         print("结项收尾没做完：%s" % item)
+    if voided:
+        print(voided)
     return EXIT_OK
 
 
@@ -9319,12 +9411,11 @@ def owner_budget(hub: Hub, task: str, attempts: int, reason: str, dry_run: bool 
         if ts.get("status") in ("done", "stopped") or not ts["contract"].get("key"):
             raise HubError("%s 是 %s、合同 %s：没有可追加预算的执行阶段" % (
                 task, ts.get("status"), ts["contract"].get("key") or "还没写"), EXIT_USAGE)
-        mark = exec_marks(hub) / ("%s.json" % task)
-        pid = json.loads(read_text(mark) or "{}").get("pid") if mark.is_file() else None
-        if stage_busy(ts["stages"]["5-exec"]) or (pid and pd.pid_alive(int(pid)) is not False):
+        if exec_running(hub, task, ts):
             if notes is None:
                 raise HubError("%s 的执行端正在办：等它交付再追加" % task, EXIT_BLOCKED)
-            notes.append("%s 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）" % task)
+            # 第 242 轮（候选 #130）：带令牌确认的不再拒绝，排队等 runner 在下一步开始前取走
+            notes.append(BUDGET_EXEC_QUEUE_NOTE % task)
         change, problems = budget_plan(hub, ts, attempts) if dry_run else raise_budget(hub, ts, attempts)
         if change and not dry_run:
             ts["exec"]["attempts_left"] = attempts_left(hub, ts)
@@ -9340,6 +9431,179 @@ def owner_budget(hub: Hub, task: str, attempts: int, reason: str, dry_run: bool 
 def budget_raised(task: str, attempts: int, change: Dict[str, Any]) -> None:
     """追加之后告诉站主的一行（task budget 与 config hub budget 不带 --json 时）。"""
     print("%s 的预算追加到 %d 次（合同 %s）。接着用 send 回复协调人，让它给执行端重发返工" % (task, attempts, change["key"]))
+
+
+def exec_running(hub: Hub, task: str, ts: Dict[str, Any]) -> bool:
+    """执行端正在办：执行阶段已经开工、还没交付，或者执行标记记的进程还在（owner_budget 的核对，第 242 轮拆出给排队的预算追加用）。"""
+    mark = exec_marks(hub) / ("%s.json" % task)
+    pid = json.loads(read_text(mark) or "{}").get("pid") if mark.is_file() else None
+    return stage_busy(ts["stages"]["5-exec"]) or bool(pid and pd.pid_alive(int(pid)) is not False)
+
+
+def runner_busy(hub: Hub, task: str) -> bool:
+    """主任务的 runner 正在办手上这一步（第 242 轮，config hub budget 据此排队）：它的 runner 锁有人拿着（task_quiet 的 busy 认的就是这个）；
+    串行的 hub（总锁不在 supervisor 手里）办所有主任务的信，也算。"""
+    return lock_alive(runner_lock(hub, task)) or (lock_alive(runner_lock(hub, None)) and not supervisor_alive(hub))
+
+
+# --- 站主追加预算排队（第 242 轮，候选 #130）--------------------------------------------------------------------------
+# 12-04 04:47Z 起站主给 T099 追加 attempt（补回断网白占的那一次），脚本每 15 秒试一次，一个多小时 200 多次全被拒：runner 几乎一直在办步骤
+# （“不等它让出锁”），执行端在跑时也拒。现在 config hub budget 带令牌确认时碰上这两种情况就排队：待办记在主任务目录下，runner 在两步之间
+# （拿锁之后、开始下一步之前）取走，照原规则重核、追加，结果写信告诉站主。
+
+#: 待办在主任务目录（tasks/<主任务>/）下的文件名
+BUDGET_QUEUE_FILE = "budget-queue.json"
+#: config hub budget --dry-run 的 notes：执行端正在办（确认会排队）
+BUDGET_EXEC_QUEUE_NOTE = "%s 的执行端正在办：确认后会排队，等它交付、runner 在下一步开始前取走再追加"
+
+
+def task_facts(ts: Any) -> Optional[Dict[str, Any]]:
+    """站主命令的令牌里 task 一项的取值（kit_roles._hub_reply_task 取它的 sha256）：主任务的 status、九个阶段各自的 status、待用的 owner_rework
+    与 owner_carry、合同版本；没登记是 None。第 242 轮从 kit_roles 挪来：排队的预算追加要在 runner 里重算、逐项比。"""
+    if not isinstance(ts, dict):
+        return None
+    stages = ts.get("stages") if isinstance(ts.get("stages"), dict) else {}
+    contract = ts.get("contract") if isinstance(ts.get("contract"), dict) else {}
+    return {"status": ts.get("status"),
+            "stages": {suffix: (stages.get(suffix) if isinstance(stages.get(suffix), dict) else {}).get("status")
+                       for suffix in STAGE_ORDER},
+            "owner_rework": ts.get("owner_rework"), "owner_carry": ts.get("owner_carry"), "contract_version": contract.get("version")}
+
+
+def budget_contract_facts(hub: Hub, ts: Any) -> Optional[Dict[str, Any]]:
+    """config hub budget 令牌里 contract 一项的取值（kit_roles._hub_budget_contract 取它的 sha256）：现在的合同键、派遣过没有、合同 JSON 的
+    Budget 段；没登记、合同还没写是 None。第 242 轮从 kit_roles 挪来。"""
+    contract = ts.get("contract") if isinstance(ts, dict) and isinstance(ts.get("contract"), dict) else {}
+    if not contract.get("key"):
+        return None
+    budget = json.loads(read_text(contract_paths(hub, ts)[1]) or "{}").get("budget")
+    return {"key": contract["key"], "dispatched": bool(contract.get("dispatched")), "budget": budget}
+
+
+def budget_queue_path(hub: Hub, task: str) -> Path:
+    return hub.task_dir(task) / BUDGET_QUEUE_FILE
+
+
+def read_budget_queue(hub: Hub, task: str) -> Optional[Dict[str, Any]]:
+    """主任务的待办（排队的预算追加）；没有、读不出、不是对象都是 None。"""
+    try:
+        data = json.loads(read_text(budget_queue_path(hub, task)) or "null")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def queue_budget(hub: Hub, task: str, attempts: int, reason: str, token: str,
+                 check: Callable[[Dict[str, Any], Optional[Dict[str, Any]]], None], audit: Callable[[Dict[str, Any]], str]
+                 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """把站主的预算追加记成待办（config hub budget 带令牌确认、runner 或执行端正在办时）：在信箱的状态锁里先 check(state, ts)（令牌），再照
+    owner_budget 的规矩核一遍（没登记、已结项、已停止、合同还没写，与 budget_plan 的上限规则：不合的照旧拒），写下待办（请求的上限、理由、预览
+    令牌、当时的令牌各项、时刻、审计编号），同一主任务再排就覆盖。audit(待办) 记审计、交回审计编号。交回（待办, 被覆盖的那一份或 None）。"""
+    with DirLock(hub.root / ".lock"):
+        state = hub.load_state()
+        ts = state["tasks"].get(task)
+        check(state, ts)
+        if ts is None:
+            raise HubError("没有登记主任务 %s" % task, EXIT_USAGE)
+        if ts.get("status") in ("done", "stopped") or not ts["contract"].get("key"):
+            raise HubError("%s 是 %s、合同 %s：没有可追加预算的执行阶段" % (
+                task, ts.get("status"), ts["contract"].get("key") or "还没写"), EXIT_USAGE)
+        plan, problems = budget_plan(hub, ts, attempts)
+        if problems:
+            raise HubError("预算没有追加成：" + "；".join(problems), EXIT_BLOCKED)
+        previous = read_budget_queue(hub, task)
+        record = {"task": task, "attempts": attempts, "reason": reason, "state": token,
+                  "facts": {"task": task_facts(ts), "contract": budget_contract_facts(hub, ts)},
+                  "contract": ts["contract"]["key"], "plan": plan, "at": utc_now()}
+        record["audit"] = audit(record)
+        write_text_atomic(budget_queue_path(hub, task), json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + LF)
+        hub.append_event("budget.queued", task=task, attempts=attempts, contract=record["contract"], audit=record["audit"],
+                         replaced=previous.get("at") if previous else None)
+    return record, previous
+
+
+def budget_queued(task: str, record: Dict[str, Any], previous: Optional[Dict[str, Any]]) -> str:
+    """排上之后告诉站主的一句（config hub budget 的文字与 --json 的 notes）。"""
+    return "%s 的预算追加（到 %d 次）已排队，runner 在下一步开始前取走，取走之后内核写信告诉站主追加了没有%s" % (
+        task, record["attempts"], "；覆盖了 %s 排的那一份（到 %s 次）" % (previous.get("at"), previous.get("attempts"))
+        if previous else "")
+
+
+def budget_drift(then: Any, now: Dict[str, Any]) -> List[str]:
+    """排队时与现在的令牌各项比，除了执行端的进度（执行阶段的状态、合同派遣过没有）还变了哪几项，写成 task.status、task.stages.7-audit-post、
+    contract.budget 这样；待办里没记各项的当成全变了。"""
+    if not isinstance(then, dict):
+        return ["facts"]
+    changed: List[str] = []
+    for part in ("task", "contract"):
+        old, new = then.get(part), now.get(part)
+        if not (isinstance(old, dict) and isinstance(new, dict)):
+            if old != new:
+                changed.append(part)
+            continue
+        for key in sorted(set(old) | set(new)):
+            if (part, key) == ("contract", "dispatched"):
+                continue
+            if (part, key) == ("task", "stages") and isinstance(old.get(key), dict) and isinstance(new.get(key), dict):
+                changed += ["task.stages.%s" % suffix for suffix in sorted(set(old[key]) | set(new[key]))
+                            if suffix != "5-exec" and old[key].get(suffix) != new[key].get(suffix)]
+            elif old.get(key) != new.get(key):
+                changed.append("%s.%s" % (part, key))
+    return changed
+
+
+def take_budget_queue(hub: Hub, task: str) -> Optional[bool]:
+    """runner 在两步之间取走主任务的待办（第 242 轮）：执行端还在办就留着（下一步再看）；令牌各项除了执行端的进度还变了别的就不追加；不然照
+    owner_budget 重核（新上限大于现在的、至少已用加 2、不超过 20）、追加（合同出新版本、记 budget.raised）。追加了没有都写信告诉站主，待办删掉
+    （办的期间站主又排了新的一份就留着它）。交回追加了没有，没有待办或还留着是 None。"""
+    record = read_budget_queue(hub, task)
+    if record is None:
+        return None
+    state = hub.load_state()
+    ts = state["tasks"].get(task)
+    if ts is not None and ts.get("status") not in ("done", "stopped") and exec_running(hub, task, ts):
+        return None
+    attempts, change, why = record.get("attempts"), None, ""
+    facts = {"task": task_facts(ts), "contract": budget_contract_facts(hub, ts)}
+    drift = budget_drift(record.get("facts"), facts)
+    try:
+        if drift:
+            raise HubError("预览之后变的不只是执行端的进度（%s）：没有追加" % "、".join(drift), EXIT_BLOCKED)
+        if type(attempts) is not int:
+            raise HubError("待办里的上限不是整数（%r）：没有追加" % (attempts,), EXIT_BLOCKED)
+        change = owner_budget(hub, task, attempts, str(record.get("reason") or ""))
+    except HubError as exc:
+        why = str(exc)
+    with DirLock(hub.root / ".lock"):
+        if read_budget_queue(hub, task) == record:
+            budget_queue_path(hub, task).unlink()
+    hub.append_event("budget.queue_taken", task=task, attempts=attempts, queued_at=record.get("at"), audit=record.get("audit"),
+                     raised=change is not None, contract=change["key"] if change else None)
+    if change is not None:
+        hub.deliver({"from": KERNEL, "to": OWNER, "task-id": task, "in-reply-to": "none", "type": "核验"},
+                    {"摘要": "排队的预算追加办了：%s 的 attempt 预算追加到 %d 次（合同 %s）" % (task, attempts, change["key"]),
+                     "提交": "无",
+                     "验证": "runner 在两步之间取走 %s 排的待办，照原规则重核通过：新上限大于现在的 %s、至少已用加 2、不超过 20%s" % (
+                         record.get("at"), change["attempts"][0], "；预览之后变的只有执行端的进度，照新状态重核" if facts != record.get("facts") else ""),
+                     "偏离": "无", "需协调人决定": "请站主接着用 kit_hub.py send %s --type 回复 告诉协调人，让它给执行端重发返工" % task,
+                     "证据": ".agent/mailbox/ledger/events.jsonl（budget.raised）"})
+    else:
+        hub.deliver({"from": KERNEL, "to": OWNER, "task-id": task, "in-reply-to": "none", "type": "阻塞"},
+                    {"摘要": "排队的预算追加没办：%s 的 attempt 预算没有追加（%s 排的，到 %s 次）" % (task, record.get("at"), attempts),
+                     "提交": "无", "验证": why[:1500], "偏离": "无",
+                     "需协调人决定": "还要追加就重新预览、确认（config hub budget），或用 kit_hub.py task budget %s" % task,
+                     "证据": ".agent/mailbox/ledger/events.jsonl（budget.queue_taken）"})
+    return change is not None
+
+
+def void_budget_queue(hub: Hub, task: str, why: str) -> Optional[str]:
+    """主任务结项或被停止时待办作废（第 242 轮）：删掉、记 budget.queue_voided，交回写进结项信（或命令输出）的一句；没有待办是 None。"""
+    record = read_budget_queue(hub, task)
+    if record is None:
+        return None
+    budget_queue_path(hub, task).unlink()
+    hub.append_event("budget.queue_voided", task=task, attempts=record.get("attempts"), queued_at=record.get("at"), why=why)
+    return "站主排队的预算追加（%s 排的，到 %s 次）作废：%s" % (record.get("at"), record.get("attempts"), why)
 
 
 def cmd_task_cleanup(args: argparse.Namespace) -> int:
@@ -9365,8 +9629,11 @@ def cmd_send(args: argparse.Namespace) -> int:
     hub = Hub(find_repo(args.repo))
     text = Path(args.file).read_text(encoding="utf-8") if args.file != "-" else sys.stdin.read()
     meta, fields = owner_letter(args, text)
-    msg, decision, deferred = owner_send(hub, args, meta, fields, check=lambda _state, ts: refuse_stop(args, ts))
+    voided: List[str] = []
+    msg, decision, deferred = owner_send(hub, args, meta, fields, check=lambda _state, ts: refuse_stop(args, ts), voided=voided)
     owner_sent(msg, decision, getattr(args, "carry", None), deferred)
+    for line in voided:  # 第 242 轮（候选 #130）
+        print(line)
     return EXIT_OK
 
 
@@ -9415,10 +9682,12 @@ def owner_letter(args: Any, text: str) -> Tuple[Dict[str, str], Dict[str, str]]:
 
 def owner_send(hub: Hub, args: Any, meta: Dict[str, str], fields: Dict[str, str], dry_run: bool = False,
                check: Optional[Callable[[Dict[str, Any], Optional[Dict[str, Any]]], None]] = None,
-               after: Optional[Callable[[str, bool], None]] = None) -> Tuple[Optional[str], bool, List[str]]:
+               after: Optional[Callable[[str, bool], None]] = None,
+               voided: Optional[List[str]] = None) -> Tuple[Optional[str], bool, List[str]]:
     """拿着信箱的状态锁核对主任务、落信、改状态（第 231 轮从 cmd_send 抽出）：交回 (msg-id, 记没记为站主决定, 只差 Scope 的越界)。
     config hub reply 另给三样：dry_run 是预览（不拿锁，核对完就交回、msg-id 是 None，什么也不写）；check(state, ts) 在读出状态之后、
-    别的核对之前（令牌与被回的信）；after(msg, decision) 在存完状态、放锁之前（审计）。"""
+    别的核对之前（令牌与被回的信）；after(msg, decision) 在存完状态、放锁之前（审计）。第 242 轮（候选 #130）：停止信落下时站主排队的
+    预算追加作废，说的那一句加进 voided（给了的话）。"""
     carry, decision, no_decision = getattr(args, "carry", None), getattr(args, "decision", False), getattr(args, "no_decision", False)
     deferred: List[str] = []
     with (contextlib.nullcontext() if dry_run else DirLock(hub.root / ".lock")):
@@ -9452,6 +9721,9 @@ def owner_send(hub: Hub, args: Any, meta: Dict[str, str], fields: Dict[str, str]
         msg = hub.deliver(meta, fields)
         if ts is not None and args.type == "停止":
             ts["status"] = "stopped"
+            dropped = void_budget_queue(hub, args.task, "主任务已停止")  # 第 242 轮（候选 #130）
+            if dropped is not None and voided is not None:
+                voided.append(dropped)
         elif ts is not None and ts.get("status") == "blocked":
             ts["status"], ts["coordinator_rejections"] = "active", 0
         if args.rework:
@@ -9997,6 +10269,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 hub.append_event("runner.paused", pid=os.getpid(), steps=turns, task=task)
                 print("站主的命令在等 %s 的锁：让出" % task, flush=True)
                 break
+            for queued in [task] if task is not None else sorted(hub.load_state()["tasks"]):
+                take_budget_queue(hub, queued)  # 第 242 轮（候选 #130）：站主排队的预算追加，两步之间取走
             passes = [p for p in hub.unread("exec-step") if parse_letter(read_text(p))[0].get("type") == "通过"
                       and (task is None or letter_main(p) == task)]
             if passes:  # 结项信由内核办，不唤醒任何进程
@@ -10283,6 +10557,143 @@ def supervise_tick(hub: Hub, args: argparse.Namespace, parallel: int, children: 
     return [task for task in pending if failures.get(task, 0) < RUNNER_CRASH_LIMIT], live, spawned
 
 
+# --- supervisor 的退出记录与丢了的车道作业（第 242 轮，候选 #128）----------------------------------------------------------
+# 12-04 01:06–01:07Z supervisor 无声退出：没有账本事件，hub-err.log 是空的，Windows 日志里也没有崩溃记录（疑是提交内存瞬间打满、Bun 分配失败）；
+# 车道里 T098 的基线检查跟着没了，站主 01:09Z 重启之后才重排。现在 supervisor 每一轮在总锁目录里写一次心跳，退出前写 supervisor.exited；写不出来
+# 的（进程被收掉），总锁目录连同心跳留在原地，下一个 supervisor 拿锁之前读到它，补一条 supervisor.unrecorded_exit，再把上一个留下的、进程已不在的
+# 车道作业照第 125 轮的规矩重排、写信告诉站主。
+
+#: 心跳文件（总锁目录 .runner/ 里，正常退出时随锁目录删掉）：pid、起来的时刻、最后一次心跳的时刻与第几轮、当时车道里是谁；退出前补 exited
+SUPERVISOR_BEAT = "heartbeat.json"
+#: 主任务 runner 自己在车道里跑的几样：runner 不在了，supervisor 照第 93 轮放回读掉的信（结项信本来就没读掉），起它的 runner 重做这一步
+RUNNER_LANE_LABELS = ("基线检查", "执行检查", "变异检查", "热修补之后的复检", "落地检查")
+#: 后台的几样：并成一次站主回归重跑（全部门禁基准，再给各主任务过了检查的候选照第 125 轮的规矩做落地预演）
+SWEEP_LANE_LABELS = ("站主提交之后的回归", "合入后回归", "落地预演")
+
+
+def supervisor_beat_path(hub: Hub) -> Path:
+    return runner_lock(hub, None) / SUPERVISOR_BEAT
+
+
+def last_supervisor_beat(hub: Hub) -> Dict[str, Any]:
+    """上一个 supervisor 留在总锁目录里的心跳（supervise 拿锁之前读：接管死锁时整个目录会删掉）；没有、读不出、不是对象都是 {}。"""
+    try:
+        data = json.loads(read_text(supervisor_beat_path(hub)) or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def supervisor_beat(hub: Hub, beat: Dict[str, Any]) -> None:
+    """写一次心跳：时刻与车道里是谁记进 beat，整份写进心跳文件。"""
+    beat.update(at=utc_now(), lane=heavy_holder(hub))
+    write_text_atomic(supervisor_beat_path(hub), json.dumps(beat, ensure_ascii=False, sort_keys=True) + LF)
+
+
+def supervisor_exited(hub: Hub, beat: Dict[str, Any], code: Optional[int], reason: str, signal: Optional[str] = None,
+                      error: Optional[str] = None, restart: bool = False) -> None:
+    """supervisor 退出前留下记录：supervisor.exited（退出码或信号、为什么退：idle、code_changed、error、signal，最后一轮的轮数与车道作业，
+    自重启与否），心跳补上 exited（锁目录没删掉的话，下一个 supervisor 据此不再补记）。"""
+    lane = heavy_holder(hub)
+    hub.append_event("supervisor.exited", pid=beat["pid"], code=code, signal=signal, reason=reason, tick=beat["tick"], lane=lane,
+                     restart=restart, **({"error": error[:600]} if error else {}))
+    beat.update(at=utc_now(), lane=lane, exited=reason)
+    write_text_atomic(supervisor_beat_path(hub), json.dumps(beat, ensure_ascii=False, sort_keys=True) + LF)
+
+
+def supervisor_takeover(hub: Hub, beat: Dict[str, Any], last: Dict[str, Any]) -> None:
+    """supervisor 拿到总锁之后、第一轮之前：拿锁之前读到的上一个 supervisor 的心跳（last）没有 exited，补一条 supervisor.unrecorded_exit（它的 pid、
+    最后心跳的时刻与轮数、当时车道里是谁）；再重排它留下的车道作业（requeue_lane_orphans）。"""
+    if last.get("pid") and not last.get("exited"):
+        hub.append_event("supervisor.unrecorded_exit", pid=last.get("pid"), heartbeat=last.get("at"), tick=last.get("tick"),
+                         lane=last.get("lane"), started=last.get("started"))
+        print("上一个 supervisor（pid %s）没留下退出记录：最后心跳 %s（第 %s 轮%s）" % (
+            last.get("pid"), last.get("at"), last.get("tick"), "，车道里是 %s" % last.get("lane") if last.get("lane") else ""), flush=True)
+    requeue_lane_orphans(hub)
+
+
+def lane_orphans(hub: Hub) -> List[Dict[str, Any]]:
+    """车道里与排着车道的、进程已经不在的内核作业：.heavy 的持有者已退出（照 label.json）、.heavy-queue 里持有者已退出的号牌，只认内核自己的
+    标签（站主经 in_lane 排的不算）。交回 [{where, label, task, at, pid}]，号牌的另带 ticket（号牌的路径）。"""
+    found: List[Dict[str, Any]] = []
+    holder = hub.root / ".heavy"
+    if holder.is_dir() and not lock_alive(holder):
+        label, owner = (lane_json(holder / name) for name in ("label.json", "owner.json"))
+        found.append({"where": "车道里", "label": label.get("label"), "task": label.get("task"), "at": label.get("at"),
+                      "pid": owner.get("pid")})
+    for path, data in lane_tickets(hub):
+        if not ticket_alive(data):
+            found.append({"where": "排队", "label": data.get("label"), "task": data.get("task"), "at": data.get("at"),
+                          "pid": data.get("pid"), "ticket": path})
+    return [item for item in found if item["label"] in RUNNER_LANE_LABELS + SWEEP_LANE_LABELS]
+
+
+def lane_json(path: Path) -> Dict[str, Any]:
+    """车道锁目录里的 label.json、owner.json：读不出、不是对象都是 {}。"""
+    try:
+        data = json.loads(read_text(path) or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def requeue_lane_orphans(hub: Hub) -> List[Dict[str, Any]]:
+    """新 supervisor 起来时重排上一个留下的车道作业（lane_orphans），照第 125 轮的规矩：车道里或号牌里还有同一份（同主任务、同标签，进程活着）
+    的、与前面一份重复的合成一份；主任务已不在进行中的、落地预演的候选没过检查或已被取代（rehearsal_superseded）的不排。runner 的几样随它的
+    runner 重起重做；后台的几样并成一次站主回归（把站主回归的标记挂到当前末端）。死号牌删掉，持有者已退出的车道锁目录照 DirLock 接管死锁的办法
+    删掉（不然下一个 supervisor 又报一遍）；记 lane.requeued，写信告诉站主重排了哪些。交回逐份的结论。进程还活着的不在这里：照旧由各自的进程
+    接着跑，supervisor 照第 20 轮接管在跑的 runner。"""
+    orphans = lane_orphans(hub)
+    if not orphans:
+        return []
+    tasks = hub.load_state()["tasks"]
+    live = {(data.get("task"), data.get("label")) for _path, data in lane_tickets(hub) if ticket_alive(data)}
+    if lock_alive(hub.root / ".heavy"):
+        label = lane_json(hub.root / ".heavy" / "label.json")
+        live.add((label.get("task"), label.get("label")))
+    done: List[Dict[str, Any]] = []
+    for item in orphans:
+        ticket = item.pop("ticket", None)
+        if ticket is not None:
+            drop_lane_ticket(ticket)
+        elif lane_json(hub.root / ".heavy" / "owner.json").get("pid") == item["pid"]:  # 还是那个已退出的持有者
+            shutil.rmtree(str(hub.root / ".heavy"), ignore_errors=True)
+        outcome, note = lane_orphan_outcome(hub, tasks, item, live)
+        live.add((item["task"], item["label"]))
+        done.append(dict(item, outcome=outcome, note=note))
+    if any(item["outcome"] == "sweep" for item in done):
+        head = git(["rev-parse", "HEAD"], hub.repo).strip()
+        mark_owner_sweep(hub, head, head, ["lane-requeue"])
+    hub.append_event("lane.requeued", items=[{key: item[key] for key in ("where", "label", "task", "pid", "outcome")} for item in done])
+    again = [item for item in done if item["outcome"] in ("runner", "sweep")]
+    hub.deliver({"from": KERNEL, "to": OWNER, "task-id": "none", "in-reply-to": "none", "type": "核验"},
+                {"摘要": "上一个 supervisor 留下 %d 份没跑完的车道作业（进程已不在），重排了 %d 份" % (len(done), len(again)),
+                 "提交": "无",
+                 "验证": LF.join("- %s（%s，pid %s，%s 起）：%s" % (lane_label(item), item["where"], item["pid"], item["at"], item["note"])
+                                 for item in done)[:1500],
+                 "偏离": "无", "需协调人决定": "无", "证据": ".agent/mailbox/ledger/events.jsonl（lane.requeued）"})
+    return done
+
+
+def lane_orphan_outcome(hub: Hub, tasks: Dict[str, Any], item: Dict[str, Any], live: Set[Any]) -> Tuple[str, str]:
+    """一份丢了的车道作业怎么办：交回（merged、dropped、runner、sweep 之一, 写进信里的一句）。合入后回归是主任务落地（done）之后跑的，不看它的
+    状态。"""
+    ts = tasks.get(item["task"]) if item["task"] else None
+    if (item["task"], item["label"]) in live:
+        return "merged", "车道里还有同一份，或与前面一份重复：合成一份（第 125 轮的规矩）"
+    if item["label"] not in ("合入后回归", "站主提交之后的回归"):
+        if item["task"] and (not isinstance(ts, dict) or ts.get("status") != "active"):
+            return "dropped", "%s 已不在进行中（%s），不重排" % (item["task"], ts.get("status") if isinstance(ts, dict) else "没登记")
+        if item["label"] in RUNNER_LANE_LABELS:
+            return "runner", "随 %s 的 runner 重起重做这一步（读掉的信由 supervisor 放回）" % item["task"]
+        if not item["task"] or not ts["exec"].get("run_dir") or not ts["exec"].get("check_ok"):
+            return "dropped", "%s 手上没有过了检查的候选，不重排" % (item["task"] or "这一份")
+        superseded = rehearsal_superseded(hub, ts)
+        if superseded is not None:
+            return "dropped", "候选已被取代（%s），不重排（第 125 轮的规矩）" % superseded
+    return "sweep", "并进一次站主回归重跑：当前末端上的全部门禁基准，再给各主任务过了检查的候选做落地预演"
+
+
 def supervise(hub: Hub, args: argparse.Namespace, parallel: int) -> int:
     """并行调度（第 20 轮）：每个有信的主任务起一个 `run --task` 子进程，同时最多 parallel 个。
     一个主任务内部仍是串行的流水线；不同主任务的规划、门禁、执行、审核同时进行。子进程各自在两步之间
@@ -10293,34 +10704,48 @@ def supervise(hub: Hub, args: argparse.Namespace, parallel: int) -> int:
     started = 0
     restart = False
     fingerprint = code_fingerprint()
+    beat: Dict[str, Any] = {"pid": os.getpid(), "started": utc_now(), "tick": 0}  # 第 242 轮（候选 #128）
+    last = last_supervisor_beat(hub)  # 拿锁之前读：接管死锁时整个目录会删掉
     with DirLock(runner_lock(hub, None), wait_seconds=1.0):
         write_text_atomic(runner_lock(hub, None) / "mode", "supervisor\n")  # 站主的命令据此只等主任务的锁
         hub.append_event("runner.started", pid=os.getpid(), hub_sha256=HUB_SHA256, parallel=parallel, hub_impl=HUB_IMPL)
         print("hub 并行调度：最多 %d 个主任务同时跑" % parallel, flush=True)
+        supervisor_takeover(hub, beat, last)  # 第 242 轮（候选 #128）：上一个 supervisor 的退出记录与丢了的车道作业
         idle_since = time.monotonic()
-        while True:
-            parallel = configured_parallel(hub, args)  # 第 23 轮：站主改 runner.json 马上生效（--parallel 优先）
-            if code_fingerprint() != fingerprint:
-                restart = not args.no_restart and kernel_settled(args.settle, args.poll)
-                hub.append_event("runner.code_changed", pid=os.getpid(), steps=started, restart=restart)
-                print("内核代码或提示词模板变了：%s" % ("已提交，supervisor 用新代码重启" if restart else
-                                                 "supervisor 退出，请用新代码重启"), flush=True)
-                break
-            try:
-                pending, live, spawned = supervise_tick(hub, args, parallel, children, failures)
-                owner_sweep_tick(hub, sweeper)
-                disk_tick(hub)  # 第 239 轮（候选 #122③）
-            except Exception as exc:  # noqa: BLE001  第 24 轮：一次意外不能让所有主任务都停下
-                hub.append_event("supervisor.error", error="%s: %s" % (type(exc).__name__, exc))
-                print("supervisor 这一轮出错，稍后再试：%s: %s" % (type(exc).__name__, exc), flush=True)
-                pending, live, spawned = [], 1, 0
-                time.sleep(max(args.poll, 5.0))
-            started += spawned
-            if supervisor_busy(hub, pending, live):  # 扣着的信到点要有人放回（第 33 轮）
-                idle_since = time.monotonic()
-            elif time.monotonic() - idle_since >= args.idle_exit:
-                break
-            time.sleep(args.poll)
+        reason = "idle"
+        try:
+            while True:
+                beat["tick"] += 1
+                supervisor_beat(hub, beat)  # 第 242 轮（候选 #128）：心跳
+                parallel = configured_parallel(hub, args)  # 第 23 轮：站主改 runner.json 马上生效（--parallel 优先）
+                if code_fingerprint() != fingerprint:
+                    restart = not args.no_restart and kernel_settled(args.settle, args.poll)
+                    hub.append_event("runner.code_changed", pid=os.getpid(), steps=started, restart=restart)
+                    print("内核代码或提示词模板变了：%s" % ("已提交，supervisor 用新代码重启" if restart else
+                                                     "supervisor 退出，请用新代码重启"), flush=True)
+                    reason = "code_changed"
+                    break
+                try:
+                    pending, live, spawned = supervise_tick(hub, args, parallel, children, failures)
+                    owner_sweep_tick(hub, sweeper)
+                    disk_tick(hub)  # 第 239 轮（候选 #122③）
+                except Exception as exc:  # noqa: BLE001  第 24 轮：一次意外不能让所有主任务都停下
+                    hub.append_event("supervisor.error", error="%s: %s" % (type(exc).__name__, exc))
+                    print("supervisor 这一轮出错，稍后再试：%s: %s" % (type(exc).__name__, exc), flush=True)
+                    pending, live, spawned = [], 1, 0
+                    time.sleep(max(args.poll, 5.0))
+                started += spawned
+                if supervisor_busy(hub, pending, live):  # 扣着的信到点要有人放回（第 33 轮）
+                    idle_since = time.monotonic()
+                elif time.monotonic() - idle_since >= args.idle_exit:
+                    break
+                time.sleep(args.poll)
+        except BaseException as exc:  # 第 242 轮（候选 #128）：出错、Ctrl+C 也留下退出记录，照旧抛出
+            signal_name = "SIGINT" if isinstance(exc, KeyboardInterrupt) else None
+            supervisor_exited(hub, beat, None if signal_name else EXIT_FAIL, "signal" if signal_name else "error", signal=signal_name,
+                              error=None if signal_name else "%s: %s" % (type(exc).__name__, exc))
+            raise
+        supervisor_exited(hub, beat, EXIT_OK, reason, restart=restart)
         hub.append_event("runner.stopped", pid=os.getpid(), steps=started)
     if restart:  # 退出码是 EXIT_OK，不是新 supervisor 的（第 121 轮起不等它）；跑着的主任务 runner 照旧归新的管
         flag = [] if getattr(args, "parallel", None) is None else ["--parallel", str(parallel)]

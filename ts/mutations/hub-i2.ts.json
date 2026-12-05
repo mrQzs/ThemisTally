@@ -105,8 +105,8 @@
   {
    "name": "X02 内核自己的异常带模块名（themistally-04 点名，由只测 TS 的断言守）",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "  const name = error instanceof LandBusy ? \"LandBusy\" : error instanceof HubError ? \"HubError\" : error instanceof DispatchError ? \"DispatchError\"",
-   "new": "  const name = error instanceof LandBusy ? \"kit_hub.LandBusy\" : error instanceof HubError ? \"kit_hub.HubError\" : error instanceof DispatchError ? \"DispatchError\""
+   "old": "  const name = error instanceof LandBusy ? \"LandBusy\" : error instanceof ExecEnvFailed ? \"ExecEnvFailed\" : error instanceof HubError ? \"HubError\" : error instanceof DispatchError ? \"DispatchError\"",
+   "new": "  const name = error instanceof LandBusy ? \"kit_hub.LandBusy\" : error instanceof ExecEnvFailed ? \"kit_hub.ExecEnvFailed\" : error instanceof HubError ? \"kit_hub.HubError\" : error instanceof DispatchError ? \"DispatchError\""
   },
   {
    "name": "F01 fail_stage 不看阶段是不是在办",

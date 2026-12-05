@@ -1,0 +1,50 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "tests/test_kit_roles.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "-k",
+    "HubBudget"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 600,
+  "mutations": [
+    {
+      "name": "Q01 带令牌确认碰上 runner 正在办也不排队",
+      "file": "scripts/kit_roles.py",
+      "old": "        if not args.dry_run and token and (exec_notes or kh.runner_busy(hub, task)):",
+      "new": "        if not args.dry_run and token and exec_notes:"
+    },
+    {
+      "name": "Q02 带令牌确认碰上执行端正在办也不排队",
+      "file": "scripts/kit_roles.py",
+      "old": "                               notes=notes if args.dry_run else exec_notes if token else None)",
+      "new": "                               notes=notes if args.dry_run else None)"
+    },
+    {
+      "name": "Q03 不带令牌也排队",
+      "file": "scripts/kit_roles.py",
+      "old": "        if not args.dry_run and token and (exec_notes or kh.runner_busy(hub, task)):",
+      "new": "        if not args.dry_run and (exec_notes or kh.runner_busy(hub, task)):"
+    },
+    {
+      "name": "Q04 预览的 notes 照旧说稍后再试",
+      "file": "scripts/kit_hub.py",
+      "old": "            notes.append(BUDGET_EXEC_QUEUE_NOTE % task)",
+      "new": "            notes.append(\"%s 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）\" % task)"
+    },
+    {
+      "name": "Q05 runner 的锁不算正在办",
+      "file": "scripts/kit_hub.py",
+      "old": "    return lock_alive(runner_lock(hub, task)) or (lock_alive(runner_lock(hub, None)) and not supervisor_alive(hub))",
+      "new": "    return lock_alive(runner_lock(hub, None)) and not supervisor_alive(hub)"
+    }
+  ]
+}

@@ -5,23 +5,25 @@
 // 子进程照 Python 的 Popen：不等它、不转交它的退出码，本进程退出时子进程照常跑（Windows 上不经 child_process，见 popenWindows）。起出来的
 // 对象只用 pid、poll（与 poll 之后的 returncode），同 python_probe.py 的 _ProcReplay：以后要调 kill、wait 先在两边一起加。
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, statfsSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { utcNow } from "@themis/base/clock";
+import { eventLine } from "@themis/base/jsonl";
 import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyCaught } from "@themis/base/pyexc";
-import { PyCrash, PyOut, pyFixed, pyGet, pyIntOf, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { PyCrash, PyOut, pyFixed, pyGet, pyIntOf, pyItem, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { purePathStr } from "@themis/base/pypath";
-import { cmpCodePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
+import { cmpCodePoints, codePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
+import { pyEq } from "@themis/base/pyvalue";
 import { type Spawned, Win32Error, winProcessApi } from "@themis/base/native";
 import { list2cmdline, pyWinErrorMessage, windowsOSError } from "@themis/base/supervise";
 import { pyDecodeUtf8Replace } from "@themis/base/pyio";
 import { readKernelImpl } from "@themis/dispatcher/kernel-impl";
 import { DispatchError } from "@themis/dispatcher/repo";
-import { type CommandArgs, type CommandOut, configuredParallel, findRepo, lockAlive, pauseMarker } from "./commands.ts";
-import { EXIT_BLOCKED, EXIT_OK, EXIT_USAGE, KERNEL, OWNER } from "./constants.ts";
+import { type CommandArgs, type CommandOut, configuredParallel, findRepo, lockAlive, pauseMarker, takeBudgetQueue } from "./commands.ts";
+import { EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, KERNEL, OWNER } from "./constants.ts";
 import { tail } from "./contract.ts";
 import { deliveryFiles } from "./delivery.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, land, pyErrorNames } from "./engine.ts";
@@ -32,7 +34,8 @@ import { parseLetter, stageOf } from "./letters.ts";
 import { DirLock, Hub, ledgerEvents, letterMain } from "./mailbox.ts";
 import { requeueInterrupted, runnerLock, runnerMayIdleExit, supervisorBusy, tasksWithWork } from "./requeue.ts";
 import { KERNEL_IMPL_PATH, kernelPython } from "./runpd.ts";
-import { markOwnerMoved, ownerSweep, readOwnerSweep } from "./sweep.ts";
+import { markOwnerMoved, markOwnerSweep, ownerSweep, readOwnerSweep, rehearsalSuperseded } from "./sweep.ts";
+import { dropLaneTicket, heavyHolder, laneLabel, laneTickets, ticketAlive } from "./heavy.ts";
 import { relativeTo } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
@@ -299,6 +302,9 @@ export async function cmdRun(args: CommandArgs, out: CommandOut = new PyOut(), d
         await hub.appendEvent("runner.paused", [["pid", BigInt(deps.selfPid)], ["steps", BigInt(turns)], ["task", task]]);
         out.print(`站主的命令在等 ${task} 的锁：让出`);
         break;
+      }
+      for (const queued of task !== null ? [task] : [...hub.loadState().tasks().keys()].map(String).sort(cmpCodePoints)) {
+        await takeBudgetQueue(hub, queued, deps); // 第 242 轮（候选 #130）：站主排队的预算追加，两步之间取走
       }
       const passes = hub.unread("exec-step").filter((path) => parseLetter(readText(path))[0].get("type") === "通过"
         && (task === null || letterMain(path) === task));
@@ -589,6 +595,205 @@ export async function superviseTick(hub: Hub, args: CommandArgs | null, parallel
   return [pending.filter((task) => (failures.get(task) ?? 0n) < BigInt(RUNNER_CRASH_LIMIT)), live, spawned];
 }
 
+// --- supervisor 的退出记录与丢了的车道作业（第 242 轮，候选 #128）：kit_hub.py 的同名一节 ------------------------------------------------------
+// 12-04 01:06–01:07Z supervisor 无声退出：没有账本事件，hub-err.log 是空的（疑是提交内存瞬间打满、Bun 分配失败），车道里 T098 的基线检查跟着没了。
+// 现在 supervisor 每一轮在总锁目录里写一次心跳，退出前写 supervisor.exited；写不出来的，下一个 supervisor 拿锁之前读到留下的心跳，补一条
+// supervisor.unrecorded_exit，再把上一个留下的、进程已不在的车道作业照第 125 轮的规矩重排、写信告诉站主。Bun 侧另挂未捕获异常、未处理的 rejection
+// 与 exit 钩子（guardSupervisor），写进标准错误（生产上是 hub-err.log）与账本。
+
+/** kit_hub.SUPERVISOR_BEAT、RUNNER_LANE_LABELS、SWEEP_LANE_LABELS。 */
+export const SUPERVISOR_BEAT = "heartbeat.json";
+const RUNNER_LANE_LABELS: readonly string[] = ["基线检查", "执行检查", "变异检查", "热修补之后的复检", "落地检查"];
+const SWEEP_LANE_LABELS: readonly string[] = ["站主提交之后的回归", "合入后回归", "落地预演"];
+
+const supervisorBeatPath = (hub: Hub): string => purePathStr(runnerLock(hub, null), SUPERVISOR_BEAT);
+const beatText = (beat: PyDict): string => `${dumps(beat, { ensureAscii: false, sortKeys: true })}${LF}`;
+
+/** kit_hub.last_supervisor_beat：上一个 supervisor 留在总锁目录里的心跳（拿锁之前读）；没有、读不出、不是对象都是空的。 */
+function lastSupervisorBeat(hub: Hub): PyDict {
+  return laneJson(supervisorBeatPath(hub));
+}
+
+/** kit_hub.lane_json 一类：json.loads(read_text(path) or "{}")，读不出、不是对象都是空的。 */
+function laneJson(path: string): PyDict {
+  let data: PyValue;
+  try {
+    data = loads(readText(path) || "{}");
+  } catch (error) {
+    if (!pyCaught(error, ["ValueError"])) throw error;
+    return new Map();
+  }
+  return data instanceof Map ? data : new Map();
+}
+
+/** kit_hub.supervisor_beat：写一次心跳。 */
+function supervisorBeat(hub: Hub, beat: PyDict, deps: RunnerDeps): void {
+  beat.set("at", utcNow()).set("lane", heavyHolder(hub, deps));
+  writeTextAtomic(supervisorBeatPath(hub), beatText(beat));
+}
+
+/** kit_hub.supervisor_exited：supervisor 退出前留下记录（supervisor.exited），心跳补上 exited。 */
+async function supervisorExited(hub: Hub, beat: PyDict, code: number | null, reason: string, deps: RunnerDeps,
+  more: { signal?: string | null; error?: string | null; restart?: boolean } = {}): Promise<void> {
+  const lane = heavyHolder(hub, deps);
+  await hub.appendEvent("supervisor.exited", exitedFields(beat, code, reason, lane, more));
+  beat.set("at", utcNow()).set("lane", lane).set("exited", reason);
+  writeTextAtomic(supervisorBeatPath(hub), beatText(beat));
+}
+
+function exitedFields(beat: PyDict, code: number | null, reason: string, lane: string | null,
+  more: { signal?: string | null; error?: string | null; restart?: boolean }): [string, PyValue][] {
+  const fields: [string, PyValue][] = [["pid", beat.get("pid") ?? null], ["code", code === null ? null : BigInt(code)], ["signal", more.signal ?? null],
+    ["reason", reason], ["tick", beat.get("tick") ?? null], ["lane", lane], ["restart", more.restart ?? false]];
+  if (more.error) fields.push(["error", codePoints(more.error).slice(0, 600).join("")]);
+  return fields;
+}
+
+/** kit_hub.supervisor_takeover：拿锁之前读到的上一个 supervisor 的心跳没有 exited，补一条 supervisor.unrecorded_exit；再重排它留下的车道作业。 */
+async function supervisorTakeover(hub: Hub, last: PyDict, out: CommandOut, deps: RunnerDeps): Promise<void> {
+  if (pyTruthy(last.get("pid") ?? null) && !pyTruthy(last.get("exited") ?? null)) {
+    const item = (key: string): PyValue => last.get(key) ?? null;
+    await hub.appendEvent("supervisor.unrecorded_exit", [["pid", item("pid")], ["heartbeat", item("at")], ["tick", item("tick")], ["lane", item("lane")],
+      ["started", item("started")]]);
+    out.print(`上一个 supervisor（pid ${pyStrValue(item("pid"))}）没留下退出记录：最后心跳 ${pyStrValue(item("at"))}（第 ${pyStrValue(item("tick"))} 轮`
+      + `${pyTruthy(item("lane")) ? `，车道里是 ${pyStrValue(item("lane"))}` : ""}）`);
+  }
+  await requeueLaneOrphans(hub, deps);
+}
+
+/** kit_hub.lane_orphans：车道里与排着车道的、进程已经不在的内核作业（只认内核自己的标签）。号牌的另带 ticket。 */
+function laneOrphans(hub: Hub, deps: RunnerDeps): PyDict[] {
+  const found: PyDict[] = [];
+  const holder = purePathStr(hub.root, ".heavy");
+  if (isDirectory(holder) && !lockAlive(holder, deps)) {
+    const label = laneJson(purePathStr(holder, "label.json"));
+    const owner = laneJson(purePathStr(holder, "owner.json"));
+    found.push(new Map<string, PyValue>([["where", "车道里"], ["label", label.get("label") ?? null], ["task", label.get("task") ?? null],
+      ["at", label.get("at") ?? null], ["pid", owner.get("pid") ?? null]]));
+  }
+  for (const [path, data] of laneTickets(hub)) {
+    if (ticketAlive(data, deps)) continue;
+    const get = (key: string): PyValue => pyGet(data, key);
+    found.push(new Map<string, PyValue>([["where", "排队"], ["label", get("label")], ["task", get("task")], ["at", get("at")], ["pid", get("pid")], ["ticket", path]]));
+  }
+  return found.filter((item) => [...RUNNER_LANE_LABELS, ...SWEEP_LANE_LABELS].some((label) => pyEq(item.get("label") ?? null, label)));
+}
+
+/** kit_hub.requeue_lane_orphans：新 supervisor 起来时重排上一个留下的车道作业，照第 125 轮的规矩；记 lane.requeued，写信告诉站主重排了哪些。 */
+async function requeueLaneOrphans(hub: Hub, deps: RunnerDeps): Promise<PyDict[]> {
+  const orphans = laneOrphans(hub, deps);
+  if (orphans.length === 0) return [];
+  const tasks = hub.loadState().tasks();
+  const keyOf = (task: PyValue, label: PyValue): string => dumps([task, label]);
+  const live = new Set(laneTickets(hub).filter(([, data]) => ticketAlive(data, deps)).map(([, data]) => keyOf(pyGet(data, "task"), pyGet(data, "label"))));
+  if (lockAlive(purePathStr(hub.root, ".heavy"), deps)) {
+    const label = laneJson(purePathStr(hub.root, ".heavy", "label.json"));
+    live.add(keyOf(label.get("task") ?? null, label.get("label") ?? null));
+  }
+  const done: PyDict[] = [];
+  for (const item of orphans) {
+    const ticket = item.get("ticket") ?? null;
+    item.delete("ticket");
+    if (ticket !== null) dropLaneTicket(ticket as string);
+    else if (pyEq(laneJson(purePathStr(hub.root, ".heavy", "owner.json")).get("pid") ?? null, item.get("pid") ?? null)) { // 还是那个已退出的持有者
+      try {
+        rmSync(purePathStr(hub.root, ".heavy"), { recursive: true, force: true });
+      } catch {
+        // shutil.rmtree(..., ignore_errors=True)
+      }
+    }
+    const [outcome, note] = laneOrphanOutcome(hub, tasks, item, live, keyOf);
+    live.add(keyOf(item.get("task") ?? null, item.get("label") ?? null));
+    done.push(new Map(item).set("outcome", outcome).set("note", note));
+  }
+  if (done.some((item) => item.get("outcome") === "sweep")) {
+    const head = pyStrip(git(["rev-parse", "HEAD"], hub.repo));
+    await markOwnerSweep(hub, head, head, ["lane-requeue"]);
+  }
+  await hub.appendEvent("lane.requeued", [["items", done.map((item) => new Map<string, PyValue>(
+    ["where", "label", "task", "pid", "outcome"].map((key) => [key, item.get(key) ?? null])))]]);
+  const again = done.filter((item) => item.get("outcome") === "runner" || item.get("outcome") === "sweep");
+  const listing = done.map((item) => `- ${laneLabel(item)}（${pyStrValue(item.get("where") ?? null)}，pid ${pyStrValue(item.get("pid") ?? null)}，`
+    + `${pyStrValue(item.get("at") ?? null)} 起）：${pyStrValue(item.get("note") ?? null)}`).join(LF);
+  await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", "none"], ["in-reply-to", "none"], ["type", "核验"]]), new Map<string, PyValue>([
+    ["摘要", `上一个 supervisor 留下 ${done.length} 份没跑完的车道作业（进程已不在），重排了 ${again.length} 份`], ["提交", "无"],
+    ["验证", codePoints(listing).slice(0, 1500).join("")], ["偏离", "无"], ["需协调人决定", "无"], ["证据", ".agent/mailbox/ledger/events.jsonl（lane.requeued）"],
+  ]));
+  return done;
+}
+
+/** kit_hub.lane_orphan_outcome：一份丢了的车道作业怎么办：交回（merged、dropped、runner、sweep 之一, 写进信里的一句）。 */
+function laneOrphanOutcome(hub: Hub, tasks: PyDict, item: PyDict, live: Set<string>, keyOf: (task: PyValue, label: PyValue) => string): [string, string] {
+  const task = item.get("task") ?? null;
+  const label = item.get("label") ?? null;
+  const ts = pyTruthy(task) ? pyGet(tasks, task as string) : null;
+  if (live.has(keyOf(task, label))) return ["merged", "车道里还有同一份，或与前面一份重复：合成一份（第 125 轮的规矩）"];
+  if (label !== "合入后回归" && label !== "站主提交之后的回归") {
+    if (pyTruthy(task) && (!(ts instanceof Map) || !pyEq(ts.get("status") ?? null, "active"))) {
+      return ["dropped", `${pyStrValue(task)} 已不在进行中（${ts instanceof Map ? pyStrValue(ts.get("status") ?? null) : "没登记"}），不重排`];
+    }
+    if (RUNNER_LANE_LABELS.includes(label as string)) return ["runner", `随 ${pyStrValue(task)} 的 runner 重起重做这一步（读掉的信由 supervisor 放回）`];
+    if (!pyTruthy(task) || !pyTruthy(pyGet(pyItem(ts as PyDict, "exec"), "run_dir")) || !pyTruthy(pyGet(pyItem(ts as PyDict, "exec"), "check_ok"))) {
+      return ["dropped", `${pyTruthy(task) ? pyStrValue(task) : "这一份"} 手上没有过了检查的候选，不重排`];
+    }
+    const superseded = rehearsalSuperseded(hub, ts as PyDict);
+    if (superseded !== null) return ["dropped", `候选已被取代（${superseded}），不重排（第 125 轮的规矩）`];
+  }
+  return ["sweep", "并进一次站主回归重跑：当前末端上的全部门禁基准，再给各主任务过了检查的候选做落地预演"];
+}
+
+let processGuard = false;
+
+/** runHub 跑 run 时打开（第 242 轮）：生产上的 supervisor 挂进程级的钩子；契约与测试不经 runHub，不挂。 */
+export function armProcessGuard(): void {
+  processGuard = true;
+}
+
+/**
+ * 第 242 轮（候选 #128，只在 Bun 侧）：supervisor 跑着的期间挂未捕获异常、未处理的 rejection 与 exit 钩子：写一行进标准错误（生产上 start_hub.py 把它
+ * 接到 hub-err.log），同步记 supervisor.exited、心跳补上 exited；前两样记完照原来的样子以退出码 1 退出。分配失败、被系统收掉这类连钩子也跑不到的，
+ * 由下一个 supervisor 补记（supervisorTakeover）。交回摘掉钩子的函数。
+ */
+function guardSupervisor(hub: Hub, beat: PyDict, deps: RunnerDeps): () => void {
+  if (!processGuard) return () => undefined;
+  const record = (code: number, reason: string, text: string | null): void => {
+    if (beat.has("exited")) return;
+    try {
+      writeSync(2, `${utcNow()} supervisor（pid ${process.pid}）${text === null ? `退出（退出码 ${code}），没走到正常的收尾` : text}${LF}`);
+    } catch {
+      // 标准错误也写不出：照样往下记账本
+    }
+    try {
+      const lane = heavyHolder(hub, deps);
+      const data = new Map<string, PyValue>(exitedFields(beat, code, reason, lane, { error: text }));
+      mkdirSync(dirname(hub.ledger()), { recursive: true });
+      appendFileSync(hub.ledger(), `${eventLine("supervisor.exited", data, utcNow())}${LF}`); // 进程要退了：不等账本的文件锁
+      beat.set("at", utcNow()).set("lane", lane).set("exited", reason);
+      writeTextAtomic(supervisorBeatPath(hub), beatText(beat));
+    } catch {
+      // 记不下来的由下一个 supervisor 补记
+    }
+  };
+  const describe = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}${error.stack ? `${LF}${error.stack}` : ""}` : String(error));
+  const onException = (error: unknown): void => {
+    record(1, "uncaught_exception", `未捕获的异常：${describe(error)}`);
+    process.exit(1);
+  };
+  const onRejection = (reason: unknown): void => {
+    record(1, "unhandled_rejection", `未处理的 rejection：${describe(reason)}`);
+    process.exit(1);
+  };
+  const onExit = (code: number): void => record(code, "exit", null);
+  process.on("uncaughtException", onException);
+  process.on("unhandledRejection", onRejection);
+  process.on("exit", onExit);
+  return () => {
+    process.off("uncaughtException", onException);
+    process.off("unhandledRejection", onRejection);
+    process.off("exit", onExit);
+  };
+}
+
 /** 并行调度：每个有信的主任务起一个 run --task 子进程，同时最多 parallel 个；内核代码变了就照第 13 轮重启。 */
 export async function supervise(hub: Hub, args: CommandArgs, parallel: number, out: CommandOut = new PyOut(), deps: RunnerDeps = REAL_RUNNER_DEPS): Promise<number> {
   const children = new Map<string, ChildLike>();
@@ -599,41 +804,60 @@ export async function supervise(hub: Hub, args: CommandArgs, parallel: number, o
   let started = 0;
   let restart = false;
   const fingerprint = deps.codeFingerprint(null);
+  const beat = new Map<string, PyValue>([["pid", BigInt(deps.selfPid)], ["started", utcNow()], ["tick", 0n]]); // 第 242 轮（候选 #128）
+  const last = lastSupervisorBeat(hub); // 拿锁之前读：接管死锁时整个目录会删掉
   const lock = new DirLock(runnerLock(hub, null), 1.0).acquire();
+  let unguard = (): void => undefined;
   try {
     writeMode(hub);
     await hub.appendEvent("runner.started", [["pid", BigInt(deps.selfPid)], ["hub_sha256", HUB_SHA256], ["parallel", BigInt(current)], ["hub_impl", hubImpl()]]);
     out.print(`hub 并行调度：最多 ${current} 个主任务同时跑`);
+    unguard = guardSupervisor(hub, beat, deps);
+    await supervisorTakeover(hub, last, out, deps); // 第 242 轮（候选 #128）：上一个 supervisor 的退出记录与丢了的车道作业
     let idleSince = deps.monotonic();
-    for (;;) {
-      current = configuredParallel(hub, args); // 站主改 runner.json 马上生效（--parallel 优先）
-      if (deps.codeFingerprint(null) !== fingerprint) {
-        restart = !pyTruthy(args["no_restart"] ?? false) && await deps.kernelSettled(Number(args["settle"]), poll, deps);
-        await hub.appendEvent("runner.code_changed", [["pid", BigInt(deps.selfPid)], ["steps", BigInt(started)], ["restart", restart]]);
-        out.print(`内核代码或提示词模板变了：${restart ? "已提交，supervisor 用新代码重启" : "supervisor 退出，请用新代码重启"}`);
-        break;
+    let reason = "idle";
+    try {
+      for (;;) {
+        beat.set("tick", (beat.get("tick") as bigint) + 1n);
+        supervisorBeat(hub, beat, deps); // 第 242 轮（候选 #128）：心跳
+        current = configuredParallel(hub, args); // 站主改 runner.json 马上生效（--parallel 优先）
+        if (deps.codeFingerprint(null) !== fingerprint) {
+          restart = !pyTruthy(args["no_restart"] ?? false) && await deps.kernelSettled(Number(args["settle"]), poll, deps);
+          await hub.appendEvent("runner.code_changed", [["pid", BigInt(deps.selfPid)], ["steps", BigInt(started)], ["restart", restart]]);
+          out.print(`内核代码或提示词模板变了：${restart ? "已提交，supervisor 用新代码重启" : "supervisor 退出，请用新代码重启"}`);
+          reason = "code_changed";
+          break;
+        }
+        let pending: string[];
+        let live: number;
+        let spawned: number;
+        try {
+          [pending, live, spawned] = await superviseTick(hub, args, current, children, failures, out, deps);
+          await deps.ownerSweepTick(hub, sweeper, deps);
+          await diskTick(hub, deps); // 第 239 轮（候选 #122③）
+        } catch (error) { // 一次意外不能让所有主任务都停下
+          const text = `${pyErrorNames(error)[0]}: ${error instanceof Error ? error.message : String(error)}`;
+          await hub.appendEvent("supervisor.error", [["error", text]]);
+          out.print(`supervisor 这一轮出错，稍后再试：${text}`);
+          [pending, live, spawned] = [[], 1, 0];
+          await deps.sleep(Math.max(poll, 5.0));
+        }
+        started += spawned;
+        if (supervisorBusy(hub, pending, BigInt(live))) idleSince = deps.monotonic(); // 扣着的信到点要有人放回
+        else if (deps.monotonic() - idleSince >= Number(args["idle_exit"])) break;
+        await deps.sleep(poll);
       }
-      let pending: string[];
-      let live: number;
-      let spawned: number;
-      try {
-        [pending, live, spawned] = await superviseTick(hub, args, current, children, failures, out, deps);
-        await deps.ownerSweepTick(hub, sweeper, deps);
-        await diskTick(hub, deps); // 第 239 轮（候选 #122③）
-      } catch (error) { // 一次意外不能让所有主任务都停下
-        const text = `${pyErrorNames(error)[0]}: ${error instanceof Error ? error.message : String(error)}`;
-        await hub.appendEvent("supervisor.error", [["error", text]]);
-        out.print(`supervisor 这一轮出错，稍后再试：${text}`);
-        [pending, live, spawned] = [[], 1, 0];
-        await deps.sleep(Math.max(poll, 5.0));
-      }
-      started += spawned;
-      if (supervisorBusy(hub, pending, BigInt(live))) idleSince = deps.monotonic(); // 扣着的信到点要有人放回
-      else if (deps.monotonic() - idleSince >= Number(args["idle_exit"])) break;
-      await deps.sleep(poll);
+    } catch (error) { // 第 242 轮（候选 #128）：出错（契约里的 KeyboardInterrupt 记成 SIGINT）也留下退出记录，照旧抛出
+      const name = pyErrorNames(error)[0];
+      const signal = name === "KeyboardInterrupt" ? "SIGINT" : null;
+      await supervisorExited(hub, beat, signal ? null : EXIT_FAIL, signal ? "signal" : "error", deps,
+        { signal, error: signal ? null : `${name}: ${error instanceof Error ? error.message : String(error)}` });
+      throw error;
     }
+    await supervisorExited(hub, beat, EXIT_OK, reason, deps, { restart });
     await hub.appendEvent("runner.stopped", [["pid", BigInt(deps.selfPid)], ["steps", BigInt(started)]]);
   } finally {
+    unguard();
     lock.release();
   }
   if (restart) { // 退出码是 EXIT_OK，不是新 supervisor 的；跑着的主任务 runner 照旧归新的管

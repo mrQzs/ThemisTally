@@ -13942,3 +13942,498 @@ def test_a_redelivery_that_times_out_is_not_reopened_and_goes_to_the_owner_with_
     assert [e["ok"] for e in retried_events(hub)] == [False]
     engine.step()
     assert len(runner.calls) == 3  # 不再开回合（假的回合启动器再被调就没有输出可交）
+# 第 242 轮：执行端一开头就断网的不进车道、不占 attempt（候选 #129）；站主追加预算排队（候选 #130）；supervisor 的退出记录与丢了的车道作业
+# （候选 #128）
+# ---------------------------------------------------------------------------
+
+def env_exec_setup(tmp_path, monkeypatch, outcomes):
+    """T099 a001 的情形（12-04 03:45Z）：本机上游断了几分钟，执行端跑了 47 秒就断（quizs 退出码 4，UPSTREAM_CONNECTION），候选为空、没有执行报告。
+    outcomes 是各次 run 写下的结果：quizs 段、候选补丁的内容、交没交执行报告。"""
+    repo, head = git_repo(tmp_path)
+    hub = kh.Hub(repo)
+    hub.ensure()
+    plans = repo / ".agent" / "plans"
+    plans.mkdir(parents=True)
+    (plans / "t001-doc.v1.md").write_text("# TASK: t001-doc" + LF + "- plan_version: 1" + LF + "- base_sha: %s" % head + LF, encoding="utf-8")
+    (plans / "t001-doc.v1.json").write_text(json.dumps({"budget": {
+        "max_attempts_total": 3, "max_wall_seconds_per_attempt": 600, "max_wall_seconds_total": 3600}}), encoding="utf-8")
+    ts = locked(kh.new_task_state("T001", "doc", "改文档", head, True))
+    ts["contract"] = {"key": "t001-doc.v1", "version": 1, "validated": True, "md": ".agent/plans/t001-doc.v1.md"}
+    hub.save_state({"tasks": {"T001": ts}})
+    exec_letter(hub)
+    runs = repo / ".agent" / "runs" / "t001-doc"
+    calls = []
+
+    def fake_pd(hub_, args, timeout=600):
+        calls.append(args[0])
+        if args[0] == "prepare":
+            attempt = runs / ("attempt-%03d" % (len(list(runs.glob("attempt-*"))) + 1 if runs.is_dir() else 1))
+            (attempt / "claim").mkdir(parents=True)
+            return 0, "PREPARED .agent/runs/t001-doc/%s" % attempt.name
+        if args[0] == "run":
+            attempt, outcome = Path(args[1]), outcomes.pop(0)
+            (attempt / "events-summary.json").write_text(json.dumps({"quizs": outcome.get("quizs") or {}}), encoding="utf-8")
+            (attempt / "candidate.patch").write_text(outcome.get("patch", ""), encoding="utf-8")
+            if outcome.get("report"):
+                (attempt / "executor-report.json").write_text("{}", encoding="utf-8")
+            return 1, ""
+        if args[0] == "mark":  # 同调度器的 mark：state.json 记状态与 reason
+            (Path(args[1]) / "state.json").write_text(json.dumps({"state": args[2], "reason": args[4]}), encoding="utf-8")
+            return 0, "已标记为 %s。" % args[2]
+        return 0, "ok"
+
+    monkeypatch.setattr(kh, "run_pd", fake_pd)
+    monkeypatch.setattr(kh, "contract_requirements", lambda hub_, ts_: [])
+    monkeypatch.setattr(kh, "rework_added_files", lambda hub_, ts_: [])
+    return repo, hub, calls
+
+
+def held_seconds(ts):
+    """最后一批扣着的信到点的时刻离现在还有几秒。"""
+    import datetime
+    until = datetime.datetime.strptime(ts["held"][-1]["until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    return (until - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+
+
+def test_an_exec_turn_cut_off_by_the_network_skips_the_checks_and_does_not_use_an_attempt(tmp_path, monkeypatch):
+    # 12-04 03:45Z T099 a001：执行端 47 秒就断网，候选为空、没有执行报告，内核照样排进车道跑了 20 分钟检查，还占掉一次 attempt。现在不进车道，
+    # attempt 记成 ABANDONED（env_failed）、不计入预算，照工人回合的退避扣信重开；连着 3 次就写阻塞信给站主，附每次的错误码与时刻
+    cut = {"quizs": {"exit_code": 4, "error_class": "UPSTREAM_CONNECTION", "reason": None}}
+    outcomes = [cut, dict(cut, quizs={"exit_code": 3, "error_class": "RATE_LIMIT"}), dict(cut, quizs={"exit_code": 5, "error_class": "PROVIDER_QUEUE_FULL"})]
+    repo, hub, calls = env_exec_setup(tmp_path, monkeypatch, outcomes)
+    engine = kh.Engine(hub, FakeRunner([]))
+    for count, backoff in ((1, 300), (2, 600)):
+        assert engine.step() is True
+        ts = hub.load_state()["tasks"]["T001"]
+        assert ts["stages"]["5-exec"]["status"] == "paused" and "执行端撞上环境类错误" in ts["stages"]["5-exec"]["note"]
+        assert backoff - 30 < held_seconds(ts) <= backoff and len(ts["exec_env"]["failures"]) == count
+        assert hub.unread(kh.OWNER) == [] and not (kh.exec_marks(hub) / "T001.json").exists()
+        make_held_due(hub)
+        assert kh.release_held(hub) == ["T001"]
+    assert engine.step() is True
+    assert calls == ["prepare", "run", "mark"] * 3  # 没跑 check，也没建返工版本、没记 REVISE
+    ts = hub.load_state()["tasks"]["T001"]
+    assert ts["status"] == "blocked" and ts["stages"]["5-exec"]["status"] == "failed" and ts["exec_env"]["failures"] == []
+    attempts = sorted((repo / ".agent" / "runs" / "t001-doc").glob("attempt-*"))
+    assert [json.loads((a / "state.json").read_text(encoding="utf-8"))["state"] for a in attempts] == ["ABANDONED"] * 3
+    assert json.loads((attempts[0] / "state.json").read_text(encoding="utf-8"))["reason"].startswith(
+        "env_failed：UPSTREAM_CONNECTION（quizs 退出码 4），候选为空、没有执行报告")
+    assert kh.budget_usage(hub, ts)["attempts_started"] == 0 and kh.attempts_left(hub, ts) == 3  # 三次都不占预算
+    assert [(e["error_class"], e["failures"], e["marked"]) for e in ledger_events(hub, "exec.env_failed")] == [
+        ("UPSTREAM_CONNECTION", 1, True), ("RATE_LIMIT", 2, True), ("PROVIDER_QUEUE_FULL", 3, True)]
+    [(meta_, body)] = owner_letters(hub)
+    assert meta_["type"] == "阻塞" and body["摘要"] == "T001 的执行端连着 3 次撞上环境类错误，内核不再重开"
+    assert body["验证"].count("（quizs 退出码 ") == 3 and "RATE_LIMIT（quizs 退出码 3，attempt-002）" in body["验证"]
+    assert body["证据"] == "、".join(".agent/runs/t001-doc/attempt-00%d" % n for n in (1, 2, 3))
+
+
+def test_after_an_env_failure_the_exec_stage_is_dispatched_again_and_a_delivered_report_goes_to_the_checks(tmp_path, monkeypatch):
+    # 环境失败之后重开（退避到点、或者阻塞之后协调人重开）：内核直接重派这一版合同，不建返工版本、不记 REVISE；这一次交了执行报告（执行端干了一半才断），
+    # 照旧走检查，连续失败的记录清掉
+    cut = {"quizs": {"exit_code": 4, "error_class": "PROVIDER_CLOSED"}}
+    repo, hub, calls = env_exec_setup(tmp_path, monkeypatch, [cut, dict(cut, report=True)])
+    finished = []
+    monkeypatch.setattr(kh, "finish_exec", lambda hub_, ts, run_dir, code: finished.append(run_dir.name) or fields(摘要="执行端完成"))
+    engine = kh.Engine(hub, FakeRunner([]))
+    assert engine.step() is True and finished == []
+    assert [e["failures"] for e in ledger_events(hub, "exec.env_failed")] == [1]
+    make_held_due(hub)
+    assert kh.release_held(hub) == ["T001"]
+    assert engine.step() is True
+    assert calls == ["prepare", "run", "mark", "prepare", "run"] and finished == ["attempt-002"]
+    ts = hub.load_state()["tasks"]["T001"]
+    assert "exec_env" not in ts and ts["contract"]["key"] == "t001-doc.v1"
+    assert len(ledger_events(hub, "exec.env_failed")) == 1
+
+
+def test_only_an_env_error_with_an_empty_candidate_and_no_report_is_an_env_failure(tmp_path):
+    # 执行端干了一半才断的（候选不为空，或者交了执行报告）照旧走检查；模型写到单次输出上限（UPSTREAM 带 OUTPUT_TOKEN_LIMIT）、鉴权与额度账户、
+    # 模型自己的做法与这一回合自己的预算都不算环境失败
+    def attempt(name, quizs, patch="", report=False, collect=None):
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        (run_dir / "events-summary.json").write_text(json.dumps({"quizs": quizs}), encoding="utf-8")
+        if patch is not None:
+            (run_dir / "candidate.patch").write_text(patch, encoding="utf-8")
+        if report:
+            (run_dir / "executor-report.json").write_text("{}", encoding="utf-8")
+        if collect is not None:
+            (run_dir / "observations.json").write_text(json.dumps({"collect_errors": collect}), encoding="utf-8")
+        return kh.exec_env_failure(run_dir)
+
+    for number, error in enumerate(kh.EXEC_ENV_ERRORS):
+        assert attempt("env-%d" % number, {"error_class": error, "exit_code": 4}) == {"error_class": error, "exit_code": 4}
+    assert attempt("upstream-cut", {"error_class": "UPSTREAM", "exit_code": 4, "reason": "OUTPUT_TOKEN_LIMIT"}) is None
+    assert attempt("upstream", {"error_class": "UPSTREAM", "exit_code": 4, "reason": "overloaded_error"}) == {"error_class": "UPSTREAM", "exit_code": 4}
+    for number, error in enumerate(("AUTH", "BILLING", "PROVIDER_CAPACITY_MISMATCH", "TOOL_ERROR", "FINAL_OUTPUT_FORMAT", "BUDGET_TIME",
+                                    "CANCELLED", "TRANSPORT", None)):
+        assert attempt("other-%d" % number, {"error_class": error, "exit_code": 4}) is None, error
+    cut = {"error_class": "UPSTREAM_CONNECTION", "exit_code": 4}
+    assert attempt("half-done", cut, patch="diff --git a/x b/x" + LF) is None
+    assert attempt("reported", cut, report=True) is None
+    assert attempt("no-patch", cut, patch=None) is None  # 收集没留下补丁：不当成空候选
+    assert attempt("collect-broke", cut, collect=["candidate.patch 写不出"]) is None
+    assert attempt("not-a-dict", ["x"]) is None
+
+
+def test_an_env_failed_attempt_takes_no_attempt_and_no_wall_time(tmp_path):
+    # 只认 ABANDONED 且理由以 env_failed 打头的；别的结论、别的理由、坏的 state.json 照算
+    runs = tmp_path / ".agent" / "runs" / "t001-doc"
+    (tmp_path / ".agent" / "plans").mkdir(parents=True)
+    (tmp_path / ".agent" / "plans" / "t001-doc.v2.json").write_text(json.dumps({"budget": {"max_attempts_total": 4}}), encoding="utf-8")
+    for name, state, wall in (("attempt-001", {"state": "ABANDONED", "reason": "env_failed：UPSTREAM_CONNECTION"}, 47),
+                              ("attempt-002", {"state": "ABANDONED", "reason": "站主放弃：env_failed"}, 100),
+                              ("attempt-003", {"state": "REVISE", "reason": "env_failed：TIMEOUT"}, 100),
+                              ("attempt-004", {"state": "ABANDONED", "reason": 5}, 100),
+                              ("attempt-005", ["ABANDONED"], 100),
+                              ("attempt-006", None, 100)):
+        (runs / name / "claim").mkdir(parents=True)
+        (runs / name / "run.json").write_text(json.dumps({"wall_seconds": wall}), encoding="utf-8")
+        if state is not None:
+            (runs / name / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    ts = {"task": "T001", "contract_task": "t001-doc", "contract": {"key": "t001-doc.v2"}}
+    assert kh.budget_usage(kh.Hub(tmp_path), ts) == {"attempts_started": 5, "wall_seconds_used": 500.0}
+    assert kh.attempts_left(kh.Hub(tmp_path), ts) == -1
+
+
+def budget_queue_setup(tmp_path, monkeypatch, used=3):
+    """站主追加预算排队的夹具（同 test_owner_raises_the_attempt_budget）：T001 的合同 t001-doc.v3 派遣过、Budget 3 次，各版本已领取 used 次，
+    执行阶段 failed。"""
+    import re
+    repo, head = git_repo(tmp_path)
+    hub = kh.Hub(repo)
+    hub.ensure()
+    plans = repo / ".agent" / "plans"
+    plans.mkdir(parents=True)
+    (plans / "t001-doc.v3.md").write_text(
+        "# TASK: t001-doc" + LF + "- plan_version: 3" + LF + "- base_sha: %s" % ("o" * 40) + LF + LF + "## Budget" + LF
+        + "- max_attempts_total: 3" + LF + "- max_wall_seconds_per_attempt: 7200" + LF + "- max_wall_seconds_total: 21600" + LF, encoding="utf-8")
+
+    def derive(key):
+        text = (plans / ("%s.md" % key)).read_text(encoding="utf-8")
+        budget = {k: int(v) for k, v in re.findall("(?m)^- (max_[a-z_]+): *([0-9]+)$", text)}
+        (plans / ("%s.json" % key)).write_text(json.dumps({"budget": budget}), encoding="utf-8")
+
+    derive("t001-doc.v3")
+    ts = locked(kh.new_task_state("T001", "doc", "改文档", head, True))
+    ts["contract"] = {"key": "t001-doc.v3", "version": 3, "dispatched": True, "md": ".agent/plans/t001-doc.v3.md"}
+    ts["exec"] = {"run_dir": "r", "check_ok": False, "attempts_left": 0}
+    ts["stages"]["5-exec"]["status"] = "failed"
+    hub.save_state({"tasks": {"T001": ts, "T002": kh.new_task_state("T002", "x", "另一片", head, True)}})
+    for number in range(1, used + 1):
+        run = repo / ".agent" / "runs" / "t001-doc" / ("attempt-%03d" % number)
+        (run / "claim").mkdir(parents=True)
+        (run / "run.json").write_text(json.dumps({"wall_seconds": 6000}), encoding="utf-8")
+    calls = []
+
+    def fake_pd(hub_, args, timeout=600):
+        calls.append(args[0])
+        if args[0] == "derive-json":
+            derive(args[1])
+        return 0, "ok"
+
+    monkeypatch.setattr(kh, "run_pd", fake_pd)
+    monkeypatch.setattr(kh, "contract_requirements", lambda hub_, ts_: [])
+    return repo, hub, plans, calls
+
+
+def queue(hub, attempts, token="v1;token"):
+    return kh.queue_budget(hub, "T001", attempts, "补回断网白占的那一次", token, lambda state, ts: None, lambda record: "audit-%d" % attempts)
+
+
+def owner_letters(hub):
+    """站主收件箱里未读的信：（头部, 正文字段）。"""
+    return [kh.parse_letter(kh.read_text(path))[:2] for path in hub.unread(kh.OWNER)]
+
+
+def test_a_queued_budget_raise_is_taken_between_steps_and_checked_again(tmp_path, monkeypatch):
+    # 12-04 04:47Z 起站主给 T099 追加 attempt，脚本每 15 秒试一次，一个多小时 200 多次全被拒（runner 几乎一直在办步骤）。现在确认碰上 runner 或执行端
+    # 正在办就排队：待办记在主任务目录下，runner 在两步之间取走，照原规则重核（新上限大于现在的、至少已用加 2、不超过 20）
+    repo, hub, plans, calls = budget_queue_setup(tmp_path, monkeypatch)
+    record, previous = queue(hub, 5)
+    path = hub.task_dir("T001") / "budget-queue.json"
+    assert previous is None and json.loads(path.read_text(encoding="utf-8")) == record
+    assert (record["attempts"], record["reason"], record["state"], record["audit"]) == (5, "补回断网白占的那一次", "v1;token", "audit-5")
+    assert record["facts"] == {"task": kh.task_facts(hub.load_state()["tasks"]["T001"]),
+                               "contract": kh.budget_contract_facts(hub, hub.load_state()["tasks"]["T001"])}
+    record, previous = queue(hub, 6)  # 再排就覆盖前一份
+    assert previous["attempts"] == 5 and kh.budget_queued("T001", record, previous).endswith("；覆盖了 %s 排的那一份（到 5 次）" % previous["at"])
+    assert kh.budget_queued("T001", record, None) == "T001 的预算追加（到 6 次）已排队，runner 在下一步开始前取走，取走之后内核写信告诉站主追加了没有"
+    assert [e["replaced"] for e in ledger_events(hub, "budget.queued")] == [None, previous["at"]]
+    with pytest.raises(kh.HubError, match="至少 5"):  # 上限规则排队时就核：不合的照旧拒，不排
+        queue(hub, 4)
+    kh.exec_marks(hub).mkdir(parents=True)
+    mark = kh.exec_marks(hub) / "T001.json"
+    mark.write_text(json.dumps({"pid": os.getpid(), "task": "T001"}), encoding="utf-8")
+    assert kh.take_budget_queue(hub, "T001") is None and path.exists()  # 执行端还在办：留着，下一步再看
+    mark.unlink()
+    state = hub.load_state()  # 排队之后变的只有执行端的进度（执行阶段的状态）：照新状态重核、追加
+    state["tasks"]["T001"]["stages"]["5-exec"]["status"] = "delivered"
+    hub.save_state(state)
+    assert kh.take_budget_queue(hub, "T001") is True
+    assert not path.exists() and calls == ["derive-json", "validate"] and kh.take_budget_queue(hub, "T001") is None
+    ts = hub.load_state()["tasks"]["T001"]
+    assert ts["contract"]["key"] == "t001-doc.v4" and "- max_attempts_total: 6" in (plans / "t001-doc.v4.md").read_text(encoding="utf-8")
+    [(meta_, body)] = owner_letters(hub)
+    assert meta_["type"] == "核验" and body["摘要"] == "排队的预算追加办了：T001 的 attempt 预算追加到 6 次（合同 t001-doc.v4）"
+    assert body["验证"].endswith("新上限大于现在的 3、至少已用加 2、不超过 20；预览之后变的只有执行端的进度，照新状态重核")
+    assert [(e["raised"], e["contract"]) for e in ledger_events(hub, "budget.queue_taken")] == [(True, "t001-doc.v4")]
+    assert [e["attempts"] for e in ledger_events(hub, "budget.raised")] == [[3, 6]]
+    for path_ in hub.unread(kh.OWNER):
+        hub.take(path_)
+    # 别的也变了（审核阶段换了状态）：不追加，写信说变了哪几项
+    queue(hub, 8)
+    state = hub.load_state()
+    state["tasks"]["T001"]["stages"]["7-audit-post"]["status"] = "assigned"
+    hub.save_state(state)
+    assert kh.take_budget_queue(hub, "T001") is False and not path.exists()
+    [(meta_, body)] = owner_letters(hub)
+    assert meta_["type"] == "阻塞" and body["摘要"].startswith("排队的预算追加没办：T001 的 attempt 预算没有追加（")
+    assert body["验证"] == "预览之后变的不只是执行端的进度（task.stages.7-audit-post）：没有追加"
+    assert body["需协调人决定"] == "还要追加就重新预览、确认（config hub budget），或用 kit_hub.py task budget T001"
+    hub.take(hub.unread(kh.OWNER)[0])
+    # 令牌各项没变，可排队之后又领了几次 attempt：照原规则重核不过（至少已用加 2），不追加
+    queue(hub, 8)
+    for number in (4, 5, 6, 7):
+        (repo / ".agent" / "runs" / "t001-doc" / ("attempt-%03d" % number) / "claim").mkdir(parents=True)
+    assert kh.take_budget_queue(hub, "T001") is False
+    [(meta_, body)] = owner_letters(hub)
+    assert meta_["type"] == "阻塞" and "至少 9（已用掉 7 次" in body["验证"]
+    assert hub.load_state()["tasks"]["T001"]["contract"]["key"] == "t001-doc.v4"
+
+
+def test_the_runner_takes_a_queued_budget_raise_before_its_next_step(tmp_path, monkeypatch):
+    # 待办由 runner 在拿锁之后、开始下一步之前取走（cmd_run 每一轮先看暂停标记，接着看待办）；串行的 hub 看所有主任务的
+    repo, hub, plans, calls = budget_queue_setup(tmp_path, monkeypatch)
+    queue(hub, 5)
+    steps = []
+    real_step = kh.Engine.step
+
+    def step(engine):
+        steps.append((hub.task_dir("T001") / "budget-queue.json").exists())
+        return real_step(engine)
+
+    monkeypatch.setattr(kh.Engine, "step", step)
+    monkeypatch.setattr(kh, "kernel_dirty", lambda *a: False)
+    assert kh.cmd_run(argparse.Namespace(repo=str(repo), max_steps=10, idle_exit=0.0, poll=0.0, settle=0.0, no_restart=False, parallel=None,
+                                         task=None)) == kh.EXIT_OK
+    assert steps and steps[0] is False  # 第一步开始之前已经取走
+    assert calls == ["derive-json", "validate"] and hub.load_state()["tasks"]["T001"]["contract"]["key"] == "t001-doc.v4"
+    [(meta_, body)] = owner_letters(hub)
+    assert body["摘要"] == "排队的预算追加办了：T001 的 attempt 预算追加到 5 次（合同 t001-doc.v4）" and "；预览之后" not in body["验证"]
+
+
+def test_a_queued_budget_raise_is_voided_when_the_task_stops_or_closes(tmp_path, monkeypatch, capsys):
+    repo, hub, plans, calls = budget_queue_setup(tmp_path, monkeypatch)
+    path = hub.task_dir("T001") / "budget-queue.json"
+    record, _previous = queue(hub, 5)
+    note = tmp_path / "stop.md"
+    note.write_text("不做了", encoding="utf-8")
+    assert kh.cmd_send(argparse.Namespace(repo=str(repo), task="T001", type="停止", file=str(note), reply_to=None, rework=None, carry=None,
+                                          facts_checked=False, decision=False, no_decision=False)) == kh.EXIT_OK
+    said = "站主排队的预算追加（%s 排的，到 5 次）作废：主任务已停止" % record["at"]
+    assert capsys.readouterr().out.splitlines()[-1] == said and not path.exists()
+    assert [(e["attempts"], e["why"]) for e in ledger_events(hub, "budget.queue_voided")] == [(5, "主任务已停止")]
+    assert kh.void_budget_queue(hub, "T001", "再来一次") is None  # 没有待办：什么也不做
+    # 结项（协调人发“通过”）：作废的那一句写进结项信的偏离
+    state = hub.load_state()
+    state["tasks"]["T001"]["status"] = "active"
+    hub.save_state(state)
+    record, _previous = queue(hub, 5)
+    monkeypatch.setattr(kh, "finalize", lambda hub_, ts: (True, "integrated" + LF + "abc123"))
+    monkeypatch.setattr(kh, "tidy_finished", lambda hub_, ts, why: [])
+    engine = kh.Engine(hub, FakeRunner([]))
+    state = hub.load_state()
+    engine.handle_pass(state, {"task-id": "T001-5-exec"})
+    assert not path.exists()
+    [(meta_, body)] = [letter for letter in owner_letters(hub) if letter[1]["摘要"].startswith("T001 结项")]
+    assert body["偏离"] == "站主排队的预算追加（%s 排的，到 5 次）作废：主任务已结项" % record["at"]
+    assert calls == []
+
+
+def test_a_queued_budget_raise_is_voided_when_the_owner_closes_the_task(tmp_path, monkeypatch, capsys):
+    repo, hub, _plans, _calls = budget_queue_setup(tmp_path, monkeypatch)
+    record, _previous = queue(hub, 5)
+    monkeypatch.setattr(kh, "tidy_finished", lambda hub_, ts, why: [])
+    note = tmp_path / "close.md"
+    note.write_text("站主接手：已在分支上落好", encoding="utf-8")
+    assert kh.cmd_task_close(argparse.Namespace(repo=str(repo), task="T001", file=str(note), ref="HEAD")) == kh.EXIT_OK
+    assert capsys.readouterr().out.splitlines()[-1] == "站主排队的预算追加（%s 排的，到 5 次）作废：主任务已由站主接手结项" % record["at"]
+    assert not (hub.task_dir("T001") / "budget-queue.json").exists()
+
+
+def dead_lane(hub, monkeypatch, tickets=()):
+    """上一个 supervisor 名下、进程已不在的车道作业：pid 1001 拿着车道（label.json 写着是谁），tickets 是排着车道的号牌（pid、标签、主任务）。
+    只有本进程算活着。"""
+    monkeypatch.setattr(kh.pd, "pid_alive", lambda pid: pid == os.getpid())
+    holder = hub.root / ".heavy"
+    holder.mkdir()
+    (holder / "owner.json").write_text(json.dumps({"pid": 1001, "token": "t", "at": "2026-12-04T01:00:00Z"}), encoding="utf-8")
+    (holder / "label.json").write_text(json.dumps({"label": "基线检查", "task": "T002", "at": "2026-12-04T01:00:00Z"}), encoding="utf-8")
+    queue_dir = hub.root / ".heavy-queue"
+    queue_dir.mkdir()
+    for number, (pid, label, task) in enumerate(tickets):
+        (queue_dir / ("20261204T0100%02dZ-%d-ab.json" % (number, pid))).write_text(
+            json.dumps({"pid": pid, "label": label, "task": task, "at": "2026-12-04T01:00:%02dZ" % number}), encoding="utf-8")
+    return queue_dir
+
+
+def test_the_supervisor_records_its_exit_and_the_next_one_notes_a_missing_record(tmp_path, monkeypatch, capsys):
+    # 12-04 01:06Z supervisor 无声退出：没有账本事件，hub-err.log 是空的。现在每一轮在总锁目录里写心跳，退出前写 supervisor.exited；写不出来的，
+    # 下一个 supervisor 拿锁之前读到留下的心跳，补一条 supervisor.unrecorded_exit
+    repo, hub, _spawned = supervisor_env(tmp_path, monkeypatch, ())
+    monkeypatch.setattr(kh, "kernel_dirty", lambda *a: False)
+    assert supervise_once(repo, 2) == kh.EXIT_OK
+    [exited] = ledger_events(hub, "supervisor.exited")
+    assert (exited["pid"], exited["code"], exited["signal"], exited["reason"], exited["lane"], exited["restart"]) == (
+        os.getpid(), 0, None, "idle", None, False)
+    assert exited["tick"] >= 1 and not kh.runner_lock(hub, None).exists() and ledger_events(hub, "supervisor.unrecorded_exit") == []
+    # 上一个被系统收掉：总锁目录连同心跳留在原地
+    lock = kh.runner_lock(hub, None)
+    lock.mkdir(parents=True)
+    (lock / "owner.json").write_text(json.dumps({"pid": 1002, "token": "t", "at": "2026-12-04T01:00:00Z"}), encoding="utf-8")
+    (lock / "heartbeat.json").write_text(json.dumps({"pid": 1002, "started": "2026-12-04T00:00:00Z", "at": "2026-12-04T01:06:12Z", "tick": 7,
+                                                     "lane": "T098 的基线检查"}), encoding="utf-8")
+    monkeypatch.setattr(kh.pd, "pid_alive", lambda pid: pid == os.getpid())
+    capsys.readouterr()
+    assert supervise_once(repo, 2) == kh.EXIT_OK
+    [missing] = ledger_events(hub, "supervisor.unrecorded_exit")
+    assert (missing["pid"], missing["heartbeat"], missing["tick"], missing["lane"], missing["started"]) == (
+        1002, "2026-12-04T01:06:12Z", 7, "T098 的基线检查", "2026-12-04T00:00:00Z")
+    assert "上一个 supervisor（pid 1002）没留下退出记录：最后心跳 2026-12-04T01:06:12Z（第 7 轮，车道里是 T098 的基线检查）" in capsys.readouterr().out
+    # 留下了退出记录的（心跳里有 exited）不再补记
+    lock.mkdir(parents=True)
+    (lock / "owner.json").write_text(json.dumps({"pid": 1002, "token": "t", "at": "x"}), encoding="utf-8")
+    (lock / "heartbeat.json").write_text(json.dumps({"pid": 1002, "tick": 3, "exited": "error"}), encoding="utf-8")
+    assert supervise_once(repo, 2) == kh.EXIT_OK and len(ledger_events(hub, "supervisor.unrecorded_exit")) == 1
+    # Ctrl+C（KeyboardInterrupt）与出错也留下退出记录，照旧抛出
+    real, seen = kh.configured_parallel, []
+
+    def interrupted(hub_, args):
+        seen.append(1)
+        if len(seen) == 4:  # cmd_run 先问两次，supervise 每一轮问一次：第二轮
+            raise KeyboardInterrupt
+        return real(hub_, args)
+
+    monkeypatch.setattr(kh, "configured_parallel", interrupted)
+    monkeypatch.setattr(kh, "supervisor_busy", lambda hub_, pending, live: True)
+    with pytest.raises(KeyboardInterrupt):
+        supervise_once(repo, 2)
+    last = ledger_events(hub, "supervisor.exited")[-1]
+    assert (last["code"], last["signal"], last["reason"], last["tick"]) == (None, "SIGINT", "signal", 2) and not lock.exists()
+
+
+def test_a_new_supervisor_requeues_the_lane_jobs_its_predecessor_left(tmp_path, monkeypatch):
+    # 12-04 01:06Z 那次 supervisor 退出时车道里 T098 的基线检查跟着没了，站主重启之后才重排。现在新 supervisor 起来时把上一个名下“在跑但进程已不在”的
+    # 车道作业照第 125 轮的去重规矩重排、写信告诉站主；进程还活着的照旧
+    repo, hub, _spawned = supervisor_env(tmp_path, monkeypatch, ())
+    monkeypatch.setattr(kh, "kernel_dirty", lambda *a: False)
+    state = hub.load_state()
+    for task, status in (("T001", "done"), ("T002", "active"), ("T003", "active"), ("T004", "stopped")):
+        state["tasks"][task] = kh.new_task_state(task, task.lower(), task, BASE, True)
+        state["tasks"][task]["status"] = status
+    hub.save_state(state)
+    queue_dir = dead_lane(hub, monkeypatch, (
+        (1001, "基线检查", "T002"),  # 同车道里那一份重复：合成一份
+        (1003, "合入后回归", "T001"),  # 落地之后跑的：并进一次站主回归
+        (1004, "落地预演", "T003"),  # 手上没有过了检查的候选：不排
+        (1005, "执行检查", "T004"),  # 主任务已停止：不排
+        (1006, "240 内核 检查 A", None),  # 站主经 in_lane 排的：不归内核管，留着
+        (os.getpid(), "变异检查", "T003"),  # 进程还活着：照旧
+    ))
+    assert supervise_once(repo, 2) == kh.EXIT_OK
+    [requeued] = ledger_events(hub, "lane.requeued")
+    assert [(item["where"], item["label"], item["task"], item["pid"], item["outcome"]) for item in requeued["items"]] == [
+        ("车道里", "基线检查", "T002", 1001, "runner"), ("排队", "基线检查", "T002", 1001, "merged"), ("排队", "合入后回归", "T001", 1003, "sweep"),
+        ("排队", "落地预演", "T003", 1004, "dropped"), ("排队", "执行检查", "T004", 1005, "dropped")]
+    assert not (hub.root / ".heavy").exists()  # 持有者已退出的车道锁目录删掉：下一个 supervisor 不再报一遍
+    assert sorted(path.name.split("-")[1] for path in queue_dir.glob("*.json")) == ["1006", str(os.getpid())]
+    marker = kh.read_owner_sweep(hub)
+    assert marker["pending"] and marker["command"] == ["lane-requeue"]
+    [(meta_, body)] = [letter for letter in owner_letters(hub) if letter[1]["摘要"].startswith("上一个 supervisor")]
+    assert meta_["type"] == "核验" and body["摘要"] == "上一个 supervisor 留下 5 份没跑完的车道作业（进程已不在），重排了 2 份"
+    assert body["验证"].splitlines()[0] == "- T002 的基线检查（车道里，pid 1001，2026-12-04T01:00:00Z 起）：随 T002 的 runner 重起重做这一步（读掉的信由 supervisor 放回）"
+    assert "T004 已不在进行中（stopped），不重排" in body["验证"] and "T003 手上没有过了检查的候选，不重排" in body["验证"]
+    assert supervise_once(repo, 2) == kh.EXIT_OK and len(ledger_events(hub, "lane.requeued")) == 1  # 下一个 supervisor 不再报
+
+
+def test_an_env_failure_under_a_new_contract_version_starts_the_count_again(tmp_path, monkeypatch):
+    # 连着的环境失败只数同一版合同的：中间合同出了新版本（站主追加预算、热修补），下一次环境失败从 1 起算，退避也从头来
+    cut = {"quizs": {"exit_code": 4, "error_class": "UPSTREAM_CONNECTION"}}
+    repo, hub, calls = env_exec_setup(tmp_path, monkeypatch, [cut, dict(cut)])
+    engine = kh.Engine(hub, FakeRunner([]))
+    assert engine.step() is True
+    plans = repo / ".agent" / "plans"
+    (plans / "t001-doc.v2.md").write_text((plans / "t001-doc.v1.md").read_text(encoding="utf-8").replace("plan_version: 1", "plan_version: 2"),
+                                          encoding="utf-8")
+    (plans / "t001-doc.v2.json").write_text((plans / "t001-doc.v1.json").read_text(encoding="utf-8"), encoding="utf-8")
+    state = hub.load_state()
+    state["tasks"]["T001"]["contract"] = {"key": "t001-doc.v2", "version": 2, "validated": True, "md": ".agent/plans/t001-doc.v2.md"}
+    hub.save_state(state)
+    make_held_due(hub)
+    assert kh.release_held(hub) == ["T001"]
+    assert engine.step() is True
+    ts = hub.load_state()["tasks"]["T001"]
+    assert ts["exec_env"]["key"] == "t001-doc.v2" and [item["attempt"] for item in ts["exec_env"]["failures"]] == ["attempt-002"]
+    assert [e["failures"] for e in ledger_events(hub, "exec.env_failed")] == [1, 1] and 270 < held_seconds(ts) <= 300
+
+
+def test_reopening_after_an_env_failure_does_not_build_the_rework_version_again(tmp_path, monkeypatch):
+    # 返工版本、重派说明、补范围在环境失败的那一次之前都做过了：重开时直接重派这一版合同，不再走一遍（再建一次返工版本会第二次 branch --rework）
+    cut = {"quizs": {"exit_code": 4, "error_class": "UPSTREAM_CONNECTION"}}
+    repo, hub, calls = env_exec_setup(tmp_path, monkeypatch, [cut, dict(cut, report=True)])
+    source = repo / ".agent" / "runs" / "t001-doc" / "attempt-000"
+    reworks, finished = [], []
+    monkeypatch.setattr(kh, "carry_source", lambda hub_, ts: (source, "timeout"))
+    monkeypatch.setattr(kh, "hotfix_recheck", lambda hub_, ts, run_dir, why: None)
+    monkeypatch.setattr(kh, "start_rework", lambda hub_, ts, run_dir, why, recheck=None: reworks.append(run_dir.name))
+    monkeypatch.setattr(kh, "finish_exec", lambda hub_, ts, run_dir, code: finished.append(run_dir.name) or fields(摘要="执行端完成"))
+    engine = kh.Engine(hub, FakeRunner([]))
+    assert engine.step() is True and reworks == ["attempt-000"]
+    make_held_due(hub)
+    assert kh.release_held(hub) == ["T001"]
+    assert engine.step() is True
+    assert reworks == ["attempt-000"] and finished == ["attempt-002"] and calls == ["prepare", "run", "mark", "prepare", "run"]
+
+
+def test_budget_drift_leaves_out_only_the_exec_progress():
+    # 排队之后执行端接着办（执行阶段换了状态、合同派遣过了）不算别的变化；别的阶段、合同的预算变了照算，待办里没记各项的当成全变了
+    def facts(exec_status, audit_status, dispatched, budget):
+        return {"task": {"status": "active", "stages": {"5-exec": exec_status, "7-audit-post": audit_status}, "contract_version": 3},
+                "contract": {"key": "t001-doc.v3", "dispatched": dispatched, "budget": budget}}
+
+    then = facts("assigned", None, False, {"max_attempts_total": 3})
+    assert kh.budget_drift(then, facts("delivered", None, True, {"max_attempts_total": 3})) == []
+    assert kh.budget_drift(then, facts("delivered", "assigned", True, {"max_attempts_total": 4})) == [
+        "task.stages.7-audit-post", "contract.budget"]
+    assert kh.budget_drift(None, then) == ["facts"]
+
+
+def test_a_supervisor_restarting_on_new_code_records_the_restart(tmp_path, monkeypatch):
+    # 内核变了、改动已提交：supervisor.exited 记 code_changed 与自重启；--no-restart 时记不重启
+    import argparse
+    repo, hub, _spawned = supervisor_env(tmp_path, monkeypatch, ())
+    monkeypatch.setattr(kh, "kernel_settled", lambda *a: True)
+    spawned = []
+    monkeypatch.setattr(kh, "spawn_runner", lambda hub_, argv: spawned.append(argv) or kh.EXIT_OK)
+    for no_restart in (False, True):
+        prints = iter(["a", "b"])
+        monkeypatch.setattr(kh, "code_fingerprint", lambda *a: next(prints))
+        assert kh.cmd_run(argparse.Namespace(repo=str(repo), max_steps=10, idle_exit=0.0, poll=0.0, settle=0.0,
+                                             no_restart=no_restart, parallel=2, task=None)) == kh.EXIT_OK
+    assert len(spawned) == 1 and [(e["reason"], e["restart"], e["code"]) for e in ledger_events(hub, "supervisor.exited")] == [
+        ("code_changed", True, 0), ("code_changed", False, 0)]
+
+
+def test_a_lane_holder_still_alive_is_not_requeued(tmp_path, monkeypatch):
+    # 车道锁的持有者进程还活着（上一个 supervisor 退出了，车道里的检查进程还在跑）：照旧由它跑完，车道锁不动；同一份的死号牌合成进去
+    repo, hub, _spawned = supervisor_env(tmp_path, monkeypatch, ())
+    state = hub.load_state()
+    state["tasks"]["T002"] = kh.new_task_state("T002", "t002", "T002", BASE, True)
+    hub.save_state(state)
+    queue_dir = dead_lane(hub, monkeypatch, ((1001, "基线检查", "T002"),))
+    (hub.root / ".heavy" / "owner.json").write_text(json.dumps({"pid": os.getpid(), "token": "t", "at": "2026-12-04T01:00:00Z"}), encoding="utf-8")
+    done = kh.requeue_lane_orphans(hub)
+    assert [(item["where"], item["label"], item["task"], item["outcome"]) for item in done] == [("排队", "基线检查", "T002", "merged")]
+    assert json.loads((hub.root / ".heavy" / "owner.json").read_text(encoding="utf-8"))["pid"] == os.getpid()
+    assert list(queue_dir.glob("*.json")) == []

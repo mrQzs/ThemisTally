@@ -206,7 +206,7 @@
   {
    "name": "J32 close 的收尾没做完不打印",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "for (const item of leftover) out.print(`结项收尾没做完：${item}`);",
+   "old": "for (const item of leftover[0]) out.print(`结项收尾没做完：${item}`);",
    "new": "void leftover;"
   },
   {
@@ -350,20 +350,20 @@
   {
    "name": "J56 执行端在办也照追加",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "if (stageBusy(pyItem(pyItem(ts, \"stages\"), \"5-exec\")) || (pyTruthy(pid)",
-   "new": "if ((pyTruthy(pid)"
+   "old": "return stageBusy(pyItem(pyItem(ts, \"stages\"), \"5-exec\")) || (pyTruthy(pid)",
+   "new": "return (pyTruthy(pid)"
   },
   {
    "name": "J57 没追加成报 USAGE",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_BLOCKED);",
-   "new": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_USAGE);"
+   "old": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_BLOCKED);\n    return raised;",
+   "new": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_USAGE);\n    return raised;"
   },
   {
    "name": "J58 停止的主任务也能追加",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "|| pyEq(status, \"stopped\") ",
-   "new": ""
+   "old": "    options.check?.(state, ts);\n    if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);\n    const status = getOf(ts, \"status\");\n    const key = getOf(pyItem(ts, \"contract\"), \"key\");\n    if (pyEq(status, \"done\") || pyEq(status, \"stopped\") || !pyTruthy(key)) {",
+   "new": "    options.check?.(state, ts);\n    if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);\n    const status = getOf(ts, \"status\");\n    const key = getOf(pyItem(ts, \"contract\"), \"key\");\n    if (pyEq(status, \"done\") || !pyTruthy(key)) {"
   },
   {
    "name": "J59 budget.raised 不带改动",
@@ -452,8 +452,8 @@
   {
    "name": "J73 停止的信不把主任务标 stopped",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "if (ts !== null && kind === \"停止\") ts.set(\"status\", \"stopped\");",
-   "new": "if (false) ts.set(\"status\", \"stopped\");"
+   "old": "    if (ts !== null && kind === \"停止\") {\n      ts.set(\"status\", \"stopped\");",
+   "new": "    if (false) {\n      ts.set(\"status\", \"stopped\");"
   },
   {
    "name": "J74 exec-recheck 没过也退出 0",

@@ -39,8 +39,8 @@
   {
    "name": "J05 runHub 不用启动器的 context",
    "file": "ts/packages/hub/src/cli.ts",
-   "old": "  useLauncherContext(context);\n  try {",
-   "new": "  try {"
+   "old": "  useLauncherContext(context);\n  if (path.join(\" \") === \"run\")",
+   "new": "  if (path.join(\" \") === \"run\")"
   },
   {
    "name": "J06 setKitHub 不生效",

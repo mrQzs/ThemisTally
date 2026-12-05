@@ -56,8 +56,8 @@
     {
       "name": "S07 stop 的预览也落信",
       "file": "scripts/kit_roles.py",
-      "old": "msg = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after)[0]",
-      "new": "msg = kh.owner_send(hub, request, meta, fields, dry_run=False, check=check, after=after)[0]"
+      "old": "msg = kh.owner_send(hub, request, meta, fields, dry_run=args.dry_run, check=check, after=after, voided=voided)[0]",
+      "new": "msg = kh.owner_send(hub, request, meta, fields, dry_run=False, check=check, after=after, voided=voided)[0]"
     },
     {
       "name": "S08 stop 认 hub reply 的令牌形状",
@@ -85,15 +85,15 @@
     },
     {
       "name": "B03 合同一项不算派遣过没有",
-      "file": "scripts/kit_roles.py",
-      "old": "    facts = {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\")), \"budget\": budget}",
-      "new": "    facts = {\"key\": contract[\"key\"], \"budget\": budget}"
+      "file": "scripts/kit_hub.py",
+      "old": "    return {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\")), \"budget\": budget}",
+      "new": "    return {\"key\": contract[\"key\"], \"budget\": budget}"
     },
     {
       "name": "B04 合同一项不算 Budget 段",
-      "file": "scripts/kit_roles.py",
-      "old": "    facts = {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\")), \"budget\": budget}",
-      "new": "    facts = {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\"))}"
+      "file": "scripts/kit_hub.py",
+      "old": "    return {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\")), \"budget\": budget}",
+      "new": "    return {\"key\": contract[\"key\"], \"dispatched\": bool(contract.get(\"dispatched\"))}"
     },
     {
       "name": "B05 budget 的 --expect-state 不比",
@@ -104,8 +104,8 @@
     {
       "name": "B06 确认时不先核执行端（runner 拿着锁时报成 runner）",
       "file": "scripts/kit_roles.py",
-      "old": "check=check, notes=notes if args.dry_run else None)",
-      "new": "check=check, notes=notes)"
+      "old": "notes=notes if args.dry_run else exec_notes if token else None)",
+      "new": "notes=notes if args.dry_run else exec_notes)"
     },
     {
       "name": "B07 runner 正在办也等",
@@ -134,7 +134,7 @@
     {
       "name": "B11 执行端正在办的提醒不进 notes",
       "file": "scripts/kit_hub.py",
-      "old": "            notes.append(\"%s 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）\" % task)",
+      "old": "            notes.append(BUDGET_EXEC_QUEUE_NOTE % task)",
       "new": "            pass"
     },
     {
@@ -182,14 +182,14 @@
     {
       "name": "B19 执行端在办也照追加",
       "file": "scripts/kit_hub.py",
-      "old": "        if stage_busy(ts[\"stages\"][\"5-exec\"]) or (pid and pd.pid_alive(int(pid)) is not False):",
-      "new": "        if False:"
+      "old": "        if exec_running(hub, task, ts):\n            if notes is None:",
+      "new": "        if False:\n            if notes is None:"
     },
     {
       "name": "B20 预览不报上限不对",
       "file": "scripts/kit_hub.py",
-      "old": "        if problems:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)",
-      "new": "        if problems and not dry_run:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)"
+      "old": "                after(change, problems)\n        if problems:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)",
+      "new": "                after(change, problems)\n        if problems and not dry_run:\n            raise HubError(\"预算没有追加成：\" + \"；\".join(problems), EXIT_BLOCKED)"
     },
     {
       "name": "K01 hub stop 也走写模式",

@@ -1684,6 +1684,12 @@ def op_hub_contract(request):
             value = {name: [list(key) for key in sorted(getattr(pi_dispatch, name))]
                      for name in ("TS_READONLY_COMMANDS", "TS_ONLY_COMMANDS", "TS_CONFIG_COMMANDS", "TS_DISPATCHER_COMMANDS")}
             value["CONFIG_ACTION_FAMILIES"] = sorted(family for family, _dest in pi_dispatch.CONFIG_ACTION_DESTS)
+        elif fn == "exec_env_failure":  # 第 242 轮（候选 #129）：参数是 attempt 目录
+            value = kit_hub.exec_env_failure(Path(args[0]))
+        elif fn in ("task_facts", "budget_drift"):  # 第 242 轮（候选 #130）的纯函数
+            value = getattr(kit_hub, fn)(*args)
+        elif fn == "budget_contract_facts":  # 第一个参数是仓库
+            value = kit_hub.budget_contract_facts(kit_hub.Hub(Path(args[0])), args[1])
         else:
             return {"ok": False, "error": "UNKNOWN_FN"}
     except kit_hub.HubError as exc:
@@ -1978,7 +1984,8 @@ FLOW_GIT_ENV = {"GIT_AUTHOR_NAME": "themis-contract", "GIT_AUTHOR_EMAIL": "contr
 #: ⑤i1：Engine 的方法在名单里写成 "Engine.<方法名>"。它们与 land、release_dependents 是 ⑤i 的流程函数，另外几样（themistally-04 复核的
 #: ⑤i 设计稿第 3、4 节）：认另一组用例会换掉的内层函数（FLOW_INNER_I，只在 ⑤i 的最外层调用里认，前几片的样本不变）；一路会走到的几样
 #: 总照记录注入（FLOW_ALWAYS_I）；钉住 time.time（执行端等不到落地锁时扣信，解除时刻是 int(time.time()) + 120）；名册的改动随样本带上
-FLOW_I_FUNCTIONS = ("land", "release_dependents", "requeue_interrupted", "requeue_task", "requeue_letters", "report_stranded_exec")  # ⑤i2 加续接一族
+FLOW_I_FUNCTIONS = ("land", "release_dependents", "requeue_interrupted", "requeue_task", "requeue_letters", "report_stranded_exec",  # ⑤i2 加续接一族
+                    "take_budget_queue")  # 第 242 轮（候选 #130）：runner 在两步之间取走站主排队的预算追加
 FLOW_INNER_I = ("role_prompt", "ensure_worktree", "apply_candidate", "seed_whitebox", "run_exec", "run_jev", "finalize", "tidy_finished",
                 "regression_sweep", "Engine.verify_delivery", "Engine.auto_jev",
                 "release_held",  # ⑤i2：4778 的 hold_until_called 换掉它，step 每一步先调

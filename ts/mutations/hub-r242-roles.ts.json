@@ -1,0 +1,59 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "-t",
+    "第 242 轮|hub budget",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "U01 TS 带令牌确认碰上 runner 正在办也不排队",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    if (args.dry_run !== true && token && (execNotes.length > 0 || runnerBusy(hub, task))) {",
+      "new": "    if (args.dry_run !== true && token && execNotes.length > 0) {"
+    },
+    {
+      "name": "U02 TS 带令牌确认碰上执行端正在办也不排队",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "token ? { dryRun: true, check, notes: execNotes } : { dryRun: true, check });",
+      "new": "{ dryRun: true, check });"
+    },
+    {
+      "name": "U03 TS 预览的 notes 照旧说稍后再试",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "      options.notes.push(budgetExecQueueNote(task));",
+      "new": "      options.notes.push(`${task} 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）`);"
+    },
+    {
+      "name": "U04 TS 排队时不核上限",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    const [plan, problems] = budgetPlan(hub, ts, attempts);\n    if (problems.length > 0) throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_BLOCKED);\n    const previous = readBudgetQueue(hub, task);",
+      "new": "    const [plan] = budgetPlan(hub, ts, attempts);\n    const previous = readBudgetQueue(hub, task);"
+    },
+    {
+      "name": "U05 TS 覆盖时不记前一份",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "[\"replaced\", pyTruthy(previous) ? pyGet(previous, \"at\") : null]",
+      "new": "[\"replaced\", null]"
+    },
+    {
+      "name": "U06 TS 排上之后不说覆盖了",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "    pyTruthy(previous) ? `；覆盖了 ",
+      "new": "    false ? `；覆盖了 "
+    },
+    {
+      "name": "U07 TS runner 的锁不算正在办",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  return lockAlive(runnerLock(hub, task), deps) || (lockAlive(runnerLock(hub, null), deps) && !supervisorAlive(hub, deps));",
+      "new": "  return lockAlive(runnerLock(hub, null), deps) && !supervisorAlive(hub, deps);"
+    }
+  ]
+}

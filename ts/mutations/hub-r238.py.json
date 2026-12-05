@@ -49,8 +49,8 @@
     {
       "name": "S06 send 不在状态锁里核对",
       "file": "scripts/kit_hub.py",
-      "old": "check=lambda _state, ts: refuse_stop(args, ts))",
-      "new": "check=None)"
+      "old": "check=lambda _state, ts: refuse_stop(args, ts), voided=voided)",
+      "new": "check=None, voided=voided)"
     }
   ]
 }

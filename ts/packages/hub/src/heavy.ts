@@ -91,7 +91,7 @@ export function heavyHolder(hub: Hub, lane: Pick<LaneDeps, "pidAlive"> = REAL_LA
 }
 
 /** 车道里或排着车道的那一份怎么称呼：“T001 的基线检查”，站主的不带主任务。 */
-function laneLabel(data: PyValue): string {
+export function laneLabel(data: PyValue): string {
   const task = pyGet(data, "task");
   return `${pyTruthy(task) ? `${pyStrValue(task)} 的` : ""}${pyStrValue(or(pyGet(data, "label"), "重检查"))}`;
 }
@@ -104,7 +104,7 @@ function takeLaneTicket(hub: Hub, label: string, task: PyValue): string {
   return path;
 }
 
-function dropLaneTicket(path: string): void {
+export function dropLaneTicket(path: string): void {
   try {
     unlinkSync(path);
   } catch {
@@ -113,7 +113,7 @@ function dropLaneTicket(path: string): void {
 }
 
 /** 号牌按先后排好（按名字的码位排，与 Python 一样），带上内容；读不出来的内容是空 dict。 */
-function laneTickets(hub: Hub): [string, PyValue][] {
+export function laneTickets(hub: Hub): [string, PyValue][] {
   const queue = purePathStr(hub.root, HEAVY_QUEUE);
   if (!isDirectory(queue)) return [];
   return globPaths(queue, ["*.json"]).sort((left, right) => cmpCodePoints(purePathName(left), purePathName(right))).map((path) => {
@@ -123,7 +123,7 @@ function laneTickets(hub: Hub): [string, PyValue][] {
 }
 
 /** 号牌的持有者进程还在（查不清也算在）；没写进程号的号牌不是内核写的，算不在。 */
-function ticketAlive(data: PyValue, lane: Pick<LaneDeps, "pidAlive">): boolean {
+export function ticketAlive(data: PyValue, lane: Pick<LaneDeps, "pidAlive">): boolean {
   const pid = pyGet(data, "pid");
   return typeof pid === "bigint" && pid > 0n && lane.pidAlive(Number(pid)) !== false;
 }

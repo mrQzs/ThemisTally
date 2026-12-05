@@ -57,12 +57,27 @@ function isDir(file: string): boolean {
   }
 }
 
+/**
+ * pi_dispatch.ENV_FAILED_REASON（第 242 轮，候选 #129）：执行端一开头就撞上环境类错误、候选为空、没有执行报告的 attempt，内核用 mark 记成 ABANDONED，
+ * --reason 以这个记号打头；不计入预算（不新增状态：attempt 状态的十七种由桌面端与门禁钉着）。
+ */
+export const ENV_FAILED_REASON = "env_failed";
+
+/** pi_dispatch.env_failed：attempt 是内核记下的环境失败（state.json 是 ABANDONED、reason 以 ENV_FAILED_REASON 打头）。 */
+export function envFailed(attempt: string): boolean {
+  const record = readJsonOr(path.join(attempt, "state.json"), new Map());
+  if (!isDict(record) || record.get("state") !== "ABANDONED") return false;
+  const reason = record.get("reason");
+  return typeof reason === "string" && reason.startsWith(ENV_FAILED_REASON);
+}
+
 /** budget_usage：领取过的 attempt 数与累计用时；还没有 run.json（仍在运行或调度器中途退出）的按预留的时限计入。 */
 export function budgetUsage(repo: Repo, taskId: string, exclude: string | null = null): { attempts_started: number; wall_seconds_used: number } {
   let started = 0;
   let wall = 0;
   for (const attempt of taskAttempts(repo, taskId)) {
     if (exclude !== null && normCase(attempt) === normCase(exclude)) continue;
+    if (envFailed(attempt)) continue; // 第 242 轮（候选 #129）：环境失败的不占 attempt，也不算墙钟
     if (!isDir(path.join(attempt, "claim"))) continue;
     started += 1;
     const run = readJsonOr(path.join(attempt, "run.json"), null);

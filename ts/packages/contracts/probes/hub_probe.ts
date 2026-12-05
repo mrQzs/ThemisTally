@@ -24,6 +24,7 @@ import {
 import {
   EXEC_LAND_WAIT_SECONDS, type ExecDeps, LandBusy, REAL_EXEC_DEPS, askSession, dispatchAttempt, ensureReworkScope, finalAuditTurn, finishExec, hotfixRecheck,
   rebaseCandidate, recheckLines, recheckWanted, reworkAddedFiles, runContractChecks, runExec, runJev, startRework, startRetry, writeReview,
+  execEnvFailure,
 } from "@themis/hub/runexec";
 import {
   type LandDeps, REAL_LAND_DEPS, commitRecords, finalize, landOracle, landReworkChain, landedMeanwhile, landingBaseProblem, landingBlockers, landingChain, landingRecords,
@@ -39,6 +40,7 @@ import { HEAVY_WAIT_SECONDS, LAND_TRY_SECONDS, type LaneDeps, REAL_LANE_DEPS } f
 import {
   type CommandArgs, type CommandOut, cmdExecRecheck, cmdInit, cmdMetrics, cmdSend, cmdStatus, cmdTake, cmdTaskAfter, cmdTaskBudget, cmdTaskCap, cmdTaskCleanup,
   cmdTaskClose, cmdTaskNew, cmdTaskRebase, cmdTaskUnstick, configuredParallel, execMetrics, recordedSum, turnMetrics, uncommittedReferences,
+  budgetContractFacts, budgetDrift, takeBudgetQueue, taskFacts,
 } from "@themis/hub/commands";
 import {
   type ChildLike, type ChildLog, REAL_RUNNER_DEPS, type RunnerDeps, cmdExclusive, cmdOwnerSweep, cmdRun, codeFingerprint, diskWatch, kernelChanges, kernelDirty, kernelFiles,
@@ -952,6 +954,18 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
         ]);
         break;
       }
+      case "exec_env_failure": // 第 242 轮（候选 #129）：参数是 attempt 目录
+        value = execEnvFailure(textOf(a));
+        break;
+      case "task_facts": // 第 242 轮（候选 #130）的纯函数
+        value = taskFacts(a as PyValue);
+        break;
+      case "budget_drift":
+        value = budgetDrift(a as PyValue, dictOf(b));
+        break;
+      case "budget_contract_facts": // 第一个参数是仓库
+        value = budgetContractFacts(new Hub(textOf(a)), b as PyValue);
+        break;
       default:
         return { ok: false, error: "UNKNOWN_FN" };
     }
@@ -1298,6 +1312,7 @@ const ENGINE_PARAMS: Readonly<Record<string, readonly string[]>> = {
   "Engine.route": ["state", "ts", "paths", "texts"], "Engine.deliver_coordinator_letter": ["state", "item", "sender"], "Engine.write_brief": ["task_id", "brief"],
   requeue_interrupted: ["skip"], requeue_task: ["task"], requeue_letters: ["ts", "events", "agent", "key", "names", "turn", "label"],
   report_stranded_exec: ["ts", "stage", "names"],
+  take_budget_queue: ["task"], // 第 242 轮（候选 #130）
 };
 
 /**
@@ -1345,7 +1360,7 @@ async function withEnginePatches<T>(pick: Pick, runner: boolean, body: () => Pro
 }
 
 /** 模块函数（没有 Engine，参数第一个是仓库）：同 python_probe.py 的 FLOW_I_FUNCTIONS 去掉 land。 */
-const FLOW_I_MODULE = ["release_dependents", "requeue_interrupted", "requeue_task", "requeue_letters", "report_stranded_exec"];
+const FLOW_I_MODULE = ["release_dependents", "requeue_interrupted", "requeue_task", "requeue_letters", "report_stranded_exec", "take_budget_queue"];
 /** ⑤j1：站主命令（同 python_probe.py 的 FLOW_J1）：参数是仓库与 Namespace 的各键，另比 stdout、stderr。 */
 const FLOW_J1 = [
   "cmd_init", "cmd_task_new", "cmd_task_close", "cmd_task_rebase", "cmd_task_after", "cmd_task_unstick", "cmd_task_budget", "cmd_task_cap",
@@ -1647,6 +1662,7 @@ function engineFlow(fn: string, hub: Hub, args: readonly PyValue[], request: Rec
     requeue_task: () => requeueTask(hub, textOf(g(0)), deps),
     requeue_letters: () => requeueLetters(hub, g(0), g(1), textOf(g(2)), textOf(g(3)), g(4), g(5), textOf(g(6))),
     report_stranded_exec: () => reportStrandedExec(hub, g(0), g(1), g(2), deps),
+    take_budget_queue: () => takeBudgetQueue(hub, textOf(g(0)), deps),
   };
   return {
     run: calls[fn] as () => Promise<PyValue>,
