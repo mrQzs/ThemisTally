@@ -1,0 +1,7 @@
+.hr-dialog { display: flex; flex-direction: column; gap: var(--tt-space-3); }
+.hr-rows { display: flex; flex-direction: column; gap: var(--tt-space-2); margin: 0; }
+.hr-row { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: var(--tt-space-3); }
+.hr-row dt { color: var(--tt-text-3); }
+.hr-row dd { margin: 0; overflow-wrap: anywhere; }
+.hr-dialog ul { margin: 0; padding-left: var(--tt-space-5); }
+.hr-error { margin: 0; white-space: pre-wrap; color: var(--tt-danger); }

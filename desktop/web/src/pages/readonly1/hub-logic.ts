@@ -388,3 +388,45 @@ export function hubBudgetDoneLine(task: string, receipt: HubBudgetReceipt): stri
   }
   return `已追加 ${task} 的预算`;
 }
+
+export const HUB_RECHECK_TIMEOUT_SECONDS = 10800;
+
+export function hubRecheckPreviewRows(preview: HubRecheckPreview): { label: string; value: string }[] {
+  const last = preview.last_check;
+  const conclusion = last === null ? '没核验过' : `${last.check_ok === true ? '通过' : last.check_ok === false ? '没过' : '—'} · 退出码 ${last.check_exit ?? '—'} · 范围违规 ${last.scope_violations ?? '—'}`;
+  const lane = preview.heavy_lane === null ? '—' : preview.heavy_lane
+    ? `要进重活车道${preview.lane_holder === null ? '' : `（现在由 ${preview.lane_holder} 占着）`}`
+    : '不进重活车道';
+  return [
+    { label: '要核验的 attempt', value: preview.attempt },
+    { label: '执行阶段', value: preview.stage ?? '—' },
+    { label: 'attempt 状态', value: preview.attempt_state ?? '—' },
+    { label: '执行端退出码', value: String(preview.run_exit ?? '—') },
+    { label: '接着被打断的那一次', value: preview.interrupted === true ? '是' : preview.interrupted === false ? '否' : '—' },
+    { label: '上次核验', value: conclusion },
+    { label: '车道', value: lane },
+  ];
+}
+
+export function hubRecheckConclusionRows(result: HubRecheckResult): { label: string; value: string }[] {
+  return [
+    { label: '核验退出码', value: String(result.check_exit ?? '—') },
+    { label: '范围违规', value: String(result.scope_violations ?? '—') },
+    { label: '审计编号', value: result.audit ?? '—' },
+    { label: '状态', value: result.status ?? '—' },
+  ];
+}
+
+export function hubRecheckVerdictText(result: HubRecheckResult | null): string {
+  if (result?.check_ok === true) return '核验通过';
+  if (result?.check_ok === false) return '核验没过';
+  return '—';
+}
+
+export function hubRecheckExitHint(exitCode: number | null): string | null {
+  if (exitCode === 3) return '稍后再试';
+  if (exitCode === 4) return '预览之后 attempt 或主任务变了，请重新预览';
+  return null;
+}
+
+import type { HubRecheckPreview, HubRecheckResult } from '../../api';

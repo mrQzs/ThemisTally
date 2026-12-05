@@ -225,7 +225,7 @@ export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelle
 // envelope 不是合法七字段信封时取 null，作业被取消时服务给的就是 null）。
 export interface JobView {
   id: string;
-  kind: JobKind | 'integrate-preview';
+  kind: JobKind | 'integrate-preview' | 'hub-recheck';
   state: JobState;
   reason: string | null;
   created_ms: number;
@@ -796,7 +796,7 @@ function toJobView(body: unknown): JobView | null {
   if (typeof row.kind !== 'string' || typeof row.state !== 'string') return null;
   return {
     id: textOf(row.id),
-    kind: row.kind as JobKind | 'integrate-preview',
+    kind: row.kind as JobKind | 'integrate-preview' | 'hub-recheck',
     state: row.state as JobState,
     reason: textOf(row.reason) === '' ? null : textOf(row.reason),
     created_ms: typeof row.created_ms === 'number' ? row.created_ms : 0,
@@ -1772,3 +1772,132 @@ export function parseHubBudgetReceipt(output: readonly string[]): HubBudgetRecei
     audit: typeof row?.audit === 'string' ? row.audit : null,
   };
 }
+
+export interface HubRecheckPreview {
+  task_id: string;
+  attempt: string;
+  stage: string | null;
+  interrupted: boolean | null;
+  attempt_state: string | null;
+  run_exit: number | null;
+  last_check: { check_ok: boolean | null; check_exit: number | null; status: string | null; scope_violations: number | null } | null;
+  heavy_lane: boolean | null;
+  lane_holder: string | null;
+}
+
+export interface HubRecheckPreviewData {
+  preview: HubRecheckPreview;
+  notes: string[];
+  confirmation: string;
+}
+
+export interface HubRecheckResult {
+  task_id: string | null;
+  attempt: string | null;
+  check_ok: boolean | null;
+  status: string | null;
+  check_exit: number | null;
+  scope_violations: number | null;
+  audit: string | null;
+  notes: string[];
+}
+
+function recheckRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function recheckText(value: unknown): string | null {
+  return typeof value === 'string' && value !== '<redacted>' ? value : null;
+}
+
+function recheckBool(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function recheckNumber(value: unknown): number | null {
+  return typeof value === 'number' ? value : null;
+}
+
+function recheckPreview(value: unknown): HubRecheckPreview | null {
+  const row = recheckRecord(value);
+  if (row === null || typeof row.task_id !== 'string' || typeof row.attempt !== 'string') return null;
+  const last = recheckRecord(row.last_check);
+  return {
+    task_id: row.task_id,
+    attempt: row.attempt,
+    stage: recheckText(row.stage),
+    interrupted: recheckBool(row.interrupted),
+    attempt_state: recheckText(row.attempt_state),
+    run_exit: recheckNumber(row.run_exit),
+    last_check: last === null ? null : {
+      check_ok: recheckBool(last.check_ok),
+      check_exit: recheckNumber(last.check_exit),
+      status: recheckText(last.status),
+      scope_violations: recheckNumber(last.scope_violations),
+    },
+    heavy_lane: recheckBool(row.heavy_lane),
+    lane_holder: recheckText(row.lane_holder),
+  };
+}
+
+export function previewHubRecheck(task: string): Promise<HttpReply<HubRecheckPreviewData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<unknown>('/api/v1/preview', { action: 'hub.recheck', args: { task } }, PREVIEW_TIMEOUT_SECONDS)
+      .then((reply) => {
+        const row = recheckRecord(reply.body.data);
+        const preview = recheckPreview(recheckRecord(row?.preview)?.preview);
+        const notes = recheckRecord(row?.preview)?.notes;
+        const confirmation = row?.confirmation;
+        if (reply.status !== 200 || !reply.body.ok || preview === null || typeof confirmation !== 'string') {
+          return { status: reply.status, body: { ...reply.body, data: null } };
+        }
+        return { status: reply.status, body: { ...reply.body, data: {
+          preview,
+          notes: Array.isArray(notes) ? notes.filter((note): note is string => typeof note === 'string') : [],
+          confirmation,
+        } } };
+      });
+  }
+  return mockPreviewHubRecheck(task);
+}
+
+export function startHubRecheckJob(task: string, confirmation: string): Promise<HttpReply<JobView>> {
+  const client = liveClient();
+  if (client) {
+    return client.postRaw<unknown>('/api/v1/hub/tasks/' + encodeURIComponent(task) + '/recheck', { confirmation }, 15)
+      .then((reply) => reply.status === 201
+        ? { status: 201, body: okEnvelope<JobView>([], toJobView(reply.body)) }
+        : { status: reply.status, body: reply.body as Envelope<JobView> });
+  }
+  return mockStartHubRecheckJob(task, confirmation);
+}
+
+export function getHubRecheckJob(id: string): Promise<HttpReply<JobView>> {
+  if (liveClient()) return getJob(id);
+  return mockGetHubRecheckJob(id);
+}
+
+export function cancelHubRecheckJob(id: string): Promise<HttpReply<JobView>> {
+  if (liveClient()) return cancelJob(id);
+  return mockCancelHubRecheckJob(id);
+}
+
+export function parseHubRecheckResult(data: unknown): HubRecheckResult | null {
+  const row = recheckRecord(data);
+  if (row === null) return null;
+  const text = (value: unknown): string | null => typeof value === 'string' && value !== '<redacted>' ? value : null;
+  return {
+    task_id: text(row['task_id']),
+    attempt: text(row['attempt']),
+    check_ok: recheckBool(row['check_ok']),
+    status: text(row['status']),
+    check_exit: typeof row['check_exit'] === 'number' && Number.isInteger(row['check_exit']) ? row['check_exit'] : null,
+    scope_violations: typeof row['scope_violations'] === 'number' && Number.isInteger(row['scope_violations']) ? row['scope_violations'] : null,
+    audit: text(row['audit']),
+    notes: Array.isArray(row['notes']) ? row['notes'].filter((note): note is string => typeof note === 'string') : [],
+  };
+}
+
+import { mockPreviewHubRecheck, mockStartHubRecheckJob, mockGetHubRecheckJob, mockCancelHubRecheckJob } from './mock/hub-recheck';
+

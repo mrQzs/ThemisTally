@@ -585,8 +585,8 @@ def test_s04_frontend_data_layer_store_and_card():
     if table is not None and "integrate-preview" in table.group(0):
         problems.append("JobCard 的时限表不加 integrate-preview（时限由组件经 timeoutSeconds 给）")
     # 合同 v2：mock/jobs.ts 只改一行——kindFailedEnvelope 的参数类型放宽（JobView.kind 放宽后 tsc 才过；V04 核行为）
-    if re.search(r"kindFailedEnvelope\s*\(\s*kind\s*:\s*JobKind\s*\|\s*['\"]integrate-preview['\"]\s*,", strip_ts_comments(read_rel(MOCK_JOBS_REL))) is None:
-        problems.append("desktop/web/src/mock/jobs.ts 的 kindFailedEnvelope 参数类型应放宽成 JobKind | 'integrate-preview'（合同只许改这一行）")
+    if re.search(r"kindFailedEnvelope\s*\(\s*kind\s*:\s*JobKind\s*\|\s*['\"]integrate-preview['\"](\s*\|\s*['\"]hub-recheck['\"])?\s*,", strip_ts_comments(read_rel(MOCK_JOBS_REL))) is None:
+        problems.append("desktop/web/src/mock/jobs.ts 的 kindFailedEnvelope 参数类型应放宽成 JobKind | 'integrate-preview' | 'hub-recheck'（合同只许改这一行）")
     fail_if(problems, "前端数据层、作业库与作业卡（D09–D11）")
 
 

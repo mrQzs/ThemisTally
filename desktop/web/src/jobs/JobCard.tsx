@@ -18,6 +18,7 @@ const JOB_FAILED_TITLES: Record<string, string> = {
   'doctor-record': '核验失败',
   smoke: '冒烟失败',
   'integrate-preview': '集成预演失败',
+  'hub-recheck': '重新核验失败',
 };
 const JOB_PROGRESS_LABELS: Record<string, string> = {
   'runtime-scan': '扫描进行中',
@@ -27,6 +28,7 @@ const JOB_PROGRESS_LABELS: Record<string, string> = {
   'doctor-record': '核验进行中',
   smoke: '冒烟进行中',
   'integrate-preview': '集成预演进行中',
+  'hub-recheck': '重新核验进行中',
 };
 
 export interface JobCardProps {
@@ -37,7 +39,7 @@ export interface JobCardProps {
   onCancel: () => void;
   children?: ReactNode;
   /** 作业类型：缺省 runtime-scan（T054 的扫描对话框一个字不改）。 */
-  kind?: JobKind | 'integrate-preview';
+  kind?: JobKind | 'integrate-preview' | 'hub-recheck';
   /** failed 时在内核报错原文之前显示的那一块（探测没过的那一项等）。 */
   failedDetail?: ReactNode;
   /** 动态作业时限（冒烟按每步时限计算）。 */

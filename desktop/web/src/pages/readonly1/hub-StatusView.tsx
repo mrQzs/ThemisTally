@@ -8,6 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Button, Drawer, EmptyState, Table, type TableColumn } from '../../components';
 import type { HubBudgetReceipt, HubReplyReceipt, HubStatusData, HubStatusTask } from '../../api';
 import { HubBudgetDialog } from '../../writes/HubBudgetDialog';
+import { HubRecheckDialog } from '../../writes/HubRecheckDialog';
+import { useRecheckJob } from '../../jobs/hubRecheckStore';
 import { HubStopDialog } from '../../writes/HubStopDialog';
 import { HubLettersDrawer, type HubLettersReader } from './hub-LettersDrawer';
 import { HubTurnsSwitch } from './hub-TurnsPanel';
@@ -64,7 +66,7 @@ function stageCells(task: HubStatusTask) {
 }
 
 /** 任务号那一格：任务号按钮在前；进行中或阻塞的主任务才在后面带停止与追加预算入口。 */
-function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void, onBudget: (taskNo: string) => void): ReactNode {
+function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void, onBudget: (taskNo: string) => void, onRecheck: (taskNo: string) => void): ReactNode {
   const taskNo = task.task;
   if (taskNo === null) return '—';
   if (!TASK_NO_RE.test(taskNo)) return taskNo;
@@ -107,16 +109,27 @@ function taskCell(task: HubStatusTask, onOpen: (taskNo: string) => void, onStop:
           >
             追加预算…
           </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`重新核验 ${taskNo}`}
+            onClick={() => onRecheck(taskNo)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.stopPropagation();
+            }}
+          >
+            重新核验…
+          </Button>
         </span>
       )}
     </>
   );
 }
 
-function toRows(tasks: readonly HubStatusTask[], onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void, onBudget: (taskNo: string) => void): HubRow[] {
+function toRows(tasks: readonly HubStatusTask[], onOpen: (taskNo: string) => void, onStop: (taskNo: string) => void, onBudget: (taskNo: string) => void, onRecheck: (taskNo: string) => void): HubRow[] {
   return tasks.map((task, index) => ({
     key: `${task.task ?? 'none'}#${index}`,
-    任务: taskCell(task, onOpen, onStop, onBudget),
+    任务: taskCell(task, onOpen, onStop, onBudget, onRecheck),
     标题: task.title ?? '—',
     状态: hubTaskStatusText(task.status),
     阶段: stageCells(task),
@@ -130,15 +143,17 @@ function HubTaskTable({
   onOpen,
   onStop,
   onBudget,
+  onRecheck,
 }: {
   label: string;
   tasks: readonly HubStatusTask[];
   onOpen: (taskNo: string) => void;
   onStop: (taskNo: string) => void;
   onBudget: (taskNo: string) => void;
+  onRecheck: (taskNo: string) => void;
 }) {
   // rows 换新数组时 Table 会把表内焦点挪到行：用 useMemo 包住，重渲染时不换
-  const rows = useMemo(() => toRows(tasks, onOpen, onStop, onBudget), [tasks, onOpen, onStop, onBudget]);
+  const rows = useMemo(() => toRows(tasks, onOpen, onStop, onBudget, onRecheck), [tasks, onOpen, onStop, onBudget, onRecheck]);
   return (
     <Table
       aria-label={label}
@@ -168,6 +183,8 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
   const [stopDone, setStopDone] = useState<string | null>(null);
   const [budgetTask, setBudgetTask] = useState<string | null>(null);
   const [budgetDone, setBudgetDone] = useState<string | null>(null);
+  const [recheckTask, setRecheckTask] = useState<string | null>(null);
+  const { job: recheckJob } = useRecheckJob(recheckTask ?? '');
   const [focusTask, setFocusTask] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const openTaskRef = useRef<string | null>(null);
@@ -236,6 +253,23 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
     reload();
   }, [budgetTask, data, reload]);
 
+  const openRecheck = useCallback((taskNo: string) => {
+    setRecheckTask(taskNo);
+  }, []);
+
+  const recheckFinished = useCallback((): boolean => {
+    return recheckJob !== null && (recheckJob.state === 'succeeded' || recheckJob.state === 'failed' || recheckJob.state === 'cancelled' || recheckJob.state === 'timed_out');
+  }, [recheckJob]);
+
+  const closeRecheck = useCallback((finished: boolean) => {
+    const taskNo = recheckTask;
+    setRecheckTask(null);
+    if (taskNo === null || (!finished && !recheckFinished())) return;
+    sentDataRef.current = data;
+    setFocusTask(taskNo);
+    reload();
+  }, [data, recheckFinished, reload, recheckTask]);
+
   // 对话框卸载会把焦点还给入口；等重读换新 data 之后，再把焦点交给那一行的任务号按钮。
   useEffect(() => {
     if (focusTask === null || data === sentDataRef.current) return;
@@ -244,6 +278,17 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
     setFocusTask(null);
     row?.focus();
   }, [data, focusTask]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (root === null) return;
+    const stopRecheckEnter = (event: KeyboardEvent): void => {
+      if (event.key !== 'Enter' || !(event.target instanceof Element)) return;
+      if (event.target.closest('button[aria-label^="重新核验 "]') !== null) event.stopPropagation();
+    };
+    root.addEventListener('keydown', stopRecheckEnter, true);
+    return () => root.removeEventListener('keydown', stopRecheckEnter, true);
+  }, []);
 
   const openRow = openTask === null ? undefined : data.tasks.find((task) => task.task === openTask);
   const openTitle = openRow?.title ?? null;
@@ -269,19 +314,20 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
         <EmptyState title={EMPTY_TITLE} />
       ) : (
         <>
-          <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} onStop={openStop} onBudget={openBudget} />
+          <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} onStop={openStop} onBudget={openBudget} onRecheck={openRecheck} />
           {done.length > 0 && (
             <div className="hub__done">
               <Button variant="secondary" size="sm" aria-expanded={showDone} onClick={() => setShowDone((value) => !value)}>
                 已结项 {done.length} 个
               </Button>
-              {showDone && <HubTaskTable label="已结项的主任务" tasks={done} onOpen={openLetters} onStop={openStop} onBudget={openBudget} />}
+              {showDone && <HubTaskTable label="已结项的主任务" tasks={done} onOpen={openLetters} onStop={openStop} onBudget={openBudget} onRecheck={openRecheck} />}
             </div>
           )}
         </>
       )}
       {stopTask !== null && <HubStopDialog task={stopTask} onClose={closeStop} onSent={stopSent} />}
       {budgetTask !== null && <HubBudgetDialog task={budgetTask} onClose={closeBudget} onDone={budgetSent} />}
+      {recheckTask !== null && <HubRecheckDialog task={recheckTask} onClose={closeRecheck} />}
       {openTask !== null && (
         <Drawer open onClose={closeLetters} title={openTitle === null ? openTask : `${openTask} ${openTitle}`}>
           <HubTurnsSwitch key={openTask} task={openTask}>
