@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { loads } from "@themis/base/pyjson";
 import { INTEGRATE_PREVIEW_ARGV, INTEGRATE_PREVIEW_JOB_SECONDS, integrateRoutes } from "../src/integrateroutes.ts";
+import { integratePreviewData } from "../src/redaction.ts";
 import { JobTable, MAX_JOBS, settle, type JobRecord } from "../src/jobs.ts";
 import type { KernelRunner, RunOutcome } from "../src/kernel.ts";
 import { REPO_ROOT } from "./harness.ts";
@@ -144,6 +146,16 @@ describe("集成预演作业路由", () => {
       expect(job).toMatchObject({ state, reason });
       if (message !== null) expect(JSON.stringify(job.envelope)).toContain(message);
     }
+  });
+
+  it("投影把 pyjson 的整数秒归一成 number，可序列化", () => {
+    const out = integratePreviewData(loads(JSON.stringify({
+      ...preview(),
+      checks: [{ id: "gate", required: true, status: "passed", passed: true, seconds: 12, log: "gate.log", reused_from: null }],
+    })) as never) as Map<string, unknown>;
+    const checks = out.get("checks") as Array<Map<string, unknown>>;
+    expect(checks[0]!.get("seconds")).toBe(12);
+    expect(() => JSON.stringify({ seconds: checks[0]!.get("seconds") })).not.toThrow();
   });
 
   it("登记表过内核真解析器，json 与 dry_run 都为真", () => {

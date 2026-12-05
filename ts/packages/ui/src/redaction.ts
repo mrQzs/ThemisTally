@@ -1014,6 +1014,9 @@ function allowIntegrateNullableSeconds(value: PyValue): boolean {
   if (value === null) return true;
   return typeof value === "bigint" ? value >= 0n : typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
+function integratePreviewSeconds(value: PyValue): PyValue {
+  return typeof value === "bigint" ? Number(value) : value;
+}
 
 /** 集成预演的十九个顶层键；日志只登记路径字符串，不登记内容。 */
 export const INTEGRATE_PREVIEW_ALLOW: AllowList = [
@@ -1072,7 +1075,7 @@ export function integratePreviewData(parsed: PyValue): PyValue {
       ["required", check.get("required") as PyValue],
       ["status", check.get("status") as PyValue],
       ["passed", check.get("passed") as PyValue],
-      ["seconds", check.get("seconds") as PyValue],
+      ["seconds", integratePreviewSeconds(check.get("seconds") as PyValue)],
       ["log", check.get("log") as PyValue],
       ["reused_from", check.get("reused_from") as PyValue],
     ]) : check) as PyValue : checks as PyValue],
