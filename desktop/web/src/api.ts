@@ -1901,3 +1901,121 @@ export function parseHubRecheckResult(data: unknown): HubRecheckResult | null {
 
 import { mockPreviewHubRecheck, mockStartHubRecheckJob, mockGetHubRecheckJob, mockCancelHubRecheckJob } from './mock/hub-recheck';
 
+export interface HubSweepLast {
+  head: string | null;
+  at: string | null;
+  exit: number | null;
+  passed: boolean | null;
+  flaky: string[];
+  gates: number | null;
+}
+
+export interface HubSweepPreview {
+  head: string | null;
+  last: HubSweepLast | null;
+  running: boolean;
+  pending: boolean;
+}
+
+export interface HubSweepPreviewData {
+  preview: HubSweepPreview;
+  notes: string[];
+  confirmation: string;
+}
+
+export interface HubSweepReceipt {
+  pending: string | null;
+  since: string | null;
+  audit: string | null;
+}
+
+function hubSweepNullableText(value: unknown): string | null | undefined {
+  if (value === null || value === '<redacted>') return null;
+  return typeof value === 'string' ? value : undefined;
+}
+
+function hubSweepNullableNumber(value: unknown): number | null | undefined {
+  if (value === null || value === '<redacted>') return null;
+  return typeof value === 'number' ? value : undefined;
+}
+
+function hubSweepNullableBool(value: unknown): boolean | null | undefined {
+  if (value === null || value === '<redacted>') return null;
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function hubSweepPreview(value: unknown): HubSweepPreview | null {
+  const row = recheckRecord(value);
+  if (row === null || typeof row.running !== 'boolean' || typeof row.pending !== 'boolean') return null;
+  const head = hubSweepNullableText(row.head);
+  if (head === undefined) return null;
+  if (row.last === null) return { head, last: null, running: row.running, pending: row.pending };
+  const last = recheckRecord(row.last);
+  if (last === null) return null;
+  const lastHead = hubSweepNullableText(last.head);
+  const at = hubSweepNullableText(last.at);
+  const exit = hubSweepNullableNumber(last.exit);
+  const passed = hubSweepNullableBool(last.passed);
+  const gates = hubSweepNullableNumber(last.gates);
+  if (lastHead === undefined || at === undefined || exit === undefined || passed === undefined || gates === undefined) return null;
+  return {
+    head,
+    last: {
+      head: lastHead,
+      at,
+      exit,
+      passed,
+      flaky: Array.isArray(last.flaky) ? last.flaky.filter((item): item is string => typeof item === 'string') : [],
+      gates,
+    },
+    running: row.running,
+    pending: row.pending,
+  };
+}
+
+export function previewHubSweep(): Promise<HttpReply<HubSweepPreviewData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<unknown>('/api/v1/preview', { action: 'hub.sweep', args: {} }, PREVIEW_TIMEOUT_SECONDS)
+      .then((reply) => {
+        const row = recheckRecord(reply.body.data);
+        const inner = recheckRecord(row?.preview);
+        const preview = hubSweepPreview(inner?.preview);
+        const notes = inner?.notes;
+        const confirmation = row?.confirmation;
+        if (reply.status !== 200 || !reply.body.ok || preview === null || typeof confirmation !== 'string') {
+          return { status: reply.status, body: { ...reply.body, data: null } };
+        }
+        return { status: reply.status, body: { ...reply.body, data: {
+          preview,
+          notes: Array.isArray(notes) ? notes.filter((note): note is string => typeof note === 'string') : [],
+          confirmation,
+        } } };
+      });
+  }
+  return mockPreviewHubSweep();
+}
+
+export function sendHubSweep(confirmation: string): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) return client.post<null>('/api/v1/hub/sweep', { confirmation }, WRITE_TIMEOUT_SECONDS);
+  return mockSendHubSweep(confirmation);
+}
+
+export function parseHubSweepReceipt(output: readonly string[]): HubSweepReceipt {
+  let row: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(output.join('\n'));
+    if (typeof parsed === 'object' && parsed !== null) row = parsed as Record<string, unknown>;
+  } catch {
+    row = null;
+  }
+  return {
+    pending: typeof row?.pending === 'string' ? row.pending : null,
+    since: typeof row?.since === 'string' ? row.since : null,
+    audit: typeof row?.audit === 'string' ? row.audit : null,
+  };
+}
+
+import { mockPreviewHubSweep, mockSendHubSweep } from './mock/hub-sweep';
+

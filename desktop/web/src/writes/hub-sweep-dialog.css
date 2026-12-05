@@ -1,0 +1,62 @@
+.hsp-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+.hsp-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  margin: 0;
+  padding: var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+}
+
+.hsp-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--tt-space-2);
+}
+
+.hsp-label {
+  min-width: var(--tt-space-12);
+  font: var(--tt-text-caption-strong);
+  color: var(--tt-text-3);
+}
+
+.hsp-value {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+
+.hsp-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  margin: 0;
+  padding-left: var(--tt-space-4);
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hsp-error {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hsp-done {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}

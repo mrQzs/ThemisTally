@@ -429,4 +429,38 @@ export function hubRecheckExitHint(exitCode: number | null): string | null {
   return null;
 }
 
-import type { HubRecheckPreview, HubRecheckResult } from '../../api';
+import type { HubRecheckPreview, HubRecheckResult, HubSweepPreview, HubSweepReceipt } from '../../api';
+
+export function hubSweepHead12(head: string | null): string {
+  return head === null ? '—' : head.slice(0, 12);
+}
+
+export function hubSweepPreviewRows(preview: HubSweepPreview): { label: string; value: string }[] {
+  const last = preview.last;
+  let conclusion = '—';
+  if (last !== null) {
+    if (last.passed === true) conclusion = last.flaky.length > 0 ? `通过（一过性 ${last.flaky.length} 条）` : '通过';
+    else if (last.passed === false) conclusion = `没过（退出 ${last.exit ?? '—'}）`;
+  }
+  return [
+    { label: '当前末端', value: hubSweepHead12(preview.head) },
+    { label: '上次回归', value: last === null ? '还没跑过' : last.at === null ? '—' : hubClock(last.at) },
+    { label: '结论', value: conclusion },
+    { label: '上次末端', value: last === null ? '—' : hubSweepHead12(last.head) },
+    { label: '门禁份数', value: last === null || last.gates === null ? '—' : `${last.gates} 份` },
+    { label: '在跑或待跑', value: preview.running ? '正在跑' : preview.pending ? '待跑' : '没有' },
+  ];
+}
+
+export function hubSweepDisabled(preview: HubSweepPreview): boolean {
+  return preview.running || preview.pending;
+}
+
+export function hubSweepDoneLine(receipt: HubSweepReceipt): string {
+  if (receipt.pending !== null && receipt.audit !== null) {
+    return `已标好站主回归（末端 ${hubSweepHead12(receipt.pending)}）：supervisor 下一轮起回归，审计 ${receipt.audit}`;
+  }
+  if (receipt.pending !== null) return `已标好站主回归（末端 ${hubSweepHead12(receipt.pending)}）：supervisor 下一轮起回归`;
+  if (receipt.audit !== null) return `已标好站主回归：supervisor 下一轮起回归，审计 ${receipt.audit}`;
+  return '已标好站主回归：supervisor 下一轮起回归';
+}
