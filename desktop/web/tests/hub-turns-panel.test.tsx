@@ -84,8 +84,8 @@ describe('信件与回合切换', () => {
     const load: HubTurnsReader = () => Promise.resolve(envelope(data()));
     const { container } = render(<HubTurnsSwitch task="T072" load={load}>{letters}</HubTurnsSwitch>);
     const group = container.querySelector('[role="radiogroup"]') as HTMLElement;
-    expect(group.getAttribute('aria-label')).toBe('信件与回合');
-    expect(group.querySelectorAll('[role="radio"]')).toHaveLength(2);
+    expect(group.getAttribute('aria-label')).toBe('信件、回合与材料');
+    expect(group.querySelectorAll('[role="radio"]')).toHaveLength(6);
     expect(radio(container, '信件').getAttribute('aria-checked')).toBe('true');
     expect(radio(container, '回合').getAttribute('aria-checked')).toBe('false');
     fireEvent.click(radio(container, '回合'));

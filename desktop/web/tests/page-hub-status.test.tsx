@@ -205,7 +205,7 @@ describe('七端与信箱视图', () => {
     await flush();
     const drawer = document.querySelector('[role="dialog"]') as HTMLElement;
     const group = drawer.querySelector('[role="radiogroup"]') as HTMLElement;
-    expect(group.getAttribute('aria-label')).toBe('信件与回合');
+    expect(group.getAttribute('aria-label')).toBe('信件、回合与材料');
     expect(document.activeElement).toBe(Array.from(group.querySelectorAll('button')).find((item) => text(item) === '信件'));
     expect(drawer.querySelector('table[aria-label="T072 的回合"]')).toBeNull();
     fireEvent.click(Array.from(group.querySelectorAll('button')).find((item) => text(item) === '回合') as HTMLButtonElement);

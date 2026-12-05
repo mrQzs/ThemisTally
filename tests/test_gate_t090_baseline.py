@@ -81,8 +81,8 @@ TURN_READER = "getHubTurns"
 READ_CALL_WANT = "load(task,HUB_TURNS_LAST)"
 MSG_JOIN_RE = re.compile(r"\.messages\.join\(\s*['\"]\\n['\"]\s*\)")
 TABLE_LABEL_RE = re.compile(r"`\$\{\w+\} 的回合`")
-SWITCH_LABEL_RE = re.compile(r"aria-label=[\"']信件与回合[\"']")
-HIDDEN_RE = re.compile(r"hidden=\{(\w+)\s*!==\s*['\"](letters|turns)['\"]\}")
+SWITCH_LABEL_RE = re.compile(r"aria-label=[\"']信件、回合与材料[\"']")
+HIDDEN_RE = re.compile(r"hidden=\{(\w+)\s*!==\s*['\"](letters|turns|materials)['\"]\}")
 DEFAULT_VIEW_RE = re.compile(r"useState(?:<[^>]*>)?\(\s*['\"]letters['\"]\s*\)")
 HEADER_RE = re.compile(r"header:\s*['\"]([^'\"]+)['\"]")
 OBJECT_RE = re.compile(r"\{[^{}]*\}", re.S)
@@ -385,10 +385,10 @@ def test_s02_turns_panel_and_switch():
     if not DEFAULT_VIEW_RE.search(code):
         problems.append("切换应默认选中 [信件]（useState 的初值是 'letters'）")
     hidden = HIDDEN_RE.findall(code)
-    if sorted(kind for _, kind in hidden) != ["letters", "turns"] or len({name for name, _ in hidden}) != 1:
+    if sorted(kind for _, kind in hidden) != ["letters", "materials", "turns"] or len({name for name, _ in hidden}) != 1:
         problems.append("两个区各用一个 <div hidden={…}> 包住：信件区 hidden={view !== 'letters'}，回合区 hidden={view !== 'turns'}（同一个状态）")
     wrappers = [tag for tag in re.findall(r"<[A-Za-z][^<>]*>", code) if "hidden={" in tag]
-    if len(wrappers) != 2 or any(not tag.startswith("<div") or "className=" in tag or "class=" in tag for tag in wrappers):
+    if len(wrappers) != 3 or any(not tag.startswith("<div") or "className=" in tag or "class=" in tag for tag in wrappers):
         problems.append("两个 hidden 包裹层应是不带 class 的 <div hidden={…}>（作者样式的 display 会盖过 hidden）")
     # 回合面板：透传 load、读一次、三态、[重试]
     panel_attrs = _jsx_attrs(code, "HubTurnsPanel")

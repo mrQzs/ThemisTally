@@ -16,6 +16,8 @@ import {
 } from './hub-turns-logic';
 import { hubLetterName } from './hub-logic';
 import { minutesText } from '../readonly2/logs-hub-metrics-logic';
+import { HubReportsPanel } from './hub-ReportsPanel';
+import type { HubReportsSection } from './hub-reports-logic';
 
 export type HubTurnsReader = (task: string, last?: number) => Promise<Envelope<HubTurnsData>>;
 
@@ -50,7 +52,13 @@ const COLUMNS: readonly TableColumn<TurnRow>[] = [
 const OPTIONS = [
   { value: 'letters', label: '信件' },
   { value: 'turns', label: '回合' },
+  { value: 'oracles', label: '基准测试' },
+  { value: 'gates', label: '门禁' },
+  { value: 'audits', label: '审核' },
+  { value: 'rest', label: '其余' },
 ];
+
+const MATERIAL_SECTIONS: readonly HubReportsSection[] = ['oracles', 'gates', 'audits', 'rest'];
 
 function tokenCell(turn: HubTurn): ReactNode {
   const tokens = hubTurnTokens(turn);
@@ -132,17 +140,28 @@ export function HubTurnsPanel({ task, load = getHubTurns }: { task: string; load
 }
 
 export function HubTurnsSwitch({ task, load, children }: { task: string; load?: HubTurnsReader; children: ReactNode }) {
-  const [view, setView] = useState('letters');
-  const [opened, setOpened] = useState(false);
+  const [view, setView] = useState<'letters' | 'turns' | 'materials'>('letters');
+  const [section, setSection] = useState<HubReportsSection>('oracles');
+  const [turnsOpened, setTurnsOpened] = useState(false);
+  const [materialsOpened, setMaterialsOpened] = useState(false);
   const changeView = (value: string): void => {
-    setView(value);
-    if (value === 'turns') setOpened(true);
+    if (value === 'letters' || value === 'turns') {
+      setView(value);
+      if (value === 'turns') setTurnsOpened(true);
+      return;
+    }
+    const next = MATERIAL_SECTIONS.find((item) => item === value);
+    if (next === undefined) return;
+    setView('materials');
+    setSection(next);
+    setMaterialsOpened(true);
   };
   return (
     <div className="hub-turns-switch">
-      <SegmentedControl options={OPTIONS} value={view} onChange={changeView} aria-label="信件与回合" />
+      <SegmentedControl options={OPTIONS} value={view === 'materials' ? section : view} onChange={changeView} aria-label="信件、回合与材料" />
       <div hidden={view !== 'letters'}>{children}</div>
-      <div hidden={view !== 'turns'}>{opened && <HubTurnsPanel task={task} load={load} />}</div>
+      <div hidden={view !== 'turns'}>{turnsOpened && <HubTurnsPanel task={task} load={load} />}</div>
+      <div hidden={view !== 'materials'}>{materialsOpened && <HubReportsPanel task={task} section={section} />}</div>
     </div>
   );
 }
