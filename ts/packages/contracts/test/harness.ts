@@ -5,6 +5,7 @@ import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { afterAll } from "vitest";
 import { bunExecutable } from "@themis/base/native";
 
 const PROBES = resolve(dirname(fileURLToPath(import.meta.url)), "..", "probes");
@@ -159,6 +160,8 @@ writeFileSync(CONFIG_TS_SELECTOR, JSON.stringify({ schema_version: 1, readonly: 
 const DISPATCHER_TS_SELECTOR = join(SELECTOR_DIR, "dispatcher-ts.json");
 writeFileSync(DISPATCHER_TS_SELECTOR, JSON.stringify({ schema_version: 1, readonly: "ts", config: "ts", dispatcher: "ts", hub: "python" }));
 process.on("exit", () => rmSync(SELECTOR_DIR, { recursive: true, force: true }));
+// 第 243 轮：vitest 的 forks 池跑完一个文件就直接结束工作进程，exit 事件不来；每个文件导入一次本模块，在它的 afterAll 里删
+afterAll(() => rmSync(SELECTOR_DIR, { recursive: true, force: true }));
 
 /** 独立的 Python 进程里改 pi_dispatch 的 KERNEL_IMPL_PATH 再调 pd.main(argv)。JSON 的字符串与数组照样是 Python
  * 的字面量（孤立代理项写成 \udXXX，Python 读回来仍是孤立代理项，与命令行上的 argv 一样）。 */

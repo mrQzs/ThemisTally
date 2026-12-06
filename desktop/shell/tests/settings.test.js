@@ -36,8 +36,15 @@ const DEFAULTS = {
 const NOW = new Date(Date.UTC(2026, 0, 2, 3, 4, 5, 678));
 const STAMP = "20260102T030405678Z";
 
+const bases = [];
+test.after(() => {
+  for (const dir of bases) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function base() {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t028-settings-")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t028-settings-")));
+  bases.push(dir);
+  return dir;
 }
 
 function clone(value) {

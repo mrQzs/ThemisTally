@@ -19,9 +19,11 @@ let dir = "";
 let repo = "";
 let assets = "";
 let service: RunningService | null = null;
+const dirs: string[] = [];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "themis-ui-follow-real-"));
+  dirs.push(dir);
   repo = join(dir, "repo");
   assets = join(dir, "assets");
   mkdirSync(assets, { recursive: true });
@@ -44,7 +46,7 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  rmSync(dir, { recursive: true, force: true });
+  for (const each of dirs) rmSync(each, { recursive: true, force: true });
 });
 
 /** 起真的服务（真内核 scripts/pi_dispatch.py）。 */

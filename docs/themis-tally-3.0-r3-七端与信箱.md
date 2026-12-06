@@ -4561,6 +4561,39 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - A 段的 test_kit_hub 有一条 test_background_sweeps_wait_for_the_rehearsal_checks_of_active_candidates 失败过一次（.sweep 的 DirLock 报“锁被占用（持有者 未知）”），单跑 3 次都过；本轮没碰 sweep_window、DirLock 与它的等待时长，当成偶发，R 段与提交后的检查再看（见检查）。
   - hub-j3.ts J05 的命令跑 hub-handoff，未提交的内核下基线就过不了（退出 3），放到提交之后的 r242_final.sh 里补跑。
 
+### 第 243 轮：测试漏删的临时目录（候选 #122①）——pytest 会话的子进程临时目录指到 basetemp 底下，冻结门禁里内嵌的 Node 探针不再往系统临时目录里漏；desktop/shell 四份用例、ts 的 ui 包三份与契约两处删掉自己建的目录
+
+- **起因**：12-03 C 盘两次写满（T095 的基线核验红在 ENOSPC），其中约 1.2 GB 是系统临时目录 Temp/2 下 2.9 万个测试建了没删的目录，现在靠每 15 分钟一次的计划任务“ThemisTally disk guard”兜着。第 239 轮查过位置没改（r239 记录的“#122① 只查不改”）。本轮在没改的基线（359d5f0d）上按创建时刻数了一遍（ui/temp_leaks.py，只读）：整套门禁跑一遍在系统临时目录里新留 294 个门禁与守卫认的目录（t028-api 78、themis-ui 72、t028-settings 47、t025-args、t033-gate-api、t035-gate-api 各 11……），desktop/shell 的 npm test 一遍 90 个，ts 的 ui、base、dispatcher 三个包一遍 76 个，契约每个导入 harness.ts 的文件一个 themis-selector。
+- **改法**（只加清理，断言与期望值一条没动；不改内核、不改门禁文件）：
+  - tests/conftest.py 加 pytest_configure 钩子（trylast，排在 tmpdir 插件之后）：子进程的 TEMP、TMP、TMPDIR 指到 basetemp 下的 tmp。门禁的探针起 Node 时不带 env，继承本进程的环境，mkdtemp 落进 basetemp，由 pytest 自己清（缺省留最近 3 次会话，命令行给的 basetemp 在下一次开跑时清空）。本进程的 tempfile 在改环境变量之前先取一次、照旧是系统临时目录：第一版连它一起换，P1 里 test_dispatch 红了 7 条（模块级 mkdtemp 的 WORK 下建仓库与 git worktree，basetemp 在 scratchpad 里时路径长出 90 个字符，git 报 Filename too long 与 '$GIT_DIR' too big；缺省的 pytest-of-<用户>/pytest-N 也要长出 44 个）。用钩子、不用 autouse 夹具：python_probe 的采样器（op_hub_audit_samples）按名单手搭 autouse 夹具，钩子不进那张名单，采样器也不跑 pytest，名单不用同步（第 239 轮的 AUTOUSE_CHANGED 就是这么来的）。
+  - desktop/shell/tests 的 settings.test.js（t028-settings）、shellapi.test.js（t028-api）、shellprotocol.test.js（t030-proto）、shellshape.test.js（t028-shape，第 239 轮的清单里没有，本轮数出来的）：建目录的辅助函数把目录记进模块级的数组，照 detect.test.js、host.test.js 的写法用 test.after 在文件末尾一起删。
+  - ts/packages/ui/test/kernel-real.test.ts（themis-ui-real）与 follow-real.test.ts（themis-ui-follow-real，同一个毛病，本轮数出来的）：beforeEach 每条建一个、afterAll 原来只删最后一个，改成每个都记下、afterAll 全删。routes-auth.test.ts（themis-ui-auth3、themis-ui-auth7）：T099 落地之后（变基到 b10c34d6）补上，两个 describe 各把目录记下，afterAll 在 runner.shutdown() 之后删。
+  - ts/packages/contracts/test/harness.ts（themis-selector）：模块加载时建的选择文件目录原来只在 process 的 exit 事件里删；vitest 的 forks 池跑完一个文件就直接结束工作进程，exit 事件不来。每个文件导入一次本模块，在模块里登记 afterAll 删它（exit 那一行留着）。hub-shadow.contract.test.ts（themis-contract-idx、shadow-skip-*、wtr-*，每遍 18 个，C3 数出来的）：别的用 repo-fixtures 的文件都在 afterAll 里调 removeCreated，只有它没调，补上。
+- **钉住面**：gate_readers 查过改的 10 个文件：conftest.py 有 17 份门禁只在说明与注释里提到（没有按字节冻结、没有钉内容）；kernel-real、follow-real、routes-auth 由 t016–t021、t031、t042、t072、t073、t076 按要点查（路由名表、toBe(19)、不带 cookie 一律 401、不许 skip、only、todo，都在）；settings、shellapi、shellprotocol、shellshape 由 t028、t030、t033、t035 点名在位，tests/** 只查 require('electron')、ipcMain.on、ipcRenderer.send；contracts 的 harness.ts 与 hub-shadow 门禁没人读（t020、t091 读的是 ui 包的同名文件）。ts/mutations 的锚点 328 份、失效 0（hub-shadow.ts.json 指着的行没动；conftest.py 有 gate-memo、gate-regex-literals 两份锚点，只追加没改原行）。
+- **防回退**：ui/temp_leaks.py（mark 记下时刻；since 列出这之后创建、此刻还在的顶层条目，按 mkdtemp 前缀分组，watched 是门禁与磁盘守卫认的 t+三位数字+短横、themis- 两种，--fail 时 watched 大于 0 退出 1）。只读、只看名字与创建时刻，守卫删掉的旧条目、开跑前就有的条目都不影响计数。不进仓库、不进整套门禁的热路径：r243_verify.sh 每一段前后各调一次，以后的核验脚本从它复制就带着。在车道里跑才准：车道外别的代理同时跑的单个测试也会算进来（本轮就数到第 242 轮的 themis-contract-r242-*、别处的 themis-selector，按创建时刻分散、门禁跑完之后还在出，认得出来）。
+- **检查**（ui/r243_verify.sh，lint "r243_verify.sh: ok"；每段在重活车道里单独排，多次给主任务的检查让道后重排）：
+  - 12-04，基线 359d5f0d：B0（改前，工作区干净）desktop/shell 403 过、ts 的 ui+base+dispatcher 78 份 630 过、采样契约 11 份 43 过、整套门禁基准 1581 过（20 分 17 秒）；A（改后 8 个文件）锚点 328 条失效 0、tsc 0 错、守护测试 28 过、test_kernel_impl 196 过、conftest 自己的四份 20 过、shell 403 过、ui 78 份 630 过、采样 11 份 43 过；G（改后）整套门禁基准 1581 过（20 分 45 秒）；C1 35 份里 1 份 1 条失败（463 过，hub-sweep 的一处 ts-node 重放，单独重跑通过）、C2 36 份 678 过 2 跳过、C3 35 份 717 过；P1 7 条失败（那一遍的日志已被后一次覆盖，原因没留下）、P2 439 过、P3 789 过 3 跳过 5 败、P4 673 过 3 跳过。
+  - 12-05，变基到 b10c34d6（T099 落地）之后补 routes-auth 与 hub-shadow 的清理：A 段重跑（shell 403 过、ui 80 份 638 过、采样 11 份 43 过），X 段 hub-shadow 与 hub-sweep 两份 17 过；再变基到 6c6ac882（T100 落地）与 5fdd499a（T102 落地），P1–P4 在新基线上重跑：P1 1026 过（10 分 41 秒）、P2 439 过、P3 789 过 3 跳过 5 败、P4 673 过 3 跳过。
+  - P3 的 5 条失败是 3 条基线老红用例（test_codekit01_fixtures.py 两条各含 2 个子用例、test_kit_v280.py 一条，候选 #133），两处基线上都一样，留给第 244 轮。
+  - G 段在 5fdd499a 上跑过三遍：16:28 那遍进车道 77 秒后站主让道给 T101 的落地预演、被杀掉（in-lane exit 3840，finally 没跑，在 desktop/web/gate-probe 留下两个探针文件，目录被 .gitignore 忽略）；18:12 那遍 59 条失败、1547 过，失败全部是夹具 rmdir 那个遗留目录；把遗留目录挪到 ui/stale-gate-probe-1206（两个文件保留）之后，12-06 19:55 在同一棵树上重跑 1606 过（18 分 46 秒）。
+  - 提交之前把基线从 5fdd499a 挪到内核第 241、242 轮之上（reset --keep，10 个改动带过去），G 再跑一遍：整套门禁基准 1623 过（19 分 15 秒）；系统临时目录新留 0 个；落进 <basetemp>/tmp 196 个（守卫认的 194 个）；最终基线上锚点 337 条、失效 0。
+  - 提交之后跑 ui/r243_final.sh（锚点、tsc、守护测试、test_kernel_impl、conftest 四份、读 r3 文档的 7 份门禁、desktop/shell、ui+base+dispatcher、hub-shadow，最后看工作区干净；结果在 round243/final.txt）。
+- **前后对照**（改前取 12-04 的 B0；改后的门禁取 12-06 19:55 的 G，shell、ui 与采样取 12-05 08:11 的 A；数的是系统临时目录里新出现、此刻还在的顶层条目里守卫认的那些）：
+
+| 一遍 | 改前 | 改后 |
+|---|---|---|
+| 整套门禁基准 | 1581 过，新留 294 个 | 1606 过，新留 0 个；落进 <basetemp>/tmp 194 个 |
+| desktop/shell npm test | 403 过，新留 90 个 | 403 过，新留 4 个（t068-api 3、t068-missing 1） |
+| ts 的 ui+base+dispatcher | 630 过，新留 76 个 | 638 过，新留 70 个（themis-ui，服务进程建的） |
+| 采样契约 11 份 | 43 过，新留 10 个（themis-selector） | 43 过，新留 0 个（另有一个 .tmp，守卫不认） |
+- **错题本 #44**：T099 在本轮核验期间落地（themis-3.0 到 b10c34d6），改过 routes-auth.test.ts、kernel-runner.test.ts 等，没碰本轮的另外 9 个文件；变基（工作区的改动随 reset --keep 带过去）之后补 routes-auth 的清理。T100（执行端在办）的合同只在检查命令里跑 routes-auth.test.ts，可改范围与门禁 t100 都不碰本轮的文件。结论：不受影响。
+  - 12-06：T101、T102、T103 先后落地（themis-3.0 到 ec0f0008，改 desktop/web 与门禁 t100、t101、t103），内核第 241、242 轮随后落地（改 scripts/kit_hub.py、kit_roles.py、pi_dispatch.py 与 ts/packages 的 hub、dispatcher、contracts、config），两边都不碰本轮的 10 个文件；基线从 5fdd499a 挪到 241+242 之上之后整套门禁与提交后的检查重跑（见检查）。结论：不受影响。
+- **没做**：
+  - desktop/shell/tests/packagedservice.test.js（t068-api 每遍 3 个、t068-missing 1 个）：t068 门禁 S09 照 t030 的 SRC_FORBIDDEN 不许这个文件出现 rm、rmSync、unlink 这类写法（连注释），补 fs.rmSync 就红；换 rmdirSync、fs["rmSync"]、子进程 rd 都是绕开那条规则，没做。站主定：照 11-12 收窄 settings.js 的做法给这个文件放开 rmSync（门禁一行），或把建目录挪进 tests/ 下一个新的辅助模块（删除写在那里）。
+  - themis-ui（每遍 ui 包 69 个，空目录）：服务进程的 KernelRunner 在系统临时目录建的私有根目录（ts/packages/ui/src/kernel.ts:138），只在 shutdown() 时删；*-real 用例的 afterEach 用 kill() 收服务（Windows 上是 TerminateProcess），根目录就留下了。产品侧的方案见交回，本轮不改产品代码。经 pytest 门禁跑的那一份（t042 等起的 vitest）已经被 conftest 收进 basetemp。
+  - 本进程 tempfile 建的、不归测试删的：test_dispatch 模块级的 WORK（pi-dispatch-e2e-，只在跑到它的收尾用例时删）；调度器 run 在领取之后、起执行器之前失败或被杀时留下的 pi-attach-；hub 的 runPd 被杀时留下的 themis-run-pd-。前两个不是守卫认的前缀；后两个是产品代码，留作候选。
+  - 用 AGENTS.md 给 Codex 沙箱写的 --basetemp=.agent/runs/_tmp/pytest 跑 pytest 时，子进程的临时目录跟着进了仓库（.agent/runs 被 Git 忽略）；README 要求 basetemp 在任何仓库之外，那种跑法下 test_kernel_impl 本来就有两条按设计红，本轮之后可能多出子进程一侧类似的假红，没量。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

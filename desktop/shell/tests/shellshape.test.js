@@ -97,8 +97,14 @@ function fieldLiterals(owner, field) {
   return [];
 }
 
+const bases = [];
+test.after(() => {
+  for (const dir of bases) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function makeApi() {
   const b = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t028-shape-")));
+  bases.push(b);
   const userData = path.join(b, "userData");
   fs.mkdirSync(userData);
   const chooser = { dir: null, file: null };

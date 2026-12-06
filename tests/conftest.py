@@ -20,6 +20,7 @@ import inspect
 import os
 import re
 import sys
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -54,6 +55,21 @@ def no_ambient_quizs(monkeypatch):
     这些变量的新会话里跑才发现）。子进程继承的也是清过的环境。"""
     for name in ("QUIZS_CMD", "QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.hookimpl(trylast=True)  # 排在 tmpdir 插件的 pytest_configure 之后：_tmp_path_factory 由它建
+def pytest_configure(config: pytest.Config) -> None:
+    """第 243 轮（候选 #122①）：子进程的临时目录（TEMP、TMP、TMPDIR）指到 basetemp 下的 tmp。
+    冻结的门禁里内嵌的 Node 探针 mkdtemp 之后不删，整套门禁跑一遍在系统临时目录里留下几百个目录（12-03 C 盘两次写满）；
+    子进程继承环境，探针写进 basetemp，由 pytest 自己清（缺省留最近 3 次会话，命令行给的 basetemp 在下一次开跑时清空）。
+    本进程的 tempfile 不跟着换：用例按系统临时目录的长度排路径（test_dispatch 在模块级 mkdtemp 的目录里建仓库与
+    git worktree），换到 basetemp 底下（缺省的 pytest-of-<用户>/pytest-N，或命令行给的目录）会超过 Windows 的路径上限。
+    用钩子、不用 autouse 夹具：python_probe 的采样器按名单手搭 autouse 夹具，名单一变就一条也不采。"""
+    tempfile.gettempdir()  # 先定下本进程的临时目录（tempfile 只在第一次取时读环境变量），下面改的只给子进程
+    temp = config._tmp_path_factory.getbasetemp() / "tmp"
+    temp.mkdir(exist_ok=True)
+    for name in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[name] = str(temp)
 
 
 #: 第 186 轮：全量回归（R01）一次点名四十多份门禁（T048 的 47 份 1748 秒，每份约 37 秒），同一棵树上 31 份各跑一遍整套

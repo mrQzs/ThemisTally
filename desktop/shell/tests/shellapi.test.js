@@ -10,10 +10,16 @@ const { createShellApi } = require("../src/shellapi.js");
 
 const HOMEPAGE = "https://github.com/mrQzs/ThemisTally";
 
+const bases = [];
+test.after(() => {
+  for (const dir of bases) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function makeHarness(over) {
   const opts = over || {};
   const failingSave = opts.failingSave === true;
   const b = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t028-api-")));
+  bases.push(b);
   const userData = path.join(b, "userData");
   fs.mkdirSync(userData);
   const realStore = createSettingsStore({ dir: userData });

@@ -13,8 +13,14 @@ const cpm = fs.readFileSync(HEADERS_TS, "utf8").match(/export const CSP =\s*"([^
 assert.ok(cpm, "headers.ts 里解析不出 CSP 常量");
 const CSP = cpm[1];
 
+const bases = [];
+test.after(() => {
+  for (const dir of bases) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function makeRoot() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t030-proto-")));
+  bases.push(base);
   const root = path.join(base, "root");
   fs.mkdirSync(path.join(root, "assets"), { recursive: true });
   fs.mkdirSync(path.join(root, "licenses"), { recursive: true });

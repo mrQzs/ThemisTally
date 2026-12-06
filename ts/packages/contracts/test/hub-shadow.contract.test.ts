@@ -25,7 +25,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { fullAttempt } from "./attempt-fixtures.ts";
 import { BUN, PYTHON as PYTHON_IMPL, REPO, removeDir, runBatch, runLauncherCli, runPythonCli, scratchDir } from "./harness.ts";
 import { type Tagged, fromTagged, toTagged } from "../src/tagged.ts";
-import { LF, newRepo, normalize, put } from "./repo-fixtures.ts";
+import { LF, newRepo, normalize, put, removeCreated } from "./repo-fixtures.ts";
 
 const CR = String.fromCharCode(13);
 const BSLASH = String.fromCharCode(92);
@@ -35,7 +35,10 @@ const TOOL = resolve(REPO, "ts", "packages", "contracts", "tools", "hub-shadow.t
 const BASE = "b".repeat(40);
 const AT = "2026-10-31T00:00:00Z";
 const ROOT = scratchDir("shadow");
-afterAll(() => removeDir(ROOT));
+afterAll(() => {
+  removeDir(ROOT);
+  removeCreated();
+});
 
 const sha256 = (bytes: Buffer | string): string => createHash("sha256").update(bytes).digest("hex");
 const meta = (msgId: string, from: string, to: string, task: string, type: string): Map<string, string> =>

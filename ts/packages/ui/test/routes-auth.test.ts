@@ -154,9 +154,10 @@ const NEW_ROUTE_EXAMPLES: Readonly<Record<string, { readonly method: string; rea
 describe("第 3 片新路由都要会话（T17）", () => {
   let hubApp: App;
   let runner: KernelRunner;
+  let dir = "";
 
   beforeAll(() => {
-    const dir = mkdtempSync(join(tmpdir(), "themis-ui-auth3-"));
+    dir = mkdtempSync(join(tmpdir(), "themis-ui-auth3-"));
     // 真执行器（本用例不起作业也不订阅，run() 不会被调用；jobRoutes 要的是 KernelRunner，eventRoutes 收 RunKernel）
     runner = new KernelRunner({ repo: dir, python: process.execPath, kernel: join(dir, "no-such-kernel") });
     const hub = new EventHub({ repo: dir, runner });
@@ -171,6 +172,7 @@ describe("第 3 片新路由都要会话（T17）", () => {
 
   afterAll(async () => {
     await runner.shutdown();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   const hit = (method: string, path: string, cookie?: string): Promise<Response> =>
@@ -203,9 +205,10 @@ const ENTRY_ROUTE_EXAMPLES: Readonly<Record<string, { readonly method: string; r
 describe("第 7 片录入路由也要会话（T17）", () => {
   let entryApp: App;
   let runner: KernelRunner;
+  let dir = "";
 
   beforeAll(() => {
-    const dir = mkdtempSync(join(tmpdir(), "themis-ui-auth7-"));
+    dir = mkdtempSync(join(tmpdir(), "themis-ui-auth7-"));
     // 真执行器（本用例不起作业，run() 不会被调用；jobRoutes 要的是 KernelRunner）
     runner = new KernelRunner({ repo: dir, python: process.execPath, kernel: join(dir, "no-such-kernel") });
     const jobs = new JobTable();
@@ -219,6 +222,7 @@ describe("第 7 片录入路由也要会话（T17）", () => {
 
   afterAll(async () => {
     await runner.shutdown();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   const hit = (method: string, path: string, cookie?: string): Promise<Response> =>
