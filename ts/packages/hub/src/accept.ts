@@ -2,15 +2,15 @@
 // bump_contract_version、set_contract_base、accept_gate_pre。改 ts、写合同与证据、记账本、提交门禁的基准测试。
 // deps 只给契约用（themistally-15 定的，设计稿第 8.8 节）：契约把用例当时换掉的 run_pd、contract_requirements、budget_problems、
 // revalidate_contract 照记录注入；真的 revalidate 里调的也走传进来的 deps。生产调用方不传。
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { utcCompact } from "@themis/base/clock";
 import { readText, writeText } from "@themis/base/fsutil";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyPercentD, pyReprValue, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
-import { pyDecodeUtf8Replace } from "@themis/base/pyio";
+import { PyUnicodeDecodeError, pyDecodeUtf8Replace, pyReadText } from "@themis/base/pyio";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
-import { purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
+import { firstLinkComponent, purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
 import { D, S, pyLstrip, pyRegex, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { runSupervised } from "@themis/base/supervise";
 import { executorLine, hubBindings } from "./bindings.ts";
@@ -22,6 +22,8 @@ import {
 import { type LaneDeps, REAL_LANE_DEPS, baselineMismatches, checkedInLane, checksSeconds } from "./heavy.ts";
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
+import { POSITIVE_PATCH_FILE, type PositiveDeps, positiveCheck } from "./positive.ts";
+import { REAL_GATE_POST_DEPS } from "./gatepost.ts";
 import { nextContractVersion } from "./prompt.ts";
 import { kernelPytest, kernelPytestEnv, runPd } from "./runpd.ts";
 import { gateFile, relativeTo as relative } from "./taskstate.ts";
@@ -108,9 +110,64 @@ export async function revalidateContract(hub: Hub, ts: PyDict, deps: ContractDep
   return problems;
 }
 
+/** Path.is_file()：跟着链接走，读不到就是假。 */
+function isFileAt(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 第 241 轮（候选 #127）：kit_hub.CONTRACT_FILE_LIMIT：合同按文件交（contract_md_file）时文件的大小上限（字节）。T099 的四版合同 80–90 KB。 */
+export const CONTRACT_FILE_LIMIT = 1048576;
+
+/**
+ * kit_hub.contract_file_text（第 241 轮，候选 #127）：contract_md_file 指的合同文件的全文，交回 [全文, 不收的原因]。路径规矩照 mutation_spec_file：
+ * 工作目录里的相对路径（不许绝对路径、盘符、..），路径上每一级都不许是符号链接或联接，是普通文件，不超过 CONTRACT_FILE_LIMIT 字节，UTF-8（换行照 read_text 规整）。
+ */
+export function contractFileText(workspace: string | null, named: PyValue): [string | null, string | null] {
+  if (typeof named !== "string" || !pyStrip(named)) return [null, `contract_md_file 要是工作目录里合同文件的相对路径（非空字符串），收到的是 ${pyReprValue(named)}`];
+  if (workspace === null) return [null, "合同端的工作目录没有记录，读不到 contract_md_file：这一次改用 contract_md 交全文"];
+  let link: string | null;
+  try {
+    link = firstLinkComponent(workspace, named);
+  } catch {
+    return [null, `contract_md_file 只能是工作目录里的相对路径（不许绝对路径、盘符或 ..），收到的是 ${pyReprValue(named)}`];
+  }
+  if (link !== null) return [null, `contract_md_file 的路径上 ${link} 是符号链接或联接，不收：合同文件直接写在工作目录里`];
+  const path = purePathStr(workspace, named);
+  let size: number;
+  try {
+    const info = statSync(path);
+    if (!info.isFile()) throw new Error("not a file");
+    size = info.size;
+  } catch {
+    return [null, `contract_md_file 指的 ${named} 不在工作目录里，或者不是普通文件`];
+  }
+  if (size > CONTRACT_FILE_LIMIT) return [null, `contract_md_file 指的 ${named} 有 ${size} 字节，超过上限 ${CONTRACT_FILE_LIMIT} 字节`];
+  try {
+    return [pyReadText(path), null];
+  } catch (error) {
+    if (!(error instanceof PyUnicodeDecodeError)) throw error;
+    return [null, `contract_md_file 指的 ${named} 不是合法的 UTF-8`];
+  }
+}
+
+/** kit_hub.contract_source：合同全文：内联的 contract_md，或 contract_md_file 指的文件（二选一，第 241 轮），文件在合同端的工作目录（base worktree）里。 */
+export function contractSource(ts: PyDict, output: PyValue): [PyValue, string | null] {
+  const named = pyGet(output, "contract_md_file");
+  if (named === null) return [pyGet(output, "contract_md"), null];
+  if (pyGet(output, "contract_md") !== null) return [null, "contract_md 与 contract_md_file 只给一样（合同长时只给文件）"];
+  const record = pyGet(pyItem(ts, "workspaces"), "base");
+  const path = pyTruthy(record) ? pyGet(record, "path") : null;
+  return contractFileText(pyTruthy(path) ? pyStrValue(path) : null, named);
+}
+
 /** 合同端交的合同：首行、版本号、Identity 与粗体编号的规整、站主决定段，写成新版本（还没核验过的同号重交时旧稿进 evidence）。 */
 export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps: ContractDeps = REAL_DEPS): Promise<string[]> {
-  const given = pyGet(output, "contract_md");
+  const [given, sourceProblem] = contractSource(ts, output);
+  if (sourceProblem !== null) return [sourceProblem];
   if (typeof given !== "string" || !pyStrip(given)) return ["输出里没有 contract_md（合同 Markdown 全文）"];
   const [version, redraft] = nextContractVersion(ts);
   const header = `# TASK: ${pyStrValue(pyItem(ts, "contract_task"))}`;
@@ -202,18 +259,30 @@ async function collectOnly(workspace: string, file: string): Promise<[number, st
   }
 }
 
-/** 门禁端只能新增 tests/test_gate_<t>_baseline.py；内核提交、挂引用、改合同 base_sha、跑 baseline。 */
-export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, deps: ContractDeps = REAL_DEPS): Promise<string[]> {
+/**
+ * 门禁端只能新增 tests/test_gate_<t>_baseline.py；内核提交、挂引用、改合同 base_sha、跑 baseline。
+ * 第 241 轮：output 是门禁端这一回合的输出，给了就核验正例（positiveCheck）；不给（直接调用的旧用例）不核验。
+ */
+export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, deps: ContractDeps = REAL_DEPS, output: PyValue = null,
+  positiveDeps: PositiveDeps = REAL_GATE_POST_DEPS): Promise<string[]> {
   const changes = workspaceStatus(workspace);
   const expected = gateFile(ts, "baseline");
   if (!changes.length) return [`门禁草稿 worktree 里没有新增文件：要新增 ${expected}`];
-  const bad = changes.filter(([status, path]) => status !== "??" || path !== expected).map(([, path]) => path);
+  // 第 241 轮：工作目录根下的正例补丁也可以新增（positive_patch_file），它不进仓库，内核核验时存档
+  const bad = changes.filter(([status, path]) => status !== "??" || (path !== expected && path !== POSITIVE_PATCH_FILE)).map(([, path]) => path);
   if (bad.length) return [`只能新增 ${expected}，不能改动别的文件：${bad.slice(0, 8).join(", ")}`];
+  if (!isFileAt(purePathStr(workspace, expected))) return [`门禁草稿 worktree 里没有新增文件：要新增 ${expected}`];
   // 基准测试要“收集得到、在断言上失败”：语法错误或模块级导入失败的测试在基线上也是失败，不先挡下就会被当成合格的基准锁进禁改路径
   const [collected, collectOut] = await collectOnly(workspace, expected);
   if (collected !== 0) {
     return [`${expected} 收集失败（pytest --collect-only 退出码 ${collected}：语法错误、模块级导入失败或没有用例；被测的新符号要在用例函数里再 import）：${LF}`
       + tail(collectOut, 15n)];
+  }
+  let positive: PyDict | null = null;
+  if (output !== null) { // 第 241 轮（候选 #126 想法②）：正例在提交之前核验，没过就当场退回，不升版、不挂引用
+    const [positiveProblems, record] = await positiveCheck(hub, ts, workspace, output, positiveDeps);
+    if (positiveProblems.length) return positiveProblems;
+    positive = record;
   }
   const hotfix = pyGet(ts, "hotfix");
   const previous = pyGet(pyTruthy(hotfix) ? hotfix : new Map(), "previous_oracle");
@@ -229,6 +298,7 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
   git(["update-ref", ref, sha], hub.repo);
   dict(pyItem(pyItem(ts, "workspaces"), "gate")).set("commit", sha);
   ts.set("oracle", new Map<string, PyValue>([["sha", sha], ["ref", ref], ["files", [expected]], ["locked", false]]));
+  if (positive !== null) dict(pyItem(ts, "oracle")).set("positive", positive);
   await hub.appendEvent("oracle.committed", [["task", task], ["sha", sha], ["ref", ref]]);
   if (pyTruthy(previous)) { // 热修补：把测试差异留给重做的一审（审核端只看这一份差异）
     const diff = git(["diff", previous as string, sha, "--", expected], hub.repo);

@@ -1,5 +1,5 @@
 {
-  "description": "门禁端交差（七端改造第 1 条，第 98 轮）：交给协调人的信、report.md 与 state.md 的全文；战后另交变异清单文件名、没法变异的文件与候选缺陷。变异清单只交文件（mutation-spec.json），不内联。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
+  "description": "门禁端交差（七端改造第 1 条，第 98 轮）：交给协调人的信、report.md 与 state.md 的全文；战前另交静态断言的用例与正例补丁文件名（第 241 轮）；战后另交变异清单文件名、没法变异的文件与候选缺陷。变异清单只交文件（mutation-spec.json），不内联。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
   "type": "object",
   "additionalProperties": false,
   "required": ["letter", "report", "state"],
@@ -22,6 +22,12 @@
     },
     "report": {"type": "string", "minLength": 1, "description": "report.md 全文"},
     "state": {"type": "string", "description": "state.md 全文"},
+    "static_tests": {
+      "type": "array",
+      "description": "第 241 轮，战前：基准测试里静态断言（读源文件找键、正则、文案的那类）用例的 pytest 节点名，写成 tests/test_gate_tNNN_baseline.py::用例名；内核在基线加正例补丁的副本上只跑这些，要全过。没有静态断言写 []",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "positive_patch_file": {"type": "string", "const": "positive.patch", "description": "第 241 轮，战前：正例补丁写在工作目录根下的这个文件里（git diff 的格式，打在基线上，只实现合同写死的片段）；static_tests 不空时必给"},
     "mutation_spec_file": {"type": "string", "const": "mutation-spec.json", "description": "战后：变异清单写在工作目录根下的这个文件里"},
     "unmutated": {
       "type": "array",

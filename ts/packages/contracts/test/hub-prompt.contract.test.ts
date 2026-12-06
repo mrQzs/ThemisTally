@@ -101,6 +101,7 @@ const TESTS = [
   "test_an_audit_turn_hands_in_through_deliver", "test_downstream_notes_ride_along_to_every_later_turn",
   "test_the_prompt_says_how_to_hand_in", "test_unreadable_lines_are_not_counted_as_unreadable_deliveries",
   "test_the_redo_prompt_after_a_budget_stop_says_what_is_already_in_the_workspace", // 第 229 轮
+  "test_the_first_review_reads_the_static_assertions_against_the_positive_patch", // 第 241 轮：一审的输入带上门禁端交的正例
 ];
 /** 当时的结果与 Python 重放对不上的用例（第一次跑出来的清单，覆盖审计里记 PARTIAL）；多了少了都要看过再改。 */
 // 改过 HERE、换过 read_text 的两条另有手写的对照；经 Engine 的三条多回合之后文件已变，记 PARTIAL

@@ -126,6 +126,8 @@ export const QUIZS_WORKTREE_BUDGETS: readonly (readonly [string, bigint])[] = [
   ["max_requests", 160n], ["max_tool_calls", 128n], ["max_input_bytes", 2097152n], ["max_response_bytes", 8388608n], ["max_object_bytes", 8388608n],
 ];
 export const QUIZS_WORKTREE_POSTS = ["gate"];
+/** kit_roles.QUIZS_DRAFT_TOOLS（第 241 轮）：有原生组件时走工作区模式、另给这几样工具的岗位：合同端在 quizs 上另有 edit、write，只写合同草稿；预算照旧用读仓库的那一份。 */
+export const QUIZS_DRAFT_TOOLS: Readonly<Record<string, readonly string[]>> = { contract: ["edit", "write"] };
 /** claude 的 --effort 取值（claude --help，2026-11-12 核对）。 */
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** pi_dispatch.FALLBACK_THINKING_LEVELS。 */

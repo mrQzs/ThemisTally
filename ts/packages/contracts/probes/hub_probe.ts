@@ -58,7 +58,7 @@ import {
   streamEvents, turnCostUsd,
 } from "@themis/hub/audit";
 import { boundSpec, executorLine, hubBindings } from "@themis/hub/bindings";
-import { isolationEvent, quizsBudgetStop, quizsLiveFiles, quizsUnready } from "@themis/hub/quizs";
+import { auditQuizsStream, isolationEvent, quizsBudgetStop, quizsLiveFiles, quizsLiveTree, quizsUnready } from "@themis/hub/quizs";
 import * as constants from "@themis/hub/constants";
 import {
   answersQuestion, budgetProblems, contractDigest, contractGateCompat, contractPaths, contractRequirements, decisionsSection, dodCoverageProblems, externalFactProblems,
@@ -97,6 +97,9 @@ import {
 } from "@themis/hub/exec";
 import { PySet } from "@themis/base/pyset";
 import { copyTreeTimes } from "../src/tree-times.ts";
+import { positiveCheck, positiveExempt, positiveFailures, positiveFieldsProblem, positiveScrub } from "@themis/hub/positive";
+import { lastPlan, redeliveryLimit } from "@themis/hub/redeliver";
+import { contractFileText, contractSource } from "@themis/hub/accept";
 
 type Result = Record<string, unknown>;
 
@@ -344,6 +347,9 @@ async function auditCall(request: Record<string, unknown>, fromTagged: (tagged: 
       case "audit_pi_stream":
         value = auditPiStream(lines(args[0]), args[1] as PyValue, optional(args[2]), optional(args[3]));
         break;
+      case "audit_quizs_stream": // 第 241 轮：合同端撞上单次输出上限的提示
+        value = auditQuizsStream(lines(args[0]), args[1] as PyValue);
+        break;
       case "pi_reach_problem":
         value = piReachProblem(text(args[0]), args[1] as PyValue, text(args[2]), optional(args[3]));
         break;
@@ -382,6 +388,15 @@ export function hubPrompt(request: Record<string, unknown>, fromTagged: (tagged:
   const givenRoster = (request["roster"] ?? {}) as Record<string, constants.RosterSpec>;
   const savedRoster = Object.keys(givenRoster).map((name) => [name, Object.hasOwn(roster, name) ? roster[name] : undefined] as const);
   Object.assign(roster, givenRoster);
+  // 第 241 轮：给了 quizs_env 时，调用期间 QUIZS_* 与 QUIZS_NATIVE 照它设（没给的去掉），调用完还原：原生组件在不在决定合同端走不走工作区模式
+  const quizsEnv = request["quizs_env"] as Record<string, string | null | undefined> | undefined;
+  const envNames = ["QUIZS_CMD", "QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION", "QUIZS_NATIVE"];
+  const savedEnv = quizsEnv === undefined || quizsEnv === null ? [] : envNames.map((name) => [name, process.env[name]] as const);
+  for (const [name] of savedEnv) {
+    const wanted = quizsEnv?.[name];
+    if (wanted == null) delete process.env[name];
+    else process.env[name] = wanted;
+  }
   if (typeof request["started"] === "string") writeFileSync(request["started"], ""); // 契约用：调用之前写一个标记，另一个进程据此掐时机
   try {
     let value: PyValue;
@@ -438,7 +453,7 @@ export function hubPrompt(request: Record<string, unknown>, fromTagged: (tagged:
         value = inputPath(new Hub(textOf(a)), optionalText(b), c as PyValue);
         break;
       case "snapshot_manifest":
-        value = snapshotManifest(textOf(a), b === true, c === true); // 第 156 轮：第二个参数是仓库视图；第 198 轮：第三个是工作区模式
+        value = snapshotManifest(textOf(a), b === true, c === true, typeof d === "string" ? d : "gate"); // 第 156 轮：第二个参数是仓库视图；第 198 轮：第三个是工作区模式；第 241 轮：第四个是岗位
         break;
       case "quizs_live_files":
       case "quizs_unready": { // 第 156 轮：QUIZS_* 环境照请求设（没给的去掉），调用完还原
@@ -478,8 +493,12 @@ export function hubPrompt(request: Record<string, unknown>, fromTagged: (tagged:
         value = new Map<string, PyValue>([["posts", [...bindings.keys()].sort()], ["specs", specs], ["executor", [triple === null ? null : [...triple], line]]]); // 第 216 轮：按角色写时没有三元组
         break;
       }
-      case "turn_prompt":
-        value = turnPrompt(new Hub(textOf(a)), dictOf(b), textOf(c), textOf(d), e as PyValue[], textOf(f), g as PyValue, optionalText(h), i as PyValue, j as PyValue);
+      case "turn_prompt": // 第 241 轮：第 11 个参数（可以不给）是这一回合比名册短的时限
+        value = turnPrompt(new Hub(textOf(a)), dictOf(b), textOf(c), textOf(d), e as PyValue[], textOf(f), g as PyValue, optionalText(h), i as PyValue, j as PyValue,
+          args.length > 10 && args[10] !== null ? Number(args[10]) : null);
+        break;
+      case "quizs_live_tree": // 第 241 轮
+        value = quizsLiveTree(textOf(a));
         break;
       case "quizs_budget_stop": // 第 229 轮：回合目录、api_error、用时、用量、工具调用、名册时限
         value = quizsBudgetStop(textOf(a), textOf(b), c as PyValue, d as PyValue, dictOf(e), Number(f));
@@ -511,6 +530,10 @@ export function hubPrompt(request: Record<string, unknown>, fromTagged: (tagged:
     for (const [name, value] of savedRoster) {
       if (value === undefined) delete roster[name];
       else roster[name] = value;
+    }
+    for (const [name, old] of savedEnv) {
+      if (old === undefined) delete process.env[name];
+      else process.env[name] = old;
     }
   }
 }
@@ -768,6 +791,36 @@ export async function hubContract(request: Record<string, unknown>, fromTagged: 
         break;
       case "net_landing_args": // 第 240 轮的纯函数
         value = netLandingArgs(dictOf(a));
+        break;
+      case "positive_scrub": // 第 241 轮的纯函数
+        value = positiveScrub(textOf(a), textOf(b));
+        break;
+      case "positive_failures":
+        value = positiveFailures(textOf(a), textOf(b));
+        break;
+      case "positive_fields_problem": // 第 241 轮：第一个参数是工作目录
+        value = positiveFieldsProblem(textOf(a), textOf(b), args[2] as PyValue, args[3] as PyValue);
+        break;
+      case "positive_exempt": // 第 241 轮：第一个参数是仓库
+        value = positiveExempt(new Hub(textOf(a)), dictOf(b));
+        break;
+      case "positive_check": { // 第 241 轮：仓库、ts、工作目录、输出；连同改过的 ts 交回
+        const ts = dictOf(b);
+        const [problems, record] = await positiveCheck(new Hub(textOf(a)), ts, textOf(args[2]), args[3] as PyValue);
+        value = [problems, record, ts];
+        break;
+      }
+      case "contract_file_text": // 第 241 轮：第一个参数是工作目录（可以是 None）
+        value = contractFileText(a === null ? null : textOf(a), b as PyValue);
+        break;
+      case "contract_source":
+        value = contractSource(dictOf(a), b as PyValue);
+        break;
+      case "redelivery_limit": // 第 241 轮：第一个参数是仓库
+        value = BigInt(redeliveryLimit(new Hub(textOf(a)), textOf(b), args[2] as PyValue)); // Python 的 int
+        break;
+      case "last_plan":
+        value = lastPlan(new Hub(textOf(a)), textOf(b));
         break;
       case "runner_crashed":
         value = runnerCrashed(a as PyValue[], textOf(b), textOf(args[2]));
@@ -1793,7 +1846,7 @@ export async function hubContractFlow(request: Record<string, unknown>, fromTagg
         case "set_contract_base":
           return setContractBase(hub, ts, textOf(args[2]), deps);
         case "accept_gate_pre":
-          return acceptGatePre(hub, ts, textOf(args[2]), deps);
+          return acceptGatePre(hub, ts, textOf(args[2]), deps, (args[3] ?? null) as PyValue, gateDeps); // 第 241 轮：第四个参数是门禁端的输出；正例的副本与 pytest 照记录注入
         case "sync_executor_line":
           return syncExecutorLine(hub, ts);
         case "apply_candidate": // ⑤f
@@ -2014,7 +2067,9 @@ export async function hubTurn(request: Record<string, unknown>, fromTagged: (tag
   Object.assign(process.env, givenEnv);
   let summary: PyDict;
   try {
-    summary = await new TurnRunner(hub, launcher, sources).run(textOf(agent), textOf(key), textOf(workspace), textOf(role), textOf(prompt), optionalText(retryOf),
+    const runner = new TurnRunner(hub, launcher, sources);
+    runner.turnLimit = typeof request["turn_limit"] === "number" ? request["turn_limit"] : null; // 第 241 轮：当场重交那一回合的时限（不给是 null）
+    summary = await runner.run(textOf(agent), textOf(key), textOf(workspace), textOf(role), textOf(prompt), optionalText(retryOf),
       Boolean(fresh), optionalText(inputs), optionalText(sessionId));
   } catch (error) {
     return errorResult(error);

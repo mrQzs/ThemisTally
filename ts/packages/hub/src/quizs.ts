@@ -26,8 +26,8 @@ import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
-  EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CANCELLED, QUIZS_CERT_MARGIN, QUIZS_DOWN_FILE, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_STOP, QUIZS_PERMIT_HELD,
-  QUIZS_FORMAT_NOTE, QUIZS_SCHEMA_NOTES, QUIZS_STATE_DIR, QUIZS_PREPARE_TIMEOUT, QUIZS_STATUS_TIMEOUT, QUIZS_WORKTREE_ROLES,
+  EXIT_BLOCKED, QUIZS_BEHAVIOR_ERRORS, QUIZS_CANCELLED, QUIZS_CERT_MARGIN, QUIZS_CONTRACT_OUTPUT_CUT, QUIZS_DOWN_FILE, QUIZS_OUTPUT_CUT, QUIZS_OUTPUT_STOP, QUIZS_PERMIT_HELD,
+  QUIZS_FORMAT_NOTE, QUIZS_SCHEMA_NOTES, QUIZS_STATE_DIR, QUIZS_PREPARE_TIMEOUT, QUIZS_STATUS_TIMEOUT, QUIZS_DRAFT_TOOLS, QUIZS_WORKTREE_ROLES,
   ROSTER, THROTTLE_RESET_MARGIN,
   type RosterSpec,
 } from "./constants.ts";
@@ -53,6 +53,11 @@ export function effectiveSpec(agent: string, now: number, hubRoot: string | null
       ?? (QUIZS_WORKTREE_ROLES.includes(String(listed.role)) ? quizsWorktreeUnready() : null))
     : null;
   return [reason === null ? listed : { ...listed, ...substitute }, reason];
+}
+
+/** kit_hub.quizs_live_tree（第 241 轮）：这个岗位在 quizs 上走不走工作区模式：门禁一律走，合同端在原生组件与命令档案的程序都在时走。 */
+export function quizsLiveTree(role: string): boolean {
+  return QUIZS_WORKTREE_ROLES.includes(role) || (Object.hasOwn(QUIZS_DRAFT_TOOLS, role) && quizsWorktreeUnready() === null);
 }
 
 function isFile(path: string): boolean {
@@ -176,11 +181,11 @@ export async function quizsGatePrepare(workspace: string): Promise<string | null
 }
 
 /** 第 198 轮：kit_hub.quizs_worktree_args：工作区模式的参数（Quizs M11），交回 [参数, 起不了的原因]：调度器那一份写命令档案与两份上限、
- *  备好缓存根，这里再预装 ts 依赖；备不好的写进 notes（回合记录的 warnings），照常开回合。 */
-export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turnDir: string, notes: string[]): Promise<[string[], string | null]> {
+ *  备好缓存根，门禁再预装 ts 依赖（第 241 轮：合同端没有 bash、不跑命令，不装）；备不好的写进 notes（回合记录的 warnings），照常开回合。 */
+export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turnDir: string, notes: string[], role = "gate"): Promise<[string[], string | null]> {
   const [args, unready, problem] = await worktreeArgs(hubRoot, workspace, turnDir, Object.fromEntries(kernelEnv()));
   if (unready !== null) return [[], unready];
-  const prepared = await quizsGatePrepare(workspace);
+  const prepared = role === "gate" ? await quizsGatePrepare(workspace) : null;
   notes.push(...[problem, prepared].filter((note): note is string => note !== null && note !== ""));
   return [args, null];
 }
@@ -313,7 +318,9 @@ export function auditQuizsStream(lines: readonly string[], spec: PyValue): PyDic
     const shown = reason ? `${errorClass}，${reason}` : errorClass;
     const kind = reason === QUIZS_OUTPUT_CUT ? QUIZS_OUTPUT_CUT : errorClass;
     if (Object.hasOwn(QUIZS_BEHAVIOR_ERRORS, kind)) {
-      audit.set("delivery_error", `quizs 退出码 ${pyStrValue(code)}（${shown}）：${QUIZS_BEHAVIOR_ERRORS[kind] as string}`);
+      const advice = kind === QUIZS_OUTPUT_CUT && pyGet(spec, "role") === "contract" ? QUIZS_CONTRACT_OUTPUT_CUT // 第 241 轮（候选 #127）
+        : QUIZS_BEHAVIOR_ERRORS[kind] as string;
+      audit.set("delivery_error", `quizs 退出码 ${pyStrValue(code)}（${shown}）：${advice}`);
       return audit;
     }
     audit.set("api_error", errorClass === "QUEUE_TIMEOUT" ? QUIZS_PERMIT_HELD : `quizs 退出码 ${pyStrValue(code)}（${shown}）`);

@@ -1,0 +1,35 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-prompt.contract.test.ts",
+    "-t",
+    "记到的顶层调用三边重放逐字相同",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "V01 TS 一审不附正例",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "  const positive = stage === \"4-audit-pre\" ? pyGet(pyItem(ts, \"oracle\"), \"positive\") : null;",
+      "new": "  const positive = null as PyValue;"
+    },
+    {
+      "name": "V02 TS 终审也附正例",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "  const positive = stage === \"4-audit-pre\" ? pyGet(pyItem(ts, \"oracle\"), \"positive\") : null;",
+      "new": "  const positive = pyGet(pyItem(ts, \"oracle\"), \"positive\");"
+    },
+    {
+      "name": "V03 TS static_tests 为空不写明",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "\"\", ...(pyTruthy(pyGet(positive, \"tests\"))",
+      "new": "\"\", ...(true"
+    }
+  ]
+}

@@ -38,6 +38,7 @@ import { runnerElsewhere } from "./requeue.ts";
 import { EXEC_LAND_RETRY_SECONDS, LandBusy, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
+import { REDELIVER_CLOCK, REDELIVER_TIMEOUT_LETTER, lastPlan, redeliveryLimit } from "./redeliver.ts";
 import { TurnRunner } from "./turn.ts";
 
 const LF = String.fromCharCode(10);
@@ -50,6 +51,8 @@ export const REDELIVER_TEXT = `内核核验没过（交付已收到，同一会�
 export interface EngineRunner {
   run(agent: string, sessionKey: string, workspace: string, rolePrompt: string, prompt: string,
     retryOf?: string | null, fresh?: boolean, inputs?: string | null, sessionId?: string | null): Promise<PyDict>;
+  /** 第 241 轮（候选 #127）：当场重交那一回合期间由 redeliver 设的时限（秒），TurnRunner 照它封顶；用例的假 runner 可以没有。 */
+  turnLimit?: number | null;
 }
 
 /** 用例当时换掉、契约照记录注入的函数，连同各片 deps 的并集；缺省是真的。Engine 调下去时把自己的 deps 原样传下去。 */
@@ -688,6 +691,7 @@ export class Engine implements Landing {
     timeouts: number, retried: { first: string; firstTurn: PyValue } | null, isolation = ""): Promise<void> {
     const violations = pyIter(pyItem(turn, "violations")).map((item) => pyStrValue(item)).join("；");
     let reason = violations || error || `接口限流（到 ${pyStrValue(pyItem(turn, "rate_limited_until"))}）`;
+    const cause = reason;
     if (retried !== null) {
       await this.hub.appendEvent("delivery.retried", [["task", pyItem(ts, "task")], ["stage", suffix], ["first", retried.first],
         ["first_turn", retried.firstTurn], ["turn", pyItem(turn, "turn_id")], ["ok", false]]);
@@ -701,6 +705,16 @@ export class Engine implements Landing {
     const failed = dict(pyItem(pyItem(ts, "stages"), suffix), "[]=");
     if (pyTruthy(stop)) failed.set("budget_stop", new Map([...dict(stop, "update"), ["turn", pyItem(turn, "turn_id")]]));
     else failed.delete("budget_stop");
+    if (retried !== null && !pyTruthy(pyItem(turn, "violations"))
+      && (pyTruthy(pyGet(turn, "timed_out")) || (pyTruthy(stop) && pyGet(stop, "kind") === "timeout"))) {
+      // 第 241 轮（候选 #127）：当场重交的回合又超时：照原样重开多半还是想到超时（T098-2-contract），交站主定
+      const stopReason = pyTruthy(stop) ? pyGet(stop, "reason") : null;
+      const [planPath, planTail] = lastPlan(this.hub, taskId);
+      const values = [agent, pyStrValue(pyItem(turn, "turn_id")), pyTruthy(stopReason) ? pyStrValue(stopReason) : cause, retried.first, planPath, planTail];
+      await this.escalate(ts, REDELIVER_TIMEOUT_LETTER.replace(/%s/gu, () => values.shift() as string));
+      await this.hub.saveState(state);
+      return;
+    }
     if (pyTruthy(pyGet(turn, "api_error")) && !pyTruthy(pyItem(turn, "violations")) && !pyTruthy(pyGet(turn, "rate_limited_until"))) {
       // 环境问题（例如 2026-10-19 旧机器上的 403）：协调人也会遇到同样的错，直接交给站主。带着 rate_limited_until 走到这里的只有
       // 当场重交的回合（第 108 轮）：限流过后协调人照常能返工，交给它
@@ -774,7 +788,7 @@ export class Engine implements Landing {
       return [...(pyStrip(pyStrValue(or(pyGet(output, "report"), ""))) ? [] : ["规划端的 report 为空"]), ...externalFactProblems(output)];
     }
     if (suffix === "2-contract") return acceptContract(this.hub, ts, output, this.deps);
-    if (suffix === "3-gate-pre") return acceptGatePre(this.hub, ts, pathArg(pyItem(pyItem(pyItem(ts, "workspaces"), "gate"), "path")), this.deps);
+    if (suffix === "3-gate-pre") return acceptGatePre(this.hub, ts, pathArg(pyItem(pyItem(pyItem(ts, "workspaces"), "gate"), "path")), this.deps, output, this.deps);
     if (suffix === "6-gate-post") {
       const key = `post-${purePathName(pathArg(pyItem(pyItem(ts, "exec"), "run_dir")))}`;
       return acceptGatePost(this.hub, ts, pathArg(pyItem(pyItem(pyItem(ts, "workspaces"), key), "path")), output, this.deps);
@@ -921,12 +935,18 @@ export class Engine implements Landing {
     if (suffix === "3-gate-pre") where = await this.stageWorkspace(ts, agent, suffix);
     await this.hub.saveState(state); // 核验的副作用（合同已写入、门禁记录）先存下
     const [inputs] = await this.stage(ts, `${taskId}-${utcCompact()}`);
+    // 第 241 轮（候选 #127）：提示里写这一回合剩下多少分钟、到几点，回合本身也只给这么长（runner.turnLimit）
+    const limit = redeliveryLimit(this.hub, agent, turn);
+    const until = utcNow((Math.floor(nowMicros() / 1_000_000) + limit) * 1_000_000);
+    this.runner.turnLimit = limit;
     let again: PyDict;
     try {
       const listed = problems.map((problem) => `- ${pyStrValue(problem)}`).join(LF);
-      const prompt = turnPrompt(this.hub, ts, agent, taskId, texts, where, REDELIVER_TEXT.replace("%s", () => listed), inputs);
+      const clock = REDELIVER_CLOCK.replace("%d", String(Math.floor(limit / 60))).replace("%s", () => until);
+      const prompt = turnPrompt(this.hub, ts, agent, taskId, texts, where, REDELIVER_TEXT.replace("%s", () => listed) + clock, inputs, null, null, limit);
       again = await this.runner.run(agent, taskId, where, this.deps.rolePrompt(agent), prompt, pyItem(turn, "turn_id") as string, false, inputs, null);
     } finally {
+      this.runner.turnLimit = null;
       removeInputs(inputs);
     }
     return [again, problemText(this.outputProblem(agent, taskId, again))];

@@ -1,0 +1,517 @@
+{
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-x",
+    "tests/test_kit_hub.py::test_positive_failures_read_the_short_summary",
+    "tests/test_kit_hub.py::test_contract_file_paths_follow_the_mutation_spec_file_rules",
+    "tests/test_kit_hub.py::test_the_redelivery_limit_follows_the_turn_plan_and_the_last_plan_is_the_state_tail",
+    "tests/test_kit_hub.py::test_the_contract_on_quizs_drafts_in_its_live_worktree_when_the_native_parts_are_there",
+    "tests/test_kit_hub.py::test_the_contract_quizs_turn_in_its_live_worktree_gets_the_draft_tools",
+    "tests/test_kit_hub.py::test_the_first_review_reads_the_static_assertions_against_the_positive_patch",
+    "tests/test_kit_hub.py::test_a_long_contract_is_handed_in_as_a_file_in_the_contract_workspace",
+    "tests/test_kit_hub.py::test_a_contract_turn_hands_in_through_deliver",
+    "tests/test_kit_hub.py::test_a_redelivery_says_how_much_time_is_left_and_to_block_instead_of_thinking_to_the_limit",
+    "tests/test_kit_hub.py::test_a_redelivery_turn_runs_under_the_shorter_limit",
+    "tests/test_kit_hub.py::test_a_redelivery_that_times_out_is_not_reopened_and_goes_to_the_owner_with_the_last_plan",
+    "tests/test_kit_hub.py::test_the_gate_pre_positive_fields_and_which_old_tasks_may_skip_them",
+    "tests/test_kit_hub.py::test_the_gate_pre_runs_the_static_cases_on_the_positive_patch_and_takes_only_a_green_one",
+    "tests/test_kit_hub.py::test_the_positive_run_refuses_skips_and_says_so_when_it_runs_out_of_time"
+  ],
+  "cwd": ".",
+  "timeout_seconds": 900,
+  "mutations": [
+    {
+      "name": "P01 给了输出也不核验正例",
+      "file": "scripts/kit_hub.py",
+      "old": "    if output is not None:  # 第 241 轮（候选 #126 想法②）：正例在提交之前核验，没过就当场退回，不升版、不挂引用",
+      "new": "    if False:"
+    },
+    {
+      "name": "P02 正例没过照样提交",
+      "file": "scripts/kit_hub.py",
+      "old": "        problems, positive = positive_check(hub, ts, workspace, output)\n        if problems:",
+      "new": "        problems, positive = positive_check(hub, ts, workspace, output)\n        if False:"
+    },
+    {
+      "name": "P03 核验过不记 oracle.positive",
+      "file": "scripts/kit_hub.py",
+      "old": "    if positive is not None:\n        ts[\"oracle\"][\"positive\"] = positive\n",
+      "new": ""
+    },
+    {
+      "name": "P04 positive.patch 也算越界的新文件",
+      "file": "scripts/kit_hub.py",
+      "old": "path not in (expected, POSITIVE_PATCH_FILE)]",
+      "new": "path != expected]"
+    },
+    {
+      "name": "P05 只多了补丁、门禁文件没写也往下走",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not (workspace / expected).is_file():\n        return [\"门禁草稿 worktree 里没有新增文件：要新增 %s\" % expected]\n",
+      "new": ""
+    },
+    {
+      "name": "P06 两样都没交一律放过",
+      "file": "scripts/kit_hub.py",
+      "old": "        return ([], None) if positive_exempt(hub, ts) else ([POSITIVE_MISSING % expected], None)",
+      "new": "        return [], None"
+    },
+    {
+      "name": "P07 旧任务的热修补也要交",
+      "file": "scripts/kit_hub.py",
+      "old": "        return ([], None) if positive_exempt(hub, ts) else ([POSITIVE_MISSING % expected], None)",
+      "new": "        return [POSITIVE_MISSING % expected], None"
+    },
+    {
+      "name": "P08 两个字段不核对",
+      "file": "scripts/kit_hub.py",
+      "old": "    problem = positive_fields_problem(workspace, expected, nodes, named)",
+      "new": "    problem = None"
+    },
+    {
+      "name": "P09 static_tests 为空也跑副本",
+      "file": "scripts/kit_hub.py",
+      "old": "    if nodes:\n        problems = positive_run(",
+      "new": "    if True:\n        problems = positive_run("
+    },
+    {
+      "name": "P10 核验过不记 positive_gate",
+      "file": "scripts/kit_hub.py",
+      "old": "    ts[\"positive_gate\"] = True\n",
+      "new": ""
+    },
+    {
+      "name": "P11 核验过不记账本",
+      "file": "scripts/kit_hub.py",
+      "old": "    hub.append_event(\"gate.positive\", task=ts[\"task\"], tests=len(nodes), patch=record.get(\"patch\"))",
+      "new": "    pass"
+    },
+    {
+      "name": "P12 交过正例的主任务也算旧任务",
+      "file": "scripts/kit_hub.py",
+      "old": "    if ts.get(\"positive_gate\"):\n        return False\n",
+      "new": ""
+    },
+    {
+      "name": "P13 没挂过门禁引用也算旧任务",
+      "file": "scripts/kit_hub.py",
+      "old": "    return bool(git([\"for-each-ref\", \"--count=1\"",
+      "new": "    return True or bool(git([\"for-each-ref\", \"--count=1\""
+    },
+    {
+      "name": "P14 空白的节点名也收",
+      "file": "scripts/kit_hub.py",
+      "old": "isinstance(node, str) and node.strip() for node in nodes)",
+      "new": "isinstance(node, str) for node in nodes)"
+    },
+    {
+      "name": "P15 别的文件里的用例也收",
+      "file": "scripts/kit_hub.py",
+      "old": "    stray = [node for node in nodes if not node.startswith(expected + \"::\")]",
+      "new": "    stray = []"
+    },
+    {
+      "name": "P16 节点名只比文件名的前缀",
+      "file": "scripts/kit_hub.py",
+      "old": "not node.startswith(expected + \"::\")",
+      "new": "not node.startswith(expected)"
+    },
+    {
+      "name": "P17 列了用例不要补丁",
+      "file": "scripts/kit_hub.py",
+      "old": "    if named is None:\n        return \"static_tests 列了",
+      "new": "    if False:\n        return \"static_tests 列了"
+    },
+    {
+      "name": "P18 补丁名不核对",
+      "file": "scripts/kit_hub.py",
+      "old": "    if named != POSITIVE_PATCH_FILE:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P19 补丁是目录也收",
+      "file": "scripts/kit_hub.py",
+      "old": "    if path.is_symlink() or not path.is_file():\n        return \"positive_patch_file 指的",
+      "new": "    if path.is_symlink():\n        return \"positive_patch_file 指的"
+    },
+    {
+      "name": "P20 超过上限的补丁也收",
+      "file": "scripts/kit_hub.py",
+      "old": "    if size > POSITIVE_PATCH_LIMIT:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P21 反斜杠写法的副本路径不换",
+      "file": "scripts/kit_hub.py",
+      "old": "    for form in (scratch, scratch.replace(\"\\\\\", \"/\")):",
+      "new": "    for form in (scratch,):"
+    },
+    {
+      "name": "P22 内存地址不换",
+      "file": "scripts/kit_hub.py",
+      "old": "    return POSITIVE_ADDRESS_RE.sub(\"0x…\", text)",
+      "new": "    return text"
+    },
+    {
+      "name": "P23 五位的十六进制也当内存地址",
+      "file": "scripts/kit_hub.py",
+      "old": "POSITIVE_ADDRESS_RE = re.compile(r\"0x[0-9A-Fa-f]{6,}\")",
+      "new": "POSITIVE_ADDRESS_RE = re.compile(r\"0x[0-9A-Fa-f]{5,}\")"
+    },
+    {
+      "name": "P24 摘要段之后的也算",
+      "file": "scripts/kit_hub.py",
+      "old": "        elif in_summary and PYTEST_SUMMARY_RE.match(line):\n            break",
+      "new": "        elif in_summary and PYTEST_SUMMARY_RE.match(line):\n            continue"
+    },
+    {
+      "name": "P25 续行不并进上一条",
+      "file": "scripts/kit_hub.py",
+      "old": "            elif entries:\n                entries[-1][1].append(line)",
+      "new": "            elif False:\n                entries[-1][1].append(line)"
+    },
+    {
+      "name": "P26 断言信息不止前 3 行",
+      "file": "scripts/kit_hub.py",
+      "old": "if line.strip()][:POSITIVE_MESSAGE_LINES]",
+      "new": "if line.strip()]"
+    },
+    {
+      "name": "P27 每行不截字数",
+      "file": "scripts/kit_hub.py",
+      "old": "line.strip()[:POSITIVE_LINE_CHARS]",
+      "new": "line.strip()"
+    },
+    {
+      "name": "P28 列满之后不说还有几条",
+      "file": "scripts/kit_hub.py",
+      "old": "    if len(entries) > POSITIVE_SHOWN:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P29 列的条数不封顶",
+      "file": "scripts/kit_hub.py",
+      "old": "    for node, message in entries[:POSITIVE_SHOWN]:",
+      "new": "    for node, message in entries:"
+    },
+    {
+      "name": "P30 补丁打不上也往下跑",
+      "file": "scripts/kit_hub.py",
+      "old": "        if applied.returncode != 0:  # 标准输出在前",
+      "new": "        if False:  # 标准输出在前"
+    },
+    {
+      "name": "P31 门禁文件不放进副本",
+      "file": "scripts/kit_hub.py",
+      "old": "        shutil.copyfile(workspace / expected, scratch / expected)\n",
+      "new": ""
+    },
+    {
+      "name": "P32 skip 也算过",
+      "file": "scripts/kit_hub.py",
+      "old": "        if result.get(\"exit_code\") == 0 and not result.get(\"timed_out\") and not soft:",
+      "new": "        if result.get(\"exit_code\") == 0 and not result.get(\"timed_out\"):"
+    },
+    {
+      "name": "P33 超时不单说",
+      "file": "scripts/kit_hub.py",
+      "old": "        if result.get(\"timed_out\"):\n            return [\"正例上的静态用例 %d 秒没跑完",
+      "new": "        if False:\n            return [\"正例上的静态用例 %d 秒没跑完"
+    },
+    {
+      "name": "P34 副本上的时限不照 POSITIVE_TIMEOUT",
+      "file": "scripts/kit_hub.py",
+      "old": "                                       log, log, POSITIVE_TIMEOUT)",
+      "new": "                                       log, log, 600)"
+    },
+    {
+      "name": "P35 跑整份门禁（不只列出来的用例）",
+      "file": "scripts/kit_hub.py",
+      "old": "KERNEL_PYTEST + list(nodes) + [\"-rfE\", \"-vv\", \"--tb=no\"]",
+      "new": "KERNEL_PYTEST + [expected] + [\"-rfE\", \"-vv\", \"--tb=no\"]"
+    },
+    {
+      "name": "P36 补丁不存档",
+      "file": "scripts/kit_hub.py",
+      "old": "    shutil.copyfile(workspace / POSITIVE_PATCH_FILE, patch)\n",
+      "new": ""
+    },
+    {
+      "name": "P37 退回不列没过的用例",
+      "file": "scripts/kit_hub.py",
+      "old": "        failures = positive_failures(text, str(scratch))",
+      "new": "        failures = []"
+    },
+    {
+      "name": "P38 一审不附正例",
+      "file": "scripts/kit_hub.py",
+      "old": "            positive = ts[\"oracle\"].get(\"positive\") if stage == \"4-audit-pre\" else None",
+      "new": "            positive = None"
+    },
+    {
+      "name": "P39 终审也附正例",
+      "file": "scripts/kit_hub.py",
+      "old": "            positive = ts[\"oracle\"].get(\"positive\") if stage == \"4-audit-pre\" else None",
+      "new": "            positive = ts[\"oracle\"].get(\"positive\")"
+    },
+    {
+      "name": "P40 static_tests 为空不写明",
+      "file": "scripts/kit_hub.py",
+      "old": "                    if positive.get(\"tests\") else [\"- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。\"])",
+      "new": "                    if True else [])"
+    },
+    {
+      "name": "P41 交了文件也照 contract_md",
+      "file": "scripts/kit_hub.py",
+      "old": "    named = output.get(\"contract_md_file\")\n    if named is None:",
+      "new": "    named = None\n    if named is None:"
+    },
+    {
+      "name": "P42 两样都给也收",
+      "file": "scripts/kit_hub.py",
+      "old": "    if output.get(\"contract_md\") is not None:\n        return None, \"contract_md 与 contract_md_file 只给一样",
+      "new": "    if False:\n        return None, \"contract_md 与 contract_md_file 只给一样"
+    },
+    {
+      "name": "P43 到门禁的工作目录里找合同文件",
+      "file": "scripts/kit_hub.py",
+      "old": "    record = ts[\"workspaces\"].get(\"base\") or {}",
+      "new": "    record = ts[\"workspaces\"].get(\"gate\") or {}"
+    },
+    {
+      "name": "P44 读合同文件的问题不退回",
+      "file": "scripts/kit_hub.py",
+      "old": "    text, problem = contract_source(ts, output)\n    if problem:",
+      "new": "    text, problem = contract_source(ts, output)\n    if False:"
+    },
+    {
+      "name": "P45 空字符串也当路径",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not isinstance(named, str) or not named.strip():\n        return None, \"contract_md_file 要是",
+      "new": "    if not isinstance(named, str):\n        return None, \"contract_md_file 要是"
+    },
+    {
+      "name": "P46 工作目录没有记录也去读",
+      "file": "scripts/kit_hub.py",
+      "old": "    if workspace is None:\n        return None, \"合同端的工作目录没有记录",
+      "new": "    if False:\n        return None, \"合同端的工作目录没有记录"
+    },
+    {
+      "name": "P47 ..、绝对路径也收",
+      "file": "scripts/kit_hub.py",
+      "old": "        link = pd.first_link_component(workspace, named)",
+      "new": "        link = None"
+    },
+    {
+      "name": "P48 路径上的联接也跟着走",
+      "file": "scripts/kit_hub.py",
+      "old": "    if link is not None:\n        return None, \"contract_md_file 的路径上",
+      "new": "    if False:\n        return None, \"contract_md_file 的路径上"
+    },
+    {
+      "name": "P49 不是普通文件也读",
+      "file": "scripts/kit_hub.py",
+      "old": "    if not path.is_file():\n        return None, \"contract_md_file 指的",
+      "new": "    if False:\n        return None, \"contract_md_file 指的"
+    },
+    {
+      "name": "P50 超过上限的合同文件也收",
+      "file": "scripts/kit_hub.py",
+      "old": "    if size > CONTRACT_FILE_LIMIT:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P51 不是 UTF-8 也收",
+      "file": "scripts/kit_hub.py",
+      "old": "        return path.read_text(encoding=\"utf-8\"), None",
+      "new": "        return path.read_text(encoding=\"utf-8\", errors=\"replace\"), None"
+    },
+    {
+      "name": "P52 交差说明不提按文件交",
+      "file": "scripts/kit_hub.py",
+      "old": "再另加 \"contract_md_file\": \".agent/runs/_scratch/contract.md\"，",
+      "new": "再另加 \"contract_file\": \".agent/runs/_scratch/contract.md\"，"
+    },
+    {
+      "name": "P53 角色说明不提按文件交",
+      "file": "scripts/hub/worker.md",
+      "old": "`contract_md_file`",
+      "new": "`contract_file`"
+    },
+    {
+      "name": "P54 撞上输出上限的提示不分岗位",
+      "file": "scripts/kit_hub.py",
+      "old": "            advice = (QUIZS_CONTRACT_OUTPUT_CUT if kind == QUIZS_OUTPUT_CUT and spec.get(\"role\") == \"contract\"  # 第 241 轮（候选 #127）",
+      "new": "            advice = (QUIZS_CONTRACT_OUTPUT_CUT if False  # 第 241 轮（候选 #127）"
+    },
+    {
+      "name": "P55 输出上限的提示不说按文件交",
+      "file": "scripts/kit_hub.py",
+      "old": "合同用 contract_md_file 分次写文件再交：",
+      "new": "合同分几次写再交："
+    },
+    {
+      "name": "P56 合同端不走工作区模式",
+      "file": "scripts/kit_hub.py",
+      "old": "    return role in QUIZS_WORKTREE_ROLES or (role in QUIZS_DRAFT_TOOLS and quizs_worktree_unready() is None)",
+      "new": "    return role in QUIZS_WORKTREE_ROLES"
+    },
+    {
+      "name": "P57 不看原生组件在不在",
+      "file": "scripts/kit_hub.py",
+      "old": "    return role in QUIZS_WORKTREE_ROLES or (role in QUIZS_DRAFT_TOOLS and quizs_worktree_unready() is None)",
+      "new": "    return role in QUIZS_WORKTREE_ROLES or role in QUIZS_DRAFT_TOOLS"
+    },
+    {
+      "name": "P58 草稿工具只给 write",
+      "file": "scripts/kit_hub.py",
+      "old": "QUIZS_DRAFT_TOOLS = {\"contract\": (\"edit\", \"write\")}",
+      "new": "QUIZS_DRAFT_TOOLS = {\"contract\": (\"write\",)}"
+    },
+    {
+      "name": "P59 起回合不加草稿工具",
+      "file": "scripts/kit_hub.py",
+      "old": "            tools += [tool for tool in QUIZS_DRAFT_TOOLS.get(spec[\"role\"], ()) if tool not in tools]",
+      "new": "            pass"
+    },
+    {
+      "name": "P60 起回合的工作区模式只认门禁",
+      "file": "scripts/kit_hub.py",
+      "old": "        worktree_mode = quizs and inputs is not None and quizs_live_tree(spec[\"role\"])",
+      "new": "        worktree_mode = quizs and inputs is not None and spec[\"role\"] in QUIZS_WORKTREE_ROLES"
+    },
+    {
+      "name": "P61 提示里的工作区模式只认门禁",
+      "file": "scripts/kit_hub.py",
+      "old": "    live_tree = spec[\"adapter\"] == \"quizs\" and inputs is not None and quizs_live_tree(spec[\"role\"])",
+      "new": "    live_tree = spec[\"adapter\"] == \"quizs\" and inputs is not None and spec[\"role\"] in QUIZS_WORKTREE_ROLES"
+    },
+    {
+      "name": "P62 合同端接门禁的工具说明",
+      "file": "scripts/kit_hub.py",
+      "old": "    return lines + list(QUIZS_CONTRACT_NOTE if role == \"contract\" else QUIZS_WORKTREE_NOTE)",
+      "new": "    return lines + list(QUIZS_WORKTREE_NOTE)"
+    },
+    {
+      "name": "P63 提示的输入清单不传岗位",
+      "file": "scripts/kit_hub.py",
+      "old": "        parts += snapshot_manifest(inputs, view, live_tree, role)",
+      "new": "        parts += snapshot_manifest(inputs, view, live_tree)"
+    },
+    {
+      "name": "P64 合同端也预装 ts 依赖",
+      "file": "scripts/kit_hub.py",
+      "old": "quizs_gate_prepare(workspace) if role == \"gate\" else None",
+      "new": "quizs_gate_prepare(workspace)"
+    },
+    {
+      "name": "P65 合同端用工作区模式的预算",
+      "file": "scripts/kit_hub.py",
+      "old": "            budgets = (QUIZS_VIEW_BUDGETS if spec[\"role\"] in QUIZS_REPO_VIEW_ROLES else QUIZS_WORKTREE_BUDGETS if worktree_mode",
+      "new": "            budgets = (QUIZS_WORKTREE_BUDGETS if worktree_mode else QUIZS_VIEW_BUDGETS if spec[\"role\"] in QUIZS_REPO_VIEW_ROLES else QUIZS_WORKTREE_BUDGETS if worktree_mode"
+    },
+    {
+      "name": "P66 config hub show 不列草稿工具",
+      "file": "scripts/kit_roles.py",
+      "old": "        tools = tuple(tools) + QUIZS_DRAFT_TOOLS.get(post, ())",
+      "new": "        tools = tuple(tools)"
+    },
+    {
+      "name": "P67 重交的时限上限是 40 分钟",
+      "file": "scripts/kit_hub.py",
+      "old": "REDELIVER_LIMIT_SECONDS = 1200",
+      "new": "REDELIVER_LIMIT_SECONDS = 2400"
+    },
+    {
+      "name": "P68 重交的时限不看 live plan",
+      "file": "scripts/kit_hub.py",
+      "old": "    return min(limit, planned // 1000) if _is_count(planned) and planned > 0 else limit",
+      "new": "    return limit"
+    },
+    {
+      "name": "P69 live plan 是 0 也算",
+      "file": "scripts/kit_hub.py",
+      "old": "_is_count(planned) and planned > 0 else limit",
+      "new": "_is_count(planned) and planned >= 0 else limit"
+    },
+    {
+      "name": "P70 布尔也当毫秒数",
+      "file": "scripts/kit_hub.py",
+      "old": "_is_count(planned) and planned > 0 else limit",
+      "new": "isinstance(planned, int) and planned > 0 else limit"
+    },
+    {
+      "name": "P71 重交的回合不限时",
+      "file": "scripts/kit_hub.py",
+      "old": "        self.runner.turn_limit = limit\n",
+      "new": ""
+    },
+    {
+      "name": "P72 重交之后不还原时限",
+      "file": "scripts/kit_hub.py",
+      "old": "            self.runner.turn_limit = None\n",
+      "new": ""
+    },
+    {
+      "name": "P73 提示不写剩余时间",
+      "file": "scripts/kit_hub.py",
+      "old": "                                 + REDELIVER_CLOCK % (limit // 60, until), limit=limit)",
+      "new": "                                 , limit=limit)"
+    },
+    {
+      "name": "P74 到点时刻不加时限",
+      "file": "scripts/kit_hub.py",
+      "old": "fromtimestamp(int(time.time()) + limit, _dt.timezone.utc)",
+      "new": "fromtimestamp(int(time.time()), _dt.timezone.utc)"
+    },
+    {
+      "name": "P75 本回合时限一行不照重交的时限",
+      "file": "scripts/kit_hub.py",
+      "old": "    if limit is not None:\n        spec = dict(spec, timeout=min(int(spec.get(\"timeout\", 1800)), limit))",
+      "new": "    if False:\n        spec = dict(spec, timeout=min(int(spec.get(\"timeout\", 1800)), limit))"
+    },
+    {
+      "name": "P76 TurnRunner 不照 turn_limit",
+      "file": "scripts/kit_hub.py",
+      "old": "            spec = dict(spec, timeout=min(int(spec.get(\"timeout\", 1800)), self.turn_limit))",
+      "new": "            pass"
+    },
+    {
+      "name": "P77 重交又超时照旧交协调人",
+      "file": "scripts/kit_hub.py",
+      "old": "            if retried and not turn[\"violations\"] and (turn.get(\"timed_out\") or (stop or {}).get(\"kind\") == \"timeout\"):",
+      "new": "            if False:"
+    },
+    {
+      "name": "P78 阻塞信的原因带上第一次核验",
+      "file": "scripts/kit_hub.py",
+      "old": "(stop or {}).get(\"reason\") or cause,",
+      "new": "(stop or {}).get(\"reason\") or reason,"
+    },
+    {
+      "name": "P79 阻塞信不附最后的计划",
+      "file": "scripts/kit_hub.py",
+      "old": "+ last_plan(self.hub, task_id)))",
+      "new": "+ (\"\", \"\")))"
+    },
+    {
+      "name": "P80 最后的计划截断时不从整行起",
+      "file": "scripts/kit_hub.py",
+      "old": "    if len(text) > LAST_PLAN_CHARS and \"\\n\" in tail:",
+      "new": "    if False:"
+    },
+    {
+      "name": "P81 没有 state.md 不写明",
+      "file": "scripts/kit_hub.py",
+      "old": "    return snapshot_path(hub, path), tail or \"（没有 state.md）\"",
+      "new": "    return snapshot_path(hub, path), tail"
+    }
+  ]
+}

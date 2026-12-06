@@ -17,15 +17,15 @@ import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths, stripChars } from "./audit.ts";
 import {
   BUDGET_STOP_ADVICE, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_COMPAT_NOTE, GATE_PITFALLS, HANDOFF_FIELD,
-  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_REPO_VIEW_ROLES, READ_TOOLS, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT, TEMPLATE_READ_TRIES,
-  VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, QUIZS_WORKTREE_ROLES, VITEST_WORKERS_NOTE,
+  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_CONTRACT_NOTE, QUIZS_REPO_VIEW_ROLES, READ_TOOLS, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT,
+  TEMPLATE_READ_TRIES, VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, VITEST_WORKERS_NOTE,
 } from "./constants.ts";
 import { HubError } from "./errors.ts";
 import { KERNEL_ROOT, TEMPLATE_DIR, git, workspaceChanges } from "./kernel.ts";
 import { stageOf } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
-import { effectiveSpec } from "./quizs.ts";
+import { effectiveSpec, quizsLiveTree } from "./quizs.ts";
 import { gateFile, gatePattern, stageStatusTable, upstreamNotes } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
@@ -295,13 +295,15 @@ function budgetStopLines(ts: PyDict, suffix: string, spec: RosterSpec, workspace
 
 export function turnPrompt(
   hub: Hub, ts: PyDict, agent: string, taskId: string, letters: readonly PyValue[], workspace: string,
-  error: PyValue = null, inputs: string | null = null, resume: PyValue = null, routingNote: PyValue = null,
+  error: PyValue = null, inputs: string | null = null, resume: PyValue = null, routingNote: PyValue = null, limit: number | null = null,
 ): string {
   rosterSpec(agent);
   // 第 145 轮：按这一回合实际用的配置写（quizs 起不了退回 pi 时，交差段落也换成 deliver）
-  const [spec] = effectiveSpec(agent, Math.floor(Date.now() / 1000), hub.root, hubBindings(hub.repo));
+  const [listed] = effectiveSpec(agent, Math.floor(Date.now() / 1000), hub.root, hubBindings(hub.repo));
+  // 第 241 轮：limit 是这一回合比名册短的时限（秒，当场重交的回合），“本回合时限”一行照它写
+  const spec = limit === null ? listed : { ...listed, timeout: Math.min(listed.timeout ?? 1800, limit) };
   // 第 198 轮：门禁在 quizs 上读写活的 worktree，输入用 root "inputs" 读（路径与快照里的写法相同：相对仓库）
-  const liveTree = spec.adapter === "quizs" && inputs !== null && QUIZS_WORKTREE_ROLES.includes(spec.role);
+  const liveTree = spec.adapter === "quizs" && inputs !== null && quizsLiveTree(spec.role); // 第 241 轮：合同端有原生组件时也走
   const snapshot = spec.adapter === "quizs" && inputs !== null && !liveTree; // 第 137 轮：quizs 读的是输入目录冻成的快照
   const view = snapshot && QUIZS_REPO_VIEW_ROLES.includes(spec.role); // 第 156 轮：读仓库的岗位读的是整棵仓库，输入叠在上面
   // 主工作区的路径一律换成输入里的那一份
@@ -370,7 +372,7 @@ export function turnPrompt(
   parts.push("", "## 新信", "", ...(letters.length ? letters : ["（没有新信）"]));
   if (role === "coordinator") coordinatorParts(hub, ts, letters, routingNote, parts, shown, taskDir);
   else workerParts(hub, ts, agent, taskId, workspace, parts, shown);
-  if ((snapshot || liveTree) && inputs !== null) parts.push(...snapshotManifest(inputs, view, liveTree));
+  if ((snapshot || liveTree) && inputs !== null) parts.push(...snapshotManifest(inputs, view, liveTree, role));
   if (spec.adapter === "quizs") {
     // 第 137 轮：quizs 用最后回答里的 json 代码块交差（Quizs 的 v1 交付：result 的 final_text 就是这段回答），内核按 schema 核验
     parts.push("", "## 交差（最后的回答写一个 json 代码块）", "",
@@ -407,13 +409,13 @@ function outputSpec(role: string): string {
 
 /** 第 151 轮：quizs 回合的提示里列出快照里的文件，照输入目录的清单（INPUTS.json）；没有清单就不列。
  *  第 156 轮：仓库视图（view）里输入只是叠在仓库上的那一层，仓库自己的文件不列，照仓库路径直接读。
- *  第 198 轮：工作区模式（live）没有快照，列的是只读输入目录里的文件，读时加 root "inputs"。 */
-export function snapshotManifest(inputs: string, view = false, live = false): string[] {
+ *  第 198 轮：工作区模式（live）没有快照，列的是只读输入目录里的文件，读时加 root "inputs"；第 241 轮：后面接的工具说明照岗位（role）。 */
+export function snapshotManifest(inputs: string, view = false, live = false, role = "gate"): string[] {
   const index = readText(join(inputs, INPUTS_INDEX));
   if (!index) return [];
   const listing = loads(index);
   const files = pyIter(pyItem(listing, "files"));
-  if (live) return liveManifest(listing, files);
+  if (live) return liveManifest(listing, files, role);
   const lines = ["", "## 快照里的文件（内核）", ""];
   const together = "- 互不依赖的读取放在同一条回复里一起发，不要一条回复只读一个文件。";
   if (view) {
@@ -439,8 +441,9 @@ export function snapshotManifest(inputs: string, view = false, live = false): st
   return lines;
 }
 
-/** 第 198 轮：kit_hub.live_manifest：工作区模式的输入清单（门禁在 quizs 上）：只读输入目录里的文件，read、grep 加 root "inputs"、照清单的路径读。 */
-function liveManifest(listing: PyValue, files: PyValue[]): string[] {
+/** 第 198 轮：kit_hub.live_manifest：工作区模式的输入清单（门禁在 quizs 上）：只读输入目录里的文件，read、grep 加 root "inputs"、照清单的路径读。
+ *  第 241 轮：合同端也走工作区模式，后面接它自己的工具说明（QUIZS_CONTRACT_NOTE：没有 bash，只写合同草稿）。 */
+function liveManifest(listing: PyValue, files: PyValue[], role = "gate"): string[] {
   const lines = ["", "## 只读输入目录里的文件（内核）", "",
     `- 一共 ${files.length} 个文件${files.length <= SNAPSHOT_MANIFEST_LIMIT ? "，都列在下面" : `，下面列前 ${SNAPSHOT_MANIFEST_LIMIT} 个，别的用 ls 加 root 看`}：`
       + "read、grep 加 " + BT + "root: \"inputs\"" + BT + "、用这些路径读；仓库自己的文件照仓库路径在工作目录里读，不加 root。",
@@ -448,7 +451,7 @@ function liveManifest(listing: PyValue, files: PyValue[]): string[] {
     ...files.slice(0, SNAPSHOT_MANIFEST_LIMIT).map((item) => `- ${pyStrValue(pyItem(item, "path"))}（${pyPercentD(pyItem(item, "bytes"))} 字节）`)];
   const skipped = pyItem(listing, "skipped");
   if (pyTruthy(skipped)) lines.push(`- 另有 ${pyLenValue(skipped)} 个文件太大、没有复制进来，名单在 SKIPPED.md（也在只读输入目录里）。`);
-  return [...lines, ...QUIZS_WORKTREE_NOTE];
+  return [...lines, ...(role === "contract" ? QUIZS_CONTRACT_NOTE : QUIZS_WORKTREE_NOTE)];
 }
 
 function coordinatorParts(
@@ -512,6 +515,12 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
       `- 白盒测试的输出：${inRepo(or(pyGet(gatePost(), "whitebox_log"), ""))}`);
   }
   if (archive.length) parts.push("", "## 战后门禁的存档（内核）", "", ...archive);
+  const positive = stage === "4-audit-pre" ? pyGet(pyItem(ts, "oracle"), "positive") : null;
+  if (positive instanceof Map) { // 第 241 轮（候选 #126）：一审照正例读静态断言
+    parts.push("", "## 门禁端交的正例（内核在基线上打过补丁、跑过这些静态用例，都过了）", "", ...(pyTruthy(pyGet(positive, "tests"))
+      ? [`- 正例补丁：${inRepo(pyItem(positive, "patch"))}`, "- 静态用例：", ...pyIter(pyItem(positive, "tests")).map((node) => "  - " + BT + pyStrValue(node) + BT)]
+      : ["- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。"]));
+  }
   if (post && pyTruthy(pyGet(gatePost(), "defects"))) {
     parts.push("", "## 门禁端举证的候选缺陷（逐条裁定：成立的写进阻塞项、退回执行端；不成立的——白盒测试误读了合同——退回战后门禁；有缺陷时不能判通过）", "",
       `- 白盒测试的输出：${inRepo(or(pyGet(gatePost(), "whitebox_log"), ""))}`,

@@ -128,6 +128,9 @@ QUIZS_VIEW_POSTS = ("contract", "audit")
 #: r3 第 200 轮：在工作区里写门禁的门禁端用工作区模式那一份（抄 kit_hub 的 QUIZS_WORKTREE_BUDGETS 与 QUIZS_WORKTREE_ROLES，同一条测试核对）
 QUIZS_WORKTREE_BUDGETS: Dict[str, int] = dict(QUIZS_TURN_BUDGETS, max_requests=160, max_tool_calls=128)
 QUIZS_WORKTREE_POSTS = ("gate",)
+#: 第 241 轮：有原生组件时走工作区模式、另给这几样工具的岗位（抄 kit_hub 的 QUIZS_DRAFT_TOOLS）：合同端在 quizs 上另有 edit、write，只写合同草稿；
+#: 预算照旧用读仓库的那一份
+QUIZS_DRAFT_TOOLS: Dict[str, Tuple[str, ...]] = {"contract": ("edit", "write")}
 #: claude 的 --effort 取值（claude --help，2026-11-12 核对）
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -1310,6 +1313,7 @@ def _hub_turn(post: str, adapter: Any) -> Optional[Dict[str, Any]]:
         budgets = dict(QUIZS_VIEW_BUDGETS if post in QUIZS_VIEW_POSTS else QUIZS_TURN_BUDGETS)
         if post in QUIZS_WORKTREE_POSTS:  # r3 第 200 轮：门禁端在 quizs 上走工作区模式
             budgets = dict(QUIZS_WORKTREE_BUDGETS)
+        tools = tuple(tools) + QUIZS_DRAFT_TOOLS.get(post, ())  # 第 241 轮：合同端在 quizs 上另有 edit、write
     return {"timeout_seconds": timeout, "tools": list(tools), "budgets": budgets}
 
 

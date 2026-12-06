@@ -125,6 +125,15 @@ TIMEOUT_RESTART_NOTE = ("上一回合跑满时限，什么也没交出，作废�
 #: 第 108 轮：交付没过内核核验时，同一会话里当场重交那一回合收到的话
 REDELIVER_TEXT = ("内核核验没过（交付已收到，同一会话里当场重交一次）：\n%s\n\n照这些改，在这一回合里重新交差。"
                   "要协调人或站主定、你自己改不了的，交“阻塞”信说明原因，不要原样重交。")
+#: 第 241 轮（候选 #127）：当场重交那一回合的时限上限（秒）与提示里接在 REDELIVER_TEXT 后面的一段（分钟数、到点的 UTC 时刻，见 redelivery_limit）。
+#: 12-04 00:28Z T098-2-contract 被当场退回之后，工人在“改门禁还是缩范围”之间来回想，用完 40 分钟回合时限，没交出也没交阻塞
+REDELIVER_LIMIT_SECONDS = 1200
+REDELIVER_CLOCK = "\n\n- 本回合剩余时间：%d 分钟（到 %s 为止）。要缩范围、改旧门禁、或者别的自己定不了的，先交阻塞，不要想到超时。"
+#: 第 241 轮（候选 #127）：当场重交的回合超时（跑满时限、或在 quizs 上撞上回合时限被取消）时写给站主的阻塞信：工人、回合号、停下的原因、
+#: 第一次核验的原话、它最后的计划（state.md 的路径与末尾几行）。内核不再原样重开，也不交协调人去发返工
+REDELIVER_TIMEOUT_LETTER = ("%s 在核验没过之后的当场重交里超时，阶段已标为 failed（回合 %s：%s）。内核没有再开回合：缩范围、改旧门禁这类"
+                            "工人自己定不了的事，请站主在回复里写明怎么办。\n退回理由：%s\n它最后的计划（%s 的末尾）：\n%s")
+LAST_PLAN_CHARS = 800
 #: 审核端“退回”的对象 → 阶段。
 #: “门禁端”指基准测试本身有错（走热修补）；“战后门禁”指白盒测试或变异清单不够，重做战后门禁。
 RETURN_TARGETS = {"合同端": "2-contract", "门禁端": "3-gate-pre", "战后门禁": "6-gate-post", "执行端": "5-exec",
@@ -654,6 +663,11 @@ QUIZS_BEHAVIOR_ERRORS = {
     # 第 187 轮：工具结果整页进对话之后，读得太多会先撑满单次请求的输入上限（live plan 的 max_input_bytes）
     "CONTEXT_BUDGET_EXCEEDED": "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时先用 grep、find 定位，只读要用的文件与段落，同一处不重复读，读够了就直接写 json 代码块",
 }
+#: 第 241 轮（候选 #127）：合同端写到单次输出上限时的那一句。12-04 05:31Z T099-2-contract 把 84–90 KB 的合同整份放进交差 JSON 的
+#: contract_md，写了 39 分钟撞上单次输出上限（64000 token，思考也算）被截断，整回合白做
+QUIZS_CONTRACT_OUTPUT_CUT = ("这一次的回应写到单次输出的上限被截断了（思考也算在里面），回合被结束。合同用 contract_md_file 分次写文件再交："
+                             "先用 write 在 .agent/runs/_scratch/ 下写第一段，再用 edit 一段段接在末尾，交差 JSON 里只给 contract_md_file（文件的相对路径），"
+                             "不再给 contract_md")
 #: 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应：没有 HTTP 状态、0 字节），api_error 里带这个
 #: error_class。11-20 T063 的终审、T062 的一审各撞上一次，前几次请求都是 200；原来阶段直接标 failed、写阻塞信给站主，站主
 #: 只能回“照原样重做”。现在归第 158 轮的临时报错一类扣信重试
@@ -695,7 +709,9 @@ QUIZS_ORPHAN_DOWN_SECONDS = 3600
 #: 第 156 轮：标记按提供方分开（down-<提供方>.json）：MiniMax 的 live 文件坏了，不该把协调人（DeepSeek）也推去替补
 QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS = "down-%s.json", 900
 #: 第 156 轮：读仓库的岗位在 quizs 上读这一回合工作目录冻成的整棵仓库（Quizs 的仓库视图：已跟踪的文件与没被忽略的新文件，
-#: 二进制与超过 4 MiB 的不在里面），内核复制的输入照相对仓库的原样叠在上面；协调人照旧只读输入目录冻成的快照
+#: 二进制与超过 4 MiB 的不在里面），内核复制的输入照相对仓库的原样叠在上面；协调人照旧只读输入目录冻成的快照。
+#: 第 241 轮（候选 #127）：合同端有原生组件时改走工作区模式（见 QUIZS_DRAFT_TOOLS），每回合的预算仍用这里的一份：
+#: 预算按读多少定，合同端照旧读整棵仓库，只多几次写草稿
 QUIZS_REPO_VIEW_ROLES = ("contract", "audit")
 #: 第 156 轮：读仓库的岗位每回合的预算。pi 上 MiniMax 的合同端（52 个回合）工具调用中位 30、最多 107，审核端（45 个）最多 60；
 #: 工具调用 128 是 Quizs live plan 的上限
@@ -705,6 +721,15 @@ QUIZS_VIEW_BUDGETS = (("--max-requests", "128"), ("--max-tool-calls", "128"), ("
 #: （没有 shell，只收 pytest、python、node 与只读 git）；内核复制的输入用 read、grep、find、ls 的 root "inputs" 读 --readonly-root
 #: （工作区模式不能带快照）。只读岗位照旧冻快照
 QUIZS_WORKTREE_ROLES = ("gate",)
+#: 第 241 轮（候选 #127）：原生组件在时也走工作区模式、在名册的工具之外另给这几样的岗位：快照模式只给只读工具，合同按文件交
+#: （contract_md_file）要先用 write、edit 分几次写草稿。原生组件不在时照旧读仓库视图、内联交（不像门禁那样退回替补）。名册照旧只读：
+#: pi 上的替补、超时重开新会话、撞上预算的提示都照只读岗位办。合同端没有 bash，不预装 ts 依赖（quizs_worktree_args）
+QUIZS_DRAFT_TOOLS = {"contract": ("edit", "write")}
+
+
+def quizs_live_tree(role: str) -> bool:
+    """第 241 轮：这个岗位在 quizs 上走不走工作区模式：门禁一律走（QUIZS_WORKTREE_ROLES），合同端在原生组件与命令档案的程序都在时走。"""
+    return role in QUIZS_WORKTREE_ROLES or (role in QUIZS_DRAFT_TOOLS and quizs_worktree_unready() is None)
 #: 第 198 轮：门禁每回合的预算。pi 上 290 个门禁回合工具调用中位 32、九成在 69 以内、超过 128 的 3 个；128 也是 GLM live plan 的上限
 QUIZS_WORKTREE_BUDGETS = (("--max-requests", "160"), ("--max-tool-calls", "128"), ("--max-input-bytes", "2097152"),
                           ("--max-response-bytes", "8388608"), ("--max-object-bytes", "8388608"))
@@ -720,6 +745,13 @@ QUIZS_WORKTREE_NOTE = (
     "`python 文件.py …`、`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。",
     "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
     "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一回合里被拒到第 6 次，回合就结束。",
+)
+#: 第 241 轮（候选 #127）：合同端在 quizs 工作区模式上的工具说明（没有 bash，只写合同草稿）
+QUIZS_CONTRACT_NOTE = (
+    "", "## 这一回合的工具（Quizs 的工作区模式）", "",
+    "- 没有 bash。看文件用 read、grep、find、ls；write、edit 只用来写合同草稿，写在工作目录的 `.agent/runs/_scratch/` 下（被 Git 忽略），别处一律不写。",
+    "- 合同长（几十 KB）时分几次写：先用 write 写第一段（一次最多 65536 个字符），再用 edit 接在末尾：old_text 取文件最后几行（在文件里"
+    "独一无二），new_text 写这几行再加下一段。写完在交差 JSON 里给 contract_md_file（这个文件相对工作目录的路径），不再给 contract_md。",
 )
 #: 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）
 QUIZS_VIEW_INDEX = "view.index"
@@ -2358,13 +2390,14 @@ def quizs_gate_prepare(workspace: Path) -> Optional[str]:
         result.get("exit_code"), "，超时" if result.get("timed_out") else "")
 
 
-def quizs_worktree_args(hub: "Hub", workspace: Path, turn_dir: Path, notes: List[str]) -> Tuple[List[str], Optional[str]]:
+def quizs_worktree_args(hub: "Hub", workspace: Path, turn_dir: Path, notes: List[str],
+                        role: str = "gate") -> Tuple[List[str], Optional[str]]:
     """第 198 轮：工作区模式的参数（Quizs M11），交回（参数, 起不了的原因）：调度器那一份写命令档案与两份上限、备好缓存根，
-    这里再预装 ts 依赖；备不好的写进 notes（回合记录的 warnings），照常开回合。"""
+    门禁再预装 ts 依赖（第 241 轮：合同端没有 bash、不跑命令，不装）；备不好的写进 notes（回合记录的 warnings），照常开回合。"""
     args, unready, problem = pd.quizs_worktree_args(hub.root, workspace, turn_dir, kernel_env())
     if unready is not None:
         return [], unready
-    notes += [note for note in (problem, quizs_gate_prepare(workspace)) if note]
+    notes += [note for note in (problem, quizs_gate_prepare(workspace) if role == "gate" else None) if note]
     return args, None
 
 
@@ -2559,7 +2592,9 @@ def audit_quizs_stream(lines: Sequence[str], spec: Dict[str, Any]) -> Dict[str, 
         shown = "%s，%s" % (error_class, reason) if reason else error_class
         kind = QUIZS_OUTPUT_CUT if reason == QUIZS_OUTPUT_CUT else error_class
         if kind in QUIZS_BEHAVIOR_ERRORS:
-            audit["delivery_error"] = "quizs 退出码 %s（%s）：%s" % (code, shown, QUIZS_BEHAVIOR_ERRORS[kind])
+            advice = (QUIZS_CONTRACT_OUTPUT_CUT if kind == QUIZS_OUTPUT_CUT and spec.get("role") == "contract"  # 第 241 轮（候选 #127）
+                      else QUIZS_BEHAVIOR_ERRORS[kind])
+            audit["delivery_error"] = "quizs 退出码 %s（%s）：%s" % (code, shown, advice)
             return audit
         audit["api_error"] = QUIZS_PERMIT_HELD if error_class == "QUEUE_TIMEOUT" else "quizs 退出码 %s（%s）" % (code, shown)
         audit["quizs_down"] = code == 2  # 第 150 轮：配置类问题，请求没有发出去
@@ -2613,6 +2648,28 @@ def quizs_budget_stop(turn_dir: Path, api_error: str, wall_seconds: Any, usage: 
 def _is_count(value: Any, *also: type) -> bool:
     """是整数（不算 bool）；also 给了 float 时浮点也算。"""
     return isinstance(value, (int,) + also) and not isinstance(value, bool)
+
+
+def redelivery_limit(hub: "Hub", agent: str, turn: Dict[str, Any]) -> int:
+    """第 241 轮（候选 #127）：当场重交那一回合的时限（秒）：名册时限、REDELIVER_LIMIT_SECONDS 与被退回那一回合的 live plan
+    （回合目录里的 live-plan.json）的 turn_timeout_ms 三者最小的；读不出 live plan（pi 上的回合、文件不在、值不是正整数）时不算它。
+    重交的回合从开始算就只有这么长，提示里的剩余时间与到点时刻照它写。"""
+    spec, _fallback = effective_spec(agent, int(time.time()), hub.root, hub_bindings(hub))
+    limit = min(int(spec.get("timeout", 1800)), REDELIVER_LIMIT_SECONDS)
+    plan = pd.read_json_or(Path(turn["turn_dir"]) / QUIZS_TURN_PLAN, None) if turn.get("turn_dir") else None
+    planned = plan.get("turn_timeout_ms") if isinstance(plan, dict) else None
+    return min(limit, planned // 1000) if _is_count(planned) and planned > 0 else limit
+
+
+def last_plan(hub: "Hub", task_id: str) -> Tuple[str, str]:
+    """第 241 轮（候选 #127）：重交超时的阻塞信里附的“最后的计划”：这一阶段 state.md（被退回的那次交付写的）相对仓库的路径与
+    末尾 LAST_PLAN_CHARS 个字符（截断时从整行起）；没有 state.md 时写明。"""
+    path = hub.task_dir(task_id) / "state.md"
+    text = read_text(path).strip()
+    tail = text[-LAST_PLAN_CHARS:]
+    if len(text) > LAST_PLAN_CHARS and "\n" in tail:
+        tail = tail.split("\n", 1)[1]
+    return snapshot_path(hub, path), tail or "（没有 state.md）"
 
 
 def isolation_ask(flag: str, workspace: Path) -> Optional[Tuple[int, str]]:
@@ -2825,6 +2882,8 @@ class TurnRunner:
     def __init__(self, hub: Hub, launcher: Any = None) -> None:
         self.hub = hub
         self.launcher = launcher or pd.run_supervised
+        #: 第 241 轮（候选 #127）：Engine.redeliver 在当场重交那一回合期间设的时限（秒），回合的时限取它与名册时限的较小者；平时 None
+        self.turn_limit: Optional[int] = None
 
     def run(self, agent: str, session_key: str, workspace: Path, role_prompt: str, prompt: str,
             retry_of: Optional[str] = None, fresh: bool = False, inputs: Optional[Path] = None,
@@ -2835,14 +2894,18 @@ class TurnRunner:
         # 第 143 轮：quizs 岗位起不了（证书过期、文件没设）就这一回合改用名册写的替补（pi），开新会话
         bindings = hub_bindings(self.hub)
         spec, fallback = effective_spec(agent, int(time.time()), self.hub.root, bindings)
+        if self.turn_limit is not None:  # 截止时刻、启动器的时限、撞上时限的判断都照它（第 241 轮）
+            spec = dict(spec, timeout=min(int(spec.get("timeout", 1800)), self.turn_limit))
         # 第 90 轮：用工具交差：pi 用 deliver 扩展；claude 用 --json-schema（第 101 轮），CLI 自己加上
         # StructuredOutput 工具（init 的工具里有它）
         quizs = spec["adapter"] == "quizs"
         # 第 198 轮：门禁在 quizs 上走工作区模式（活的 worktree，不冻快照）；备不好的写进回合记录的 warnings
-        worktree_mode = quizs and spec["role"] in QUIZS_WORKTREE_ROLES and inputs is not None
+        worktree_mode = quizs and inputs is not None and quizs_live_tree(spec["role"])  # 第 241 轮：合同端有原生组件时也走
         notes: List[str] = []
         worktree_problem: Optional[str] = None
         tools = list(spec["tools"]) + ([] if quizs else [STRUCTURED_TOOL if spec["adapter"] == "claude" else DELIVER_TOOL])
+        if worktree_mode:  # 第 241 轮（候选 #127）：合同端另有 edit、write（QUIZS_DRAFT_TOOLS）
+            tools += [tool for tool in QUIZS_DRAFT_TOOLS.get(spec["role"], ()) if tool not in tools]
         turn_id = "%s-%s" % (utc_compact(), os.urandom(2).hex())
         turn_dir = self.hub.root / "turns" / agent / turn_id
         turn_dir.mkdir(parents=True)
@@ -2931,12 +2994,13 @@ class TurnRunner:
             cmd += ["--cwd", str(workspace), "--readonly-root", str(inputs if inputs is not None else workspace)]
             cmd += ["--system-append", str(role_path), "--prompt", "@%s" % (turn_dir / "prompt.md"), "--session-dir", str(sessions_dir),
                     "--session-id", session["id"], "--deadline", str(deadline_ms), "--provider-state-dir", str(state_dir)]
-            # 第 156 轮：读仓库的岗位用自己的预算；live 文件按这一回合的提供方找。第 198 轮：工作区模式的岗位另有一套
-            budgets = (QUIZS_WORKTREE_BUDGETS if worktree_mode else QUIZS_VIEW_BUDGETS if spec["role"] in QUIZS_REPO_VIEW_ROLES
+            # 第 156 轮：读仓库的岗位用自己的预算；live 文件按这一回合的提供方找。第 198 轮：工作区模式的岗位另有一套。
+            # 第 241 轮：读仓库的岗位先认（合同端走工作区模式，预算照旧用读仓库的一份）
+            budgets = (QUIZS_VIEW_BUDGETS if spec["role"] in QUIZS_REPO_VIEW_ROLES else QUIZS_WORKTREE_BUDGETS if worktree_mode
                        else QUIZS_TURN_BUDGETS)
             cmd += [part for pair in budgets for part in pair] + list(QUIZS_TOOL_PREVIEW)
             if worktree_mode:
-                extra, worktree_problem = quizs_worktree_args(self.hub, workspace, turn_dir, notes)
+                extra, worktree_problem = quizs_worktree_args(self.hub, workspace, turn_dir, notes, spec["role"])
                 cmd += extra
             live, _problem = quizs_live_files(self.hub.root, spec["provider"])
             for flag, path in (live or {}).items():
@@ -3573,8 +3637,51 @@ def answers_question(hub: Hub, msg_id: Optional[str]) -> bool:
     return False
 
 
+#: 第 241 轮（候选 #127）：合同按文件交（contract_md_file）时文件的大小上限（字节）。T099 的四版合同 80–90 KB
+CONTRACT_FILE_LIMIT = 1048576
+
+
+def contract_file_text(workspace: Optional[Path], named: Any) -> Tuple[Optional[str], Optional[str]]:
+    """第 241 轮（候选 #127）：contract_md_file 指的合同文件的全文，交回（全文, 不收的原因）。路径规矩照 mutation_spec_file：
+    工作目录里的相对路径（不许绝对路径、盘符、..），路径上每一级都不许是符号链接或联接，是普通文件，不超过 CONTRACT_FILE_LIMIT 字节，
+    UTF-8（换行照 read_text 规整）。12-04 05:31Z T099-2-contract 把 84–90 KB 的合同整份写进交差 JSON，撞上单次输出上限被截断。"""
+    if not isinstance(named, str) or not named.strip():
+        return None, "contract_md_file 要是工作目录里合同文件的相对路径（非空字符串），收到的是 %r" % (named,)
+    if workspace is None:
+        return None, "合同端的工作目录没有记录，读不到 contract_md_file：这一次改用 contract_md 交全文"
+    try:
+        link = pd.first_link_component(workspace, named)
+    except ValueError:
+        return None, "contract_md_file 只能是工作目录里的相对路径（不许绝对路径、盘符或 ..），收到的是 %r" % named
+    if link is not None:
+        return None, "contract_md_file 的路径上 %s 是符号链接或联接，不收：合同文件直接写在工作目录里" % link
+    path = workspace / named
+    if not path.is_file():
+        return None, "contract_md_file 指的 %s 不在工作目录里，或者不是普通文件" % named
+    size = path.stat().st_size
+    if size > CONTRACT_FILE_LIMIT:
+        return None, "contract_md_file 指的 %s 有 %d 字节，超过上限 %d 字节" % (named, size, CONTRACT_FILE_LIMIT)
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except UnicodeDecodeError:
+        return None, "contract_md_file 指的 %s 不是合法的 UTF-8" % named
+
+
+def contract_source(ts: Dict[str, Any], output: Dict[str, Any]) -> Tuple[Any, Optional[str]]:
+    """合同全文：内联的 contract_md，或 contract_md_file 指的文件（二选一，第 241 轮），文件在合同端的工作目录（base worktree）里。"""
+    named = output.get("contract_md_file")
+    if named is None:
+        return output.get("contract_md"), None
+    if output.get("contract_md") is not None:
+        return None, "contract_md 与 contract_md_file 只给一样（合同长时只给文件）"
+    record = ts["workspaces"].get("base") or {}
+    return contract_file_text(Path(record["path"]) if record.get("path") else None, named)
+
+
 def accept_contract(hub: Hub, ts: Dict[str, Any], output: Dict[str, Any]) -> List[str]:
-    text = output.get("contract_md")
+    text, problem = contract_source(ts, output)
+    if problem:
+        return [problem]
     if not isinstance(text, str) or not text.strip():
         return ["输出里没有 contract_md（合同 Markdown 全文）"]
     version, redraft = next_contract_version(ts)
@@ -3718,15 +3825,163 @@ def hollow_baseline_problems(hub: Hub, out: str, expected: str) -> List[str]:
     return problems
 
 
-def accept_gate_pre(hub: Hub, ts: Dict[str, Any], workspace: Path) -> List[str]:
-    """门禁端只能新增 tests/test_gate_<t>_baseline.py；内核提交、挂引用、改合同 base_sha、跑 baseline。"""
+#: 第 241 轮（候选 #126 想法②）：战前门禁交的正例补丁（工作目录根下，输出里用 positive_patch_file 指它）与内核核验它的几个数：
+#: 补丁的大小上限（字节）、静态用例在副本上跑的时限（秒）、退回时最多列几个没过的用例、每个列断言信息的前几行与每行的字数
+POSITIVE_PATCH_FILE = "positive.patch"
+POSITIVE_PATCH_LIMIT = 1048576
+POSITIVE_TIMEOUT = 300
+POSITIVE_SHOWN = 20
+POSITIVE_MESSAGE_LINES = 3
+POSITIVE_LINE_CHARS = 200
+#: 第 241 轮：两样都没交、又不是旧任务的热修补（positive_exempt）时退回的话
+POSITIVE_MISSING = ("输出里没有 static_tests 与 positive_patch_file：战前门禁要交正例（第 241 轮）。static_tests 列 %s 里静态断言用例的 pytest 节点名，"
+                    "positive_patch_file 写 \"positive.patch\"（工作目录根下的补丁：基线上只实现合同写死的片段，让这些静态用例都过）；"
+                    "没有静态断言就写 \"static_tests\": []。上一回合的文件都在工作目录里，只补交缺的，不要重跑")
+#: 第 241 轮：正例上没过的用例在 pytest 输出里的副本路径与内存地址换成的写法（退回的话里两边逐字一样，不带每次都变的东西）
+POSITIVE_SCRATCH_SHOWN = "<副本>"
+POSITIVE_ADDRESS_RE = re.compile(r"0x[0-9A-Fa-f]{6,}")
+
+
+def positive_exempt(hub: Hub, ts: Dict[str, Any]) -> bool:
+    """第 241 轮（候选 #126）：旧任务的热修补可以不交正例。“旧”：这份合同在本轮落地之前就挂过门禁引用（refs/themis/oracle/<合同任务>/
+    下有引用：内核只在正例核验过之后才提交、挂引用，落地之后挂上的都核验过正例），而且这个主任务还没交过核验过的正例（ts 里没有
+    positive_gate）。落地之后新开的主任务第一份门禁就要交，交过一次之后的热修补也要交；旧任务自己交了，照样核验。"""
+    if ts.get("positive_gate"):
+        return False
+    return bool(git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/themis/oracle/%s/" % ts["contract_task"]],
+                    hub.repo).strip())
+
+
+def positive_fields_problem(workspace: Path, expected: str, nodes: Any, named: Any) -> Optional[str]:
+    """static_tests、positive_patch_file 两个字段本身对不对（第 241 轮）：节点名列表都在这份门禁里，列了节点就要有补丁；补丁照
+    mutation_spec_file 的规矩，只能是工作目录根下的 positive.patch、普通文件、不超过上限。"""
+    if not isinstance(nodes, list) or not all(isinstance(node, str) and node.strip() for node in nodes):
+        return "static_tests 要是静态断言用例的 pytest 节点名列表（字符串；没有静态断言写 []），收到的是 %r" % (nodes,)
+    stray = [node for node in nodes if not node.startswith(expected + "::")]
+    if stray:
+        return "static_tests 只能列 %s 里的用例（节点名以“%s::”开头）：%s" % (expected, expected, "、".join(stray[:8]))
+    if not nodes:
+        return None
+    if named is None:
+        return "static_tests 列了 %d 个用例，还要交正例：输出里另加 \"positive_patch_file\": \"%s\"" % (len(nodes), POSITIVE_PATCH_FILE)
+    if named != POSITIVE_PATCH_FILE:
+        return "positive_patch_file 只能是工作目录根下的 %s，收到的是 %r" % (POSITIVE_PATCH_FILE, named)
+    path = workspace / POSITIVE_PATCH_FILE
+    if path.is_symlink() or not path.is_file():
+        return "positive_patch_file 指的 %s 不在工作目录根下，或者不是普通文件" % POSITIVE_PATCH_FILE
+    size = path.stat().st_size
+    if size > POSITIVE_PATCH_LIMIT:
+        return "%s 有 %d 字节，超过上限 %d 字节：正例只实现合同写死的片段" % (POSITIVE_PATCH_FILE, size, POSITIVE_PATCH_LIMIT)
+    return None
+
+
+def positive_scrub(text: str, scratch: str) -> str:
+    """pytest、git 输出里副本的路径（两种斜杠）换成 <副本>，内存地址换成 0x…（第 241 轮）。"""
+    for form in (scratch, scratch.replace("\\", "/")):
+        text = text.replace(form, POSITIVE_SCRATCH_SHOWN)
+    return POSITIVE_ADDRESS_RE.sub("0x…", text)
+
+
+def positive_failures(text: str, scratch: str) -> List[str]:
+    """第 241 轮：正例上没过的静态用例，照 pytest -rfE -vv --tb=no 的 short test summary info：每个 FAILED、ERROR 一条“  - 节点名”，
+    下面缩进列断言信息的前 POSITIVE_MESSAGE_LINES 行（每行最多 POSITIVE_LINE_CHARS 个字符），最多 POSITIVE_SHOWN 条、多的写还有几条；
+    读不出（没有摘要段）时是空列表。"""
+    entries: List[Tuple[str, List[str]]] = []
+    in_summary = False
+    for line in positive_scrub(text, scratch).splitlines():
+        if re.match(r"^=+ short test summary info =+$", line):
+            in_summary = True
+        elif in_summary and PYTEST_SUMMARY_RE.match(line):
+            break
+        elif in_summary:
+            report = PYTEST_REPORT_RE.match(line)
+            if report:
+                rest = line[len(report.group(1)) + 1 + len(report.group(2)):]
+                entries.append((report.group(2), [rest[3:]] if rest.startswith(" - ") else []))
+            elif entries:
+                entries[-1][1].append(line)
+    shown: List[str] = []
+    for node, message in entries[:POSITIVE_SHOWN]:
+        shown.append("  - %s" % node)
+        shown += ["    %s" % line.strip()[:POSITIVE_LINE_CHARS] for line in message if line.strip()][:POSITIVE_MESSAGE_LINES]
+    if len(entries) > POSITIVE_SHOWN:
+        shown.append("  - 另有 %d 个没过的用例没列出来，全文在核验日志里" % (len(entries) - POSITIVE_SHOWN))
+    return shown
+
+
+def positive_check(hub: Hub, ts: Dict[str, Any], workspace: Path,
+                   output: Dict[str, Any]) -> Tuple[List[str], Optional[Dict[str, Any]]]:
+    """第 241 轮（候选 #126 想法②）：战前门禁交的正例。静态断言在基线上本来就红，正向从没验过：T095、T097、T099 五次都是执行端交了才
+    发现断言自己写错。在一次性的副本上把正例补丁打到基线、放进门禁文件，只跑 static_tests 列的用例，要全过才收。交回（退回的话,
+    记进 ts["oracle"]["positive"] 的记录）；旧任务的热修补两样都没交时交回（[], None）。"""
+    expected = gate_file(ts, "baseline")
+    nodes, named = output.get("static_tests"), output.get("positive_patch_file")
+    if nodes is None and named is None:
+        return ([], None) if positive_exempt(hub, ts) else ([POSITIVE_MISSING % expected], None)
+    problem = positive_fields_problem(workspace, expected, nodes, named)
+    if problem:
+        return [problem], None
+    record: Dict[str, Any] = {"tests": list(nodes)}
+    if nodes:
+        problems = positive_run(hub, ts, workspace, expected, nodes, record)
+        if problems:
+            return problems, None
+    ts["positive_gate"] = True
+    hub.append_event("gate.positive", task=ts["task"], tests=len(nodes), patch=record.get("patch"))
+    return [], record
+
+
+def positive_run(hub: Hub, ts: Dict[str, Any], workspace: Path, expected: str, nodes: List[str],
+                 record: Dict[str, Any]) -> List[str]:
+    """正例在副本上跑（第 241 轮）：补丁与日志存进 3-gate-pre 的 evidence（一审照它读），副本是基线上的临时 worktree。
+    不进重活车道：只跑几个静态用例，与 collect-only 同一量级（几秒，POSITIVE_TIMEOUT 封顶）；排车道要等别的主任务的基线检查
+    （一次 20–50 分钟），当场重交就没有意义了。"""
+    evidence = hub.task_dir("%s-3-gate-pre" % ts["task"]) / "evidence"
+    evidence.mkdir(parents=True, exist_ok=True)
+    stamp = utc_compact()
+    patch, log_path = evidence / ("positive-%s.patch" % stamp), evidence / ("positive-%s.log" % stamp)
+    shutil.copyfile(workspace / POSITIVE_PATCH_FILE, patch)
+    record.update(patch=patch.relative_to(hub.repo).as_posix(), log=log_path.relative_to(hub.repo).as_posix())
+    with scratch_worktree(hub, "positive", ts["base_head"]) as scratch:
+        applied = subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=str(scratch), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if applied.returncode != 0:  # 标准输出在前、标准错误在后（两边逐字一样；git apply 的报错都在标准错误里）
+            return ["正例补丁打不上基线（git apply 退出码 %d）：\n%s" % (applied.returncode, positive_scrub(
+                tail((applied.stdout + applied.stderr).decode("utf-8", "replace"), 10), str(scratch)))]
+        (scratch / expected).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(workspace / expected, scratch / expected)
+        with open(log_path, "wb") as log:  # 同一秒里又核验一次时照新的写（补丁也是照新的复制）
+            result = pd.run_supervised(KERNEL_PYTEST + list(nodes) + ["-rfE", "-vv", "--tb=no"], scratch, kernel_pytest_env(),
+                                       log, log, POSITIVE_TIMEOUT)
+        text = log_path.read_bytes().decode("utf-8", "replace")
+        counts, _failed, _errored = pytest_outcomes(log_path)
+        soft = ["%d 个 %s" % (counts[name], name) for name in SOFT_OUTCOMES if counts.get(name)]
+        if result.get("exit_code") == 0 and not result.get("timed_out") and not soft:
+            return []
+        if result.get("timed_out"):
+            return ["正例上的静态用例 %d 秒没跑完（静态断言几秒就该跑完，要等的行为放进探针用例、不列进 static_tests）：\n%s" % (
+                POSITIVE_TIMEOUT, positive_scrub(tail(text, 15), str(scratch)))]
+        if result.get("exit_code") == 0:
+            return ["正例上的静态用例有 %s：static_tests 列的用例都要真的跑过，不许 skip、xfail" % "、".join(soft)]
+        failures = positive_failures(text, str(scratch))
+        return ["正例补丁打在基线上之后，static_tests 里这些用例没过（pytest 退出码 %s）：断言多半钉了被改文件里同类条目没有的写法，"
+                "照既有写法改断言；正例自己漏了合同写死的片段的，补正例。\n%s" % (
+                    result.get("exit_code"), "\n".join(failures) if failures else positive_scrub(tail(text, 15), str(scratch)))]
+
+
+def accept_gate_pre(hub: Hub, ts: Dict[str, Any], workspace: Path, output: Optional[Dict[str, Any]] = None) -> List[str]:
+    """门禁端只能新增 tests/test_gate_<t>_baseline.py；内核提交、挂引用、改合同 base_sha、跑 baseline。
+    第 241 轮：output 是门禁端这一回合的输出，给了就核验正例（positive_check）；不给（直接调用的旧用例）不核验。"""
     changes = workspace_status(workspace)
     expected = gate_file(ts, "baseline")
     if not changes:
         return ["门禁草稿 worktree 里没有新增文件：要新增 %s" % expected]
-    bad = [path for status, path in changes if status != "??" or path != expected]
+    # 第 241 轮：工作目录根下的正例补丁也可以新增（positive_patch_file），它不进仓库，内核核验时存档
+    bad = [path for status, path in changes if status != "??" or path not in (expected, POSITIVE_PATCH_FILE)]
     if bad:
         return ["只能新增 %s，不能改动别的文件：%s" % (expected, ", ".join(bad[:8]))]
+    if not (workspace / expected).is_file():
+        return ["门禁草稿 worktree 里没有新增文件：要新增 %s" % expected]
     # 基准测试要“收集得到、在断言上失败”：语法错误或模块级导入失败的测试在基线上也是失败，
     # 不先挡下，就会被当成合格的基准锁进禁改路径（docs/实际问题/门禁端.md）
     proc = subprocess.run(KERNEL_PYTEST + ["--collect-only", "-q", expected], cwd=str(workspace),
@@ -3736,6 +3991,11 @@ def accept_gate_pre(hub: Hub, ts: Dict[str, Any], workspace: Path) -> List[str]:
         return ["%s 收集失败（pytest --collect-only 退出码 %d：语法错误、模块级导入失败或没有用例；"
                 "被测的新符号要在用例函数里再 import）：\n%s" % (expected, proc.returncode,
                                                          tail(proc.stdout.decode("utf-8", "replace"), 15))]
+    positive: Optional[Dict[str, Any]] = None
+    if output is not None:  # 第 241 轮（候选 #126 想法②）：正例在提交之前核验，没过就当场退回，不升版、不挂引用
+        problems, positive = positive_check(hub, ts, workspace, output)
+        if problems:
+            return problems
     previous = (ts.get("hotfix") or {}).get("previous_oracle")
     if ts["contract"].get("dispatched"):
         problems = bump_contract_version(hub, ts)
@@ -3748,6 +4008,8 @@ def accept_gate_pre(hub: Hub, ts: Dict[str, Any], workspace: Path) -> List[str]:
     git(["update-ref", ref, sha], hub.repo)
     ts["workspaces"]["gate"]["commit"] = sha
     ts["oracle"] = {"sha": sha, "ref": ref, "files": [expected], "locked": False}
+    if positive is not None:
+        ts["oracle"]["positive"] = positive
     hub.append_event("oracle.committed", task=ts["task"], sha=sha, ref=ref)
     if previous:  # 热修补：把测试差异留给重做的一审（审核端只看这一份差异）
         diff = git(["diff", previous, sha, "--", expected], hub.repo)
@@ -7023,9 +7285,15 @@ def output_spec(role: str) -> str:
 ROLE_EXTRA_OUTPUT = {
     "planner": '另加 "external_facts": [{"fact": "<计划依赖的仓库外事实>", "source": "<出处>", '
                '"verified": "<核实的命令与结果；没核实就写“未核实”>"}]，没有仓库外事实就写 []',
-    "contract": '另加 "contract_md": "<合同 Markdown 全文>"；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
+    # 第 241 轮（候选 #127）：合同长时按文件交
+    "contract": '另加 "contract_md": "<合同 Markdown 全文>"；合同长（超过约 30 KB）、这一回合又有 write、edit 时，改成先用它们把全文分几次写进 '
+                '.agent/runs/_scratch/contract.md，再另加 "contract_md_file": ".agent/runs/_scratch/contract.md"，不给 contract_md（两样只给一样）；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
                 '"test": "<用例名或函数名>", "old": "<原值>", "new": "<新值>"}]（见“合同要求”）',
-    "gate": '战后模式把变异清单写进工作目录根下的 mutation-spec.json：{"commands": [{"id": "W1", "argv": '
+    # 第 241 轮（候选 #126）：战前模式交正例
+    "gate": '战前模式另加 "static_tests": ["<静态断言用例的 pytest 节点名，tests/test_gate_tNNN_baseline.py::…>"] 与 "positive_patch_file": '
+            '"positive.patch"（工作目录根下的正例补丁：基线上只实现合同写死的片段、让这些静态用例都过，git diff 的格式）；'
+            '门禁里没有静态断言时写 "static_tests": []、不给补丁；'
+            '战后模式把变异清单写进工作目录根下的 mutation-spec.json：{"commands": [{"id": "W1", "argv": '
             '["python", "-m", "pytest", "<文件>", "-q"]}], "mutations": [{"name": "…", "file": "<相对路径>", '
             '"old": "<原文片段>", "new": "<改坏后的片段>"}]}，输出里另加 "mutation_spec_file": "mutation-spec.json"，'
             '不要再把清单抄进输出（内核读的就是这个文件）；commands 里每一条都是检验命令，每条变异缺省要被每一条抓住，'
@@ -7206,18 +7474,18 @@ def snapshot_path(hub: Hub, path: Any) -> str:
     return text if not text or rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel.replace(os.sep, "/")
 
 
-def snapshot_manifest(inputs: Path, view: bool = False, live: bool = False) -> List[str]:
+def snapshot_manifest(inputs: Path, view: bool = False, live: bool = False, role: str = "gate") -> List[str]:
     """第 151 轮：quizs 回合的提示里列出快照里的文件，照输入目录的清单（INPUTS.json）；没有清单就不列。
     P2b 的 30 个协调人回合：483 次工具调用里 171 次是 ls、find 在摸目录，17 个回合读过快照里没有的路径。
     第 156 轮：仓库视图（view）里输入只是叠在仓库上的那一层，仓库自己的文件不列，照仓库路径直接读。
-    第 198 轮：工作区模式（live）没有快照，列的是只读输入目录里的文件，读时加 root "inputs"。"""
+    第 198 轮：工作区模式（live）没有快照，列的是只读输入目录里的文件，读时加 root "inputs"；第 241 轮：后面接的工具说明照岗位（role）。"""
     index = read_text(inputs / INPUTS_INDEX)
     if not index:
         return []
     listing = json.loads(index)
     files = listing["files"]
     if live:
-        return live_manifest(listing)
+        return live_manifest(listing, role)
     lines = ["", "## 快照里的文件（内核）", ""]
     together = "- 互不依赖的读取放在同一条回复里一起发，不要一条回复只读一个文件。"
     if view:
@@ -7241,8 +7509,9 @@ def snapshot_manifest(inputs: Path, view: bool = False, live: bool = False) -> L
     return lines
 
 
-def live_manifest(listing: Dict[str, Any]) -> List[str]:
-    """第 198 轮：工作区模式的输入清单（门禁在 quizs 上）：只读输入目录里的文件，read、grep 加 root "inputs"、照清单的路径读。"""
+def live_manifest(listing: Dict[str, Any], role: str = "gate") -> List[str]:
+    """第 198 轮：工作区模式的输入清单（门禁在 quizs 上）：只读输入目录里的文件，read、grep 加 root "inputs"、照清单的路径读。
+    第 241 轮：合同端也走工作区模式，后面接它自己的工具说明（QUIZS_CONTRACT_NOTE：没有 bash，只写合同草稿）。"""
     files = listing["files"]
     lines = ["", "## 只读输入目录里的文件（内核）", "",
              "- 一共 %d 个文件%s：read、grep 加 `root: \"inputs\"`、用这些路径读；仓库自己的文件照仓库路径在工作目录里读，不加 root。" % (
@@ -7251,7 +7520,7 @@ def live_manifest(listing: Dict[str, Any]) -> List[str]:
     lines += ["- %s（%d 字节）" % (item["path"], item["bytes"]) for item in files[:SNAPSHOT_MANIFEST_LIMIT]]
     if listing["skipped"]:
         lines.append("- 另有 %d 个文件太大、没有复制进来，名单在 SKIPPED.md（也在只读输入目录里）。" % len(listing["skipped"]))
-    return lines + list(QUIZS_WORKTREE_NOTE)
+    return lines + list(QUIZS_CONTRACT_NOTE if role == "contract" else QUIZS_WORKTREE_NOTE)
 
 
 #: 第 229 轮：撞上预算之后重做时，按停下的那一项给的做法
@@ -7280,11 +7549,15 @@ def budget_stop_lines(ts: Dict[str, Any], suffix: str, spec: Dict[str, Any], wor
 
 def turn_prompt(hub: Hub, ts: Dict[str, Any], agent: str, task_id: str, letters: List[str],
                 workspace: Path, error: Optional[str] = None, inputs: Optional[Path] = None,
-                resume: Optional[Dict[str, Any]] = None, routing_note: Optional[str] = None) -> str:
+                resume: Optional[Dict[str, Any]] = None, routing_note: Optional[str] = None,
+                limit: Optional[int] = None) -> str:
+    """limit：这一回合的时限（秒）比名册的短时给（第 241 轮：当场重交的回合），“本回合时限”一行照它写。"""
     # 第 145 轮：按这一回合实际用的配置写（quizs 起不了退回 pi 时，交差段落也换成 deliver）
     spec, _fallback = effective_spec(agent, int(time.time()), hub.root, hub_bindings(hub))
+    if limit is not None:
+        spec = dict(spec, timeout=min(int(spec.get("timeout", 1800)), limit))
     # 第 198 轮：门禁在 quizs 上读写活的 worktree，输入用 root "inputs" 读（路径与快照里的写法相同：相对仓库）
-    live_tree = spec["adapter"] == "quizs" and inputs is not None and spec["role"] in QUIZS_WORKTREE_ROLES
+    live_tree = spec["adapter"] == "quizs" and inputs is not None and quizs_live_tree(spec["role"])  # 第 241 轮：合同端有原生组件时也走
     snapshot = spec["adapter"] == "quizs" and inputs is not None and not live_tree  # 第 137 轮：quizs 读的是输入目录冻成的快照
     view = snapshot and spec["role"] in QUIZS_REPO_VIEW_ROLES  # 第 156 轮：读仓库的岗位读的是整棵仓库，输入叠在上面
     shown = ((lambda path: snapshot_path(hub, path)) if snapshot or live_tree  # noqa: E731  主工作区的路径一律换成输入里的那一份
@@ -7390,6 +7663,11 @@ def turn_prompt(hub: Hub, ts: Dict[str, Any], agent: str, task_id: str, letters:
                             "- 白盒测试的输出：%s" % shown(hub.repo / (ts["gate_post"].get("whitebox_log") or ""))]
             if archive:
                 parts += ["", "## 战后门禁的存档（内核）", ""] + archive
+            positive = ts["oracle"].get("positive") if stage == "4-audit-pre" else None
+            if isinstance(positive, dict):  # 第 241 轮（候选 #126）：一审照正例读静态断言
+                parts += ["", "## 门禁端交的正例（内核在基线上打过补丁、跑过这些静态用例，都过了）", ""] + (
+                    ["- 正例补丁：%s" % shown(hub.repo / positive["patch"]), "- 静态用例："] + ["  - `%s`" % node for node in positive["tests"]]
+                    if positive.get("tests") else ["- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。"])
             if stage == "7-audit-post" and ts["gate_post"].get("defects"):
                 parts += ["", "## 门禁端举证的候选缺陷（逐条裁定：成立的写进阻塞项、退回执行端；"
                           "不成立的——白盒测试误读了合同——退回战后门禁；有缺陷时不能判通过）", "",
@@ -7468,7 +7746,7 @@ def turn_prompt(hub: Hub, ts: Dict[str, Any], agent: str, task_id: str, letters:
                 parts.append("- 这是新的 attempt：内核已把上一轮的白盒测试（%s）放进工作目录的 `%s`。在它上面改，"
                              "对照这一轮的候选核对每条断言，不必整份重写。" % (seeded, target))
     if snapshot or live_tree:
-        parts += snapshot_manifest(inputs, view, live_tree)
+        parts += snapshot_manifest(inputs, view, live_tree, role)
     if spec["adapter"] == "quizs":
         # 第 137 轮：quizs 用最后回答里的 json 代码块交差（Quizs 的 v1 交付：result 的 final_text 就是这段回答），内核按 schema 核验
         parts += ["", "## 交差（最后的回答写一个 json 代码块）", "",
@@ -8322,6 +8600,7 @@ class Engine:
                 if repaired:
                     return
             reason = "；".join(turn["violations"]) or error or "接口限流（到 %s）" % turn["rate_limited_until"]
+            cause = reason
             if retried:
                 self.hub.append_event("delivery.retried", task=ts["task"], stage=suffix, first=retried["first"],
                                       first_turn=retried["first_turn"], turn=turn["turn_id"], ok=False)
@@ -8335,6 +8614,12 @@ class Engine:
                 ts["stages"][suffix]["budget_stop"] = dict(stop, turn=turn["turn_id"])
             else:
                 ts["stages"][suffix].pop("budget_stop", None)
+            if retried and not turn["violations"] and (turn.get("timed_out") or (stop or {}).get("kind") == "timeout"):
+                # 第 241 轮（候选 #127）：当场重交的回合又超时：照原样重开多半还是想到超时（T098-2-contract），交站主定
+                self.escalate(ts, REDELIVER_TIMEOUT_LETTER % ((agent, turn["turn_id"], (stop or {}).get("reason") or cause,
+                                                               retried["first"]) + last_plan(self.hub, task_id)))
+                self.hub.save_state(state)
+                return
             if turn.get("api_error") and not turn["violations"] and not turn.get("rate_limited_until"):
                 # 环境问题（例如 2026-10-19 旧机器上的 403）：协调人也会遇到同样的错，直接交给站主。带着
                 # rate_limited_until 走到这里的只有当场重交的回合（第 108 轮）：限流过后协调人照常能返工，交给它
@@ -8476,7 +8761,7 @@ class Engine:
         if suffix == "2-contract":
             return accept_contract(self.hub, ts, output)
         if suffix == "3-gate-pre":
-            return accept_gate_pre(self.hub, ts, Path(ts["workspaces"]["gate"]["path"]))
+            return accept_gate_pre(self.hub, ts, Path(ts["workspaces"]["gate"]["path"]), output)
         if suffix == "6-gate-post":
             key = "post-%s" % Path(ts["exec"]["run_dir"]).name
             return accept_gate_post(self.hub, ts, Path(ts["workspaces"][key]["path"]), output)
@@ -8616,12 +8901,18 @@ class Engine:
             workspace = self.stage_workspace(ts, agent, suffix)
         self.hub.save_state(state)  # 核验的副作用（合同已写入、门禁记录）先存下
         inputs, _listing = stage_inputs(self.hub, ts, "%s-%s" % (task_id, utc_compact()))
+        # 第 241 轮（候选 #127）：提示里写这一回合剩下多少分钟、到几点，回合本身也只给这么长（runner.turn_limit）
+        limit = redelivery_limit(self.hub, agent, turn)
+        until = _dt.datetime.fromtimestamp(int(time.time()) + limit, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.runner.turn_limit = limit
         try:
             prompt = turn_prompt(self.hub, ts, agent, task_id, texts, workspace, inputs=inputs,
-                                 error=REDELIVER_TEXT % "\n".join("- %s" % problem for problem in problems))
+                                 error=REDELIVER_TEXT % "\n".join("- %s" % problem for problem in problems)
+                                 + REDELIVER_CLOCK % (limit // 60, until), limit=limit)
             again = self.runner.run(agent, task_id, workspace, role_prompt(agent), prompt, retry_of=turn["turn_id"],
                                     inputs=inputs)
         finally:
+            self.runner.turn_limit = None
             remove_inputs(inputs)
         return again, self.output_problem(agent, task_id, again)
 

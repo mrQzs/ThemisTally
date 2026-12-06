@@ -1,0 +1,47 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-turn.contract.test.ts",
+    "-t",
+    "记下的 TurnRunner.run",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "U01 TS 起回合不加草稿工具",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "    if (worktreeMode) tools.push(...(QUIZS_DRAFT_TOOLS[spec.role] ?? []).filter((tool) => !tools.includes(tool))); // 第 241 轮（候选 #127）：合同端另有 edit、write\n",
+      "new": ""
+    },
+    {
+      "name": "U02 TS 起回合的工作区模式只认门禁",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "    const worktreeMode = quizs && inputs !== null && quizsLiveTree(spec.role);",
+      "new": "    const worktreeMode = quizs && inputs !== null && spec.role === \"gate\";"
+    },
+    {
+      "name": "U03 TS TurnRunner 不照 turnLimit",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "    const spec = this.turnLimit === null ? listed : { ...listed, timeout: Math.min(listed.timeout ?? 1800, this.turnLimit) };",
+      "new": "    const spec = listed;"
+    },
+    {
+      "name": "U04 TS 合同端也预装 ts 依赖",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "  const prepared = role === \"gate\" ? await quizsGatePrepare(workspace) : null;",
+      "new": "  const prepared = await quizsGatePrepare(workspace);"
+    },
+    {
+      "name": "U05 TS 起回合不传岗位（合同端照门禁备工作区）",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "await quizsWorktreeArgs(this.hub.root, where, turnDir, notes, spec.role);",
+      "new": "await quizsWorktreeArgs(this.hub.root, where, turnDir, notes);"
+    }
+  ]
+}

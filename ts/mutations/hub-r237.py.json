@@ -271,8 +271,8 @@
     {
       "name": "S03 schema 把 gate_compat 当必填",
       "file": "scripts/hub/schemas/contract.json",
-      "old": "\"required\": [\"letter\", \"report\", \"state\", \"contract_md\"]",
-      "new": "\"required\": [\"letter\", \"report\", \"state\", \"contract_md\", \"gate_compat\"]"
+      "old": "\"required\": [\"letter\", \"report\", \"state\"]",
+      "new": "\"required\": [\"letter\", \"report\", \"state\", \"gate_compat\"]"
     }
   ]
 }

@@ -10599,7 +10599,10 @@ def test_a_contract_turn_hands_in_through_deliver(tmp_path):
               "需协调人决定": "无", "下游须知": "无", "证据": "无"}
     good = {"letter": letter, "report": "# 合同说明", "state": "", "contract_md": "# TASK: t001-doc\n- plan_version: 1\n"}
     assert kh.schema_errors(kh.role_schema("contract"), dict(good, contract_md=""))
-    assert kh.schema_errors(kh.role_schema("contract"), {key: value for key, value in good.items() if key != "contract_md"})
+    # 第 241 轮（需求性改动）：合同可以改交 contract_md_file，schema 的子集写不出“两样给一样”，没有 contract_md 改由内核退回
+    bare = {key: value for key, value in good.items() if key != "contract_md"}
+    assert not kh.schema_errors(kh.role_schema("contract"), dict(bare, contract_md_file=".agent/runs/_scratch/contract.md"))
+    assert kh.accept_contract(None, {}, bare) == ["输出里没有 contract_md（合同 Markdown 全文）"]
     turn, seen = coordinator_turn(tmp_path, deliver_events((dict(good, contract_md=""), True), (good, False)),
                                   agent="contract-glm", key="T001-2-contract")
     cmd, env = seen[0]
@@ -13456,3 +13459,486 @@ def test_landing_falls_back_to_the_net_change_in_one_commit_that_lists_the_rewor
     ok, detail = kh.finalize(hub, ts)
     assert not ok and detail.startswith("返工提交 %s（attempt-001 的候选）既不能 ff" % rework[:12]) and calls == []
     assert kh.net_landing_args(ts) == [] and kh.git(["rev-parse", "HEAD"], repo).strip() == head_before
+
+
+# ---------------------------------------------------------------------------
+# 第 241 轮：战前门禁交正例（候选 #126 想法②）；合同按文件交、当场重交的时间感（候选 #127）
+# ---------------------------------------------------------------------------
+
+#: 一份门禁：一条静态断言（读 README.md 找合同写死的片段）与一条行为用例（基线上本来就红）
+POSITIVE_GATE = "\n".join([
+    "from pathlib import Path",
+    "",
+    "",
+    "def test_static_key():",
+    "    text = Path('README.md').read_text(encoding='utf-8')",
+    "    assert %r in text, 'README.md 里没有 %s'",
+    "",
+    "",
+    "def test_behaviour():",
+    "    assert False",
+    ""])
+POSITIVE_NODE = "tests/test_gate_t001_baseline.py::test_static_key"
+
+
+def positive_setup(tmp_path, monkeypatch):
+    """gate_setup 再在基线上加一份 pytest.ini（rootdir 钉在仓库根，节点名照 tests/… 写），门禁草稿 worktree 建在新的基线上。"""
+    repo, _head, hub, ts, _plans, calls = gate_setup(tmp_path, monkeypatch)
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    kh.git(["add", "pytest.ini"], repo)
+    kh.git(["commit", "-q", "-m", "pytest.ini"], repo)
+    ts["base_head"] = kh.git(["rev-parse", "HEAD"], repo).strip()
+    workspace = kh.ensure_worktree(hub, ts, "gate", ts["base_head"])
+    (workspace / "tests").mkdir()
+    return repo, hub, ts, calls, workspace
+
+
+def positive_patch(workspace, edits):
+    """照门禁端角色说明的做法：在工作目录里改出正例，git diff 写进 positive.patch，再把改过的文件还原。"""
+    for rel, text in edits.items():
+        (workspace / rel).write_bytes(text.encode("utf-8"))
+    patch = kh.git(["diff", "--binary", "--"] + sorted(edits), workspace)
+    (workspace / kh.POSITIVE_PATCH_FILE).write_bytes(patch.encode("utf-8"))
+    kh.git(["checkout", "--"] + sorted(edits), workspace)
+
+
+def test_the_gate_pre_runs_the_static_cases_on_the_positive_patch_and_takes_only_a_green_one(tmp_path, monkeypatch):
+    # 第 241 轮（候选 #126 想法②）：静态断言在基线上本来就红，正向从没验过（T095 一审、T097 一审与 a001、T099 一审与 a002 S02 五次都是
+    # 执行端交了才发现断言自己写错）。门禁端交正例补丁与静态用例的节点名，内核在基线的一次性副本上打补丁、只跑这些用例：没过、补丁打不上都
+    # 当场退回，不提交、不挂引用、不跑基线检查；过了照常提交，补丁与日志存进 3-gate-pre 的 evidence，记进 oracle.positive
+    repo, hub, ts, calls, workspace = positive_setup(tmp_path, monkeypatch)
+    expected = "tests/test_gate_t001_baseline.py"
+    (workspace / expected).write_text(POSITIVE_GATE % ("KEY = 1", "KEY = 1"), encoding="utf-8")
+    output = {"static_tests": [POSITIVE_NODE], "positive_patch_file": "positive.patch"}
+    # 正例补了 KEY = 2（断言钉的是 KEY = 1）：在正例上没过
+    positive_patch(workspace, {"README.md": "基线\nKEY = 2\n"})
+    problems = kh.accept_gate_pre(hub, ts, workspace, output)
+    assert len(problems) == 1, problems
+    lines = problems[0].splitlines()
+    assert lines[0] == ("正例补丁打在基线上之后，static_tests 里这些用例没过（pytest 退出码 1）：断言多半钉了被改文件里同类条目没有的写法，"
+                        "照既有写法改断言；正例自己漏了合同写死的片段的，补正例。")
+    assert lines[1] == "  - " + POSITIVE_NODE and lines[2] == "    AssertionError: README.md 里没有 KEY = 1"
+    assert all(line.startswith("    ") for line in lines[2:]) and len(lines) <= 5
+    assert calls == [] and not ts["oracle"] and "positive_gate" not in ts
+    assert kh.git(["for-each-ref", "refs/themis/oracle/"], repo).strip() == ""
+    assert kh.git(["rev-parse", "HEAD"], workspace).strip() == ts["base_head"]  # 没提交
+    # 补丁的上下文对不上基线：打不上
+    stale = (workspace / "positive.patch").read_text(encoding="utf-8").replace(" 基线", " 别的")
+    (workspace / "positive.patch").write_bytes(stale.encode("utf-8"))
+    problems = kh.accept_gate_pre(hub, ts, workspace, output)
+    assert len(problems) == 1 and problems[0].startswith("正例补丁打不上基线（git apply 退出码 1）：\n"), problems
+    assert "README.md" in problems[0] and calls == [] and not ts["oracle"]
+    # 照合同补了 KEY = 1：收下，提交、挂引用、跑基线检查；positive.patch 不进提交
+    positive_patch(workspace, {"README.md": "基线\nKEY = 1\n"})
+    assert kh.accept_gate_pre(hub, ts, workspace, output) == []
+    positive = ts["oracle"]["positive"]
+    assert positive["tests"] == [POSITIVE_NODE] and ts["positive_gate"] is True and ts["oracle"]["locked"]
+    assert positive["patch"].startswith(".agent/mailbox/tasks/T001-3-gate-pre/evidence/positive-") and positive["patch"].endswith(".patch")
+    assert (repo / positive["patch"]).read_bytes() == (workspace / "positive.patch").read_bytes()
+    log = (repo / positive["log"]).read_text(encoding="utf-8", errors="replace")
+    assert "1 passed" in log and "test_behaviour" not in log  # 只跑列出来的静态用例
+    assert ["baseline", "t001-doc.v1"] in calls
+    assert kh.git(["show", "--name-only", "--format=", "HEAD"], workspace).split() == [expected]
+    assert [(e["tests"], e["patch"]) for e in ledger_events(hub, "gate.positive")] == [(1, positive["patch"])]
+    # 副本都收掉了：只剩主工作区与门禁草稿 worktree
+    assert kh.git(["worktree", "list", "--porcelain"], repo).count("worktree ") == 2
+    kh.git(["worktree", "remove", "--force", str(workspace)], repo)
+
+
+def test_the_gate_pre_positive_fields_and_which_old_tasks_may_skip_them(tmp_path, monkeypatch):
+    # 第 241 轮：两样都没交的，落地之后的新任务退回（POSITIVE_MISSING）；旧任务（落地之前就挂过门禁引用、还没交过核验过的正例）的
+    # 热修补可以不交。字段本身照 mutation_spec_file 的规矩核对；static_tests 为空不要补丁
+    repo, hub, ts, calls, workspace = positive_setup(tmp_path, monkeypatch)
+    expected = "tests/test_gate_t001_baseline.py"
+    (workspace / expected).write_text(POSITIVE_GATE % ("KEY = 1", "KEY = 1"), encoding="utf-8")
+    missing = kh.POSITIVE_MISSING % expected
+    assert kh.accept_gate_pre(hub, ts, workspace, {}) == [missing]
+    engine = kh.Engine(hub, FakeRunner([]))
+    assert engine.verify_delivery(ts, "gate-sonnet", "3-gate-pre", {"report": "门禁"}, {}) == [missing]  # 交付核验带上输出
+    assert kh.accept_gate_pre(hub, ts, workspace) == []  # 不给输出（直接调用）不核验正例
+    assert "positive" not in ts["oracle"] and "positive_gate" not in ts
+    # 已经挂过引用、没交过正例：旧任务，两样都没交照收；自己交了照样核验
+    kh.git(["reset", "-q", "--mixed", ts["base_head"]], workspace)
+    assert kh.positive_exempt(hub, ts) is True
+    assert kh.accept_gate_pre(hub, ts, workspace, {}) == [] and "positive" not in ts["oracle"]
+    kh.git(["reset", "-q", "--mixed", ts["base_head"]], workspace)
+    assert kh.accept_gate_pre(hub, ts, workspace, {"static_tests": [POSITIVE_NODE]}) == [
+        "static_tests 列了 1 个用例，还要交正例：输出里另加 \"positive_patch_file\": \"positive.patch\""]
+    # 门禁里没有静态断言：交空列表，不要补丁；收下之后这个主任务就不算旧任务了
+    assert kh.accept_gate_pre(hub, ts, workspace, {"static_tests": []}) == []
+    assert ts["oracle"]["positive"] == {"tests": []} and ts["positive_gate"] is True
+    assert kh.positive_exempt(hub, ts) is False
+    kh.git(["reset", "-q", "--mixed", ts["base_head"]], workspace)
+    assert kh.accept_gate_pre(hub, ts, workspace, {}) == [missing]
+    # 字段本身
+    (workspace / "positive.patch").write_text("x\n", encoding="utf-8")
+    cases = [
+        ("x", None, "static_tests 要是静态断言用例的 pytest 节点名列表（字符串；没有静态断言写 []），收到的是 'x'"),
+        ([POSITIVE_NODE, ""], None, "static_tests 要是静态断言用例的 pytest 节点名列表（字符串；没有静态断言写 []），收到的是 %r" % ([POSITIVE_NODE, ""],)),
+        (["tests/test_other.py::test_x", expected], "positive.patch",
+         "static_tests 只能列 %s 里的用例（节点名以“%s::”开头）：tests/test_other.py::test_x、%s" % (expected, expected, expected)),
+        ([POSITIVE_NODE], "../positive.patch", "positive_patch_file 只能是工作目录根下的 positive.patch，收到的是 '../positive.patch'"),
+        ([POSITIVE_NODE], "positive.patch", None),
+        ([], "positive.patch", None),
+    ]
+    assert [kh.positive_fields_problem(workspace, expected, nodes, named) for nodes, named, _ in cases] == [shown for _, _, shown in cases]
+    (workspace / "positive.patch").unlink()
+    (workspace / "positive.patch").mkdir()
+    assert kh.positive_fields_problem(workspace, expected, [POSITIVE_NODE], "positive.patch") == (
+        "positive_patch_file 指的 positive.patch 不在工作目录根下，或者不是普通文件")
+    (workspace / "positive.patch").rmdir()
+    (workspace / "positive.patch").write_bytes(b"x" * (kh.POSITIVE_PATCH_LIMIT + 1))
+    assert kh.positive_fields_problem(workspace, expected, [POSITIVE_NODE], "positive.patch") == (
+        "positive.patch 有 1048577 字节，超过上限 1048576 字节：正例只实现合同写死的片段")
+    # 工作目录里别的新文件照旧拒收（只多 positive.patch 可以）
+    (workspace / "probe.py").write_text("x = 1\n", encoding="utf-8")
+    assert kh.accept_gate_pre(hub, ts, workspace, {"static_tests": []}) == [
+        "只能新增 %s，不能改动别的文件：probe.py" % expected]
+    # 只多了 positive.patch、门禁文件没写：照旧说要新增门禁文件
+    (workspace / "probe.py").unlink()
+    (workspace / expected).unlink()
+    assert kh.accept_gate_pre(hub, ts, workspace, {"static_tests": []}) == ["门禁草稿 worktree 里没有新增文件：要新增 %s" % expected]
+    kh.git(["worktree", "remove", "--force", str(workspace)], repo)
+
+
+def test_the_positive_run_refuses_skips_and_says_so_when_it_runs_out_of_time(tmp_path, monkeypatch):
+    # 第 241 轮：列进 static_tests 的用例要真的跑过（skip、xfail 不算）；跑过 POSITIVE_TIMEOUT 退回，写明要等的行为放进探针用例
+    repo, hub, ts, calls, workspace = positive_setup(tmp_path, monkeypatch)
+    expected = "tests/test_gate_t001_baseline.py"
+    output = {"static_tests": [POSITIVE_NODE], "positive_patch_file": "positive.patch"}
+    (workspace / expected).write_text("\n".join([
+        "import pytest", "", "", "@pytest.mark.skip(reason='还没写')", "def test_static_key():", "    pass", "", "",
+        "def test_behaviour():", "    assert False", ""]), encoding="utf-8")
+    positive_patch(workspace, {"README.md": "基线\nKEY = 1\n"})
+    assert kh.accept_gate_pre(hub, ts, workspace, output) == [
+        "正例上的静态用例有 1 个 skipped：static_tests 列的用例都要真的跑过，不许 skip、xfail"]
+    real = kh.pd.run_supervised
+
+    def slow(cmd, cwd, env, out, err, timeout, *rest, **kwargs):
+        assert timeout == kh.POSITIVE_TIMEOUT
+        out.write(("collected 1 item\n%s\n" % Path(cwd).as_posix()).encode("utf-8"))
+        out.flush()  # 真的 run_supervised 是子进程直接写进句柄：契约在调用一返回就记文件的改动
+        return {"exit_code": None, "timed_out": True, "wall_seconds": float(timeout)}
+
+    monkeypatch.setattr(kh.pd, "run_supervised", slow)
+    problems = kh.accept_gate_pre(hub, ts, workspace, output)
+    assert problems == ["正例上的静态用例 300 秒没跑完（静态断言几秒就该跑完，要等的行为放进探针用例、不列进 static_tests）：\n"
+                        "collected 1 item\n<副本>"]
+    monkeypatch.setattr(kh.pd, "run_supervised", real)
+    assert calls == [] and not ts["oracle"]
+    kh.git(["worktree", "remove", "--force", str(workspace)], repo)
+
+
+def test_positive_failures_read_the_short_summary(tmp_path):
+    # 第 241 轮：没过的用例照 pytest -rfE -vv --tb=no 的摘要段：节点名与断言信息的前 3 行，最多列 20 条；副本路径与内存地址换掉
+    scratch = str(tmp_path / "scratch")
+    summary = ["============ short test summary info ============"]
+    summary += ["FAILED tests/t.py::test_%02d - AssertionError: 第 %d 条" % (n, n) for n in range(22)]
+    summary += ["ERROR tests/t.py::test_setup - RuntimeError: at %s 0x00007FF6A1B2C3D4" % scratch.replace("\\", "/")]
+    summary += ["FAILED tests/t.py::test_long - AssertionError: " + "长" * 300, "  第二行", "  第三行", "  第四行"]
+    summary += ["============ 24 failed in 0.50s ============", "FAILED tests/t.py::test_after - 摘要之后的不算"]
+    text = "\n".join(["前面的输出"] + summary + [""])
+    shown = kh.positive_failures(text, scratch)
+    assert shown[:2] == ["  - tests/t.py::test_00", "    AssertionError: 第 0 条"]
+    assert len([line for line in shown if line.startswith("  - ")]) == 21 and shown[-1] == "  - 另有 4 个没过的用例没列出来，全文在核验日志里"
+    assert kh.positive_failures("没有摘要段\n", scratch) == []
+    assert kh.positive_scrub("在 %s 与 %s 里 0xdeadbeef 0x12345" % (scratch, scratch.replace("\\", "/")), scratch) == "在 <副本> 与 <副本> 里 0x… 0x12345"
+    assert kh.positive_failures("\n".join([summary[0]] + summary[-10:]), scratch) == [
+        "  - tests/t.py::test_19", "    AssertionError: 第 19 条", "  - tests/t.py::test_20", "    AssertionError: 第 20 条",
+        "  - tests/t.py::test_21", "    AssertionError: 第 21 条", "  - tests/t.py::test_setup", "    RuntimeError: at <副本> 0x…",
+        "  - tests/t.py::test_long", "    AssertionError: " + "长" * 184, "    第二行", "    第三行"]
+
+
+def test_the_first_review_reads_the_static_assertions_against_the_positive_patch(tmp_path):
+    # 第 241 轮：一审的输入带上门禁端交的正例（补丁路径与静态用例）；static_tests 是空的写明；终审与没有正例的旧任务没有这一节
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    ts = locked(make_ts())
+    heading = "## 门禁端交的正例（内核在基线上打过补丁、跑过这些静态用例，都过了）"
+    assert heading not in kh.turn_prompt(hub, ts, "audit-sonnet", "T001-4-audit-pre", [], tmp_path)
+    patch = ".agent/mailbox/tasks/T001-3-gate-pre/evidence/positive-20261204T000000Z.patch"
+    ts["oracle"]["positive"] = {"tests": [POSITIVE_NODE, "tests/test_gate_t001_baseline.py::test_other[a-b]"], "patch": patch,
+                                "log": patch[:-len("patch")] + "log"}
+    prompt = kh.turn_prompt(hub, ts, "audit-sonnet", "T001-4-audit-pre", [], tmp_path)
+    section = prompt.split(heading + "\n\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    assert section == ["- 正例补丁：%s" % (tmp_path / patch), "- 静态用例：", "  - `%s`" % POSITIVE_NODE,
+                       "  - `tests/test_gate_t001_baseline.py::test_other[a-b]`"]
+    assert heading not in kh.turn_prompt(hub, ts, "audit-sonnet", "T001-7-audit-post", [], tmp_path)
+    ts["oracle"]["positive"] = {"tests": []}
+    prompt = kh.turn_prompt(hub, ts, "audit-sonnet", "T001-4-audit-pre", [], tmp_path)
+    assert heading + "\n\n- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。" in prompt
+    # 角色说明：一审照正例读静态断言，门禁端照既有写法断言（任务书原话）
+    worker = (Path(kh.__file__).parent / "hub" / "worker.md").read_text(encoding="utf-8")
+    assert "静态断言照正例读" in worker
+    assert '"static_tests"' in kh.ROLE_EXTRA_OUTPUT["gate"] and '"positive_patch_file": "positive.patch"' in kh.ROLE_EXTRA_OUTPUT["gate"]
+    assert ("静态断言先读被改文件里同类条目的既有写法，按“整个文件里有没有”或“导出的值是什么”断言，不钉写在函数体或语句里；"
+            "能用探针验行为就不用静态记号") in worker
+
+
+def test_a_long_contract_is_handed_in_as_a_file_in_the_contract_workspace(tmp_path, monkeypatch):
+    # 第 241 轮（候选 #127）：12-04 05:31Z T099-2-contract 把 84–90 KB 的合同整份写进交差 JSON，撞上单次输出上限被截断。合同可以先分几次
+    # 写进工作目录里的文件，交差只给 contract_md_file（与 contract_md 二选一）；内核从合同端的工作目录（base worktree）读，后面与内联一样
+    repo, head, hub, ts, plans, _calls = gate_setup(tmp_path, monkeypatch)
+    workspace = tmp_path / "contract-ws"
+    (workspace / ".agent" / "runs" / "_scratch").mkdir(parents=True)
+    ts["workspaces"]["base"] = {"path": str(workspace), "commit": head}
+    named = ".agent/runs/_scratch/contract.md"
+    body = "# TASK: t001-doc\n\n" + "".join("- 第 %d 条：正文\n" % n for n in range(6000))
+    (workspace / named).write_text(body, encoding="utf-8")
+    assert len(body.encode("utf-8")) > 90000
+    assert kh.accept_contract(hub, ts, {"contract_md": body, "contract_md_file": named}) == [
+        "contract_md 与 contract_md_file 只给一样（合同长时只给文件）"]
+    from_file = kh.accept_contract(hub, ts, {"contract_md_file": named})
+    written = (plans / "t001-doc.v1.md").read_text(encoding="utf-8")
+    assert written == body.rstrip() + "\n" and ts["contract"]["key"] == "t001-doc.v1"
+    assert kh.accept_contract(hub, ts, {"contract_md": body}) == from_file  # 内联交同一份：结果一样
+    assert (plans / "t001-doc.v1.md").read_text(encoding="utf-8") == written
+    # 文件头不对照旧退回；工作目录没有记录时说清楚。写好的合同文件不再改（契约重放时读的是用例跑完时的文件）
+    other = ".agent/runs/_scratch/other.md"
+    (workspace / other).write_text("# TASK: t009-x\n", encoding="utf-8")
+    assert kh.accept_contract(hub, ts, {"contract_md_file": other}) == ["合同第一行必须是“# TASK: t001-doc”"]
+    del ts["workspaces"]["base"]
+    assert kh.accept_contract(hub, ts, {"contract_md_file": named}) == [
+        "合同端的工作目录没有记录，读不到 contract_md_file：这一次改用 contract_md 交全文"]
+    # 交差说明与角色说明都写了合同长时按文件交
+    assert '"contract_md_file": ".agent/runs/_scratch/contract.md"' in kh.ROLE_EXTRA_OUTPUT["contract"]
+    assert "`contract_md_file`" in (Path(kh.__file__).parent / "hub" / "worker.md").read_text(encoding="utf-8")
+
+
+def test_contract_file_paths_follow_the_mutation_spec_file_rules(tmp_path):
+    # 第 241 轮：路径规矩照 mutation_spec_file：工作目录里的相对路径，不许绝对路径、盘符、..；不是普通文件、超过 1 MiB、不是 UTF-8 都不收；
+    # 换行照 read_text 规整，BOM 照留
+    workspace = tmp_path / "ws"
+    (workspace / "d").mkdir(parents=True)
+    (workspace / "ok.md").write_bytes("# TASK: t\r\n正文\r\n".encode("utf-8"))
+    (workspace / "bom.md").write_bytes(b"\xef\xbb\xbf# TASK: t\n")
+    (workspace / "bad.md").write_bytes(b"# TASK: \xff\n")
+    (workspace / "big.md").write_bytes(b"x" * (kh.CONTRACT_FILE_LIMIT + 1))
+    absolute = str(workspace / "ok.md")
+    cases = [
+        ("ok.md", ["# TASK: t\n正文\n", None]),
+        ("bom.md", ["﻿# TASK: t\n", None]),
+        ("d/../ok.md", [None, "contract_md_file 只能是工作目录里的相对路径（不许绝对路径、盘符或 ..），收到的是 'd/../ok.md'"]),
+        ("../ws/ok.md", [None, "contract_md_file 只能是工作目录里的相对路径（不许绝对路径、盘符或 ..），收到的是 '../ws/ok.md'"]),
+        (absolute, [None, "contract_md_file 只能是工作目录里的相对路径（不许绝对路径、盘符或 ..），收到的是 %r" % absolute]),
+        ("missing.md", [None, "contract_md_file 指的 missing.md 不在工作目录里，或者不是普通文件"]),
+        ("d", [None, "contract_md_file 指的 d 不在工作目录里，或者不是普通文件"]),
+        ("big.md", [None, "contract_md_file 指的 big.md 有 1048577 字节，超过上限 1048576 字节"]),
+        ("bad.md", [None, "contract_md_file 指的 bad.md 不是合法的 UTF-8"]),
+        ("", [None, "contract_md_file 要是工作目录里合同文件的相对路径（非空字符串），收到的是 ''"]),
+        (7, [None, "contract_md_file 要是工作目录里合同文件的相对路径（非空字符串），收到的是 7"]),
+    ]
+    assert [list(kh.contract_file_text(workspace, named)) for named, _ in cases] == [shown for _, shown in cases]
+    assert list(kh.contract_file_text(None, "ok.md")) == [None, "合同端的工作目录没有记录，读不到 contract_md_file：这一次改用 contract_md 交全文"]
+    # 路径上有一级是联接（Windows）或目录链接：不跟着走到工作目录之外
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.md").write_text("# TASK: t" + chr(10), encoding="utf-8")
+    if os.name == "nt":
+        __import__("_winapi").CreateJunction(str(outside), str(workspace / "j"))
+    else:
+        os.symlink(str(outside), str(workspace / "j"), target_is_directory=True)
+    assert list(kh.contract_file_text(workspace, "j/x.md")) == [
+        None, "contract_md_file 的路径上 j 是符号链接或联接，不收：合同文件直接写在工作目录里"]
+    ts = {"workspaces": {"base": {"path": str(workspace)}}}
+    assert list(kh.contract_source(ts, {"contract_md": "# TASK: t\n"})) == ["# TASK: t\n", None]
+    assert list(kh.contract_source(ts, {"contract_md_file": "ok.md"})) == ["# TASK: t\n正文\n", None]
+    assert list(kh.contract_source(ts, {"contract_md": "", "contract_md_file": "ok.md"})) == [
+        None, "contract_md 与 contract_md_file 只给一样（合同长时只给文件）"]
+    assert list(kh.contract_source(ts, {})) == [None, None]
+
+
+def test_the_contract_on_quizs_drafts_in_its_live_worktree_when_the_native_parts_are_there(tmp_path, monkeypatch):
+    # 第 241 轮：快照模式只给只读工具。合同端在 quizs 上、原生组件都在时走工作区模式，名册之外另给 edit、write（只写合同草稿），预算照旧是
+    # 读仓库的那一份、不预装 ts 依赖，提示里写它自己的工具说明；原生组件不在时照旧读仓库视图（不退回替补）。撞上单次输出上限时的提示改成
+    # “合同用 contract_md_file 分次写文件再交”
+    monkeypatch.setattr(kh, "quizs_worktree_unready", lambda *args: None)
+    assert [kh.quizs_live_tree(role) for role in ("gate", "contract", "audit", "planner")] == [True, True, False, False]
+    monkeypatch.setattr(kh, "quizs_worktree_unready", lambda *args: "找不到 Quizs 的原生组件")
+    assert [kh.quizs_live_tree(role) for role in ("gate", "contract", "audit", "planner")] == [True, False, False, False]
+    assert kh.ROSTER["contract-glm"]["tools"] == ["read", "grep", "find", "ls"]  # 名册照旧只读（pi 上的替补没有写工具）
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], adapter="quizs", provider="glm"))
+    ts = kh.new_task_state("T001", "doc", "合同", "abc", True)
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    (inputs / kh.INPUTS_INDEX).write_text(json.dumps({"files": [{"path": ".agent/plans/t001.v1.md", "bytes": 12}], "skipped": []}),
+                                          encoding="utf-8")
+    viewed = kh.turn_prompt(hub, ts, "contract-glm", "T001-2-contract", [], tmp_path, inputs=inputs)
+    assert "## 这一回合的工具（Quizs 的工作区模式）" not in viewed
+    monkeypatch.setattr(kh, "quizs_worktree_unready", lambda *args: None)
+    live = kh.turn_prompt(hub, ts, "contract-glm", "T001-2-contract", [], tmp_path, inputs=inputs)
+    assert "## 只读输入目录里的文件（内核）" in live and "\n".join(kh.QUIZS_CONTRACT_NOTE) in live
+    assert "`python -c 代码`" not in live  # 没有 bash：不给门禁那一份工具说明
+    assert kh.snapshot_manifest(inputs, False, True, "contract")[-len(kh.QUIZS_CONTRACT_NOTE):] == list(kh.QUIZS_CONTRACT_NOTE)
+    assert kh.snapshot_manifest(inputs, False, True)[-len(kh.QUIZS_WORKTREE_NOTE):] == list(kh.QUIZS_WORKTREE_NOTE)
+    # 撞上单次输出上限：合同端的提示改成按文件交，别的岗位照旧
+    cut = [json.dumps({"type": "result", "exit_code": 4, "error_class": "UPSTREAM", "actual_model": "glm-5.3", "usage": None,
+                       "final_text": "", "error_details": {"provider_code": "OUTPUT_TOKEN_LIMIT"}})]
+    contract = kh.audit_quizs_stream(cut, {"role": "contract", "tools": ["read"]})
+    audit = kh.audit_quizs_stream(cut, {"role": "audit", "tools": ["read"]})
+    assert contract["delivery_error"] == "quizs 退出码 4（UPSTREAM，OUTPUT_TOKEN_LIMIT）：" + kh.QUIZS_CONTRACT_OUTPUT_CUT
+    assert audit["delivery_error"] == "quizs 退出码 4（UPSTREAM，OUTPUT_TOKEN_LIMIT）：" + kh.QUIZS_BEHAVIOR_ERRORS["OUTPUT_TOKEN_LIMIT"]
+    assert "合同用 contract_md_file 分次写文件再交" in kh.QUIZS_CONTRACT_OUTPUT_CUT
+    # config hub show 的一回合工具面：合同端绑在 quizs 上时多 edit、write，预算照旧读仓库那一份；绑在 pi 上照旧只读
+    import kit_roles
+    on_quizs, on_pi = kit_roles._hub_turn("contract", "quizs"), kit_roles._hub_turn("contract", "pi")
+    assert on_quizs["tools"] == ["read", "grep", "find", "ls", "edit", "write"] and on_pi["tools"] == ["read", "grep", "find", "ls"]
+    assert on_quizs["budgets"] == kit_roles.QUIZS_VIEW_BUDGETS and on_pi["budgets"] is None
+    assert kit_roles.QUIZS_DRAFT_TOOLS == {post: tuple(tools) for post, tools in kh.QUIZS_DRAFT_TOOLS.items()}
+
+
+def test_the_contract_quizs_turn_in_its_live_worktree_gets_the_draft_tools(tmp_path, monkeypatch):
+    # 第 241 轮：起回合时合同端走工作区模式：--worktree、读写工具与名册的只读工具，读仓库的预算，不预装 ts 依赖（quizs_gate_prepare 不调）
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    monkeypatch.setitem(kh.ROSTER, "contract-glm", dict(kh.ROSTER["contract-glm"], adapter="quizs", provider="glm"))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    __import__("subprocess").run([shutil.which("git"), "init", "-q", str(workspace)], check=True)
+    (workspace / "ts").mkdir()
+    # 门禁那样预装 ts 依赖就会失败、记进 warnings（依赖指向不存在的目录，bun 当场退出 1、不联网），合同端不装就没有
+    (workspace / "ts" / "package.json").write_text(json.dumps({"name": "w", "private": True, "dependencies": {"themis-missing": "file:./missing"}}),
+                                                  encoding="utf-8")
+    inputs = tmp_path / "inputs"
+    (inputs / ".agent").mkdir(parents=True)
+    (inputs / ".agent" / "brief.md").write_text("合同任务书", encoding="utf-8")
+    live = hub.root / kh.QUIZS_LIVE_ROOT / "glm"
+    live.mkdir(parents=True)
+    (live / "plan.json").write_text(json.dumps({"plan_id": "tt-glm-1", "final_response_policy": "fenced_json_final_once_v1"}), encoding="utf-8")
+    (live / "profile.json").write_text(json.dumps({"id": "glm-coding-plan"}), encoding="utf-8")
+    (live / "qualification.json").write_text(json.dumps({"expires_at_ms": (int(time.time()) + 86400) * 1000}), encoding="utf-8")
+    quizs_root = tmp_path / "quizs"
+    main = quizs_root / "ts" / "packages" / "quizs" / "cli" / "src" / "main.ts"
+    main.parent.mkdir(parents=True)
+    main.write_text("// fake", encoding="utf-8")
+    native = quizs_root / "dist" / "native"
+    native.mkdir(parents=True)
+    for name in kh.QUIZS_NATIVE_FILES:
+        (native / name).write_bytes(b"")
+    monkeypatch.setenv("QUIZS_CMD", json.dumps([sys.executable, str(main)]))
+    monkeypatch.delenv(kh.QUIZS_NATIVE_ENV, raising=False)
+    for name in ("QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION"):
+        monkeypatch.delenv(name, raising=False)
+    prepared = []
+    monkeypatch.setattr(kh, "quizs_gate_prepare", lambda path: prepared.append(path))
+    seen = []
+
+    def launcher(cmd, cwd, env, out, err, timeout):
+        seen.append((cmd, timeout))
+        out.write((json.dumps({"type": "result", "exit_code": 0, "error_class": None, "actual_model": "glm-5.3", "usage": None,
+                               "final_text": "没有代码块"}) + "\n").encode("utf-8"))
+        return {"exit_code": 0, "timed_out": False, "wall_seconds": 1.0}
+
+    runner = kh.TurnRunner(hub, launcher=launcher)
+    turn = runner.run("contract-glm", "T001-2-contract", workspace, "角色", "输入", inputs=inputs)
+    cmd, timeout = seen[0]
+    assert "--worktree" in cmd and "--read-snapshot" not in cmd
+    assert cmd[cmd.index("--tools") + 1] == "read,grep,find,ls,edit,write" and cmd[cmd.index("--cwd") + 1] == str(workspace)
+    assert cmd[cmd.index("--max-requests") + 1] == dict(kh.QUIZS_VIEW_BUDGETS)["--max-requests"]
+    assert prepared == [] and timeout == 2400 and turn["output"] is None
+    # 当场重交那一回合：时限取 turn_limit
+    runner.turn_limit = 600
+    runner.run("contract-glm", "T001-2-contract", workspace, "角色", "输入", inputs=inputs)
+    assert seen[1][1] == 600
+
+
+def test_a_redelivery_says_how_much_time_is_left_and_to_block_instead_of_thinking_to_the_limit(engine_env):
+    # 第 241 轮（候选 #127）：12-04 00:28Z T098-2-contract 被当场退回之后来回想“改门禁还是缩范围”，用完 40 分钟回合时限，没交出也没交阻塞。
+    # 当场重交的提示写明这一回合剩余的分钟数与到点的时刻（时限取名册时限、20 分钟与被退回那一回合 live plan 的较小者），叫它定不了的先交阻塞
+    hub = engine_env
+    owner_task(hub)
+    empty = dict(planner_delivery(), report=" ")
+    runner = FakeRunner([({"letters": [start_planner()]}, []), (empty, []), (planner_delivery(), [])])
+    engine = kh.Engine(hub, runner)
+    engine.step()
+    before = int(time.time())
+    engine.step()
+    after = int(time.time())
+    prompt = runner.calls[2][2]
+    spec, _fallback = kh.effective_spec("planner-opus", before, hub.root)
+    limit = min(int(spec["timeout"]), kh.REDELIVER_LIMIT_SECONDS)
+    head = "- 本回合剩余时间：%d 分钟（到 " % (limit // 60)
+    assert head in prompt and "内核核验没过" in prompt
+    until = prompt.split(head, 1)[1].split(" 为止）", 1)[0]
+    stamp = __import__("calendar").timegm(time.strptime(until, "%Y-%m-%dT%H:%M:%SZ"))
+    assert before + limit - 2 <= stamp <= after + limit + 2
+    assert "。要缩范围、改旧门禁、或者别的自己定不了的，先交阻塞，不要想到超时。" in prompt
+    assert "- 本回合时限：%d 分钟。" % (limit // 60) in prompt and limit < int(spec["timeout"])  # “本回合时限”一行也照重交的时限写
+    assert getattr(runner, "turn_limit", None) is None  # 重交完还原
+    assert hub.load_state()["tasks"]["T001"]["stages"]["1-plan"]["status"] == "delivered"
+
+
+def test_a_redelivery_turn_runs_under_the_shorter_limit(engine_env):
+    # 第 241 轮：当场重交那一回合的时限经 runner.turn_limit 交给起回合的一方（TurnRunner 照它缩名册时限与 live plan），用完还原
+    hub = engine_env
+    owner_task(hub)
+    empty = dict(planner_delivery(), report=" ")
+
+    class Recording(FakeRunner):
+        def run(self, *args, **kwargs):
+            self.limits = getattr(self, "limits", []) + [getattr(self, "turn_limit", None)]
+            return super().run(*args, **kwargs)
+
+    runner = Recording([({"letters": [start_planner()]}, []), (empty, []), (planner_delivery(), [])])
+    engine = kh.Engine(hub, runner)
+    engine.step()
+    engine.step()
+    spec, _fallback = kh.effective_spec("planner-opus", int(time.time()), hub.root)
+    assert runner.limits == [None, None, min(int(spec["timeout"]), kh.REDELIVER_LIMIT_SECONDS)] and runner.turn_limit is None
+
+
+def test_the_redelivery_limit_follows_the_turn_plan_and_the_last_plan_is_the_state_tail(tmp_path, monkeypatch):
+    # 第 241 轮：redelivery_limit 取名册时限、REDELIVER_LIMIT_SECONDS 与被退回那一回合目录里 live-plan.json 的 turn_timeout_ms；读不出不算。
+    # last_plan 取 state.md 的末尾 800 个字符（截断时从整行起）
+    hub = kh.Hub(tmp_path)
+    hub.ensure()
+    turn_dir = tmp_path / "turn"
+    turn_dir.mkdir()
+    shown = []
+    for planned in (600000, 3600000, 1200999, "600000", 0, -5, True, None):
+        (turn_dir / kh.QUIZS_TURN_PLAN).write_text(json.dumps({"plan_id": "p", "turn_timeout_ms": planned}), encoding="utf-8")
+        shown.append(kh.redelivery_limit(hub, "contract-glm", {"turn_dir": str(turn_dir)}))
+    assert shown == [600, 1200, 1200, 1200, 1200, 1200, 1200, 1200]
+    (turn_dir / kh.QUIZS_TURN_PLAN).write_text("{", encoding="utf-8")
+    assert kh.redelivery_limit(hub, "contract-glm", {"turn_dir": str(turn_dir)}) == 1200
+    assert kh.redelivery_limit(hub, "contract-glm", {"turn_dir": None}) == 1200
+    assert kh.redelivery_limit(hub, "contract-glm", {}) == 1200
+    assert list(kh.last_plan(hub, "T001-2-contract")) == [".agent/mailbox/tasks/T001-2-contract/state.md", "（没有 state.md）"]
+    state = hub.task_dir("T001-2-contract") / "state.md"
+    state.parent.mkdir(parents=True)
+    state.write_text("\n# 计划\n- 先读规划\n\n", encoding="utf-8")
+    assert list(kh.last_plan(hub, "T001-2-contract")) == [".agent/mailbox/tasks/T001-2-contract/state.md", "# 计划\n- 先读规划"]
+    state.write_text("".join("- 第 %03d 步：读文件\n" % n for n in range(100)), encoding="utf-8")
+    tail = kh.last_plan(hub, "T001-2-contract")[1]
+    assert tail.startswith("- 第 0") and tail.endswith("- 第 099 步：读文件") and len(tail) <= kh.LAST_PLAN_CHARS
+    assert ("\n" + tail) in state.read_text(encoding="utf-8")
+
+
+def test_a_redelivery_that_times_out_is_not_reopened_and_goes_to_the_owner_with_the_last_plan(engine_env):
+    # 第 241 轮：当场重交的回合又超时，内核不再原样重开：主任务转 blocked，照工人超时的阻塞信写给站主，附第一次核验的原话与它最后的计划
+    hub = engine_env
+    owner_task(hub)
+    empty = dict(planner_delivery(), report=" ", state="# 计划\n- 先读规划\n- 再写报告")
+    runner = FakeRunner([({"letters": [start_planner()]}, []), (empty, []), TIMEOUT])
+    engine = kh.Engine(hub, runner)
+    engine.step()
+    engine.step()
+    assert len(runner.calls) == 3
+    ts = hub.load_state()["tasks"]["T001"]
+    assert ts["status"] == "blocked" and ts["stages"]["1-plan"]["status"] == "failed" and ts["stages"]["1-plan"]["timed_out"]
+    letters = [kh.parse_letter(path.read_text(encoding="utf-8")) for path in hub.unread(kh.OWNER)]
+    blocks = [fields for meta, fields, _lines in letters if meta["type"] == "阻塞" and meta["from"] == kh.KERNEL]
+    assert len(blocks) == 1
+    text = blocks[0]["偏离"]
+    assert text.startswith("planner-opus 在核验没过之后的当场重交里超时，阶段已标为 failed（回合 t3：")
+    assert text.endswith("内核没有再开回合：缩范围、改旧门禁这类工人自己定不了的事，请站主在回复里写明怎么办。\n"
+                         "退回理由：规划端的 report 为空\n它最后的计划（.agent/mailbox/tasks/T001-1-plan/state.md 的末尾）：\n"
+                         "# 计划\n- 先读规划\n- 再写报告")
+    assert blocks[0]["摘要"] == text.splitlines()[0][:200]
+    assert text.count("规划端的 report 为空") == 1 and "这是核验没过之后的当场重交" not in text  # 第一次核验的原话只在“退回理由”里出现一次
+    assert not [path for path in hub.unread(kh.COORDINATOR) if "回合作废" in path.read_text(encoding="utf-8")]
+    assert [e["ok"] for e in retried_events(hub)] == [False]
+    engine.step()
+    assert len(runner.calls) == 3  # 不再开回合（假的回合启动器再被调就没有输出可交）

@@ -27,7 +27,7 @@ import {
 } from "./audit.ts";
 import {
   CLAUDE_SETTINGS, CLAUDE_WORKER_ENV, DELIVER_TOOL, DEPENDENCY_DIRS, INPUTS_INDEX, MAX_INLINE_PROMPT, ROSTER, type RosterSpec, STRUCTURED_TOOL,
-  QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_ROLES, QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_PERMIT_HELD, QUIZS_PERMIT_ORPHANED,
+  QUIZS_DRAFT_TOOLS, QUIZS_WORKTREE_BUDGETS, QUIZS_ORPHAN_DOWN_SECONDS, QUIZS_PERMIT_HELD, QUIZS_PERMIT_ORPHANED,
   EXIT_BLOCKED, QUIZS_DOWN_FILE, QUIZS_DOWN_SECONDS, QUIZS_REPO_VIEW_ROLES, QUIZS_STATE_DIR, QUIZS_TURN_BUDGETS, QUIZS_TURN_PLAN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_TOOL_PREVIEW, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_INDEX, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS, THROTTLE_MAX_HOLDS, TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_OVERLOADED, QUIZS_UPSTREAM, QUIZS_UPSTREAM_CONNECTION, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET, TOOL_SCHEMA_FILE,
 } from "./constants.ts";
 import { boundSpec, hubBindings } from "./bindings.ts";
@@ -36,7 +36,7 @@ import { HubError } from "./errors.ts";
 import { DELIVER_EXTENSION, GUARD_EXTENSION, HUB_SHA256, hubImpl } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import {
-  auditQuizsStream, effectiveSpec, quizsBudgetStop, quizsLiveFiles, quizsLivePlan, quizsOrphanBlock, quizsSnapshot, quizsWorktreeArgs, resolveQuizsCommand,
+  auditQuizsStream, effectiveSpec, quizsBudgetStop, quizsLiveFiles, quizsLivePlan, quizsLiveTree, quizsOrphanBlock, quizsSnapshot, quizsWorktreeArgs, resolveQuizsCommand,
 } from "./quizs.ts";
 
 const BS = String.fromCharCode(92);
@@ -133,6 +133,8 @@ export class TurnRunner {
   readonly hub: Hub;
   readonly launcher: Launcher;
   readonly sources: TurnSources;
+  /** 第 241 轮（候选 #127）：Engine.redeliver 在当场重交那一回合期间设的时限（秒），回合的时限取它与名册时限的较小者；平时 null。 */
+  turnLimit: number | null = null;
 
   constructor(hub: Hub, launcher: Launcher = superviseLauncher, sources: TurnSources = REAL_SOURCES) {
     this.hub = hub;
@@ -149,14 +151,17 @@ export class TurnRunner {
     if (!Object.hasOwn(ROSTER, agent)) throw new PyCrash("KeyError", pyRepr(agent));
     // 第 143 轮：quizs 岗位起不了（证书过期、文件没设）就这一回合改用名册写的替补（pi），开新会话
     const bindings = hubBindings(this.hub.repo);
-    const [spec, fallback] = effectiveSpec(agent, this.sources.seconds(), this.hub.root, bindings);
+    const [listed, fallback] = effectiveSpec(agent, this.sources.seconds(), this.hub.root, bindings);
+    // 截止时刻、启动器的时限、撞上时限的判断都照它（第 241 轮）
+    const spec = this.turnLimit === null ? listed : { ...listed, timeout: Math.min(listed.timeout ?? 1800, this.turnLimit) };
     const claude = spec.adapter === "claude";
     const quizs = spec.adapter === "quizs";
     // 第 198 轮：门禁在 quizs 上走工作区模式（活的 worktree，不冻快照）；备不好的写进回合记录的 warnings
-    const worktreeMode = quizs && QUIZS_WORKTREE_ROLES.includes(spec.role) && inputs !== null;
+    const worktreeMode = quizs && inputs !== null && quizsLiveTree(spec.role); // 第 241 轮：合同端有原生组件时也走
     const notes: string[] = [];
     // 第 90 轮：用工具交差：pi 用 deliver 扩展；claude 用 --json-schema，CLI 自己加上 StructuredOutput 工具；quizs 用代码块（第 137 轮）
     const tools = [...(spec.tools ?? []), ...(quizs ? [] : [claude ? STRUCTURED_TOOL : DELIVER_TOOL])];
+    if (worktreeMode) tools.push(...(QUIZS_DRAFT_TOOLS[spec.role] ?? []).filter((tool) => !tools.includes(tool))); // 第 241 轮（候选 #127）：合同端另有 edit、write
     const turnId = `${this.sources.compact()}-${this.sources.random2()}`;
     const turnDir = join(this.hub.root, "turns", agent, turnId);
     if (existsSync(turnDir)) throw new PyCrash("FileExistsError", pyWinErrorMessage(183, turnDir)); // Path.mkdir 走 os.mkdir，带路径
@@ -413,12 +418,13 @@ export class TurnRunner {
       "--cwd", where, "--readonly-root", inputs ?? where,
       "--system-append", rolePath, "--prompt", `@${join(turnDir, "prompt.md")}`,
       "--session-dir", sessionsDir, "--session-id", id, "--deadline", String(deadlineMs), "--provider-state-dir", stateDir,
-      // 第 156 轮：读仓库的岗位用自己的预算；live 文件按这一回合的提供方找。第 198 轮：工作区模式的岗位另有一套
-      ...(worktreeMode ? QUIZS_WORKTREE_BUDGETS : QUIZS_REPO_VIEW_ROLES.includes(spec.role) ? QUIZS_VIEW_BUDGETS : QUIZS_TURN_BUDGETS).flat()];
+      // 第 156 轮：读仓库的岗位用自己的预算；live 文件按这一回合的提供方找。第 198 轮：工作区模式的岗位另有一套。
+      // 第 241 轮：读仓库的岗位先认（合同端走工作区模式，预算照旧用读仓库的一份）
+      ...(QUIZS_REPO_VIEW_ROLES.includes(spec.role) ? QUIZS_VIEW_BUDGETS : worktreeMode ? QUIZS_WORKTREE_BUDGETS : QUIZS_TURN_BUDGETS).flat()];
     cmd.push(...QUIZS_TOOL_PREVIEW); // 第 187 轮：工具结果整页进对话（见 QUIZS_TOOL_PREVIEW）
     let worktreeProblem: string | null = null;
     if (worktreeMode) {
-      const [extra, problem] = await quizsWorktreeArgs(this.hub.root, where, turnDir, notes);
+      const [extra, problem] = await quizsWorktreeArgs(this.hub.root, where, turnDir, notes, spec.role);
       cmd.push(...extra);
       worktreeProblem = problem;
     }

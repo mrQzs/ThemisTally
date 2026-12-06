@@ -1,8 +1,8 @@
 {
-  "description": "合同端交差（七端改造第 1 条，第 99 轮）：交给协调人的信、report.md 与 state.md 的全文，以及合同 Markdown 全文。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
+  "description": "合同端交差（七端改造第 1 条，第 99 轮）：交给协调人的信、report.md 与 state.md 的全文，以及合同 Markdown 全文（第 241 轮起可以改交工作目录里的合同文件：contract_md 与 contract_md_file 二选一，内核核验）。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["letter", "report", "state", "contract_md"],
+  "required": ["letter", "report", "state"],
   "properties": {
     "letter": {
       "type": "object",
@@ -22,7 +22,8 @@
     },
     "report": {"type": "string", "minLength": 1, "description": "report.md 全文"},
     "state": {"type": "string", "description": "state.md 全文"},
-    "contract_md": {"type": "string", "minLength": 1, "description": "合同 Markdown 全文，第一行是“# TASK: <合同任务名>”"},
+    "contract_md": {"type": "string", "minLength": 1, "description": "合同 Markdown 全文，第一行是“# TASK: <合同任务名>”；与 contract_md_file 只给一样"},
+    "contract_md_file": {"type": "string", "minLength": 1, "description": "第 241 轮：合同长时先用 write、edit 分几次写进工作目录里的文件（例如 .agent/runs/_scratch/contract.md），这里写它相对工作目录的路径；与 contract_md 只给一样"},
     "gate_compat": {
       "type": "array",
       "description": "第 237 轮：推旧门禁一代（改别的主任务的 tests/test_gate_*_baseline.py）时逐条列出的改动，一处一行；内核附在合同末尾，执行端交差后拿候选在旧门禁上的改动与它对账。不推旧门禁就不给",

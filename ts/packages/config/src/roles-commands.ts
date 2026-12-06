@@ -16,7 +16,7 @@ import { joinPath } from "./decisions.ts";
 import { HUB_TASK_RE, bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubTaskLetters, hubUnread } from "./roles-binding.ts";
 import {
   ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_RECIPIENTS, HUB_STAGES, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
-  QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
+  QUIZS_DRAFT_TOOLS, QUIZS_WORKTREE_BUDGETS, QUIZS_WORKTREE_POSTS, ROLES,
   adapterOf, entries, hubBinding, hubSide, idOk, shownValue,
 } from "./roles-check.ts";
 import { hubReportStages, hubReports, hubReportsExist, printHubReports } from "./roles-reports.ts";
@@ -583,7 +583,8 @@ function hubTurn(post: string, adapter: PyValue): PyDict | null {
   // r3 第 200 轮：门禁端在 quizs 上走工作区模式，预算是工作区那一份
   const table = QUIZS_WORKTREE_POSTS.includes(post) ? QUIZS_WORKTREE_BUDGETS : QUIZS_VIEW_POSTS.includes(post) ? QUIZS_VIEW_BUDGETS : QUIZS_TURN_BUDGETS;
   const budgets = adapter === "quizs" ? new Map<string, PyValue>(table) : null;
-  return new Map<string, PyValue>([["timeout_seconds", limits[0]], ["tools", [...limits[1]]], ["budgets", budgets]]);
+  const extra = adapter === "quizs" ? (QUIZS_DRAFT_TOOLS[post] ?? []) : []; // 第 241 轮：合同端在 quizs 上另有 edit、write
+  return new Map<string, PyValue>([["timeout_seconds", limits[0]], ["tools", [...limits[1], ...extra]], ["budgets", budgets]]);
 }
 
 function hubOne(spec: PyDict): string {

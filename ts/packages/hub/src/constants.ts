@@ -198,9 +198,13 @@ export const OUTPUT_SPECS: Readonly<Record<string, string>> = {
 /** 各岗位另加的输出要求（逐字进提示词）。 */
 export const ROLE_EXTRA_OUTPUT: Readonly<Record<string, string>> = {
   planner: "另加 \"external_facts\": [{\"fact\": \"<计划依赖的仓库外事实>\", \"source\": \"<出处>\", \"verified\": \"<核实的命令与结果；没核实就写“未核实”>\"}]，没有仓库外事实就写 []",
-  contract: '另加 "contract_md": "<合同 Markdown 全文>"；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
+  // 第 241 轮（候选 #127）：合同长时按文件交
+  contract: '另加 "contract_md": "<合同 Markdown 全文>"；合同长（超过约 30 KB）、这一回合又有 write、edit 时，改成先用它们把全文分几次写进 .agent/runs/_scratch/contract.md，'
+    + '再另加 "contract_md_file": ".agent/runs/_scratch/contract.md"，不给 contract_md（两样只给一样）；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
     + '"test": "<用例名或函数名>", "old": "<原值>", "new": "<新值>"}]（见“合同要求”）',
-  gate: "战后模式把变异清单写进工作目录根下的 mutation-spec.json：{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}，输出里另加 \"mutation_spec_file\": \"mutation-spec.json\"，不要再把清单抄进输出（内核读的就是这个文件）；commands 里每一条都是检验命令，每条变异缺省要被每一条抓住，某条命令本来就测不到的变异（例如静态检查碰不到的行为改动），在那一条里加 \"expect_missed\": [\"<命令 id>\"]（至少留一条命令抓它，终审会看）；安装依赖这类准备步骤不要放进 commands：mutate 在你的工作目录里原地跑，依赖在你的回合里照合同的 setup 装好就在；交差前在工作目录里把 commands 每条跑一遍、都要退出 0（mutate 的基线就是这一步，缺依赖、cwd 错、路径错都能当场发现）；确实测不出来的等价改写，在那一条里加 \"equivalent\": \"<为什么改了行为也不变>\"（终审会逐条复核），其余每条都必须被抓住；执行端改动的每个非测试文件至少一条变异，确实没法变异的（例如二进制文件）另加 \"unmutated\": [{\"file\": \"<相对路径>\", \"reason\": \"<为什么>\"}]（终审会复核）；候选不满足合同写明的行为时另加 \"candidate_defects\": [{\"test\": \"<红的用例 node id 或函数名>\", \"contract\": \"<合同原文>\", \"where\": \"<候选文件:行>\"}]（这时可以不给 mutation_spec_file）",
+  // 第 241 轮（候选 #126）：战前模式交正例
+  gate: "战前模式另加 \"static_tests\": [\"<静态断言用例的 pytest 节点名，tests/test_gate_tNNN_baseline.py::…>\"] 与 \"positive_patch_file\": \"positive.patch\"（工作目录根下的正例补丁：基线上只实现合同写死的片段、让这些静态用例都过，git diff 的格式）；门禁里没有静态断言时写 \"static_tests\": []、不给补丁；"
+    + "战后模式把变异清单写进工作目录根下的 mutation-spec.json：{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}，输出里另加 \"mutation_spec_file\": \"mutation-spec.json\"，不要再把清单抄进输出（内核读的就是这个文件）；commands 里每一条都是检验命令，每条变异缺省要被每一条抓住，某条命令本来就测不到的变异（例如静态检查碰不到的行为改动），在那一条里加 \"expect_missed\": [\"<命令 id>\"]（至少留一条命令抓它，终审会看）；安装依赖这类准备步骤不要放进 commands：mutate 在你的工作目录里原地跑，依赖在你的回合里照合同的 setup 装好就在；交差前在工作目录里把 commands 每条跑一遍、都要退出 0（mutate 的基线就是这一步，缺依赖、cwd 错、路径错都能当场发现）；确实测不出来的等价改写，在那一条里加 \"equivalent\": \"<为什么改了行为也不变>\"（终审会逐条复核），其余每条都必须被抓住；执行端改动的每个非测试文件至少一条变异，确实没法变异的（例如二进制文件）另加 \"unmutated\": [{\"file\": \"<相对路径>\", \"reason\": \"<为什么>\"}]（终审会复核）；候选不满足合同写明的行为时另加 \"candidate_defects\": [{\"test\": \"<红的用例 node id 或函数名>\", \"contract\": \"<合同原文>\", \"where\": \"<候选文件:行>\"}]（这时可以不给 mutation_spec_file）",
   audit: "letter 里最后这三项都要写（在 letter 的花括号里面，不和 report 平级）：\"conclusion\"（结论）: \"通过|返工\"（交付以外的信写“无”）；\"return_to\"（退回）: \"合同端|门禁端|战后门禁|执行端|规划端\"（一审只能退回规划端、合同端、门禁端；几个对象都要改时用“、”隔开，例如 \"合同端、门禁端\"；不是返工写“无”）；\"blockers\"（阻塞项）: \"<逐条列出必须改的问题，只列会导致打回的；退回几个对象时注明每条归谁>\"（不是返工写“无”）",
 };
 /** 第 96 轮：这几个 pi 岗位带 --no-context-files，读不到 AGENTS.md，内核把“通用工程要求”一节拼进它们的角色提示词。 */
@@ -308,6 +312,8 @@ export const QUIZS_BEHAVIOR_ERRORS: Readonly<Record<string, string>> = {
   // 第 187 轮：工具结果整页进对话之后，读得太多会先撑满单次请求的输入上限（live plan 的 max_input_bytes）
   CONTEXT_BUDGET_EXCEEDED: "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时先用 grep、find 定位，只读要用的文件与段落，同一处不重复读，读够了就直接写 json 代码块",
 };
+/** 第 241 轮（候选 #127）：kit_hub.QUIZS_CONTRACT_OUTPUT_CUT：合同端写到单次输出上限时的那一句（12-04 05:31Z T099-2-contract 把 84–90 KB 的合同整份写进交差 JSON，被截断）。 */
+export const QUIZS_CONTRACT_OUTPUT_CUT = "这一次的回应写到单次输出的上限被截断了（思考也算在里面），回合被结束。合同用 contract_md_file 分次写文件再交：先用 write 在 .agent/runs/_scratch/ 下写第一段，再用 edit 一段段接在末尾，交差 JSON 里只给 contract_md_file（文件的相对路径），不再给 contract_md";
 /** 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应）的 error_class，api_error 里带它；归第 158 轮的临时报错一类扣信重试。 */
 export const QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION";
 /** 第 225 轮：单纯的上游错（error_class 恰是 UPSTREAM、没带具体原因：上游的结果不明）也归第 158 轮的临时报错一类（11-25 10:18Z T074 的合同端
@@ -354,6 +360,11 @@ export const QUIZS_VIEW_BUDGETS: readonly (readonly [string, string])[] = [
  *  （没有 shell，只收 pytest、python、node 与只读 git）；内核复制的输入用 read、grep、find、ls 的 root "inputs" 读 --readonly-root
  *  （工作区模式不能带快照）。只读岗位照旧冻快照。 */
 export const QUIZS_WORKTREE_ROLES: readonly string[] = ["gate"];
+/**
+ * 第 241 轮（候选 #127）：kit_hub.QUIZS_DRAFT_TOOLS：原生组件在时也走工作区模式、在名册的工具之外另给这几样的岗位（合同端的 edit、write 只写合同草稿）。
+ * 原生组件不在时照旧读仓库视图、内联交；名册照旧只读。
+ */
+export const QUIZS_DRAFT_TOOLS: Readonly<Record<string, readonly string[]>> = { contract: ["edit", "write"] };
 /** 第 198 轮：门禁每回合的预算。pi 上 290 个门禁回合工具调用中位 32、九成在 69 以内、超过 128 的 3 个；128 也是 GLM live plan 的上限。 */
 export const QUIZS_WORKTREE_BUDGETS: readonly (readonly [string, string])[] = [
   ["--max-requests", "160"], ["--max-tool-calls", "128"], ["--max-input-bytes", "2097152"], ["--max-response-bytes", "8388608"], ["--max-object-bytes", "8388608"],
@@ -370,6 +381,14 @@ export const QUIZS_WORKTREE_NOTE: readonly string[] = [
     + "`python 文件.py …`、`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。",
   "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
   "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一回合里被拒到第 6 次，回合就结束。",
+];
+/** 第 241 轮（候选 #127）：kit_hub.QUIZS_CONTRACT_NOTE：合同端在 quizs 工作区模式上的工具说明（没有 bash，只写合同草稿）。 */
+export const QUIZS_CONTRACT_NOTE: readonly string[] = [
+  "",
+  "## 这一回合的工具（Quizs 的工作区模式）",
+  "",
+  "- 没有 bash。看文件用 read、grep、find、ls；write、edit 只用来写合同草稿，写在工作目录的 `.agent/runs/_scratch/` 下（被 Git 忽略），别处一律不写。",
+  "- 合同长（几十 KB）时分几次写：先用 write 写第一段（一次最多 65536 个字符），再用 edit 接在末尾：old_text 取文件最后几行（在文件里独一无二），new_text 写这几行再加下一段。写完在交差 JSON 里给 contract_md_file（这个文件相对工作目录的路径），不再给 contract_md。",
 ];
 /** 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）。 */
 export const QUIZS_VIEW_INDEX = "view.index";

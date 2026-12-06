@@ -1,0 +1,411 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/hub-r241.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "T01 TS 给了输出也不核验正例",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (output !== null) { // 第 241 轮（候选 #126 想法②）",
+      "new": "  if (false) { // 第 241 轮（候选 #126 想法②）"
+    },
+    {
+      "name": "T02 TS 正例没过照样提交",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "    if (positiveProblems.length) return positiveProblems;\n",
+      "new": ""
+    },
+    {
+      "name": "T03 TS 核验过不记 oracle.positive",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (positive !== null) dict(pyItem(ts, \"oracle\")).set(\"positive\", positive);\n",
+      "new": ""
+    },
+    {
+      "name": "T04 TS positive.patch 也算越界的新文件",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "(path !== expected && path !== POSITIVE_PATCH_FILE)",
+      "new": "path !== expected"
+    },
+    {
+      "name": "T05 TS 只多了补丁、门禁文件没写也往下走",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (!isFileAt(purePathStr(workspace, expected))) return [`门禁草稿 worktree 里没有新增文件：要新增 ${expected}`];\n",
+      "new": ""
+    },
+    {
+      "name": "T06 TS 两样都没交一律放过",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "return positiveExempt(hub, ts) ? [[], null] : [[POSITIVE_MISSING.replace(\"%s\", () => expected)], null];",
+      "new": "return [[], null];"
+    },
+    {
+      "name": "T07 TS 旧任务的热修补也要交",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "return positiveExempt(hub, ts) ? [[], null] : [[POSITIVE_MISSING.replace(\"%s\", () => expected)], null];",
+      "new": "return [[POSITIVE_MISSING.replace(\"%s\", () => expected)], null];"
+    },
+    {
+      "name": "T08 TS 两个字段不核对",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (problem !== null) return [[problem], null];\n",
+      "new": ""
+    },
+    {
+      "name": "T09 TS static_tests 为空也跑副本",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (tests.length) {",
+      "new": "  if (true) {"
+    },
+    {
+      "name": "T10 TS 核验过不记 positive_gate",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  ts.set(\"positive_gate\", true);\n",
+      "new": ""
+    },
+    {
+      "name": "T11 TS 核验过不记账本",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  await hub.appendEvent(\"gate.positive\", [[\"task\", pyItem(ts, \"task\")], [\"tests\", BigInt(tests.length)], [\"patch\", record.get(\"patch\") ?? null]]);\n",
+      "new": ""
+    },
+    {
+      "name": "T12 TS 交过正例的主任务也算旧任务",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (pyTruthy(pyGet(ts, \"positive_gate\"))) return false;\n",
+      "new": ""
+    },
+    {
+      "name": "T13 TS 没挂过门禁引用也算旧任务",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  return pyStrip(git([\"for-each-ref\", \"--count=1\"",
+      "new": "  return true || pyStrip(git([\"for-each-ref\", \"--count=1\""
+    },
+    {
+      "name": "T14 TS 空白的节点名也收",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "typeof node === \"string\" && pyStrip(node) !== \"\")",
+      "new": "typeof node === \"string\")"
+    },
+    {
+      "name": "T15 TS 别的文件里的用例也收",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  const stray = (nodes as string[]).filter((node) => !node.startsWith(`${expected}::`));",
+      "new": "  const stray: string[] = [];"
+    },
+    {
+      "name": "T16 TS 节点名只比文件名的前缀",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "!node.startsWith(`${expected}::`)",
+      "new": "!node.startsWith(expected)"
+    },
+    {
+      "name": "T17 TS 列了用例不要补丁",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (named === null) return `static_tests 列了",
+      "new": "  if (false) return `static_tests 列了"
+    },
+    {
+      "name": "T18 TS 补丁名不核对",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (named !== POSITIVE_PATCH_FILE) return",
+      "new": "  if (false) return"
+    },
+    {
+      "name": "T19 TS 补丁是目录也收",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (isSymlink(path) || !isFile(path)) return",
+      "new": "  if (isSymlink(path)) return"
+    },
+    {
+      "name": "T20 TS 超过上限的补丁也收",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (size > POSITIVE_PATCH_LIMIT) return",
+      "new": "  if (false) return"
+    },
+    {
+      "name": "T21 TS 反斜杠写法的副本路径不换",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  for (const form of [scratch, scratch.split(BS).join(\"/\")])",
+      "new": "  for (const form of [scratch])"
+    },
+    {
+      "name": "T22 TS 内存地址不换",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  return out.replace(POSITIVE_ADDRESS_RE, \"0x…\");",
+      "new": "  return out;"
+    },
+    {
+      "name": "T23 TS 五位的十六进制也当内存地址",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "const POSITIVE_ADDRESS_RE = /0x[0-9A-Fa-f]{6,}/gu;",
+      "new": "const POSITIVE_ADDRESS_RE = /0x[0-9A-Fa-f]{5,}/gu;"
+    },
+    {
+      "name": "T24 TS 摘要段之后的也算",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "    } else if (inSummary && PYTEST_SUMMARY_RE.test(line)) {\n      break;",
+      "new": "    } else if (inSummary && PYTEST_SUMMARY_RE.test(line)) {\n      continue;"
+    },
+    {
+      "name": "T25 TS 续行不并进上一条",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "      } else if (entries.length) {",
+      "new": "      } else if (false) {"
+    },
+    {
+      "name": "T26 TS 断言信息不止前 3 行",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "\n      .slice(0, POSITIVE_MESSAGE_LINES));",
+      "new": ");"
+    },
+    {
+      "name": "T27 TS 每行不截字数",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "codePoints(pyStrip(line)).slice(0, POSITIVE_LINE_CHARS).join(\"\")",
+      "new": "pyStrip(line)"
+    },
+    {
+      "name": "T28 TS 列满之后不说还有几条",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  if (entries.length > POSITIVE_SHOWN) shown.push(",
+      "new": "  if (false) shown.push("
+    },
+    {
+      "name": "T29 TS 列的条数不封顶",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  for (const [node, message] of entries.slice(0, POSITIVE_SHOWN)) {",
+      "new": "  for (const [node, message] of entries) {"
+    },
+    {
+      "name": "T30 TS 补丁打不上也往下跑",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "    if (applied.status !== 0) {",
+      "new": "    if (false) {"
+    },
+    {
+      "name": "T31 TS 门禁文件不放进副本",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "    copyFileSync(purePathStr(workspace, expected), target);\n",
+      "new": ""
+    },
+    {
+      "name": "T32 TS skip 也算过",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "    if (result.exit_code === 0 && !result.timed_out && !soft.length) return [];",
+      "new": "    if (result.exit_code === 0 && !result.timed_out) return [];"
+    },
+    {
+      "name": "T33 TS 超时不单说",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "    if (result.timed_out) {\n      return [`正例上的静态用例",
+      "new": "    if (false) {\n      return [`正例上的静态用例"
+    },
+    {
+      "name": "T34 TS 副本上的时限不照 POSITIVE_TIMEOUT",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "stderr: \"stdout\", timeout: POSITIVE_TIMEOUT, grace: 15,",
+      "new": "stderr: \"stdout\", timeout: 600, grace: 15,"
+    },
+    {
+      "name": "T35 TS 跑整份门禁（不只列出来的用例）",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "[...kernelPytest(), ...nodes, \"-rfE\", \"-vv\", \"--tb=no\"]",
+      "new": "[...kernelPytest(), expected, \"-rfE\", \"-vv\", \"--tb=no\"]"
+    },
+    {
+      "name": "T36 TS 补丁不存档",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "  copyFileSync(purePathStr(workspace, POSITIVE_PATCH_FILE), patch);\n",
+      "new": ""
+    },
+    {
+      "name": "T37 TS 退回不列没过的用例",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "    const failures = positiveFailures(text, scratch);",
+      "new": "    const failures: string[] = [];"
+    },
+    {
+      "name": "T38 TS 核验日志照新建写",
+      "file": "ts/packages/hub/src/positive.ts",
+      "old": "stdout: { path: logPath, how: \"truncate\" }",
+      "new": "stdout: { path: logPath, how: \"create-new\" }"
+    },
+    {
+      "name": "T39 TS 交了文件也照 contract_md",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  const named = pyGet(output, \"contract_md_file\");\n  if (named === null)",
+      "new": "  const named = null as PyValue;\n  if (named === null)"
+    },
+    {
+      "name": "T40 TS 两样都给也收",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (pyGet(output, \"contract_md\") !== null) return [null, \"contract_md 与",
+      "new": "  if (false) return [null, \"contract_md 与"
+    },
+    {
+      "name": "T41 TS 到门禁的工作目录里找合同文件",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  const record = pyGet(pyItem(ts, \"workspaces\"), \"base\");",
+      "new": "  const record = pyGet(pyItem(ts, \"workspaces\"), \"gate\");"
+    },
+    {
+      "name": "T42 TS 读合同文件的问题不退回",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (sourceProblem !== null) return [sourceProblem];\n",
+      "new": ""
+    },
+    {
+      "name": "T43 TS 空字符串也当路径",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (typeof named !== \"string\" || !pyStrip(named)) return [null,",
+      "new": "  if (typeof named !== \"string\") return [null,"
+    },
+    {
+      "name": "T44 TS 工作目录没有记录也去读",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (workspace === null) return [null, \"合同端的工作目录没有记录",
+      "new": "  if (false) return [null, \"合同端的工作目录没有记录"
+    },
+    {
+      "name": "T45 TS ..、绝对路径也收",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "    link = firstLinkComponent(workspace, named);",
+      "new": "    link = null;"
+    },
+    {
+      "name": "T46 TS 路径上的联接也跟着走",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (link !== null) return [null, `contract_md_file 的路径上",
+      "new": "  if (false) return [null, `contract_md_file 的路径上"
+    },
+    {
+      "name": "T47 TS 不是普通文件也读",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "    if (!info.isFile()) throw new Error(\"not a file\");\n",
+      "new": ""
+    },
+    {
+      "name": "T48 TS 超过上限的合同文件也收",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "  if (size > CONTRACT_FILE_LIMIT) return",
+      "new": "  if (false) return"
+    },
+    {
+      "name": "T49 TS 不是 UTF-8 也收",
+      "file": "ts/packages/hub/src/accept.ts",
+      "old": "    return [pyReadText(path), null];",
+      "new": "    return [pyDecodeUtf8Replace(readFileSync(path)), null];"
+    },
+    {
+      "name": "T50 TS 撞上输出上限的提示不分岗位",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "const advice = kind === QUIZS_OUTPUT_CUT && pyGet(spec, \"role\") === \"contract\" ? QUIZS_CONTRACT_OUTPUT_CUT",
+      "new": "const advice = false ? QUIZS_CONTRACT_OUTPUT_CUT"
+    },
+    {
+      "name": "T51 TS 合同端不走工作区模式",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "  return QUIZS_WORKTREE_ROLES.includes(role) || (Object.hasOwn(QUIZS_DRAFT_TOOLS, role) && quizsWorktreeUnready() === null);",
+      "new": "  return QUIZS_WORKTREE_ROLES.includes(role);"
+    },
+    {
+      "name": "T52 TS 不看原生组件在不在",
+      "file": "ts/packages/hub/src/quizs.ts",
+      "old": "(Object.hasOwn(QUIZS_DRAFT_TOOLS, role) && quizsWorktreeUnready() === null)",
+      "new": "Object.hasOwn(QUIZS_DRAFT_TOOLS, role)"
+    },
+    {
+      "name": "T53 TS 提示里的工作区模式只认门禁",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "  const liveTree = spec.adapter === \"quizs\" && inputs !== null && quizsLiveTree(spec.role);",
+      "new": "  const liveTree = spec.adapter === \"quizs\" && inputs !== null && spec.role === \"gate\";"
+    },
+    {
+      "name": "T54 TS 合同端接门禁的工具说明",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "  return [...lines, ...(role === \"contract\" ? QUIZS_CONTRACT_NOTE : QUIZS_WORKTREE_NOTE)];",
+      "new": "  return [...lines, ...QUIZS_WORKTREE_NOTE];"
+    },
+    {
+      "name": "T55 TS 提示的输入清单不传岗位",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "snapshotManifest(inputs, view, liveTree, role)",
+      "new": "snapshotManifest(inputs, view, liveTree)"
+    },
+    {
+      "name": "T56 TS 重交的时限上限是 40 分钟",
+      "file": "ts/packages/hub/src/redeliver.ts",
+      "old": "export const REDELIVER_LIMIT_SECONDS = 1200;",
+      "new": "export const REDELIVER_LIMIT_SECONDS = 2400;"
+    },
+    {
+      "name": "T57 TS 重交的时限不看 live plan",
+      "file": "ts/packages/hub/src/redeliver.ts",
+      "old": "  return typeof planned === \"bigint\" && planned > 0n ? Math.min(limit, Number(planned / 1000n)) : limit;",
+      "new": "  return limit;"
+    },
+    {
+      "name": "T58 TS live plan 是 0 也算",
+      "file": "ts/packages/hub/src/redeliver.ts",
+      "old": "\"bigint\" && planned > 0n ?",
+      "new": "\"bigint\" && planned >= 0n ?"
+    },
+    {
+      "name": "T59 TS 最后的计划截断时不从整行起",
+      "file": "ts/packages/hub/src/redeliver.ts",
+      "old": "  if (points.length > LAST_PLAN_CHARS && tail.includes(LF)) tail = tail.slice(tail.indexOf(LF) + 1);\n",
+      "new": ""
+    },
+    {
+      "name": "T60 TS 没有 state.md 不写明",
+      "file": "ts/packages/hub/src/redeliver.ts",
+      "old": "tail || \"（没有 state.md）\"",
+      "new": "tail"
+    },
+    {
+      "name": "T61 TS 提示不写剩余时间",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "      const clock = REDELIVER_CLOCK.replace(\"%d\", String(Math.floor(limit / 60))).replace(\"%s\", () => until);",
+      "new": "      const clock = \"\";"
+    },
+    {
+      "name": "T62 TS 到点时刻不加时限",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "utcNow((Math.floor(nowMicros() / 1_000_000) + limit) * 1_000_000)",
+      "new": "utcNow(Math.floor(nowMicros() / 1_000_000) * 1_000_000)"
+    },
+    {
+      "name": "T63 TS 本回合时限一行不照重交的时限",
+      "file": "ts/packages/hub/src/prompt.ts",
+      "old": "  const spec = limit === null ? listed : { ...listed, timeout: Math.min(listed.timeout ?? 1800, limit) };",
+      "new": "  const spec = listed;"
+    },
+    {
+      "name": "T64 TS 重交又超时照旧交协调人",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    if (retried !== null && !pyTruthy(pyItem(turn, \"violations\"))\n",
+      "new": "    if (false && retried !== null && !pyTruthy(pyItem(turn, \"violations\"))\n"
+    },
+    {
+      "name": "T65 TS 阻塞信的原因带上第一次核验",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "pyTruthy(stopReason) ? pyStrValue(stopReason) : cause,",
+      "new": "pyTruthy(stopReason) ? pyStrValue(stopReason) : reason,"
+    },
+    {
+      "name": "T66 TS 阻塞信不附最后的计划",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "      const [planPath, planTail] = lastPlan(this.hub, taskId);",
+      "new": "      const [planPath, planTail] = [\"\", \"\"];"
+    }
+  ]
+}

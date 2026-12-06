@@ -1,0 +1,21 @@
+{
+  "command": [
+    "node",
+    "node_modules/vitest/vitest.mjs",
+    "run",
+    "--no-file-parallelism",
+    "packages/contracts/test/roles-commands.contract.test.ts",
+    "--bail",
+    "1"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 1800,
+  "mutations": [
+    {
+      "name": "R01 TS config hub show 不列草稿工具",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  const extra = adapter === \"quizs\" ? (QUIZS_DRAFT_TOOLS[post] ?? []) : [];",
+      "new": "  const extra: string[] = [];"
+    }
+  ]
+}

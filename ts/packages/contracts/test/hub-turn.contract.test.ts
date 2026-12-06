@@ -483,6 +483,7 @@ const TURN_TESTS = [
   "test_a_delivery_the_kernel_cannot_read_is_an_interface_error",
   "test_a_changed_delivery_file_stops_the_turn",
   "test_an_audit_turn_takes_english_keys_and_a_refused_turn_says_why", // 第 169 轮：英文键收成中文、退回的说法、被挡下不写 schema
+  "test_the_contract_quizs_turn_in_its_live_worktree_gets_the_draft_tools", // 第 241 轮：合同端在 quizs 的工作区模式多 edit、write；当场重交那一回合照 turn_limit
 ];
 
 /** 调 stage_inputs 的用例：只调它的四条，与 TurnRunner 用例里先调它的那一条。 */
@@ -515,6 +516,8 @@ function sampled(item: PyDict): ProbeRequest {
     env: { ...piCmd("ok"), ...Object.fromEntries([...((item.get("quizs_env") as PyDict | null) ?? new Map())].map(([name, value]) => [String(name), String(value)])) },
     roster: overrides.roster, delivery_sha256: overrides.delivery_sha256,
     sources: { compact: String(sources.get("compact")), random2: String(sources.get("random2")), uuid4: String(sources.get("uuid4")), seconds: Number(sources.get("seconds")) },
+    // 第 241 轮：当场重交那一回合的时限（记下时没有这个键或是 None 的照旧不设）
+    ...(typeof item.get("turn_limit") === "bigint" ? { turn_limit: Number(item.get("turn_limit")) } : {}),
   };
 }
 

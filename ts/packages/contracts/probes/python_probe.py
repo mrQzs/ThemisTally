@@ -1359,6 +1359,8 @@ def op_hub_audit(request):
         elif fn in ("audit_claude_stream", "audit_pi_stream"):
             lines, spec, workspace, repo = args
             value = getattr(kit_hub, fn)(lines, spec, path(workspace), path(repo))
+        elif fn == "audit_quizs_stream":  # 第 241 轮：合同端撞上单次输出上限的提示
+            value = kit_hub.audit_quizs_stream(*args)
         elif fn == "pi_reach_problem":
             name, call_args, workspace, repo = args
             value = list(kit_hub.pi_reach_problem(name, call_args, Path(workspace), path(repo)))
@@ -1399,6 +1401,15 @@ def op_hub_prompt(request):
     roster = request.get("roster") or {}
     saved_roster = {name: kit_hub.ROSTER.get(name) for name in roster}
     kit_hub.ROSTER.update(roster)
+    # 第 241 轮：给了 quizs_env 时，调用期间 QUIZS_* 与 QUIZS_NATIVE 照它设（没给的去掉），调用完还原：原生组件在不在决定合同端走不走工作区模式
+    quizs_env = request.get("quizs_env")
+    env_names = ("QUIZS_CMD", "QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION", kit_hub.QUIZS_NATIVE_ENV)
+    saved_env = {name: os.environ.get(name) for name in env_names} if quizs_env is not None else {}
+    for name in saved_env:
+        if quizs_env.get(name) is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = quizs_env[name]
     path = lambda value: None if value is None else Path(value)  # noqa: E731
     hub = lambda repo: kit_hub.Hub(Path(repo))  # noqa: E731
     if request.get("started") is not None:  # 契约用：调用之前写一个标记，另一个进程据此掐时机
@@ -1448,9 +1459,12 @@ def op_hub_prompt(request):
                                                              fallback.get("thinking")],
                               spec.get("binding_profile"), list(spec.get("tools") or []), str(spec.get("timeout")), spec.get("workspace")])
             value = {"posts": sorted(bindings), "specs": specs, "executor": [None if triple is None else list(triple), line]}  # 第 216 轮：按角色写时没有三元组
-        elif fn == "turn_prompt":
-            repo, ts, agent, task_id, letters, workspace, error, inputs, resume, routing_note = args
-            value = kit_hub.turn_prompt(hub(repo), ts, agent, task_id, letters, Path(workspace), error, path(inputs), resume, routing_note)
+        elif fn == "turn_prompt":  # 第 241 轮：第 11 个参数（可以不给）是这一回合比名册短的时限
+            repo, ts, agent, task_id, letters, workspace, error, inputs, resume, routing_note = args[:10]
+            value = kit_hub.turn_prompt(hub(repo), ts, agent, task_id, letters, Path(workspace), error, path(inputs), resume, routing_note,
+                                        *args[10:])
+        elif fn == "quizs_live_tree":  # 第 241 轮
+            value = kit_hub.quizs_live_tree(args[0])
         elif fn == "quizs_budget_stop":  # 第 229 轮：回合目录、api_error、用时、用量、工具调用、名册时限
             value = kit_hub.quizs_budget_stop(Path(args[0]), *args[1:])
         elif fn == "workspace_changes":  # 第 229 轮：第二个参数是不算的路径（列表）
@@ -1475,6 +1489,11 @@ def op_hub_prompt(request):
                 kit_hub.ROSTER.pop(name, None)
             else:
                 kit_hub.ROSTER[name] = before
+        for name, before in saved_env.items():
+            if before is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = before
     return {"ok": True, "value": to_tagged(value)}
 
 
@@ -1586,6 +1605,24 @@ def op_hub_contract(request):
             value = kit_hub.net_merge_tree(args[0], args[1], Path(args[2]))
         elif fn == "net_landing_args":  # 第 240 轮的纯函数
             value = kit_hub.net_landing_args(args[0])
+        elif fn in ("positive_scrub", "positive_failures"):  # 第 241 轮的纯函数
+            value = getattr(kit_hub, fn)(*args)
+        elif fn == "positive_fields_problem":  # 第 241 轮：第一个参数是工作目录
+            value = kit_hub.positive_fields_problem(Path(args[0]), *args[1:])
+        elif fn == "positive_exempt":  # 第 241 轮：第一个参数是仓库
+            value = kit_hub.positive_exempt(kit_hub.Hub(Path(args[0])), args[1])
+        elif fn == "positive_check":  # 第 241 轮：仓库、ts、工作目录、输出；连同改过的 ts 交回
+            ts = args[1]
+            problems, record = kit_hub.positive_check(kit_hub.Hub(Path(args[0])), ts, Path(args[2]), args[3])
+            value = [problems, record, ts]
+        elif fn == "contract_file_text":  # 第 241 轮：第一个参数是工作目录（可以是 None）
+            value = list(kit_hub.contract_file_text(None if args[0] is None else Path(args[0]), args[1]))
+        elif fn == "contract_source":
+            value = list(kit_hub.contract_source(*args))
+        elif fn == "redelivery_limit":  # 第 241 轮：第一个参数是仓库
+            value = kit_hub.redelivery_limit(kit_hub.Hub(Path(args[0])), *args[1:])
+        elif fn == "last_plan":
+            value = list(kit_hub.last_plan(kit_hub.Hub(Path(args[0])), args[1]))
         elif fn in ("isolation_event", "rerun_nodes"):  # 第 235 轮的纯函数
             value = getattr(kit_hub, fn)(*args)
         elif fn in ("carry_problem", "latest_carryable"):  # 第 235 轮：第一个参数是仓库
@@ -1839,8 +1876,9 @@ def op_hub_turn(request):
         uuid_module.uuid4 = lambda: uuid_module.UUID(sources["uuid4"])
         time.time = lambda: float(sources["seconds"])
     try:
-        summary = kit_hub.TurnRunner(hub, launcher=launcher).run(agent, key, Path(workspace), role, prompt, retry_of, fresh,
-                                                                  None if inputs is None else Path(inputs), session_id)
+        runner = kit_hub.TurnRunner(hub, launcher=launcher)
+        runner.turn_limit = request.get("turn_limit")  # 第 241 轮：当场重交那一回合的时限（不给是 None）
+        summary = runner.run(agent, key, Path(workspace), role, prompt, retry_of, fresh, None if inputs is None else Path(inputs), session_id)
     except kit_hub.HubError as exc:
         return {"ok": False, "error": "HubError", "message": str(exc), "code": exc.code}
     except Exception as exc:  # noqa: BLE001  类型与文字（⑤f 起文字也比）
@@ -1913,7 +1951,8 @@ FLOW_ALWAYS = {"accept_gate_post": ("run_supervised",), "apply_candidate": ("mkd
                # ⑤h2：门禁基准不在重放里真跑（真跑放在手写场景），临时 worktree 照记录建；第 232 轮：预演接着跑的合同检查同样照记录注入
                "regression_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates"),  # 第 235 轮：红的不多就逐条单跑
                "rehearse_landing": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks"),
-               "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks")}  # 第 208 轮：单跑同门禁基准，照记录注入
+               "owner_sweep": ("sweep_gates", "mkdtemp", "rerun_failed_gates", "run_contract_checks"),  # 第 208 轮：单跑同门禁基准，照记录注入
+               "accept_gate_pre": ("run_supervised", "mkdtemp")}  # 第 241 轮：正例的临时 worktree 与那一次 pytest，同 accept_gate_post 照记录注入
 #: ⑤h2：没有 ts 参数的流程函数（重放与比较时 ts 记成 None）
 FLOW_NO_TS = ("owner_sweep", "mark_owner_moved", "ts_install_if_stale",
               "disk_watch")  # 第 239 轮（候选 #122③）：参数是仓库、总字节与可用字节
@@ -2505,7 +2544,9 @@ def _flow_inner_call(name, args, kwargs):
         given = dict(zip(("cmd", "cwd", "env", "stdout", "stderr", "timeout", "grace", "on_spawn"), args), **kwargs)
         log = given["stdout"]
         return {"fn": name, "argv": [str(item) for item in given["cmd"]], "cwd": str(given["cwd"]), "env": _env_check(given["env"]),
-                "stdout": [str(log.name), "create-new" if "x" in log.mode else log.mode], "stderr": "stdout" if given["stderr"] is log else "other",
+                # 第 241 轮：正例的日志照新的写（"wb"），TS 那边是 truncate
+                "stdout": [str(log.name), "create-new" if "x" in log.mode else "truncate" if "w" in log.mode else log.mode],
+                "stderr": "stdout" if given["stderr"] is log else "other",
                 "timeout": given.get("timeout"), "grace": float(given.get("grace", 15.0)),
                 # pd.run_supervised 没有这个参数，总会装中断处理；TS 的 handleSignals 缺省也是 true，两边比的就是这一点
                 "handle_signals": True,
@@ -3268,7 +3309,8 @@ def op_hub_audit_samples(request):
                      "args": [agent, session_key, str(workspace), role_prompt, prompt, retry_of, fresh, None if inputs is None else str(inputs), session_id],
                      "seconds": int(time.time()), "links": links, "overrides": overrides(), "git": own_git,
                      # 第 137、141 轮：quizs 回合的命令与真实请求的三份文件由环境给，重放时照样设上
-                     "quizs_env": {name: os.environ[name] for name in ("QUIZS_CMD", "QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION") if os.environ.get(name)}}
+                     "quizs_env": {name: os.environ[name] for name in ("QUIZS_CMD", "QUIZS_LIVE_PLAN", "QUIZS_PROVIDER_PROFILE", "QUIZS_QUALIFICATION") if os.environ.get(name)},
+                     "turn_limit": getattr(self, "turn_limit", None)}  # 第 241 轮：当场重交那一回合的时限，重放照样设上
             calls.append(entry)
             returned, recorded = [], []
             inner, saved = self.launcher, self.launcher
