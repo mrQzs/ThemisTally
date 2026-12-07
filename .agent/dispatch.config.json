@@ -29,9 +29,132 @@
       "currency": "CNY",
       "source": "阶跃开放平台定价页 platform.stepfun.com/docs/zh/guides/pricing/details（国内按量付费；10 月 14 日前已用 API 调过该模型的账户缓存命中沿用 0.35；缓存写入含在未命中价里）",
       "as_of": "2026-10-15"
+    },
+    "stepfun/step-5-preview": {
+      "input": 7,
+      "output": 20,
+      "cache_read": 0.35,
+      "cache_write": 0,
+      "currency": "CNY",
+      "source": "同 step/step-5-preview：同一个模型，Quizs 里提供方叫 stepfun。阶跃开放平台定价页 platform.stepfun.com/docs/zh/guides/pricing/details（国内按量付费；10 月 14 日前已用 API 调过该模型的账户缓存命中沿用 0.35；缓存写入含在未命中价里）",
+      "as_of": "2026-10-15"
     }
   },
   "env_remove": [
     "TYPESAFE_API_KEY"
-  ]
+  ],
+  "runtimes": {
+    "quizs": {
+      "adapter": "quizs"
+    },
+    "pi": {
+      "adapter": "pi"
+    }
+  },
+  "profiles": {
+    "quizs-minimax-max": {
+      "runtime": "quizs",
+      "model": {
+        "provider": "minimax",
+        "id": "MiniMax-M3.1-Flash"
+      },
+      "options": {
+        "thinking": "max"
+      }
+    },
+    "pi-minimax-max": {
+      "runtime": "pi",
+      "model": {
+        "provider": "minimax",
+        "id": "MiniMax-M3.1-Flash"
+      },
+      "options": {
+        "thinking": "max"
+      }
+    },
+    "quizs-glm": {
+      "runtime": "quizs",
+      "model": {
+        "provider": "glm",
+        "id": "glm-5.4"
+      },
+      "options": {
+        "thinking": "high"
+      }
+    },
+    "pi-glm": {
+      "runtime": "pi",
+      "model": {
+        "provider": "cc-switch-zhipu-glm",
+        "id": "glm-5.3"
+      },
+      "options": {
+        "thinking": "high"
+      }
+    },
+    "pi-deepseek-flash": {
+      "runtime": "pi",
+      "model": {
+        "provider": "deepseek",
+        "id": "deepseek-flash"
+      },
+      "options": {
+        "thinking": "high"
+      }
+    },
+    "quizs-minimax-high": {
+      "runtime": "quizs",
+      "model": {
+        "provider": "minimax",
+        "id": "MiniMax-M3.1-Flash"
+      },
+      "options": {
+        "thinking": "high"
+      }
+    },
+    "pi-minimax-high": {
+      "runtime": "pi",
+      "model": {
+        "provider": "minimax",
+        "id": "MiniMax-M3.1-Flash"
+      },
+      "options": {
+        "thinking": "high"
+      }
+    },
+    "quizs-step-high": {
+      "runtime": "quizs",
+      "model": {
+        "provider": "stepfun",
+        "id": "step-5"
+      },
+      "options": {
+        "thinking": "high"
+      }
+    }
+  },
+  "hub_roles": {
+    "audit": {
+      "profile": "quizs-minimax-max",
+      "fallback": "pi-glm"
+    },
+    "gate": {
+      "profile": "quizs-glm",
+      "fallback": "pi-glm"
+    },
+    "contract": {
+      "profile": "quizs-minimax-high",
+      "fallback": "pi-minimax-high"
+    },
+    "exec": {
+      "profile": "quizs-step-high"
+    }
+  },
+  "worktree_root": "C:/Code/.tt-worktrees",
+  "roles": {
+    "execution": {
+      "mode": "headless",
+      "profile": "quizs-step-high"
+    }
+  }
 }

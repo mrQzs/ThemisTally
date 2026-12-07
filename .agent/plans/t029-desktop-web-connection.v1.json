@@ -1,0 +1,323 @@
+{
+  "schema_version": 1,
+  "task_id": "t029-desktop-web-connection",
+  "plan_version": 1,
+  "title": "桌面端前端接真实服务第 2 片：连接状态与页面接线（D3 之五）",
+  "repository": "ThemisTally",
+  "base_sha": "70184d08e9028dcb51ca6a40179f7f13e9d603b5",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "provider": "cc-switch-step-fun",
+    "model": "step-5-preview",
+    "thinking": "high",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/App.tsx",
+      "desktop/web/src/shell/TitleBar.tsx",
+      "desktop/web/src/shell/PageFrame.tsx",
+      "desktop/web/src/pages/OverviewPage.tsx",
+      "desktop/web/src/components/ConnectionPill.tsx",
+      "desktop/web/src/live/transport.ts",
+      "desktop/web/tests/live-transport.test.ts"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/shell/useShellConnection.ts",
+      "desktop/web/tests/live-app.test.tsx",
+      "desktop/web/tests/live-shell.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t029_*.py",
+      "tests/**",
+      "desktop/web/src/shellpages/**",
+      "desktop/web/src/pages/SettingsPage.tsx",
+      "desktop/web/src/api.ts",
+      "desktop/web/src/live/mode.ts",
+      "desktop/web/src/live/connection.ts",
+      "desktop/web/src/mock/**",
+      "desktop/web/src/shell/TabBar.tsx",
+      "desktop/web/tests/shell-app.test.tsx",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "ts/**",
+      "desktop/shell/**",
+      "scripts/**",
+      "docs/**",
+      "schemas/**",
+      ".agent/**",
+      "AGENTS.md"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t029_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "R01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t001_baseline.py",
+        "tests/test_gate_t002_baseline.py",
+        "tests/test_gate_t003_baseline.py",
+        "tests/test_gate_t004_baseline.py",
+        "tests/test_gate_t005_baseline.py",
+        "tests/test_gate_t006_baseline.py",
+        "tests/test_gate_t007_baseline.py",
+        "tests/test_gate_t008_baseline.py",
+        "tests/test_gate_t009_baseline.py",
+        "tests/test_gate_t010_baseline.py",
+        "tests/test_gate_t011_baseline.py",
+        "tests/test_gate_t012_baseline.py",
+        "tests/test_gate_t013_baseline.py",
+        "tests/test_gate_t014_baseline.py",
+        "tests/test_gate_t015_baseline.py",
+        "tests/test_gate_t016_baseline.py",
+        "tests/test_gate_t017_baseline.py",
+        "tests/test_gate_t018_baseline.py",
+        "tests/test_gate_t019_baseline.py",
+        "tests/test_gate_t020_baseline.py",
+        "tests/test_gate_t021_baseline.py",
+        "tests/test_gate_t022_baseline.py",
+        "tests/test_gate_t023_baseline.py",
+        "tests/test_gate_t024_baseline.py",
+        "tests/test_gate_t025_baseline.py",
+        "tests/test_gate_t026_baseline.py",
+        "tests/test_gate_t027_baseline.py",
+        "tests/test_gate_t028_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "test"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "built in"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "run",
+        "check:contract"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "契约检查：通过"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "真实模式判定与连接状态钩子就位：界面一律用 `liveClient() !== null` 判定真实模式（不用 `liveModeIsReal()`）；新增 `desktop/web/src/shell/useShellConnection.ts` 导出 `useShellConnection()`，返回 `{ live, state }`，两个状态源无条件都取（守 hooks 规则）；`App.tsx`、`TitleBar.tsx`、`PageFrame.tsx` 三处共用它（不许各写一份）；`src/live/mode.ts` 与 `src/live/connection.ts` 一字未改、`mode.ts` 的导出集合仍是四个",
+      "evidence": [
+        "V01",
+        "R01",
+        "scope"
+      ],
+      "intent": "真实模式与夹具模式只有一处判定，注入的用例与生产构建走同一条路"
+    },
+    {
+      "id": "D02",
+      "text": "App 的 meta 异步化：真实模式首屏是占位「—」（标题栏仓库名、TabBar 的 kit 版本都是「—」），`getMeta()` 兑现后换成服务给的值（`pi_dispatch 2.12.0` → `kit 2.12.0`），失败保持「—」；夹具模式仍只调 `getMetaNow` 与 `getStatus`，**一个 `getMeta` 都不调**（门禁 T012 的隔离探针与前端 `shellpages-isolation.test.tsx` 照旧通过）；根组件 `App` 不发请求、不调 `liveClient()`",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "夹具模式的调用面被门禁钉死，多调一次 `getMeta` 就会把既有契约推翻"
+    },
+    {
+      "id": "D03",
+      "text": "标题栏的连接信息：真实模式下胶囊状态取 live 连接状态（断线「已断开」、恢复「已连接」），浮层三行（pid、启动于、事件流）都是「—」；仓库菜单只列当前仓库名；夹具模式一字不变（`SHELL_PID`、`SHELL_STARTED_AT`、`shellStreamText`、`SHELL_RECENT_REPOS` 照旧，「添加仓库…」照旧禁用）；`ConnectionPill` 只放宽 `pid` 的类型成 `number | string`，「未知」兜底不动",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "真实模式下没有进程号与事件流可显示，写死夹具值就是撒谎"
+    },
+    {
+      "id": "D04",
+      "text": "PageFrame 的离线与失败：真实模式下断线出 danger 横幅与「可能已过期」（有数据时）+ `data-stale`；[重新连接] 可点并重跑本页 load；下一次请求成功后横幅消失；`command` 为空或 `exit_code` 为 `null` 的信封只列 `messages` 原文，不出现「命令（）返回退出码」；已有数据且已断开时刷新失败保留旧数据与原 phase、不切 error、不向 Tab 栏报 error；没有旧数据时照旧进 error 态；夹具模式下 (a)(c) 一律照旧（禁用的 [重新连接]、错误块文案）、错误文案规则不改变夹具输出；被静态钉住的写法（`exit_code: number | null`、children 的 `reload`、`actions` 联合类型与 `typeof actions === 'function'` 分派）都在",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "断线时用户看到的是「旧数据可能过期」而不是一片错误，重连后自动恢复"
+    },
+    {
+      "id": "D05",
+      "text": "总览页的说明：真实模式初值是占位「—」，`getMeta()` 回来后变成「仓库名 · kit 版本」，首屏不出现「demo-repo」或「kit 2.12.0」；夹具模式照旧；`load`/`isEmpty` 仍是模块级命名函数、从 `../api` 只引读函数",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "首屏不能拿夹具值冒充真实服务给的值"
+    },
+    {
+      "id": "D06",
+      "text": "外壳页路由零请求：地址是 `#/first-run` 或 `#/service-status` 时，注入的假客户端一次都没被调用，页面没有离线横幅（真实模式与夹具模式都成立）",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "外壳页由 `themis-shell://app/` 提供，那里没有本机服务，发请求只会失败"
+    },
+    {
+      "id": "D07",
+      "text": "传输层的宿主接口改成调用时取：显式 `options.host` 仍优先；没给时在 `runReauth()` 里才读 `window.themisHost`；新用例断言「先建客户端、后出现 `window.themisHost`」时 `reauth` 恰好被调 1 次且信封是 `ERROR: 会话已失效`；T027 的 18 条旧用例照旧通过；与中止时限有关的两处代码没动",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "缺省客户端在页面挂载早期就建出来，那时宿主接口可能还没出现"
+    },
+    {
+      "id": "D08",
+      "text": "四种状态由请求结果驱动：真实模式下加载、出错、离线、空各有一条例子（用例在 `desktop/web/tests/live-app.test.tsx` 或 `live-shell.test.tsx` 里）；断线出横幅、恢复后消失",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "站主要求的四种状态各自可验证，不是靠肉眼"
+    },
+    {
+      "id": "D09",
+      "text": "夹具模式一字不变：`?mock=` 五个取值的既有行为、文案与 DOM 约定全部不变；夹具模式经 App 打开 `#/settings` 只调 `getMetaNow` 与 `getStatus`、零网络调用；默认测试环境零请求（T006/T010/T011 的「运行时不连服务」探针照旧通过）；既有前端用例与 `desktop/web/tests/shell-app.test.tsx` 一字未改",
+      "evidence": [
+        "V01",
+        "R01"
+      ],
+      "intent": "夹具模式是别的片的契约，本片不许削弱"
+    },
+    {
+      "id": "D10",
+      "text": "源码守卫照旧：`desktop/web/src/` 下（`src/live/` 除外）没有那四个浏览器网络接口名（连注释都不许）；`App.tsx` 里没有 `themisHost`、`declare global`、`localStorage`、`sessionStorage`、`window.open`、`window.confirm`、`window.themisShell`、`ServerIcon`；新代码没有 `role=status`、`matchMedia` 等禁用词、内联 style、十六进制颜色；新代码里没有写死的机器路径",
+      "evidence": [
+        "V01",
+        "R01",
+        "G01"
+      ],
+      "intent": "门禁的整树扫描是既有契约，不许因为接线而破例"
+    },
+    {
+      "id": "D11",
+      "text": "类型与构建：`npm run build`（含 `tsc --noEmit`）通过，`npm run check:contract` 通过；`desktop/web/package.json` 与 `package-lock.json` 一个字节没动",
+      "evidence": [
+        "V02",
+        "V03"
+      ],
+      "intent": "钩子与三处接线是跨文件的类型改动，类型不过就等于没接上"
+    },
+    {
+      "id": "D12",
+      "text": "门禁与回归全绿：G01 通过；R01 全绿；`git diff --stat` 里没有任何 `tests/**`、`ts/**`、`desktop/shell/**`、`scripts/**`、`docs/**`、`schemas/**`、`desktop/web/src/shellpages/**`、`desktop/web/src/pages/SettingsPage.tsx`、`desktop/web/src/api.ts`、`desktop/web/src/live/mode.ts`、`desktop/web/src/live/connection.ts`、`desktop/web/src/mock/**`、`desktop/web/src/shell/TabBar.tsx`、`desktop/web/tests/shell-app.test.tsx`、`desktop/web/package.json`、`desktop/web/package-lock.json` 的改动",
+      "evidence": [
+        "G01",
+        "R01",
+        "scope"
+      ],
+      "intent": "既有门禁是别的片的契约，本片不许削弱，也不许越界"
+    },
+    {
+      "id": "D13",
+      "text": "范围与卫生：所有修改都在允许集合内（新增的 `desktop/web/src/shell/useShellConnection.ts`、`desktop/web/tests/live-app.test.tsx`、`desktop/web/tests/live-shell.test.tsx` 都在 `allowed_new_files`）；没有删除、跳过或弱化既有测试（新测试里不写 skip/only/todo；`desktop/web/tests/live-transport.test.ts` 只追加不改旧用例）；临时文件照 AGENTS.md 用 `T=$(mktemp -d)` 并在同一命令里 `rm -rf \"$T\"`；构建产物 `dist/` 不提交；遇到合同与既有测试或门禁冲突时不越界改文件，写进执行报告的 `contract_conflicts`",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "越界改文件会让范围检查直接判负"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 2,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 7200,
+    "cost_budget": null
+  }
+}
