@@ -4594,6 +4594,27 @@ T004 从合同一路走到终审，终审退回执行端一处阻塞项（B1）�
   - 本进程 tempfile 建的、不归测试删的：test_dispatch 模块级的 WORK（pi-dispatch-e2e-，只在跑到它的收尾用例时删）；调度器 run 在领取之后、起执行器之前失败或被杀时留下的 pi-attach-；hub 的 runPd 被杀时留下的 themis-run-pd-。前两个不是守卫认的前缀；后两个是产品代码，留作候选。
   - 用 AGENTS.md 给 Codex 沙箱写的 --basetemp=.agent/runs/_tmp/pytest 跑 pytest 时，子进程的临时目录跟着进了仓库（.agent/runs 被 Git 忽略）；README 要求 basetemp 在任何仓库之外，那种跑法下 test_kernel_impl 本来就有两条按设计红，本轮之后可能多出子进程一侧类似的假红，没量。
 
+### 第 244 轮：两份非门禁的老测试红了没人发现（候选 #133：锁定的 stub 字节从 a4fa199 的 git 对象取、老投影只比老字段、kit_hub.py 进保护名单；全部非门禁的 Python 用例进回归）
+
+- **起因**：12-05 14:2xZ 第 243 轮 P3 报基线上 3 条老测试红（第 244 轮任务书）。这两份文件不是门禁基准测试：站主回归（只跑门禁基准）与各内核轮的 verify（只挑相关文件）都没跑过它们，红了 9–20 天没人发现。三条各有一个内核轮的起因：
+  - 第 174 轮（0a400271，11-15）给 tests/stub_pi.py 加了 landed、landedtouch、rewound 三个场景，tests/test_codekit01_fixtures.py 的 test_stub_regeneration_matches_locked_bytes 要求 stub 的字节等于 a4fa199 那份锁定的 stub。
+  - 第 224 轮（e202e52f，11-25）给 summarize_events 加了 assistant_thinking_levels，test_legacy_event_projection_unchanged 的老投影对不上。
+  - 第 228 轮（a95e6189，11-26）让 kit_roles 惰性 import kit_hub，pd.KIT_LOADED_FILES 没加 scripts/kit_hub.py，test_the_protected_list_matches_what_the_dispatcher_imports 红；这还意味着执行端改 kit_hub.py 不被范围检查当作 kit 文件拦下。
+- **改法**（断言与期望值一条没动；内核逻辑只动两个常量：pd.KIT_LOADED_FILES 与 TS 那一份）：
+  - ① stub 的锁定字节：从 git 对象取 a4fa199 那份 tests/stub_pi.py（git show a4fa199:tests/stub_pi.py：14376 字节、sha256 96c0d4a5…e916a，与锁定的 LEGACY_STUB_SHA256 相同）。tests/codekit01_legacy.py 加 locked_stub_bytes()，run_stub 把这份字节写进自建的临时目录再跑（原来跑的是工作区里的副本），工作区里的 stub 照旧留着第 174 轮的三个场景。选这条而不是「把三个场景挪进新文件、stub_pi.py 回到 a4fa199 的字节」：锁定对照本来就是「a4fa199 的旧实现」这一侧的比较，同一个测试里 pi_dispatch 那一项早就是从 git 对象取的，stub 照它办就一致；挪场景那条路要么把整个 stub 复制一份（两份桩各改各的），要么让新文件先落地再跑旧桩（落地发生在运行的哪一步会变），而且以后每加一个场景都要再挪一次。代价：工作区里的 tests/stub_pi.py 不再被字节钉住（第 174 轮起它本来就合法地变了），字节这一项改成钉 git 对象。
+  - ② 老投影只取老字段：summarize_events 第 224 轮加的 assistant_thinking_levels 不进对照。tests/codekit01_legacy.py 加 EVENT_SUMMARY_LATER_FIELDS（登记后来版本才有的字段），project_event_stream 的字段集合核对把它排除在外，其余照旧：投影内的字段必须齐全，投影外没登记的字段仍然判红。刻意不进 EVENT_SUMMARY_EXCLUDED：那张表写进锁定预期文件的文件头（test_legacy_expected_headers_match_generator 逐字比），改它就要重新生成锁定预期（不许）。核对过：排除这一个字段之后，用当前实现重算的 cases 与锁定文件逐字节相同，文件头也逐字节相同。
+  - ③ pd.KIT_LOADED_FILES 加 scripts/kit_hub.py（第 228 轮 kit_roles 惰性 import kit_hub 之后，调度器确实会加载它），TS 一边的同一份常量在 ts/packages/dispatcher/src/patterns.ts，两边同序同字。两边随各自的保护名单生效：执行端改 scripts/kit_hub.py 现在算越界（G2）。
+  - ④ 全部非门禁的 Python 用例进回归：清单是算出来的（tests/test_*.py 去掉 tests/test_gate_t<数字>_baseline.py，本轮 122 个文件），新加的测试文件自动进来，不会再像前三轮那样漏掉没人跑的文件。
+- **取舍与位置**：站主回归这一侧是 hub 的 sweep（kit_hub.py 的 sweep_window/sweep_gates，跑全部门禁基准），本轮 hub 正在跑 T104、T105 两个主任务，任务书明确不改 sweep 的逻辑；sweep 的时限按门禁份数算（SWEEP_SECONDS 与每份 60 秒），把二十多分钟的 Python 全量塞进去会把落地预演与结项一起掐断。所以这一轮把非门禁的 Python 用例放进内核轮自己的回归：ui/r244_verify.sh 的 F 段（一份全量，一个 pytest 会话）与 ui/r244_final.sh 的提交后检查（同一条清单、同一份命令）；站主发版前的全量回归跑的就是这一份。
+- **kit_install 的结论（第 ③ 条）**：kit_install.payload() 的发放清单取自 pd.KIT_LOADED_FILES，所以加了这一项之后它跟着发放：清单从 64 项变成 65 项，scripts/kit_hub.py 在里面（装好的 kit 里也有它）。影响三处：装好的 kit 里多一个 scripts/kit_hub.py（它只依赖标准库、pi_dispatch 与 codekit.decisions，这三样都在发放清单里，那份拷贝能跑，目标仓库不用它）；它在目标仓库里随 kit 文件受保护；doctor 的「kit 是否齐全」在没重新 update 的旧安装上会报缺 scripts/kit_hub.py（TS 那一侧同理，doctor.ts 的 needed 也带这份清单）。没改的：scripts/kit_roles.py:1716 那句注释还写着「kit 装进别的仓库时不带它（kit_install 发放的文件里没有）」，现在这句对装好的 kit 不成立了，_kit_hub() 的「这个 kit 里没有」那条错只对没装 hub 的旧 kit 成立——那是内核逻辑，本轮不改，报告给站主。
+- **逐字、回放、变异**：逐字对照（Python 与 TS）用不上——仓库里没有比这份清单的逐字对照用例（patterns.contract.test.ts 比的是模式的行为，不是这份清单）；两边同序同字是手工同步的，本轮各加一行 scripts/kit_hub.py，能跑的是那一份契约（X 段跑了）。回放：改的是锁定的旧实现的对照来源，本轮没有回放现场事件流；与回放有关的是 codekit01 的 stub 重跑（跑 a4fa199 那份字节，与锁定的事件字节逐字节相同）。变异：ts/mutations 的锚点没有指向这两份清单里的行（A 段的 anchor_check 过了），本轮不适用。
+- **检查**（ui/r244_verify.sh，lint "r244_verify.sh: ok"；每段在重活车道里单独排，多次给主任务的检查让道后重排）：
+  - F 段（全部非门禁的 Python 用例，122 个文件，一个 pytest 会话）：基线 5505d1f2（未改的树）5 条失败、2958 过、6 跳过、5248 个子用例（19 分 35 秒）——失败的正是候选 #133 那三条（test_legacy_event_projection_unchanged、test_legacy_expected_headers_match_generator 的 legacy-events.json 子用例、test_legacy_implementation_bytes_are_source_revision 的 tests/stub_pi.py 子用例、test_stub_regeneration_matches_locked_bytes、test_the_protected_list_matches_what_the_dispatcher_imports），除它们以外没有别的红；改后同一份清单 2961 过、6 跳过、5250 个子用例（19 分 15 秒），三条转绿，没有新的红。
+  - A 段（改后）：锚点 337 份、失效 0；lint "r244_verify.sh: ok"；tsc 0 错；守护测试（mutation-specs、source-hygiene、schemas、status-inputs）4 份 28 过；test_kernel_impl 196 过；conftest 自己的四份 20 过；desktop/shell 403 过 0 败；ts 的 ui+base+dispatcher 81 份 647 过；采样契约 11 份 43 过。
+  - G 段（整套门禁基准）：1623 过（19 分 6 秒），系统临时目录新留 0 个。第一遍 G 有 61 条失败（1562 过），全部是「desktop/web/gate-probe/ 仍在」：那一遍是我把 F、G、X 串在一个后台任务里、到 1 小时的时限被掐断，门禁探针留下了两个文件（probe-310c9c075717-t032-bridge.test.tsx、probe-310c9c075717-t032-context.test.tsx，第 243 轮同样的事）；照第 243 轮的做法把那个目录挪到 ui/stale-gate-probe-r244-2012（两个文件保留）之后重跑，全绿。
+  - X 段（hub-shadow、hub-sweep、patterns 三份契约）：3 份 20 过。
+  - 提交之后跑 ui/r244_final.sh（锚点、tsc、守护测试、test_kernel_impl、conftest 四份、全部非门禁的 Python 用例、读 r3 文档的 7 份门禁、desktop/shell、ui+base+dispatcher、hub-shadow，最后看工作区干净；结果在 round244/final.txt）。
+
 ## 11. 已知缺口与下一步
 
 **用户评审（`docs/优化.md`）的四条建议：**

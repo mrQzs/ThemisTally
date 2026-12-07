@@ -132,8 +132,10 @@ REQUIRED_MD_SECTIONS = ("Identity", "Goal", "Non-goals", "Repository facts", "Sc
 #: 调度器运行时实际加载的 kit 文件（2.8.0）：目标仓库把 kit 复制进 scripts/ 时，它们与调度器本身一样受保护。
 #: 只列实际加载的（配置、日志与插件管理，决策与凭据、planner-v2 发布门禁及其依赖、决策插件），不列整个
 #: scripts/codekit/：v2 参考实现的其余模块是否还交给执行器做，另行决定。tests/test_kit_v280.py 用 import 扫描核对这份清单。
+#: 第 244 轮：加 scripts/kit_hub.py——第 228 轮起 kit_roles 惰性 import 它（config hub 的那些命令要它），import 扫描照旧核对着这份清单。
+#: kit_install 按这份清单发放，所以装进别的仓库的 kit 里也有它（kit_roles 里那句“这个 kit 里没有”只对没装 hub 的旧 kit 成立）。
 KIT_LOADED_FILES = (
-    "scripts/kit_config.py", "scripts/kit_logs.py", "scripts/kit_plugins.py", "scripts/kit_roles.py",
+    "scripts/kit_config.py", "scripts/kit_hub.py", "scripts/kit_logs.py", "scripts/kit_plugins.py", "scripts/kit_roles.py",
     "scripts/codekit/__init__.py", "scripts/codekit/decisions.py",
     "scripts/codekit/secrets.py", "scripts/codekit/plugins.py", "scripts/codekit/planner.py",
     "scripts/codekit/planner_protocol.py", "scripts/codekit/protocols.py", "plugins/decisions/**",

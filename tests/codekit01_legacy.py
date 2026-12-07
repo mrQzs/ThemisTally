@@ -966,6 +966,13 @@ EVENT_SUMMARY_EXCLUDED = {
     "masked_exit_commands": "复审证据（掩盖退出码的写法，2.5.0），不产生 problem",
     "temp_dirs_without_cleanup": "复审证据（没有清理的临时目录，2.5.0），不产生 problem",
 }
+#: 旧实现（a4fa199）没有、后来版本才有的字段：它们不进老投影，出现或缺席都不算漂移。
+#: 登记在这里而不是 EVENT_SUMMARY_EXCLUDED：那张表写进锁定预期文件的文件头（test_legacy_expected_headers_match_generator
+#: 逐字比），改它就要重新生成锁定预期（不许）。第 224 轮给 summarize_events 加了 assistant_thinking_levels（pi 摘要里按
+#: 首次出现次序记的助手思考档位）：它不参与完整性、模型与用量的判断。
+EVENT_SUMMARY_LATER_FIELDS = {
+    "assistant_thinking_levels": "第 224 轮：按首次出现次序记的助手思考档位；旧实现（a4fa199）没有这个字段",
+}
 EVENT_PROJECTION_NOTES = {
     "call": "summarize_events(<fixture 路径>, <空临时目录>, REQUESTED_EXECUTOR, stderr_path=None, "
             "expects_settled=<true/false/null>, allowed_outside=(), plan_text=\"\")",
@@ -992,11 +999,12 @@ def project_event_stream(events_path: Path, work_dir: Path, expects_settled: Opt
                                                allowed_outside=(), plan_text="")
     keys = set(summary)
     expected_keys = set(EVENT_SUMMARY_INCLUDED) | set(EVENT_SUMMARY_EXCLUDED)
-    # 投影之外的字段一律不允许；排除表里的字段可以缺席：旧实现（a4fa199）没有后来版本加的复审提示字段
-    # （2.5.0 起四个），它们不进投影，缺席不算差异。投影内的字段必须齐全。
-    if keys - expected_keys or set(EVENT_SUMMARY_INCLUDED) - keys:
+    later = set(EVENT_SUMMARY_LATER_FIELDS)
+    # 投影之外的字段一律不允许（登记过的后来版本字段除外，它们不进老投影）；排除表里的字段可以缺席：旧实现（a4fa199）没有
+    # 后来版本加的复审提示字段（2.5.0 起四个），它们不进投影，缺席不算差异。投影内的字段必须齐全。
+    if keys - expected_keys - later or set(EVENT_SUMMARY_INCLUDED) - keys:
         raise AssertionError("summarize_events 的字段与投影定义不符：多 %s，少 %s"
-                             % (sorted(keys - expected_keys), sorted(set(EVENT_SUMMARY_INCLUDED) - keys)))
+                             % (sorted(keys - expected_keys - later), sorted(set(EVENT_SUMMARY_INCLUDED) - keys)))
     return {key: summary[key] for key in EVENT_SUMMARY_INCLUDED}
 
 
@@ -1101,15 +1109,31 @@ def _replace_session_cwd(stdout: bytes, temp_root: Path) -> Tuple[bytes, Dict[st
                     "length_changed": len(stdout) != len(result)}
 
 
-def run_stub(env_extra: Dict[str, str], *, require_locked_bytes: bool = True) -> Tuple[bytes, int, Dict[str, Any]]:
-    """在自建临时目录中按 cmd_run 的参数形状运行 tests/stub_pi.py，返回（已替换 cwd 的 stdout 字节、退出码、替换记录）。
+def locked_stub_bytes() -> bytes:
+    """a4fa199 的 tests/stub_pi.py 字节（锁定对照的来源）。
 
-    stub 的字节必须等于 a4fa199。scripts/pi_dispatch.py 只用来取 RESOURCE_FLAGS（参数形状）：
+    工作区里的 stub 后来合法地变了（第 174 轮加了 landed、landedtouch、rewound 三个场景），锁定对照比的是
+    a4fa199 那一份，所以从 git 对象取（同一份预期里 pi_dispatch 那一项照旧也是从 git 对象取的）。取不到或摘要
+    对不上就报错，不静默改用工作区里的副本。
+    """
+    try:
+        raw = _git_blob_bytes("%s:%s" % (SOURCE_REVISION, LEGACY_STUB_PATH), command="show")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("取不到 %s 的 %s 字节：%s" % (SOURCE_REVISION[:12], LEGACY_STUB_PATH, exc)) from exc
+    if sha256_hex(raw) != LEGACY_STUB_SHA256:
+        raise RuntimeError("%s 的 stub blob 摘要不匹配（sha256=%s）" % (SOURCE_REVISION[:12], sha256_hex(raw)))
+    return raw
+
+
+def run_stub(env_extra: Dict[str, str], *, require_locked_bytes: bool = True) -> Tuple[bytes, int, Dict[str, Any]]:
+    """在自建临时目录中按 cmd_run 的参数形状运行 a4fa199 那份 tests/stub_pi.py，返回（已替换 cwd 的 stdout 字节、退出码、替换记录）。
+
+    跑的是锁定的那份字节（locked_stub_bytes：从 git 对象取，摘要与 LEGACY_STUB_SHA256 相同），写进自建的临时
+    目录再跑；工作区里的 stub 后来加了场景，不再拿它跑锁定对照。
+    scripts/pi_dispatch.py 只用来取 RESOURCE_FLAGS（参数形状）：
     require_locked_bytes=True（生成）要求它也等于 a4fa199；False（默认测试的重跑核对）按当前字节取。
     """
-    stub = repo_path(LEGACY_STUB_PATH)
-    if sha256_hex(stub.read_bytes()) != LEGACY_STUB_SHA256:
-        raise RuntimeError("tests/stub_pi.py 与 a4fa199 的字节不同")
+    stub_bytes = locked_stub_bytes()
     pd = load_legacy_pi_dispatch(require_locked_bytes=require_locked_bytes)
     root = _make_owned_tempdir("codekit01-legacy-stub-")
     try:
@@ -1117,6 +1141,8 @@ def run_stub(env_extra: Dict[str, str], *, require_locked_bytes: bool = True) ->
         run_dir = root / "run"
         work.mkdir()
         run_dir.mkdir()
+        stub = root / "stub_pi.py"
+        stub.write_bytes(stub_bytes)
         # stub 只检查附件是否同时含 “TASK:” 与 “执行说明”，内容不进入事件流。
         (run_dir / "plan.md").write_bytes(read_fixture(FIXTURE_DIR + "/legacy/contracts/normalize-query.v1.md"))
         (run_dir / "instruction.md").write_bytes("# 执行说明\n\n（codekit01 legacy fixture 生成用占位说明）\n"

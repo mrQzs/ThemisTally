@@ -10,7 +10,7 @@ const RE_SPECIAL = new Set([..."()[]{}?*+-|^$.&~# ", BS, ...[9, 10, 13, 11, 12].
 
 /** 调度器运行时实际加载的 kit 文件：目标仓库把 kit 复制进 scripts/ 时，它们与调度器本身一样受保护。 */
 export const KIT_LOADED_FILES = [
-  "scripts/kit_config.py", "scripts/kit_logs.py", "scripts/kit_plugins.py", "scripts/kit_roles.py",
+  "scripts/kit_config.py", "scripts/kit_hub.py", "scripts/kit_logs.py", "scripts/kit_plugins.py", "scripts/kit_roles.py",
   "scripts/codekit/__init__.py", "scripts/codekit/decisions.py",
   "scripts/codekit/secrets.py", "scripts/codekit/plugins.py", "scripts/codekit/planner.py",
   "scripts/codekit/planner_protocol.py", "scripts/codekit/protocols.py", "plugins/decisions/**",

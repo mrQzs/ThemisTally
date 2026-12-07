@@ -1897,7 +1897,8 @@ class DifferentialTests(unittest.TestCase):
     """用 tests/codekit01_legacy.py 以当前实现重算，与锁定预期比较（01-A02：旧行为没有漂移）。
 
     三件事分开报告：
-    - 实现字节是否仍为 a4fa199：test_legacy_implementation_bytes_are_source_revision；
+    - a4fa199 的实现字节：test_legacy_implementation_bytes_are_source_revision（两项都从 git 对象取：工作区里的
+      副本后来合法地变了，锁定对照比的是 a4fa199 那一份）；
     - 判断是否漂移：test_legacy_*_projection_unchanged 只比较 cases，失败时列出不同的 case_id 与字段；
     - 预期文件头与生成器定义一致：test_legacy_expected_headers_match_generator（头部记录锁定时的实现摘要，
       是记录，不参与判断内容的比较）。
@@ -1921,8 +1922,9 @@ class DifferentialTests(unittest.TestCase):
         for path, digest in ((L.LEGACY_PI_DISPATCH_PATH, L.LEGACY_PI_DISPATCH_SHA256),
                              (L.LEGACY_STUB_PATH, L.LEGACY_STUB_SHA256)):
             with self.subTest(path=path):
-                raw = (L._git_blob_bytes("%s:%s" % (L.SOURCE_REVISION, path), command="show")
-                       if path == L.LEGACY_PI_DISPATCH_PATH else read_fixture(path))
+                # 锁定对照用的是 a4fa199 的那一份：工作区里的副本后来合法地变了（pi_dispatch 一直如此；stub 第 174 轮
+                # 加了三个场景），所以两项都从 git 对象取。
+                raw = L._git_blob_bytes("%s:%s" % (L.SOURCE_REVISION, path), command="show")
                 self.assertEqual(P.sha256_hex(raw), digest,
                                  "%s 的字节与 a4fa199 不同。这一项只说明字节变了；判断是否漂移看 "
                                  "test_legacy_*_projection_unchanged 列出的用例与字段" % path)
