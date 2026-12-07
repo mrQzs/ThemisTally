@@ -100,7 +100,7 @@ BUDGET_API_TYPES = (
     ("HubBudgetPreview", "task_id: string; version: [number, number]; attempts_used: number; max_attempts_total: [number | null, number]; "
                          "max_wall_seconds_total: [number | null, number]; chars: number; sha256_12: string"),
     ("HubBudgetPreviewData", "preview: HubBudgetPreview; notes: string[]; confirmation: string"),
-    ("HubBudgetReceipt", "contract: string | null; attempts: number | null; audit: string | null"),
+    ("HubBudgetReceipt", "contract: string | null; attempts: number | null; audit: string | null; queued: boolean; notes: string[]"),
 )
 BUDGET_PREVIEW_FN_WANT = "export function previewHubBudget(args: HubBudgetArgs): Promise<HttpReply<HubBudgetPreviewData>>"
 BUDGET_SEND_FN_WANT = "export function sendHubBudget(args: HubBudgetArgs, confirmation: string): Promise<HttpReply<null>>"

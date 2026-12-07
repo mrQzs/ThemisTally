@@ -140,13 +140,13 @@ ATTEMPT_PREFIX = "有 attempt 正在运行："
 HUB_WARN_TEXT = "合同端与审核端用的是同一个模型（bb/step-5-preview）：审核少一层独立性；照样生效"
 HUB_RUNNING_TURN = "审核端（audit）：2 个回合在跑"
 
-# mock/writes.ts 既有的 23 个情景值（合同：一个不改，只加四个）
+# mock/writes.ts 既有的 23 个情景值（合同：一个不改；除 T044 的四个之外，T104 又加了 budget-queued）
 OLD_SCENARIOS = (
     "ok", "warn", "exit1", "exit2", "exit3", "stale", "expired", "busy", "closing", "spawn", "toolarge",
     "timeout", "drop-done", "drop-lost", "drop-hang", "preview-fail", "preview-busy", "reread-fail",
     "reread-fail-exit1", "in-use", "preview-warn", "preview-invalid", "preview-registered",
 )
-NEW_SCENARIOS = ("hub-ok", "hub-warn", "hub-running", "hub-unset")
+NEW_SCENARIOS = ("hub-ok", "hub-warn", "hub-running", "hub-unset", "budget-queued")
 # 基线 mock/writes.ts 里既有演示文案的 step-low 处数（合同 v2：保留不动，新桩数据不引入；注释剥离后计）
 BASELINE_STEP_LOW_COUNT = 6
 

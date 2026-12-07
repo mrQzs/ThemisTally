@@ -33,13 +33,14 @@ export type WriteScenario =
   | 'hub-ok'
   | 'hub-warn'
   | 'hub-running'
-  | 'hub-unset';
+  | 'hub-unset'
+  | 'budget-queued';
 
 const SCENARIOS: readonly WriteScenario[] = [
   'ok', 'warn', 'exit1', 'exit2', 'exit3', 'stale', 'expired', 'busy', 'closing', 'spawn', 'toolarge', 'timeout',
   'drop-done', 'drop-lost', 'drop-hang', 'preview-fail', 'preview-busy', 'reread-fail', 'reread-fail-exit1', 'in-use',
   'preview-warn', 'preview-invalid', 'preview-registered',
-  'hub-ok', 'hub-warn', 'hub-running', 'hub-unset',
+  'hub-ok', 'hub-warn', 'hub-running', 'hub-unset', 'budget-queued',
 ];
 
 export function writeScenario(): WriteScenario {

@@ -381,12 +381,19 @@ export function hubBudgetBusy(messages: readonly string[]): boolean {
   return messages.some((message) => message.includes('正在办') && !message.includes('稍后再试'));
 }
 
-/** 追加之后页首那一行：回执三项齐全时带上合同、上限与审计。 */
+/** 追加之后页首那一行：回执三项齐全时带上合同、上限与审计；排队那一档换一句，notes 原样列在下面。 */
 export function hubBudgetDoneLine(task: string, receipt: HubBudgetReceipt): string {
-  if (receipt.contract !== null && receipt.attempts !== null && receipt.audit !== null) {
-    return `已追加 ${task} 的预算（合同 ${receipt.contract}，上限 ${receipt.attempts} 次，审计 ${receipt.audit}）`;
+  let head: string;
+  if (receipt.queued) {
+    // 排队时合同还是旧的那一版，写出来容易误读：这一档不写合同号。
+    const limit = receipt.attempts === null ? '' : `（到 ${receipt.attempts} 次）`;
+    head = `已排队：${task} 的预算追加${limit}等 runner 在下一步开始前取走，追加了没有会写信告诉站主`;
+  } else if (receipt.contract !== null && receipt.attempts !== null && receipt.audit !== null) {
+    head = `已追加 ${task} 的预算（合同 ${receipt.contract}，上限 ${receipt.attempts} 次，审计 ${receipt.audit}）`;
+  } else {
+    head = `已追加 ${task} 的预算`;
   }
-  return `已追加 ${task} 的预算`;
+  return receipt.notes.length > 0 ? [head, ...receipt.notes].join('\n') : head;
 }
 
 export const HUB_RECHECK_TIMEOUT_SECONDS = 10800;

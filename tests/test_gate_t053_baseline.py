@@ -18,7 +18,7 @@
   confirmation }`` 且 w 不含 name；桩模式 ``mockSavePreset``）。
 - 桩：``baseArgv`` 的 preset.save 分支（--description=/--roles=/--force 逐字照服务）、NEW_ACTIONS 加成员、
   ``previewData`` 加分支（``binding_changes: []``、``resources: ['presets']``）、新导出 ``mockSavePreset`` 走
-  ``confirmWrite``；WriteScenario 仍 27 个值、step-low 仍是基线的 6 处。
+  ``confirmWrite``；WriteScenario 仍 28 个值（T104 加了 budget-queued）、step-low 仍是基线的 6 处。
 - 执行端新测试文件 ``desktop/web/tests/writes-preset-save.test.tsx`` 覆盖合同第 7 步点名的每一项。
 
 基线（f8ed8e20）上 ``PresetSaveForm.tsx`` 与新测试文件都不存在，四个接线文件也没有 preset.save，所以本文件的
@@ -30,7 +30,7 @@ T051/T052 门禁的写法）。
 结构：
 
 - 静态断言（``test_s*``，不用流水线）：PresetSaveForm 的写法钉死与逐字提示句（S01）；api.ts 的三个改动
-  （S02）；桩的四处改动与 27 值守卫（S03）；useWriteFlow 的三张文字表、readSnapshot 分支与执行分派（S04）；
+  （S02）；桩的四处改动与 28 值守卫（S03）；useWriteFlow 的三张文字表、readSnapshot 分支与执行分派（S04）；
   RolesPage 的换入口与其余一字不改（S05）；执行端新测试文件在位且要点齐备（S06）。
 - 流水线断言（``test_p*`` / ``test_d*``，``pipeline`` 会话级夹具）：npm 依赖（已在就跳过重装）、npm test 全绿；
   两份探针逐份写成 ``gate-probe/probe-<uid>-t053-<键>.test.tsx``，各用 ``npm test -- gate-probe/<文件名>`` 跑，
@@ -141,8 +141,8 @@ WRITE_ACTION_MEMBERS = (
 )
 SAVEPRESET_PATH = "/api/v1/presets/${encodeURIComponent(args.name)}/save"
 
-# 桩的守卫：WriteScenario 仍 27 个值；step-low 在代码（去注释）里仍是基线的 6 处（新代码不许再加）
-SCENARIO_COUNT = 27
+# 桩的守卫：WriteScenario 仍 28 个值（T044 的 27 个加 T104 的 budget-queued）；step-low 在代码（去注释）里仍是基线的 6 处（新代码不许再加）
+SCENARIO_COUNT = 28
 STEP_LOW_COUNT = 6
 
 # 执行端新测试文件的最小覆盖记号（合同第 7 步点名的覆盖点）
@@ -427,7 +427,7 @@ def test_s03_mock_writes():
     """S03 / D05、写法钉死第 3 条：mock/writes.ts 的四处改动——baseArgv 的 preset.save 分支
     （--description=/--roles=/--force 逐字照服务）；NEW_ACTIONS 加 'preset.save'；previewData 加
     preset.save 分支（binding_changes 空数组、resources: ['presets']）；新导出 mockSavePreset 走
-    confirmWrite('preset.save', …)；WriteScenario 仍恰 27 个值；step-low 仍是基线的 6 处（新代码不加）。"""
+    confirmWrite('preset.save', …)；WriteScenario 仍恰 28 个值；step-low 仍是基线的 6 处（新代码不加）。"""
     need_file(MOCKWRITES_REL)
     text = read_rel(MOCKWRITES_REL)
     code = strip_ts_comments(text)
@@ -463,14 +463,14 @@ def test_s03_mock_writes():
         problems.append("应新导出 export function mockSavePreset(")
     elif "confirmWrite('preset.save'" not in module_func(code, "export function mockSavePreset("):
         problems.append("mockSavePreset 应走 confirmWrite('preset.save', …)（与预览时同一份 args）")
-    # --- WriteScenario 仍恰 27 个值 ---
+    # --- WriteScenario 仍恰 28 个值 ---
     union = re.search(r"export type WriteScenario =\s*(.*?);", code, re.S)
     if union is None:
         problems.append("应仍有 export type WriteScenario")
     else:
         count = len(re.findall(r"\|\s*'[a-z0-9-]+'", union.group(1)))
         if count != SCENARIO_COUNT:
-            problems.append(f"WriteScenario 应仍恰 {SCENARIO_COUNT} 个值（现在是 {count}，一个都不许加）")
+            problems.append(f"WriteScenario 应恰 {SCENARIO_COUNT} 个值（现在是 {count}）")
     arr = re.search(r"const SCENARIOS: readonly WriteScenario\[\] =\s*\[(.*?)\]", code, re.S)
     if arr is None:
         problems.append("应仍有 const SCENARIOS 数组")

@@ -1698,6 +1698,8 @@ export interface HubBudgetReceipt {
   contract: string | null;
   attempts: number | null;
   audit: string | null;
+  queued: boolean;
+  notes: string[];
 }
 
 function isHubBudgetPreview(value: unknown): value is HubBudgetPreview {
@@ -1770,6 +1772,8 @@ export function parseHubBudgetReceipt(output: readonly string[]): HubBudgetRecei
     contract: typeof row?.contract === 'string' ? row.contract : null,
     attempts: typeof row?.attempts === 'number' && Number.isInteger(row.attempts) ? row.attempts : null,
     audit: typeof row?.audit === 'string' ? row.audit : null,
+    queued: row?.queued === true,
+    notes: Array.isArray(row?.notes) ? row.notes.filter((note): note is string => typeof note === 'string') : [],
   };
 }
 

@@ -46,11 +46,11 @@ describe('追加预算纯函数', () => {
   });
 
   it('hubBudgetDoneLine 三项齐全时带合同、上限与审计，缺项时退回短句', () => {
-    expect(hubBudgetDoneLine('T072', { contract: 'K', attempts: 8, audit: 'Y' }))
+    expect(hubBudgetDoneLine('T072', { contract: 'K', attempts: 8, audit: 'Y', queued: false, notes: [] }))
       .toBe('已追加 T072 的预算（合同 K，上限 8 次，审计 Y）');
-    expect(hubBudgetDoneLine('T072', { contract: 'K', attempts: null, audit: 'Y' }))
+    expect(hubBudgetDoneLine('T072', { contract: 'K', attempts: null, audit: 'Y', queued: false, notes: [] }))
       .toBe('已追加 T072 的预算');
-    expect(hubBudgetDoneLine('T072', { contract: null, attempts: 8, audit: null }))
+    expect(hubBudgetDoneLine('T072', { contract: null, attempts: 8, audit: null, queued: false, notes: [] }))
       .toBe('已追加 T072 的预算');
   });
 });

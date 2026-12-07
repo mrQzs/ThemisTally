@@ -13,7 +13,7 @@
   加 ``--host=``/``--cadence-seconds=``）；``NEW_ACTIONS`` 加 ``role.set``；``previewData`` 加
   ``role.set`` 分支（``binding_changes`` 至多一项，from 取夹具当前绑定的显示值、to 取 target，
   两者相同不给；``resources: ['roles']``）；新导出 ``mockSetRoleBinding``；**``WriteScenario``
-  一个值都不加（仍 27 个）**。
+  一个值都不加（仍 28 个：T044 的 27 个加 T104 的 budget-queued）**。
 - ``src/writes/useLivePreview.ts``：只加 ``bindingChanges: BindingChange[]`` 一个字段
   （LivePreview、fromReply、失败分支字面量三处）；开头两行注释与 ``DEBOUNCE_MS = 300`` 不动。
 - ``src/writes/snapshots.ts``：只加 ``RoleSnapshot`` 与 ``roleSnapshot(roles)``（投影
@@ -44,7 +44,7 @@ T045 门禁的写法）。
 结构：
 
 - 静态断言（``test_s*``，不用流水线）：api.ts 的 role.set 与 setRoleBinding（S01）；mock/writes.ts
-  的四处与 WriteScenario 恰 27（S02）；useLivePreview 的 bindingChanges 与钉住项（S03）；
+  的四处与 WriteScenario 恰 28（S02）；useLivePreview 的 bindingChanges 与钉住项（S03）；
   snapshots 的 roleSnapshot（S04）；useWriteFlow 的三条文字与两个分支（S05）；roles-logic 的
   两个新导出与 cadenceSeconds（S06）；RoleBindForm 新文件（S07）；RoleCard/RolesView 接线
   （S08）；执行端新测试文件在位且要点齐备（S09）。
@@ -161,8 +161,8 @@ WF_SUMMARY = "`角色 ${args.role} 的绑定改成 ${args.target}`"
 # planner 无候选的「改绑定…」1 + 四个缺省行的「恢复缺省…」4 = 6（[保存当前为方案…] 变可点）
 ROLES_PAGE_DISABLED = 6
 
-# mock/writes.ts 的 WriteScenario 恰 27 个值（T044 S07 钉死；本片一个都不许加）
-WRITE_SCENARIO_COUNT = 27
+# mock/writes.ts 的 WriteScenario 恰 28 个值（T044 S07 钉死的 27 个加 T104 的 budget-queued；本片一个都不许加）
+WRITE_SCENARIO_COUNT = 28
 
 # 执行端新测试文件的最小覆盖记号（合同第 11 步点名的覆盖点）
 EXECUTOR_TEST_TOKENS = (
@@ -328,7 +328,7 @@ def test_s02_mock_writes_role_set():
     """S02 / D02、写法钉死第 2 条：mock/writes.ts 认 role.set——baseArgv 分支
     （['config','role','set',s.role,s.target] 加 --host=/--cadence-seconds=）；NEW_ACTIONS 加
     'role.set'；previewData 加 role.set 分支（resources: ['roles']）；新导出 mockSetRoleBinding
-    （内部 confirmWrite('role.set', …)）；WriteScenario 一个值都不加（仍恰 27 个）。"""
+    （内部 confirmWrite('role.set', …)）；WriteScenario 除 T104 加的 budget-queued 外一个值都不加（仍恰 28 个）。"""
     need_file(MOCK_WRITES_REL)
     text = read_rel(MOCK_WRITES_REL)
     code = strip_ts_comments(text)
@@ -372,7 +372,7 @@ def test_s02_mock_writes_role_set():
     else:
         values = re.findall(r"\|\s*'([a-z0-9-]+)'", scenario_type.group(1))
         if len(values) != WRITE_SCENARIO_COUNT or len(set(values)) != len(values):
-            problems.append(f"WriteScenario 应仍恰 {WRITE_SCENARIO_COUNT} 个值一个不加（T044 S07），实际 {len(values)}")
+            problems.append(f"WriteScenario 应恰 {WRITE_SCENARIO_COUNT} 个值（T044 S07 钉死的 27 个加 T104 的 budget-queued），实际 {len(values)}")
     fail_if(problems, "mock/writes.ts 的 role.set（S02）")
 
 

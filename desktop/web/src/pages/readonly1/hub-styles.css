@@ -153,11 +153,12 @@
   margin-left: var(--tt-space-1);
 }
 
-/* 停止之后页首那一行，放在站主收件箱按钮下面。 */
+/* 停止之后页首那一行，放在站主收件箱按钮下面。回执的 notes 一行一条（换行照原样显示）。 */
 .hub-task-done {
   margin: 0;
   font: var(--tt-text-sm);
   color: var(--tt-text-1);
+  white-space: pre-line;
 }
 
 /* 站主收件箱抽屉（本片）：范围切换、概况行、列表与出错。颜色一律取 --tt-* 令牌，尺寸取 --tt-space-*。 */

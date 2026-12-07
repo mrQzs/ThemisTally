@@ -105,7 +105,7 @@ describe('sendHubBudget', () => {
     expect(lastCall().path).toBe('/api/v1/hub/tasks/T072/budget');
     expect(lastCall().body).toEqual({ task: 'T072', attempts: 8, reason: '需要更多回合', confirmation: 'cf-budget-1' });
     expect(lastCall().timeout).toBe(90);
-    expect(parseHubBudgetReceipt(reply.body.output)).toEqual({ contract: 'K', attempts: 8, audit: 'Y' });
+    expect(parseHubBudgetReceipt(reply.body.output)).toEqual({ contract: 'K', attempts: 8, audit: 'Y', queued: false, notes: [] });
   });
 
   it('路径里的任务号经过 encodeURIComponent', async () => {
@@ -118,17 +118,17 @@ describe('sendHubBudget', () => {
 describe('parseHubBudgetReceipt', () => {
   it('正常解析 contract、attempts、audit', () => {
     expect(parseHubBudgetReceipt(JSON.stringify({ contract: 'K', attempts: 8, audit: 'Y' }, null, 2).split('\n')))
-      .toEqual({ contract: 'K', attempts: 8, audit: 'Y' });
+      .toEqual({ contract: 'K', attempts: 8, audit: 'Y', queued: false, notes: [] });
   });
 
   it('解析不出时三项都是 null', () => {
-    expect(parseHubBudgetReceipt(['不是 JSON'])).toEqual({ contract: null, attempts: null, audit: null });
-    expect(parseHubBudgetReceipt(['null'])).toEqual({ contract: null, attempts: null, audit: null });
+    expect(parseHubBudgetReceipt(['不是 JSON'])).toEqual({ contract: null, attempts: null, audit: null, queued: false, notes: [] });
+    expect(parseHubBudgetReceipt(['null'])).toEqual({ contract: null, attempts: null, audit: null, queued: false, notes: [] });
   });
 
   it('字段类型不对时对应项为 null', () => {
     expect(parseHubBudgetReceipt([JSON.stringify({ contract: 1, attempts: 2.5, audit: false })]))
-      .toEqual({ contract: null, attempts: null, audit: null });
+      .toEqual({ contract: null, attempts: null, audit: null, queued: false, notes: [] });
   });
 });
 
@@ -167,6 +167,8 @@ describe('夹具分支', () => {
       contract: '20261201T120000000000Z-owner-a1b2c3',
       attempts: 8,
       audit: 'aud-0123456789abcdef0123456789abcdef',
+      queued: false,
+      notes: [],
     });
   });
 });
