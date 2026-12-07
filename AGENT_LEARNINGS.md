@@ -164,7 +164,7 @@
 ### R23 停后台任务没停干净，按名字批量杀进程
 - 次数与日期：9 次。10-23；10-24；10-27；10-28；11-16；11-22；11-25 ×3（子代理做第 224 轮时怕后台 Bash 的 timeout 600000 到点杀掉车道作业，用 TaskStop 停它，只收了外层的壳，r224_checks.sh 的 bash、子壳与排着车道的 in_lane 都还活着，脚本会接着跑下一段；同一子代理停变基后的复检时 TaskStop 又只收了外层，脚本的 bash 与排着的 in_lane 还活着；站主为了给 T075 让车道，用 `proc_tree.py verify_vitest_forks --kill` 结束自己的 vitest 配置核对，车道锁随 in_lane 释放了，Git Bash 里 `timeout 2700 python -m pytest …` 那一支却没跟着进程树退出，检查 R01 还在车道外和 T075 的变异检查一起跑）。
 - 后果：按映像名 taskkill python.exe，碰巧没匹配上，否则会杀掉复核方与 hub runner。
-- 做法：只按自己记下的 PID 收进程（或让 run_in_background 管），不按映像名、标题、关键字批量杀；Git Bash 没有 pkill。停 bash 脚本按命令行找到整棵树 taskkill /T，或让脚本每步前查停止标记文件；外层退出不等于结束，TaskStop 也只收 Bash 工具外层的壳：用 `ui/lane_procs.py` 看残留，按 PID 往上找到脚本那一层 `taskkill /PID <脚本> /T /F`（死掉的号牌由下一个排队的删）；结束车道作业后再按工作树路径查一遍（`proc_tree.py <工作树名>`），剩下的 timeout、pytest、node 也结束掉。停完用 `ui/lane_procs.py`、tasklist 与 status 的车道行核对；核对命令先确认自己能跑（这台机器没有 WMIC），“没输出”不等于“没有”。
+- 做法：只按自己记下的 PID 收进程（或让 run_in_background 管），不按映像名、标题、关键字批量杀；Git Bash 没有 pkill。停 bash 脚本按命令行找到整棵树 taskkill /T，或让脚本每步前查停止标记文件；外层退出不等于结束，TaskStop 也只收 Bash 工具外层的壳：用 `ui/lane_procs.py` 看残留，按 PID 往上找到脚本那一层 `taskkill /PID <脚本> /T /F`（死掉的号牌由下一个排队的删）；结束车道作业后再按工作树路径查一遍（`proc_tree.py <工作树名>`），剩下的 timeout、pytest、node 也结束掉。停完用 `ui/lane_procs.py`、tasklist 与 status 的车道行核对；核对命令先确认自己能跑（这台机器没有 WMIC），“没输出”不等于“没有”。杀掉的若是整套门禁，结束之后查一遍工作树里的 desktop/web/gate-probe（被 .gitignore 忽略，git status 看不到）：留下的探针文件会让下一次整套门禁的夹具 rmdir 失败、成批红（12-05 第 243 轮 G 段 59 条、12-06 第 242 轮中止后各一次）；文件留着，目录挪到 ui/ 下留底。
 
 ### R19 等待器：不重挂、起点晚、只听账本、不认要等的事件
 - 次数与日期：9 次。10-22 ×2；10-26 ×3；10-27；11-14；11-22；12-03（我：一次查状态之后没重挂等待器，hub 那 4 小时没人盯，靠子代理收工才醒，所幸没有站主信）。
@@ -213,14 +213,14 @@
 - 做法：比对与“前后逐字节相同”的测试先问有没有时间、用时、随机名、端口、pid 进了被比的东西，连同派生内容（含各自路径的文件的哈希）一起遮；不存在的 pid 用 999999991（Windows 的 pid 是 4 的倍数）；会提交的子进程固定 GIT_AUTHOR_DATE、GIT_COMMITTER_DATE；时间容差取实际经过的秒数（向上取整加 1），时刻用开跑前后两个秒数夹。
 
 ### R27 改了 package.json，不重装就跑测试
-- 次数与日期：5 次。10-27 ×2；11-01；11-23；11-24（冒烟脚本 smoke_write7.sh 判断要不要装依赖，只比 ts/package.json 与 bun.lock；第 214 轮起各包的 package.json 也会改，服务报“TS 依赖与 bun.lock 不一致”。已改成连 ts/packages/*/package.json 一起比）。
+- 次数与日期：6 次。10-27 ×2；11-01；11-23；11-24（冒烟脚本 smoke_write7.sh 判断要不要装依赖，只比 ts/package.json 与 bun.lock；第 214 轮起各包的 package.json 也会改，服务报“TS 依赖与 bun.lock 不一致”。已改成连 ts/packages/*/package.json 一起比）；12-06（kernel-242 变基到 kernel-241 之后跑提交后检查，241 改了 ts/packages/hub/package.json，没重装：vitest 每一段报 no tests、mutate 退出 2，3 分钟后中止重跑；`bun install --frozen-lockfile` 会顺带跑 tools/stamp-install.mjs 刷新戳记）。
 - 后果：戳记过期，164 条契约报“TS 依赖与 bun.lock 不一致”，白跑一轮全量。
 - 做法：改 package.json 的同一条命令里接 bun install --frozen-lockfile；换提交后 diff 里有 package.json 或 bun.lock 先装；起全量 vitest 前固定跑一次（没变化 0.1 秒）。先 cd 进 ts/ 再装，不传 8.3 短名；不带 frozen 只在备份锁文件后跑。no tests、大面积红先看第一条错误是不是环境。owner sweep 会自动重装，合入后、sweep 前要用 status 才手动装，装完核戳记。
 
 ### R29 pytest 的 basetemp 放错地方
-- 次数与日期：5 次。10-24；10-26；11-10；11-14；11-24（补跑 test_kernel_impl 时照 AGENTS.md 给 Codex 沙箱的写法放进 `.agent/runs/_tmp`，红 2 条 ui 发现用例，挪到 scratchpad 186 条全过）。
-- 后果：上级目录不存在，全量 45 秒就结束（2995 个 error），变异脚本还当成了抓住；放进仓库里则 kernel_impl 按设计就红，像是回归。
-- 做法：basetemp 放会话 scratchpad（不在任何仓库里），先建上级目录，写进固定的检查脚本（根目录的 run_checks2.sh）；开跑后先看头一分钟输出。零散的 pytest 一律 `bash ui/pytest_lane.sh <标签> <pytest 参数…>`（临时目录自动放 scratchpad、按标签分子目录、进车道）；检查脚本过 `ui/lint_round_checks.py`。
+- 次数与日期：6 次。10-24；10-26；11-10；11-14；11-24（补跑 test_kernel_impl 时照 AGENTS.md 给 Codex 沙箱的写法放进 `.agent/runs/_tmp`，红 2 条 ui 发现用例，挪到 scratchpad 186 条全过）；12-06（补跑 kernel-242 变基到 kernel-241 之后的 test_kit_hub 与 test_kit_roles，用 ui/pytest_lane.sh 的 basetemp `scratchpad/pytest-lane/k242hub`，比 242 自己检查脚本的 `scratchpad/f242/kit_hub` 深 8 个字符，11 条在 tmp_path 下建 git 仓库与工作树的旧用例红（gate_post 四条、阶段工作树两条、热修补与重写搬运五条）；在已知全过的 kernel-241 上用同样深度的 basetemp 同样 11 条红，换成短的 `Temp/2/k242sht` 11 条全绿，确认与变基无关）。
+- 后果：上级目录不存在，全量 45 秒就结束（2995 个 error），变异脚本还当成了抓住；放进仓库里则 kernel_impl 按设计就红，像是回归；basetemp 比当轮脚本深几个字符，git 在 tmp_path 下的工作树路径超长，旧用例成批红，看着像合并出了问题。
+- 做法：basetemp 放会话 scratchpad（不在任何仓库里），先建上级目录，写进固定的检查脚本（根目录的 run_checks2.sh）；开跑后先看头一分钟输出。零散的 pytest 一律 `bash ui/pytest_lane.sh <标签> <pytest 参数…>`（临时目录自动放 scratchpad、按标签分子目录、进车道），标签别取长：basetemp 不要比当轮检查脚本用的深。成批红的都是 worktree 类用例时，先在已知好的树上用同一 basetemp 跑同一批节点，再怀疑改动；检查脚本过 `ui/lint_round_checks.py`。
 
 ### R30 会改状态的命令，先动作后查看
 - 次数与日期：4 次。10-21 ×2；11-19；11-22。
