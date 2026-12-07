@@ -441,7 +441,12 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
       if (!isCurrent(my)) return;
       if (!reply.ok || reply.r.status === 404) {
         if (branch === 'busy') {
-          setView({ phase: 'confirmable', content: contentOf(), notice: '服务繁忙，请稍后再确认' });
+          setView({
+            phase: 'confirmable',
+            content: contentOf(),
+            notice: '服务繁忙，请稍后再确认',
+            confirmation: confirmRef.current,
+          });
         } else {
           setView({ phase: 'unknown' });
         }
@@ -506,7 +511,8 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
         notes,
       };
       contentRef.current = content;
-      setView({ phase: 'confirmable', content });
+      // 确认号进视图模型（底栏要显示它与有效期）：它只是给站主看的状态，不写日志、不外发、不进 URL。
+      setView({ phase: 'confirmable', content, confirmation: data.confirmation });
     },
     [isCurrent],
   );

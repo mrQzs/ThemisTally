@@ -22,7 +22,7 @@ export interface ConfirmContent {
 export type FlowView =
   | { phase: 'previewing' }
   | { phase: 'previewFailed'; message: string }
-  | { phase: 'confirmable'; content: ConfirmContent; notice?: string }
+  | { phase: 'confirmable'; content: ConfirmContent; notice?: string; confirmation?: string }
   | { phase: 'executing'; content: ConfirmContent }
   | { phase: 'confirming'; content: ConfirmContent }
   | { phase: 'rereading'; content: ConfirmContent }
@@ -231,6 +231,9 @@ function Footer({ view, danger, onCancel, onConfirm, onRepreview, onAck, onHisto
     case 'confirmable':
       return (
         <>
+          {view.confirmation ? (
+            <span className="wf-confirm-id">确认号 {view.confirmation} · 60 秒内有效</span>
+          ) : null}
           <Button variant="secondary" onClick={onCancel}>取消</Button>
           <Button variant={confirmVariant} onClick={onConfirm}>确认…</Button>
         </>

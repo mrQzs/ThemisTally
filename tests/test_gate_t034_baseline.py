@@ -38,13 +38,13 @@ live-transport.test.ts 只有 18 条用例，所以本文件的失败落在「�
   夹具形状的信封照旧、夹具模式横幅里 [重新连接] 仍禁用、真实模式可点且断线刷新失败保留旧数据、
   不向 Tab 栏上报 error（D06、D04）。
 - shell：TitleBar 仓库菜单——真实模式按宿主给的清单列出全部仓库（current 那项 radio 选中）、「添加仓库…」可点；宿主不可用或清单拿不到时退回只列当前仓库名一项并把「添加仓库…」禁用（不带「第二阶段接入」）；夹具模式照旧列 SHELL_RECENT_REPOS、「添加仓库…」禁用带「第二阶段接入」（D05、D04）。
-- pillrows（过渡）：真实模式胶囊浮层三行（pid、启动于、事件流）都是「—」、夹具模式照旧——
-  SSE 片（事件流）会推翻「事件流=—」，届时退役本条。
+- pillrows：真实模式胶囊浮层三行（pid、启动于、事件流）——pid 与启动于取 meta（取不到才是「—」）、
+  事件流按连接状态给（已连接「已订阅 /api/v1/events」）；夹具模式照旧。
 - transport：先建客户端、后设 window.themisHost 时 reauth 恰好被调 1 次且信封是「ERROR: 会话已失效」、
   显式 options.host 仍优先（D08）。
 
 过渡断言（函数名带 ``test_transitional_``，docstring 写明哪一片推翻，站主按名字退役）：
-``test_transitional_p7_probe_pillrows``——真实模式胶囊浮层三行「—」（SSE 片接事件流后推翻）。
+``test_transitional_p7_probe_pillrows``——真实模式胶囊浮层三行（SSE 片接事件流后照实更新，见该探针的断言）。
 
 合同没有写死、门禁端按最合理读法定下的地方（交付信「下游须知」里逐条列出，终审可改）：
 横幅里的 [重新连接] 在真实模式下只断言「可点 + 重跑 load」，不断言按钮变体与文案；真实模式仓库菜单
@@ -241,14 +241,14 @@ def test_s04_app_wiring():
 
 def test_s05_titlebar_wiring():
     """S05 / D05、第三节：TitleBar——胶囊状态取钩子；夹具三行的来源（SHELL_PID、SHELL_STARTED_AT、
-    shellStreamText）与 SHELL_RECENT_REPOS 保留（夹具分支一字不变）；真实模式三行传「—」；
+    shellStreamText）与 SHELL_RECENT_REPOS 保留（夹具分支一字不变）；真实模式三行取 meta（取不到才是「—」）；
     「添加仓库…」与「第二阶段接入」保留。"""
     need_file(TITLEBAR_REL)
     code = strip_ts_comments(read_rel(TITLEBAR_REL))
     assert re.search(r"""useShellConnection\(\)""", code), "胶囊状态应取 useShellConnection()"
     for token in ("SHELL_PID", "SHELL_STARTED_AT", "shellStreamText", "SHELL_RECENT_REPOS"):
         assert token in code, f"夹具分支的来源 {token} 应保留"
-    assert re.search(r"['\"]—['\"]", code), "真实模式浮层三行应传「—」"
+    assert re.search(r"['\"]—['\"]", code), "真实模式取不到 meta 时，pid 与启动于应传「—」"
     assert "添加仓库" in code, "「添加仓库…」项应保留"
     assert "第二阶段接入" in code, "「添加仓库…」的 trailing 文案「第二阶段接入」应保留"
     assert re.search(r"disabled:\s*true", code), "「添加仓库…」应保持禁用"
@@ -1041,7 +1041,7 @@ describe('标题栏的仓库菜单（T034 第三节）', () => {
 });
 """
 
-# 过渡探针：SSE 片（事件流）接通后，「事件流=—」会被推翻，届时按 test_transitional_ 前缀退役本条。
+# 探针：真实模式胶囊浮层三行（T105 接通事件流后照实更新：pid 与启动于取 meta，事件流按连接状态给）。
 PROBE_PILLROWS = r"""
 import * as React from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
@@ -1085,15 +1085,15 @@ afterEach(() => {
   window.location.hash = '';
 });
 
-describe('胶囊浮层的三行（T034 第三节；SSE 片接事件流后本组退役）', () => {
-  it('真实模式：pid、启动于、事件流都显示「—」；胶囊状态取 live（断线「已断开」）', () => {
+describe('胶囊浮层的三行（T034 第三节；T105 接通事件流后照实更新）', () => {
+  it('真实模式：取不到 meta 时 pid 与启动于是「—」、事件流是「已订阅 /api/v1/events」；胶囊状态取 live（断线「已断开」）', () => {
     setLiveClientForTests(fakeClient);
     const { container } = render(
       <TitleBar theme="dark" onThemeChange={() => undefined} repoName="live-repo" />,
     );
     expect(pillState()).toBe('connected');
     const pop = openPill(container);
-    expect(popValues(pop)).toEqual(['—', '—', '—']);
+    expect(popValues(pop)).toEqual(['—', '—', '已订阅 /api/v1/events']);
     act(() => { setConnectionState('disconnected'); });
     expect(pillState()).toBe('disconnected');
     expect(pillText()).toBe('已断开');
@@ -1431,7 +1431,7 @@ def test_p6_probe_shell(pipeline):
 
 
 def test_transitional_p7_probe_pillrows(pipeline):
-    """过渡 / D03：真实模式胶囊浮层三行「—」——SSE 片（事件流接通）会推翻「事件流=—」，届时退役本条。"""
+    """过渡 / D03：真实模式胶囊浮层三行——T105 接通事件流后照实更新：pid 与启动于取不到 meta 是「—」，事件流按连接状态给。"""
     assert_probe_ok(pipeline, "pillrows")
 
 

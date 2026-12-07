@@ -374,7 +374,10 @@ async function secretsListRoute(state: ReadRoutesState, input: RouteInput): Prom
   });
 }
 
-/** meta 的 data 由服务合成：{version, repo_name}。 */
+/** 服务的启动时刻（ISO 8601 秒级）：模块加载时记一次，meta 路由原样带给前端（连接胶囊的「启动于」）。 */
+const SERVICE_STARTED_AT = new Date().toISOString().replace(/\.\d{3}Z$/u, "Z");
+
+/** meta 的 data 由服务合成：{version, repo_name, pid, started_at}（后两个是服务进程自己的两样）。 */
 async function metaRoute(state: ReadRoutesState, timeoutSeconds: number, input: RouteInput): Promise<Response> {
   const argv = ["--version"];
   const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
@@ -383,6 +386,8 @@ async function metaRoute(state: ReadRoutesState, timeoutSeconds: number, input: 
   const data = new Map<string, PyValue>([
     ["version", version],
     ["repo_name", basename(state.repo)],
+    ["pid", process.pid],
+    ["started_at", SERVICE_STARTED_AT],
   ]);
   return completedResponse({
     argv,

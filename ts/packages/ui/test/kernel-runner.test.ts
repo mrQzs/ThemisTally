@@ -380,13 +380,16 @@ describe("canAccept 与 hooks.onStart（D16/D17）", () => {
 });
 
 describe("合成的数据", () => {
-  it("meta 的 data：{version, repo_name}", async () => {
+  it("meta 的 data：{version, repo_name, pid, started_at}", async () => {
     started = await startApp();
     const body = await envelopeOf(await started.get("/api/v1/meta"));
     const data = body["data"] as Record<string, unknown>;
-    expect(Object.keys(data)).toEqual(["version", "repo_name"]);
+    expect(Object.keys(data)).toEqual(["version", "repo_name", "pid", "started_at"]);
     expect(data["version"]).toBe("pi_dispatch 2.12.0");
     expect(data["repo_name"]).toBe(started.state.repo.split(/[\\/]/u).pop());
+    // 服务进程自己的两样：pid 是本进程号，started_at 是模块加载时的 ISO 8601 秒级时刻。
+    expect(data["pid"]).toBe(process.pid);
+    expect(data["started_at"]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u);
     expect(body["command"]).toEqual(["--version"]);
   });
 

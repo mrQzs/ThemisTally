@@ -1,14 +1,15 @@
 // 标题栏（合同第 2 条，照 Main 画布 :19–37 与 UI 文档 5.2）：高 40、titlebar 底、下边框 1px border；
 // 左内边距 space-3、元素间距 space-2、右内边距 140（留给 Electron 原生窗口控件，本片不渲染拖动区与窗口钮）。
 // 不设 overflow:hidden、不建低于内容区的层叠上下文，胶囊浮层与两个菜单要盖在内容之上。
-import { useState } from 'react';
-import { Button, IconButton, ConnectionPill, Dialog, Banner } from '../components';
+import { useEffect, useState } from 'react';
+import { Button, IconButton, ConnectionPill, Dialog, Banner, formatLocalUtc } from '../components';
 import { ChevronDownIcon } from '../icons';
 import { FolderOpenIcon, FolderPlusIcon, MoonIcon, SunIcon } from '../icons/frame';
 import { Logo } from './Logo';
 import { ShellMenu, type ShellMenuItem } from './ShellMenu';
 import { SHELL_PID, SHELL_STARTED_AT, SHELL_RECENT_REPOS, shellStreamText } from '../mock/shell';
 import { useShellConnection } from './useShellConnection';
+import { getMeta, type MetaData } from '../api';
 import { hostAddRepo, hostListRepos, hostSwitchRepo, type HostRepo } from '../live/hostRepos';
 import type { ThemePref } from './theme';
 import { useResolvedTheme } from './useResolvedTheme';
@@ -22,6 +23,30 @@ export interface TitleBarProps {
 
 export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
   const { live, state } = useShellConnection();
+
+  // 真实模式的 pid 与启动时刻：服务侧 meta 路由给的（服务进程的 pid 与启动时刻）。挂载时读一次 meta；
+  // 读不到、服务没给这两个键或还没兑现时都显示「—」，不猜、也不回退夹具值。
+  const [liveMeta, setLiveMeta] = useState<MetaData | null>(null);
+  useEffect(() => {
+    if (!live) return;
+    let current = true;
+    getMeta().then(
+      (env) => {
+        if (!current || !env.ok || !env.data) return;
+        setLiveMeta(env.data);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [live]);
+
+  const livePid = liveMeta?.pid != null ? String(liveMeta.pid) : '—';
+  const liveStartedAt =
+    liveMeta?.started_at != null ? (formatLocalUtc(liveMeta.started_at) ?? liveMeta.started_at) : '—';
+  // 事件流那一行：已连接写「已订阅 /api/v1/events」、断开写「已断开」、重连中另写一句（订阅还没恢复）。
+  const liveStream = state === 'reconnecting' ? '重连中，事件流未恢复' : shellStreamText(state);
 
   // 真实模式的宿主清单：打开菜单时才异步读一次（见触发钮的 onClick），到达前是 null（走退回形状）。
   const [repos, setRepos] = useState<HostRepo[] | null>(null);
@@ -169,9 +194,9 @@ export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
       <div className="tt-titlebar__spacer" />
       <ConnectionPill
         state={state}
-        pid={live ? '—' : SHELL_PID}
-        startedAt={live ? '—' : SHELL_STARTED_AT}
-        stream={live ? '—' : shellStreamText(state)}
+        pid={live ? livePid : SHELL_PID}
+        startedAt={live ? liveStartedAt : SHELL_STARTED_AT}
+        stream={live ? liveStream : shellStreamText(state)}
       />
       <ShellMenu label="主题" align="right" items={themeItems} onSelect={(id) => onThemeChange(id as ThemePref)}>
         {(trigger) => (

@@ -106,3 +106,10 @@
   font: var(--tt-mono-md);
   color: var(--tt-text-1);
 }
+
+/* 确认号那一行：与 .wf-note 同口径（字号与颜色用同一组令牌），靠左放，按钮靠右。 */
+.wf-confirm-id {
+  margin-right: auto;
+  font: var(--tt-text-caption);
+  color: var(--tt-text-3);
+}

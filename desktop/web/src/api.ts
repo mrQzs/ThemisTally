@@ -234,7 +234,14 @@ export interface JobView {
   envelope: Envelope<unknown> | null;
 }
 
-export type MetaData = typeof metaJson;
+// meta：kit_version 与 repo_name 必有；pid 与 started_at 是服务侧 meta 路由新加的两个键（服务进程的 pid 与启动时刻），
+// 老服务没有这两个键时前端不凭空加（键集合照旧只有前两个）。
+export interface MetaData {
+  kit_version: string;
+  repo_name: string;
+  pid?: number;
+  started_at?: string;
+}
 export type StatusRow = (typeof statusJson)[number];
 export type StatusData = StatusRow[];
 export interface RunAssessment { mode: string; seconds_since_new_event: number; output_is_repeating: boolean; status: 'answered' | 'no_opinion'; reason: string | null; readings: { progressing: number; blocked: number; looping: number; done: number } | null; action: string; confidence: number | null; overridden: boolean; alert: boolean; }
@@ -576,9 +583,15 @@ export interface QuizsLiveData {
   live: QuizsLiveRow[];
 }
 
-// meta 路由给的是 {version, repo_name}，页面读的是 kit_version（归一化见 toMetaData）。
+// meta 路由给的是 {version, repo_name, pid, started_at}，页面读的是 kit_version（归一化见 toMetaData）。
 // version 缺失或不是字符串时按「对不上格式」处理：kit_version 给空串（未知），不猜、也不回夹具。
-type MetaServiceData = { version?: string | null; repo_name: string };
+// pid 与 started_at 是服务侧新加的两个键：老服务没有它们时，前端也不加这两个键。
+type MetaServiceData = {
+  version?: string | null;
+  repo_name: string;
+  pid?: number | null;
+  started_at?: string | null;
+};
 
 // error 开关的报错原文（Main 画布 :237–238）。
 const ERROR_MESSAGE = 'ERROR [内核报错原文的示意] 读取 .agent/runs 失败：Permission denied';
@@ -820,11 +833,16 @@ function profileBody(
 }
 
 // meta：version 是内核 --version 的输出（pi_dispatch 2.12.0），去掉前缀才是 kit 版本；对不上格式就原样。
+// pid 与 started_at：服务给了才带上这两个键（老服务没有这两个键，前端不凭空多出键）。
 function toMetaData(data: MetaServiceData): MetaData {
   const prefix = 'pi_dispatch ';
   const version = typeof data.version === 'string' ? data.version : null;
   const kit_version = version !== null && version.startsWith(prefix) ? version.slice(prefix.length) : version;
-  return { kit_version: kit_version ?? '', repo_name: data.repo_name };
+  const base: MetaData = { kit_version: kit_version ?? '', repo_name: data.repo_name };
+  const pid = typeof data.pid === 'number' && Number.isFinite(data.pid) ? data.pid : null;
+  const started_at = typeof data.started_at === 'string' && data.started_at !== '' ? data.started_at : null;
+  if (pid === null && started_at === null) return base;
+  return { ...base, ...(pid === null ? {} : { pid }), ...(started_at === null ? {} : { started_at }) };
 }
 
 // 配置历史一条：配置条目没有 resource（补 'config'）与 diff（补 null），本机文件条目两个都有。
