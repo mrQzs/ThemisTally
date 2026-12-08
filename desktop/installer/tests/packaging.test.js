@@ -58,12 +58,13 @@ test("build.js：前置检查、暂存、electron-builder 调用与产物检查�
     "Themis Tally.exe",
     "Setup",
     "ERROR: 产物缺失",
-    "--compile",
-    "--outfile",
-    "ts/packages/cli/src/main.ts",
-    "themis-ui.exe",
-    "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig",
+    "build-native.mjs",
+    "build-executables.mjs",
+    "themis.exe",
+    "quizs.exe",
+    "worktree-runner.exe",
+    "worktree-fs.exe",
+    "broker-pipe.exe",
     "build-meta.json",
   ]) {
     assert.ok(text.includes(needle), `build.js 里要有 ${needle}`);
@@ -71,7 +72,7 @@ test("build.js：前置检查、暂存、electron-builder 调用与产物检查�
   assert.ok(!text.includes(SHELL_TRUE), "build.js 不经 shell");
 });
 
-test("verify.js：产物、asar、前端资源、fuse 与片 B 三项的记号都在", () => {
+test("verify.js：产物、asar、前端资源、fuse 与原生服务校验记号都在", () => {
   const text = readScript("verify.js");
   for (const needle of [
     "OK: verify",
@@ -95,9 +96,12 @@ test("verify.js：产物、asar、前端资源、fuse 与片 B 三项的记号�
     "enableEmbeddedAsarIntegrityValidation",
     "electron.exe",
     "../shell/node_modules/electron/dist",
-    "service/themis-ui.exe",
+    "themis.exe",
+    "quizs.exe",
+    "worktree-runner.exe",
+    "worktree-fs.exe",
+    "broker-pipe.exe",
     "build-meta.json",
-    "--pyargs-b64",
     "管理台只由桌面应用启动",
     ".env",
     "bunfig.toml",
@@ -111,6 +115,7 @@ test("verify.js：产物、asar、前端资源、fuse 与片 B 三项的记号�
   ]) {
     assert.ok(text.includes(needle), `verify.js 里要有 ${needle}`);
   }
+  assert.ok(!text.includes("--pyargs-b64"), "verify.js 不应保留 --pyargs-b64");
   assert.ok(!text.includes(SHELL_TRUE), "verify.js 不经 shell");
 });
 

@@ -14,7 +14,7 @@ import { pyEq } from "@themis/base/pyvalue";
 import type { KitRoles } from "./contract-plan.ts";
 import { MODEL_TOKEN_RE, PLACEHOLDER_RE } from "./contract.ts";
 import { BindingRecordError, EXIT_DRIFT, allowedExecutorCheck, bindingRecordRel, loadBindingRecord } from "./executor.ts";
-import { FALLBACK_THINKING_LEVELS } from "./pi-cli.ts";
+import { FALLBACK_THINKING_LEVELS } from "./process-env.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_USAGE, type Repo } from "./repo.ts";
 
 /** prepare 还要用到的两个 kit_roles 函数（@themis/config 的 configErrors、bindingTuple）。 */
@@ -25,7 +25,7 @@ export interface BindingRoles extends KitRoles {
 
 /** 配置 v3 的五个键。 */
 const V3_CONFIG_KEYS = ["runtimes", "profiles", "roles", "presets", "active_preset"];
-const NO_KIT_ROLES = "合同按角色写 executor，但 scripts/kit_roles.py 不在本工具旁边";
+const NO_KIT_ROLES = "合同按角色写 executor，但角色绑定解析器未加载";
 const EXEC_ENV: readonly [string, string][] = [["provider", "PI_EXEC_PROVIDER"], ["model", "PI_EXEC_MODEL"], ["thinking", "PI_EXEC_THINKING"]];
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;

@@ -62,7 +62,7 @@ export function readKernelImpl(path: string): PyDict {
   try {
     raw = readFileSync(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map(KERNEL_IMPL_COMPONENTS.map((name) => [name, "python"]));
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map(KERNEL_IMPL_COMPONENTS.map((name) => [name, "ts"]));
     const failure = pyOSErrorOf(error, shown);
     if (failure === null) throw error;
     throw new DispatchError(`选择文件读不了：${shown}（${failure.message}）；拒绝运行`, EXIT_USAGE);

@@ -78,8 +78,8 @@ export interface AppOverrides {
   readonly repo?: string;
   /** 各读路由的时限覆盖（路由名 → 秒；只给测试入口）。 */
   readonly timeouts?: Readonly<Record<string, number>>;
-  /** 起内核子进程用的解释器（起不了子进程的用例指向一个不存在的文件）。 */
-  readonly python?: string;
+  /** 起内核子进程用的命令前缀（仅测试覆盖用）。 */
+  readonly commandPrefix?: readonly string[];
 }
 
 /** 建一个进程内的应用（会话经引导地址拿），内核子进程走替身。 */
@@ -90,8 +90,7 @@ export async function startApp(overrides: AppOverrides = {}): Promise<StartedApp
   const repo = overrides.repo ?? TS_ROOT;
   const runner = new KernelRunner({
     repo,
-    python: overrides.python ?? process.execPath,
-    kernel: FAKE_KERNEL,
+    commandPrefix: overrides.commandPrefix ?? [process.execPath, FAKE_KERNEL],
     ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }),
     ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }),
     ...(overrides.stdoutLimitBytes === undefined ? {} : { stdoutLimitBytes: overrides.stdoutLimitBytes }),
@@ -147,8 +146,7 @@ export async function startAppWithHub(
   const repo = overrides.repo ?? TS_ROOT;
   const runner = new KernelRunner({
     repo,
-    python: overrides.python ?? process.execPath,
-    kernel: FAKE_KERNEL,
+    commandPrefix: overrides.commandPrefix ?? [process.execPath, FAKE_KERNEL],
     ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }),
     ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }),
     ...(overrides.stdoutLimitBytes === undefined ? {} : { stdoutLimitBytes: overrides.stdoutLimitBytes }),

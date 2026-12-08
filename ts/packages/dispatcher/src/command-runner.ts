@@ -15,7 +15,7 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { pyGettempdir, pyMkdtemp } from "@themis/base/pytempfile";
 import { type SuperviseResult, runSupervised } from "@themis/base/supervise";
 import { ensureArgvSafe } from "./argv.ts";
-import { childEnv } from "./pi-cli.ts";
+import { childEnv } from "./process-env.ts";
 import { sha256File, strArg } from "./evidence.ts";
 import { snapshotTree } from "./gitops.ts";
 import { DispatchError, EXIT_USAGE, type Repo, gitChecked } from "./repo.ts";

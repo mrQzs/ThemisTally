@@ -1,8 +1,8 @@
 "use strict";
 
 const { parseShellArgs } = require("./args.js");
-const { findPython } = require("./python.js");
-const { serviceCommand, startService, stopService } = require("./service.js");
+const { detectThemisRuntime } = require("./detect.js");
+const { serviceCommand, serviceEnv, startService, stopService } = require("./service.js");
 
 function writeError(io, message) {
   io.stderr.write(`ERROR: ${message}\n`);
@@ -52,6 +52,7 @@ async function runShell(options) {
     spawn,
     env,
     onServiceReady,
+    detectRuntime = detectThemisRuntime,
   } = options;
 
   const parsed = parseShellArgs(argv);
@@ -59,17 +60,22 @@ async function runShell(options) {
     writeError(io, parsed.error);
     return 2;
   }
-  const { repo, kit, assets, python, transcripts } = parsed.value;
+  const { repo, assets, themisExe, transcripts } = parsed.value;
 
-  const pythonResult = await findPython({ python });
-  if (!pythonResult.ok) {
-    writeError(io, pythonResult.error);
-    return 1;
+  let exeCommand;
+  if (themisExe) {
+    exeCommand = [themisExe];
+  } else {
+    const detected = await detectRuntime({ repoPath: repo });
+    if (!detected || !detected.themis || detected.themis.status !== "ok" || !Array.isArray(detected.themis.command) || detected.themis.command.length === 0) {
+      writeError(io, "找不到可用的 themis 可执行文件");
+      return 1;
+    }
+    exeCommand = detected.themis.command;
   }
 
   const command = serviceCommand({
-    python: pythonResult.command,
-    kit,
+    exe: exeCommand,
     repo,
     assets,
     transcripts,
@@ -77,7 +83,7 @@ async function runShell(options) {
 
   let started;
   try {
-    started = await startService({ command, spawn, env });
+    started = await startService({ command, spawn, env: serviceEnv(env) });
   } catch (err) {
     writeError(io, err && err.message ? err.message : String(err));
     return 1;

@@ -1,18 +1,11 @@
-// 桌面端的本机服务 @themis/ui（docs/themis-tally-3.0-桌面端.md，第 7 版 §0.0a）。入口有两种，跑的是同一个程序（T6）：
-// 内核仓库里 `pi_dispatch.py ui …` 由调度器无条件转交给 TS（@themis/cli 的 `ui` 分支调用 runUi）；桌面应用里外壳
-// 直接起打包好的单文件程序。两种都把参数整理成 UiArgs 交给 runUi，退出码照 §5.1：0 正常关闭，2 用法错误或找不到
-// 前端资源，1 已有服务在运行或其他错误。
-//
-// 骨架（规划端提交）只做参数的检查；服务本身（握手、监听、会话、控制接口、安全基线、空闲退出、stdin EOF 的
-// 关停）由 hub 的 D1-B 第 1 片实现，在 server.ts 的 serveUi 里（Bun 运行）。本包不在内核禁区里，经 hub 派给
-// 执行器（T11）。serveUi 用动态导入：它那边要引用本文件的退出码常量，静态导入会成环。
+// 桌面端的本机服务 @themis/ui（Step ⑥：已移除 python / kernel 与 --pyargs-b64，直接由 themis cli 的 ui 分支调用）。
 import "@themis/base/harden"; // 第一个 import：桌面应用直接起打包好的程序时，这里就是入口（第 77 轮）
 import { statSync } from "node:fs";
 
-/** 交给 runUi 的参数：`pi_dispatch.py ui` 的 argparse 结果加上调度器补的几项（cmd_ui，pyargs-v1 的 ui 一支）。 */
+/** 交给 runUi 的参数：原生 CLI 解析 `themis ui` 之后的参数。 */
 export interface UiArgs {
   readonly command: readonly ["ui"];
-  /** 仓库根目录（调度器已经 Repo.discover 过） */
+  /** 仓库根目录 */
   readonly repo: string;
   readonly desktop: boolean;
   readonly assets: string | null;
@@ -20,9 +13,6 @@ export interface UiArgs {
   readonly transcript: readonly string[];
   /** 空闲多少秒之后退出；null 时读配置 ui.idle_timeout_seconds（缺省 1800） */
   readonly idle_timeout: number | bigint | null;
-  /** 服务起子进程回调内核用的 Python 解释器与 pi_dispatch.py（T2：`<python> <kernel> --repo <repo> <argv…> --json`） */
-  readonly python: string;
-  readonly kernel: string;
 }
 
 export interface UiIo {

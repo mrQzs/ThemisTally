@@ -1,0 +1,33 @@
+{
+  "name": "@themis/quizs-providers",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./deepseek": "./src/deepseek.ts",
+    "./fake": "./src/fake.ts",
+    "./final-response": "./src/final-response.ts",
+    "./glm": "./src/glm.ts",
+    "./http-transport": "./src/http-transport.ts",
+    "./live-plan": "./src/live-plan.ts",
+    "./live-route": "./src/live-route.ts",
+    "./live-status": "./src/live-status.ts",
+    "./live-transport": "./src/live-transport.ts",
+    "./loopback-sse": "./src/loopback-sse.ts",
+    "./minimax": "./src/minimax.ts",
+    "./prepared": "./src/prepared.ts",
+    "./qualification": "./src/qualification.ts",
+    "./registry": "./src/registry.ts",
+    "./sse-response": "./src/sse-response.ts",
+    "./stepfun": "./src/stepfun.ts",
+    "./stepfun-protocol": "./src/stepfun-protocol.ts",
+    "./stepfun-provider": "./src/stepfun-provider.ts",
+    "./usage-schema": "./src/usage-schema.ts"
+  },
+  "dependencies": {
+    "@themis/quizs-auth": "workspace:*",
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "ajv": "8.17.1",
+    "eventsource-parser": "4.1.2"
+  }
+}

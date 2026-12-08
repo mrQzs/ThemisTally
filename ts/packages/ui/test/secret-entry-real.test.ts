@@ -8,10 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
+import { type RunningService, header, request, startService } from "./harness.ts";
 
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "timed_out"]);
 
 let dir = "";
@@ -51,8 +49,6 @@ async function open(): Promise<RunningService> {
   service = await startService({
     repo,
     assets,
-    python: PYTHON,
-    kernel: KERNEL,
     entry: "overrides",
     overrides: {},
     env: { CODEKIT_SECRET_STORE: "file", XDG_CONFIG_HOME: xdg },
@@ -94,7 +90,7 @@ describe("真内核的凭据录入（D12）", () => {
 
     // 测试自己当浏览器：把假值 POST 到那一个一次性页面（只能用一次）
     const page = new URL(url);
-    const saved = await request(Number(page.port), "POST", page.pathname, [["Content-Type", "application/x-www-form-urlencoded"]], Buffer.from("value=fake-ui-secret-value-1234"));
+    const saved = await request(Number(page.port), "POST", page.pathname, [["Content-Type", "application/x-www-form-urlencoded"]], Buffer.from("secret=fake-ui-secret-value-1234"));
     expect(saved.status).toBe(200);
 
     // 作业落到终态：succeeded，set.backend 是 file，重查的 source 是 file
@@ -135,7 +131,7 @@ describe("真内核的凭据录入（D12）", () => {
     const entryBody = JSON.parse(entry.body.toString("utf8")) as Record<string, unknown>;
     const job = entryBody["job"] as Record<string, unknown>;
     const url = new URL(String(entryBody["url"]));
-    const saved = await request(Number(url.port), "POST", url.pathname, [["Content-Type", "application/x-www-form-urlencoded"]], Buffer.from("value=fake-ui-verify-value-1234"));
+    const saved = await request(Number(url.port), "POST", url.pathname, [["Content-Type", "application/x-www-form-urlencoded"]], Buffer.from("secret=fake-ui-verify-value-1234"));
     expect(saved.status).toBe(200);
 
     const deadline = Date.now() + 60_000;

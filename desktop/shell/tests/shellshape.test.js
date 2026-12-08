@@ -109,23 +109,25 @@ function makeApi() {
   fs.mkdirSync(userData);
   const chooser = { dir: null, file: null };
   const probe = {
-    async probePython() {
-      return { ok: true, version: "3.12.9", path: "/fake/python-exe" };
+    async probeThemis(commandArgs) {
+      return { ok: true, version: "2.12.0", path: commandArgs[0], command: commandArgs };
     },
-    async probeKit() {
-      return { ok: true, version: "2.12.0" };
+    async probeQuizs(commandArgs) {
+      return { ok: true, version: "3.0.0", path: commandArgs[0], command: commandArgs };
     },
-    async detectPython() {
-      return { status: "missing", source: "auto", path: "", version: "" };
-    },
-    async detectKit(options) {
+    async detectThemisRuntime(options) {
       const kitDir = (options && (options.kitPath || options.repoPath)) || null;
-      if (!kitDir) return { status: "missing", source: "repo", path: "", version: "" };
       return {
-        status: "ok",
-        source: options.kitPath ? "external" : "repo",
-        path: path.join(kitDir, "scripts", "pi_dispatch.py"),
-        version: "2.12.0",
+        themis: kitDir
+          ? {
+              status: "ok",
+              source: options.kitPath ? "external" : "repo",
+              path: path.join(kitDir, "scripts", "themis.exe"),
+              version: "2.12.0",
+              command: [path.join(kitDir, "scripts", "themis.exe")],
+            }
+          : { status: "missing", source: "repo", path: "", version: "", command: [] },
+        runtime: { status: "missing", source: "auto", path: "", version: "", command: [] },
       };
     },
   };

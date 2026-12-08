@@ -5,7 +5,7 @@ import { closeSync, openSync, statSync, writeFileSync, writeSync } from "node:fs
 import path from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { pidAlive } from "@themis/base/process";
-import { PyCrash, type PyOut, pyGet, pyItem, pyLenValue, pyRepr, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { PyCrash, type PyOut, pyGet, pyItem, pyLenValue, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import { PyOSError, PyUnicodeDecodeError, pyDecodeUtf8Replace, pyOSErrorOf, pyReadText } from "@themis/base/pyio";
 import { type PyDict, type PyValue } from "@themis/base/pyjson";
 import { PyWinError, pyRename } from "@themis/base/pyos";
@@ -22,7 +22,6 @@ import { diffRaw, ignoredInventory, mainRepoFingerprint, snapshotTree, treeFromP
 import { extraProtectedPaths, plannerPaths, repoConfig } from "./kernel-config.ts";
 import { attemptAdapter, attemptExecutor, carrierLabel } from "./metrics.ts";
 import { DEPENDENCY_PATTERNS, PROTECTED_PATTERNS, SENSITIVE_PATTERNS, compilePatterns, hasControlChars, matches } from "./patterns.ts";
-import { expectsSettled } from "./pi-cli.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_OK, EXIT_USAGE, Repo, git, gitChecked, gitText, readJsonOr } from "./repo.ts";
 import type { SessionFactory } from "./run-health.ts";
 import { attemptInFlight, getState, resolveRunDir } from "./status.ts";
@@ -310,17 +309,19 @@ export async function collect(
 ): Promise<string> {
   const workDir = pathArg(pyItem(meta, "worktree"));
   const base = pyItem(meta, "base_sha");
-  // 第 212 轮：Quizs 的事件流另有摘要（阶段 D4），其余照 pi 收
-  const [events, finalText] = attemptAdapter(runDir) === "quizs"
-    ? summarizeQuizsEvents(path.join(runDir, "events.jsonl"), executor, readTextOr(path.join(runDir, "plan.md")), pyGet(runInfo, "deadline_ms"))
-    : summarizeEvents(path.join(runDir, "events.jsonl"), workDir, executor, {
-      stderrPath: path.join(runDir, "stderr.log"),
-      expectsSettled: pyGet(runInfo, "expects_agent_settled"),
-      allowedOutside: [runDir, ...(pyTruthy(pyGet(runInfo, "attachments_dir")) ? [pathArg(pyItem(runInfo, "attachments_dir"))] : [])],
-      planText: readTextOr(path.join(runDir, "plan.md")),
-      protectedRoots: [repo.root],
-    });
-  if (attemptAdapter(runDir) === "quizs") await quizsProbeIsolation(events, runInfo, workDir); // 第 213 轮：没有结局时，交候选之前问一次工作区的隔离
+  const brokerSummary = pyGet(runInfo, "broker_summary");
+  const [events, finalText] = brokerSummary instanceof Map
+    ? [brokerSummary, pyStrValue(pyGet(runInfo, "broker_final_text", ""))]
+    : attemptAdapter(runDir) === "pi"
+      ? summarizeEvents(path.join(runDir, "events.jsonl"), workDir, executor, {
+        stderrPath: path.join(runDir, "stderr.log"),
+        expectsSettled: pyGet(runInfo, "expects_agent_settled"),
+        allowedOutside: [runDir, ...(pyTruthy(pyGet(runInfo, "attachments_dir")) ? [pathArg(pyItem(runInfo, "attachments_dir"))] : [])],
+        planText: readTextOr(path.join(runDir, "plan.md")),
+        protectedRoots: [repo.root],
+      })
+      : summarizeQuizsEvents(path.join(runDir, "events.jsonl"), executor, readTextOr(path.join(runDir, "plan.md")), pyGet(runInfo, "deadline_ms"));
+  if (!(brokerSummary instanceof Map) && attemptAdapter(runDir) !== "pi") await quizsProbeIsolation(events, runInfo, workDir);
   writeJson(path.join(runDir, "events-summary.json"), events);
   writeJson(path.join(runDir, "report-status.json"), extractReport(finalText, runDir));
   let candidate: PyDict = new Map();
@@ -435,19 +436,16 @@ function recordedPid(runDir: string): number | null {
   return Number(pid);
 }
 
-/** 没有 run.json 时按 run-started.json 补一份：记成被中断、已恢复；没有 run-started.json 说明领取之后还没启动 Pi。 */
-function recoveredRunInfo(runDir: string, started: PyValue): PyDict {
-  const versionFile = path.join(runDir, "preflight", "pi-version.txt");
-  const settled = expectsSettled(pyExists(versionFile) ? pyReadText(versionFile) : "");
+/** 没有 run.json 时按 run-started.json 补一份：记成被中断、已恢复；没有 run-started.json 说明领取之后还没启动执行器。 */
+function recoveredRunInfo(_runDir: string, started: PyValue): PyDict {
   const endedAt = utcNow();
-  const spawnError = pyTruthy(started) ? null : "领取后调度器退出，未启动 Pi";
-  const expects = pyGet(started, "expects_agent_settled", settled);
+  const spawnError = pyTruthy(started) ? null : "领取后调度器退出，未启动 quizs";
+  const expects = pyGet(started, "expects_agent_settled", true);
   const info: PyDict = new Map(started as PyDict);
   const fields: [string, PyValue][] = [
     ["exit_code", null], ["timed_out", false], ["interrupted", true], ["recovered", true], ["ended_at", endedAt],
     ["wall_seconds", null], ["spawn_error", spawnError], ["expects_agent_settled", expects],
   ];
   for (const [key, value] of fields) info.set(key, value);
-  if (pyTruthy(info.get("spawn_error") ?? null) && attemptAdapter(runDir) === "quizs") info.set("spawn_error", "领取后调度器退出，未启动 quizs"); // 第 213 轮
   return info;
 }

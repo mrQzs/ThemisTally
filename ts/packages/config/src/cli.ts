@@ -1,21 +1,30 @@
 // config 命令的 TS 入口（迁移第 ③ 步）：@themis/cli 收到 command 以 config 开头的 pyargs 时交给这里。
 // 报错照 kit_config.main：ConfigError 写 `ERROR: ` 加 redact_tokens 之后的消息，退出码是它带的码。
 // kit_root 与 lock_wait_seconds 只从 pyargs 的 context 取（迁移计划第 ③ 步：不设环境变量、也不设默认值），缺了按内部错误退出。
+import path from "node:path";
 import { PyOut } from "@themis/base/pyfmt";
 import { dumps } from "@themis/base/pyjson";
 import { redactTokens } from "@themis/base/secrets";
-import { type ConfigArgs, cmdHistory, cmdSecret, cmdShow, cmdValidate } from "./commands.ts";
-import { DispatchError } from "@themis/dispatcher/repo";
+import { DispatchError, Repo } from "@themis/dispatcher/repo";
 import { PLUGINS_ACTIONS, type PluginsArgs, runPluginsCommand } from "./plugins-commands.ts";
 import { type HubMetricsSource, type HubReplyCommand, ROLES_COMMANDS, type RolesArgs, type RolesEnv, runRolesCommand } from "./roles-commands.ts";
 import { PROBE_COMMANDS, runProbeCommand } from "./roles-probe.ts";
 import { WriteMode, previewPayload, setWriteMode } from "./transaction.ts";
 import { type WriteArgs, cmdDecisions, cmdInit, cmdRollback, cmdSet, cmdUnset, writeContext } from "./write-commands.ts";
+import { type ConfigArgs, cmdHistory, cmdSecret, cmdShow, cmdValidate } from "./commands.ts";
 import { ConfigError, type Kit, kitAt } from "./validate.ts";
 
 export interface ConfigContext {
   readonly kit_root?: unknown;
   readonly lock_wait_seconds?: unknown;
+}
+
+function defaultKitRoot(repoArg: string | null | undefined): string {
+  try {
+    return Repo.discover(repoArg ?? null).root;
+  } catch {
+    return path.resolve(import.meta.dirname, "../../../..");
+  }
 }
 
 interface WriteModeArgs {
@@ -115,14 +124,10 @@ export async function runConfig(
   hubRecheck: HubReplyCommand | null = null,
   hubSweep: HubReplyCommand | null = null,
 ): Promise<number> {
-  const kitRoot = args.context?.kit_root;
+  const rawKitRoot = args.context?.kit_root;
+  const kitRoot = typeof rawKitRoot === "string" && rawKitRoot ? rawKitRoot : defaultKitRoot(args.repo);
   const rawWait = args.context?.lock_wait_seconds;
-  // 启动器交的是 Python 的 float（30.0），JSON 里写成整数时 pyjson 读成 bigint：两种都收
-  const lockWait = typeof rawWait === "bigint" ? Number(rawWait) : rawWait;
-  if (typeof kitRoot !== "string" || !kitRoot || typeof lockWait !== "number") {
-    out.printErr("ERROR: 内部错误：启动器没有经 pyargs 的 context 交来 kit_root 与 lock_wait_seconds");
-    return 1;
-  }
+  const lockWait = typeof rawWait === "bigint" ? Number(rawWait) : typeof rawWait === "number" ? rawWait : 30;
   const kit = kitAt(kitRoot);
   if (args.command[0] === "plugins") return runPlugins(args as unknown as PluginsArgs & WriteModeArgs, kit, lockWait, out);
   try {
@@ -134,7 +139,6 @@ export async function runConfig(
       case "config history":
         return cmdHistory(args, out);
       case "config secret":
-        if (args.action === "set") throw new ConfigError("内部错误：secret set 不转交给 TS（迁移计划第 ③ 步的不转交名单）");
         return await cmdSecret(args, out);
       case "config set":
         return cmdSet(writeContext(args, kit, lockWait, out), args);

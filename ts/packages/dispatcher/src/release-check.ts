@@ -88,7 +88,7 @@ export function cmdReleaseCheck(args: ReleaseCheckArgs, out: PyOut, kitRoot: str
   const deny = isFile(denyPath)
     ? pySplitlines(pyReadText(denyPath)).filter((line) => pyStrip(line) && !line.startsWith("#")).map((line) => pyLower(pyStrip(line)))
     : [];
-  const selfName = displayPath(pyResolve(path.join(kitRoot, "scripts", "pi_dispatch.py")), repo.root).split(path.sep).join("/");
+  const selfName = displayPath(pyResolve(path.join(kitRoot, "ts", "packages", "dispatcher", "src", "release-check.ts")), repo.root).split(path.sep).join("/");
   const problems: string[] = [];
   const unscanned: string[] = [];
   let scanned = 0;

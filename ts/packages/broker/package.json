@@ -1,0 +1,28 @@
+{
+  "name": "@themis/broker",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./index": "./src/index.ts",
+    "./control-db": "./src/control-db.ts",
+    "./ticket": "./src/ticket.ts",
+    "./ipc": "./src/ipc.ts",
+    "./adjudicator": "./src/adjudicator.ts",
+    "./projections": "./src/projections.ts",
+    "./recovery": "./src/recovery.ts",
+    "./launcher": "./src/launcher.ts"
+  },
+  "dependencies": {
+    "@themis/base": "workspace:*",
+    "@themis/contracts": "workspace:*",
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-providers": "workspace:*",
+    "@themis/quizs-tools": "workspace:*",
+    "ajv": "8.17.1"
+  },
+  "devDependencies": {
+    "@themis/quizs-core": "workspace:*"
+  }
+}

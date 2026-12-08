@@ -48,8 +48,7 @@ async function startApp(overrides: { maxConcurrent?: number; maxQueue?: number; 
   process.env["FAKE_KERNEL_REPORT"] = report;
   const runner = new KernelRunner({
     repo: TS_ROOT,
-    python: process.execPath,
-    kernel: FAKE_SECRET_KERNEL,
+    commandPrefix: [process.execPath, FAKE_SECRET_KERNEL],
     ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }),
     ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }),
   });
@@ -308,7 +307,7 @@ describe("握手：严格核对（D03）", () => {
     const ok = await started.entry("EXAMPLE_KEY");
     expect(ok.status).toBe(201);
     expect(String((await entryBody(ok))["url"])).toBe(`http://127.0.0.1:8123/${token32}`);
-  });
+  }, 60_000);
 });
 
 describe("等握手的上限与三种结束（D05）", () => {

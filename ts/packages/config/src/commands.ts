@@ -1,14 +1,20 @@
 // kit_config.py 的只读命令（迁移第 ③a2 片）：validate、show、history [show N]、secret check|remove。参数是启动器交来的
 // pyargs（argparse 解析好的值），输出经 PyOut 照 Python 的 print 写字节。写命令在第 ③b 片，secret set 留在 Python。
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isConsoleStdin, readHiddenConsoleLine, spawnWithInheritedHandles, winProcessApi } from "@themis/base/native";
+import { list2cmdline } from "@themis/base/supervise";
 import { PyOut, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, dumps } from "@themis/base/pyjson";
 import { pyLen } from "@themis/base/pyre";
+import { redactTokens } from "@themis/base/secrets";
 import { DispatchError, EXIT_OK, EXIT_FAIL, EXIT_USAGE, Repo } from "@themis/dispatcher/repo";
 import { DecisionError, batteryLinkProblem, joinPath, loadBatteries, settingsFromConfig, verifyBatteryLock } from "./decisions.ts";
 import { STATE_WORDS, SECRET_SHOWN, auditPath, contentNote, entryBytes, findEntry, historyEntries, keyDiff } from "./history.ts";
 import { secretConfigError } from "./secret-config.ts";
-import { SecretError, checkName, describeSecret, removeSecret, source } from "./secret-store.ts";
+import { SecretError, checkName, describeSecret, removeSecret, source, storeSecret } from "./secret-store.ts";
 import { ConfigError, KEYS, type Kit, type RepoLike, configPath, loadConfig, validateConfig } from "./validate.ts";
 
 /** 每个键的说明与缺省值的文字（kit_config.KEYS）：次序与 KEYS 相同，show 照这个次序列。 */
@@ -37,7 +43,7 @@ const KEY_TEXT: ReadonlyMap<string, readonly [string, string]> = new Map<string,
   ["roles", ["四个角色的绑定：planning_review、contract、execution、scheduler_agent → {mode, profile 或 host}", "execution 由合同决定；contract 为 manual；scheduler_agent 为 disabled"]],
   ["presets", ["方案：{名: {description, roles}}，切换时只覆盖它列出的角色", "无"]],
   ["active_preset", ["当前方案名", "无"]],
-  ["hub_roles", ["七端各岗位的绑定（r3 第 154 轮）：coordinator、planner、contract、gate、audit、exec → {profile, fallback}", "各岗位用 hub 内核里的缺省"]],
+  ["hub_roles", ["七端各岗位的绑定：coordinator、planner、contract、gate、audit、exec → {profile}", "各岗位用 hub 内核里的缺省"]],
 ]);
 
 const SOURCE_WORDS: Readonly<Record<string, string>> = { env: "环境变量已设置", credential_store: "在系统凭据库里", file: "在 0600 文件里", none: "没有" };
@@ -50,6 +56,10 @@ export interface ConfigArgs {
   readonly number?: bigint | number | null;
   readonly action?: string;
   readonly name?: string;
+  readonly tty?: boolean;
+  readonly no_browser?: boolean;
+  readonly timeout?: number | bigint | null;
+  readonly verify?: boolean;
 }
 
 const json = (value: PyValue): string => dumps(value, { ensureAscii: false });
@@ -307,10 +317,317 @@ export async function cmdSecret(args: ConfigArgs, out: PyOut): Promise<number> {
     if (error instanceof SecretError) throw new ConfigError(error.detail, EXIT_USAGE);
     throw error;
   }
+  if (args.action === "set") {
+    return await cmdSecretSet(args, name, out);
+  }
   if (args.action === "check") {
     out.print(json(await describeSecret(name)));
     return EXIT_OK;
   }
   out.print(json(new Map<string, PyValue>([["name", name], ["removed_from", await removeSecret(name)]])));
   return EXIT_OK;
+}
+
+function secretValueProblem(secret: string): string | null {
+  if (!secret) return "secret value must not be empty";
+  for (const ch of secret) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp < 0x20 || cp === 0x7f || /\s/u.test(ch)) {
+      return "secret value must not contain whitespace or control characters";
+    }
+  }
+  return null;
+}
+
+const KNOWN_VERIFY_ENDPOINTS: Readonly<Record<string, string>> = {
+  DEEPSEEK_API_KEY: "https://api.deepseek.com/v1/models",
+  STEPFUN_API_KEY: "https://api.stepfun.com/v1/models",
+  MINIMAX_API_KEY: "https://api.minimaxi.com/v1/models",
+  GLM_API_KEY: "https://open.bigmodel.cn/api/paas/v4/models",
+};
+
+async function verifyStoredSecret(name: string, secret: string, repoArg: string | null | undefined): Promise<{ verified: boolean | null; verify_note: string | null; verify_error: string | null }> {
+  let endpoint: string | null = KNOWN_VERIFY_ENDPOINTS[name] ?? null;
+  if (endpoint === null) {
+    try {
+      const repo = discoverRepo(repoArg ?? null);
+      const configMap = loadConfig(repo);
+      const decisions = configMap.get("decisions");
+      if (decisions instanceof Map && decisions.get("api_key_env") === name && typeof decisions.get("base_url") === "string") {
+        const base = (decisions.get("base_url") as string).replace(/\/+$/u, "");
+        endpoint = `${base}/models`;
+      }
+    } catch {
+      // ignore missing repo/config when verifying standalone secret
+    }
+  }
+  if (endpoint === null) {
+    return { verified: null, verify_note: `${name} 没有探测配置，已跳过验证`, verify_error: null };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const resp = await fetch(endpoint, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${secret}` },
+      signal: controller.signal,
+    });
+    if (resp.ok) return { verified: true, verify_note: `HTTP ${resp.status}`, verify_error: null };
+    return { verified: false, verify_note: null, verify_error: `HTTP ${resp.status}` };
+  } catch (error) {
+    return { verified: false, verify_note: null, verify_error: redactTokens((error as Error).message) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function secretHtmlPage(name: string, actionPath: string): string {
+  const safeName = escapeHtml(name);
+  const safePath = escapeHtml(actionPath);
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Set Secret ${safeName}</title></head>
+<body style="font-family:sans-serif;max-width:460px;margin:48px auto;padding:16px">
+<h2>Store secret: ${safeName}</h2>
+<form id="f" method="POST" action="${safePath}">
+  <input id="s" name="secret" type="password" autocomplete="off" autofocus required style="width:100%;padding:8px;margin-bottom:12px"/>
+  <button type="submit" style="padding:8px 16px">Save</button>
+</form>
+<p id="msg"></p>
+<script>
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const secret = document.getElementById('s').value;
+  const r = await fetch(${JSON.stringify(actionPath)}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secret }),
+  });
+  const body = await r.json().catch(() => ({}));
+  document.getElementById('msg').textContent = r.ok ? 'Saved. You may close this tab.' : (body.error || 'Error');
+  if (r.ok) document.getElementById('s').value = '';
+});
+</script>
+</body></html>`;
+}
+
+async function openBrowserBestEffort(url: string): Promise<() => Promise<void>> {
+  const noop = async (): Promise<void> => {};
+  try {
+    if (process.platform === "win32") {
+      try {
+        const api = await winProcessApi();
+        const stdinH = api.openInheritable("NUL", "read");
+        const stdoutH = api.openInheritable("NUL", "truncate");
+        const stderrH = api.openInheritable("NUL", "truncate");
+        const cmdLine = list2cmdline(["cmd", "/c", "start", "", url]);
+        const CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
+        const CREATE_NO_WINDOW = 0x08000000;
+        const spawned = await spawnWithInheritedHandles(
+          cmdLine,
+          null,
+          process.cwd(),
+          { stdin: stdinH, stdout: stdoutH, stderr: stderrH },
+          [],
+          CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW,
+        ).finally(() => {
+          api.close(stdinH);
+          api.close(stdoutH);
+          api.close(stderrH);
+        });
+        api.close(spawned.process);
+        api.close(spawned.thread);
+        return noop;
+      } catch {
+        const child = spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true });
+        child.unref();
+        return noop;
+      }
+    } else if (process.platform === "darwin") {
+      const child = spawn("open", [url], { detached: true, stdio: "ignore" });
+      child.unref();
+    } else {
+      const child = spawn("xdg-open", [url], { detached: true, stdio: "ignore" });
+      child.unref();
+    }
+  } catch {
+    // headless environments are tolerated
+  }
+  return noop;
+}
+
+async function cmdSecretSet(args: ConfigArgs, name: string, out: PyOut): Promise<number> {
+  const emit = (payload: PyDict, exitCode: number): number => {
+    out.print(json(payload));
+    return exitCode;
+  };
+
+  if (args.tty) {
+    if (!(await isConsoleStdin())) {
+      throw new ConfigError("--tty requires an interactive console stdin", EXIT_USAGE);
+    }
+    out.printErr(`Enter secret for ${name}: `);
+    const raw = await readHiddenConsoleLine();
+    if (raw === null) {
+      return emit(new Map<string, PyValue>([["name", name], ["stored", false], ["backend", null], ["error", "cancelled"]]), EXIT_FAIL);
+    }
+    const secret = raw.replace(/[\r\n]+$/u, "");
+    const problem = secretValueProblem(secret);
+    if (problem !== null) {
+      return emit(new Map<string, PyValue>([["name", name], ["stored", false], ["backend", null], ["error", problem]]), EXIT_FAIL);
+    }
+    let backend: string;
+    try {
+      backend = await storeSecret(name, secret);
+    } catch (error) {
+      return emit(new Map<string, PyValue>([["name", name], ["stored", false], ["backend", null], ["error", redactTokens((error as Error).message)]]), EXIT_FAIL);
+    }
+    const result = new Map<string, PyValue>([["name", name], ["stored", true], ["backend", backend]]);
+    if (args.verify) {
+      const v = await verifyStoredSecret(name, secret, args.repo);
+      result.set("verified", v.verified);
+      if (v.verify_note !== null) result.set("verify_note", v.verify_note);
+      if (v.verify_error !== null) result.set("verify_error", v.verify_error);
+    }
+    return emit(result, EXIT_OK);
+  }
+
+  const rawTimeout = args.timeout ?? 600;
+  const timeoutSec = typeof rawTimeout === "bigint" ? Number(rawTimeout) : rawTimeout;
+  if (!Number.isFinite(timeoutSec) || timeoutSec <= 0 || timeoutSec > 3600) {
+    throw new ConfigError("--timeout must be between 1 and 3600 seconds", EXIT_USAGE);
+  }
+  const token = randomBytes(24).toString("base64url").slice(0, 32);
+  let consumed = false;
+  let resolveEntry!: (value: string | null) => void;
+  const entered = new Promise<string | null>((resolve) => {
+    resolveEntry = resolve;
+  });
+
+  const secHeaders: Record<string, string> = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Connection": "close",
+  };
+  const sendText = (res: ServerResponse, status: number, body: string, contentType = "text/plain; charset=utf-8"): void => {
+    res.writeHead(status, { ...secHeaders, "Content-Type": contentType });
+    res.end(body);
+  };
+  const sendJson = (res: ServerResponse, status: number, payload: unknown): void => {
+    res.writeHead(status, { ...secHeaders, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(payload));
+  };
+
+  let serverPort = 0;
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const host = String(req.headers["host"] ?? "").toLowerCase();
+    const allowedHosts = new Set([`127.0.0.1:${serverPort}`, `localhost:${serverPort}`, `[::1]:${serverPort}`]);
+    if (!allowedHosts.has(host)) {
+      sendText(res, 403, "Forbidden");
+      return;
+    }
+    const pathname = new URL(req.url ?? "/", `http://127.0.0.1:${serverPort}`).pathname;
+    if (pathname !== `/${token}`) {
+      sendText(res, 404, "Not Found");
+      return;
+    }
+    if (consumed) {
+      sendText(res, 410, "Gone");
+      return;
+    }
+    if (req.method === "GET") {
+      sendText(res, 200, secretHtmlPage(name, `/${token}`), "text/html; charset=utf-8");
+      return;
+    }
+    if (req.method === "POST") {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let aborted = false;
+      req.on("data", (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 65536) {
+          aborted = true;
+          sendJson(res, 413, { ok: false, error: "request body too large" });
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (aborted) return;
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        const contentType = String(req.headers["content-type"] ?? "");
+        let secret = "";
+        try {
+          if (contentType.includes("application/json")) {
+            const parsed = JSON.parse(rawBody) as { secret?: unknown; value?: unknown };
+            secret = typeof parsed?.secret === "string" ? parsed.secret : typeof parsed?.value === "string" ? parsed.value : "";
+          } else {
+            const params = new URLSearchParams(rawBody);
+            secret = params.get("secret") ?? params.get("value") ?? "";
+          }
+        } catch {
+          sendJson(res, 400, { ok: false, error: "invalid request body" });
+          return;
+        }
+        const problem = secretValueProblem(secret);
+        if (problem !== null) {
+          sendJson(res, 400, { ok: false, error: problem });
+          return;
+        }
+        consumed = true;
+        resolveEntry(secret);
+        sendJson(res, 200, { ok: true });
+      });
+      return;
+    }
+    sendText(res, 405, "Method Not Allowed");
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      serverPort = typeof addr === "object" && addr !== null ? addr.port : 0;
+      resolve();
+    });
+  });
+
+  const url = `http://127.0.0.1:${serverPort}/${token}`;
+  out.printErr(JSON.stringify({ url, note: "Open this one-time URL to enter the secret." }));
+  const closeJob = !args.no_browser ? await openBrowserBestEffort(url) : async () => {};
+
+  const timer = setTimeout(() => resolveEntry(null), timeoutSec * 1000);
+  let submitted: string | null;
+  try {
+    submitted = await entered;
+  } finally {
+    clearTimeout(timer);
+    await closeJob();
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  if (submitted === null) {
+    return emit(new Map<string, PyValue>([["name", name], ["stored", false], ["backend", null], ["error", "timed out waiting for secret entry"]]), EXIT_FAIL);
+  }
+  let backend: string;
+  try {
+    backend = await storeSecret(name, submitted);
+  } catch (error) {
+    return emit(new Map<string, PyValue>([["name", name], ["stored", false], ["backend", null], ["error", redactTokens((error as Error).message)]]), EXIT_FAIL);
+  }
+  const result = new Map<string, PyValue>([["name", name], ["stored", true], ["backend", backend]]);
+  if (args.verify) {
+    const v = await verifyStoredSecret(name, submitted, args.repo);
+    result.set("verified", v.verified);
+    if (v.verify_note !== null) result.set("verify_note", v.verify_note);
+    if (v.verify_error !== null) result.set("verify_error", v.verify_error);
+  }
+  return emit(result, EXIT_OK);
 }

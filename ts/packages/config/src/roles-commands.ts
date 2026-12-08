@@ -177,7 +177,7 @@ function parseCommand(value: string): string[] {
     if (!(error instanceof PyJsonError) || error.kind === "RecursionError") throw error;
   }
   if (!Array.isArray(parsed) || !parsed.length || !parsed.every((part) => typeof part === "string" && part !== "")) {
-    throw new ConfigError('--command 必须是非空的 JSON 字符串数组，例如 ["/usr/local/bin/pi"]', EXIT_USAGE);
+    throw new ConfigError('--command 必须是非空的 JSON 字符串数组，例如 ["/usr/local/bin/quizs"]', EXIT_USAGE);
   }
   if (secretLikePaths(parsed).length) throw new ConfigError("--command 里有疑似凭据：命令里不写凭据，凭据用 config secret set 存", EXIT_USAGE);
   return parsed as string[];
@@ -306,7 +306,7 @@ function profileShow(env: RolesEnv): number {
   for (const row of rows) {
     const options = row.get("options") as PyDict;
     const adapter = row.get("adapter") as string | null;
-    const thinking = options.has("thinking") ? (options.get("thinking") as PyValue) : adapter === "pi" ? DEFAULT_THINKING : null;
+    const thinking = options.has("thinking") ? (options.get("thinking") as PyValue) : adapter === "quizs" ? DEFAULT_THINKING : null;
     const credentials = (row.get("credential_env") as PyValue[]).map((name) => text(name)).join("、");
     env.out.print(
       `${padRight(text(row.get("id")), 16)} runtime ${text(row.get("runtime"))}（${adapter || "未登记"}）  ${text(row.get("provider"))}/${text(row.get("model"))}` +

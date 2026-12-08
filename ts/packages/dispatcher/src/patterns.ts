@@ -8,25 +8,23 @@ const BS = String.fromCharCode(92);
 /** re.escape 在 3.12 里转义的字符（_special_chars_map）。 */
 const RE_SPECIAL = new Set([..."()[]{}?*+-|^$.&~# ", BS, ...[9, 10, 13, 11, 12].map((code) => String.fromCharCode(code))]);
 
-/** 调度器运行时实际加载的 kit 文件：目标仓库把 kit 复制进 scripts/ 时，它们与调度器本身一样受保护。 */
+/** 调度器运行时实际加载的 kit 文件：目标仓库把 kit 复制进目录时，它们与调度器本身一样受保护。 */
 export const KIT_LOADED_FILES = [
-  "scripts/kit_config.py", "scripts/kit_hub.py", "scripts/kit_logs.py", "scripts/kit_plugins.py", "scripts/kit_roles.py",
-  "scripts/codekit/__init__.py", "scripts/codekit/decisions.py",
-  "scripts/codekit/secrets.py", "scripts/codekit/plugins.py", "scripts/codekit/planner.py",
-  "scripts/codekit/planner_protocol.py", "scripts/codekit/protocols.py", "plugins/decisions/**",
+  "plugins/decisions/**",
 ];
 /** 执行器永远不得修改的路径：合同、证据、代理规则与调度器本身（不区分大小写匹配）。 */
 export const PROTECTED_PATTERNS = [
   ".agent/**", ".claude/**", ".codex/**", ".pi/**", ".agents/**", ".gitmodules",
   "**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/CLAUDE.local.md",
-  "scripts/pi_dispatch.py", "scripts/dispatch-pi.sh", "scripts/kernel-impl.json",
+  "scripts/dispatch-pi.sh",
   ...KIT_LOADED_FILES,
 ];
 /** TS 进入生产路径之后、被检查的仓库就是内核自己所在的仓库时，执行器也不得修改的路径（kernel_protected_paths）。 */
 export const KERNEL_TS_PROTECTED = [
   "ts/package.json", "ts/bun.lock", "ts/bunfig.toml", "ts/tsconfig.json", "ts/vitest.config.ts", "ts/tools/**",
-  "ts/mutations/**", "ts/packages/base/**", "ts/packages/cli/**", "ts/packages/config/**",
-  "ts/packages/contracts/**", "ts/packages/dispatcher/**", "ts/packages/hub/**",
+  "ts/mutations/**", "ts/packages/base/**", "ts/packages/broker/**", "ts/packages/cli/**", "ts/packages/config/**",
+  "ts/packages/contracts/**", "ts/packages/dispatcher/**", "ts/packages/hub/**", "ts/packages/quizs-*/**",
+  "native/windows/**",
 ];
 export const DEPENDENCY_PATTERNS = [
   "**/package.json", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml",

@@ -303,7 +303,7 @@ export async function capLetters(hub: Hub, ts: PyDict, agent: string, names: rea
     ["cap", true]]));
   if (suffix) {
     const stage = pyItem(pyItem(ts, "stages"), suffix) as PyDict;
-    stage.set("status", "paused").set("note", `花费到了上限（${problem}）：站主用 kit_hub.py task cap 提高上限之后接着做`);
+    stage.set("status", "paused").set("note", `花费到了上限（${problem}）：站主用 themis hub task cap 提高上限之后接着做`);
   }
   const task = pyStrValue(pyItem(ts, "task"));
   await hub.appendEvent("letters.held", [["task", pyItem(ts, "task")], ["agent", agent], ["letters", [...names]], ["until", SPEND_CAP_UNTIL],
@@ -311,7 +311,7 @@ export async function capLetters(hub: Hub, ts: PyDict, agent: string, names: rea
   await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", task], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
     ["摘要", `${task} 的花费到了上限，${agent} 的回合没有起：${problem}`], ["提交", "无"],
     ["验证", "回合记录（turns 下的 result.json）的 cost_usd 与 usage；执行端（调度器 run）的花费不在其中"], ["偏离", "无"],
-    ["需协调人决定", `请站主定：提高上限（kit_hub.py task cap ${task} --usd … 或 --tokens … --reason …）之后内核把信放回、接着做；不再做就照常结项或停止`],
+    ["需协调人决定", `请站主定：提高上限（themis hub task cap ${task} --usd … 或 --tokens … --reason …）之后内核把信放回、接着做；不再做就照常结项或停止`],
     ["证据", `扣下的信：${names.join("、")}`],
   ]));
 }
@@ -336,8 +336,8 @@ export async function holdLetters(hub: Hub, ts: PyDict, agent: string, names: re
   if (reason) return at;
   await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", task], ["in-reply-to", "none"], ["type", "核验"]]), new Map<string, PyValue>([
     ["摘要", `${agent} 撞上模型接口的额度限制：${at} 之后内核自动接着做，不用回信`], ["提交", "无"],
-    ["验证", Object.hasOwn(ROSTER, agent) && ROSTER[agent]?.adapter === "claude" ? "事件流里的 rate_limit_event（rejected，resetsAt）" : PI_THROTTLE_EVIDENCE], ["偏离", "无"],
-    ["需协调人决定", `无。要提前接着做，就在解除之后用 kit_hub.py send ${task} --type 回复`], ["证据", `回合 ${turnId}`],
+    ["验证", PI_THROTTLE_EVIDENCE], ["偏离", "无"],
+    ["需协调人决定", `无。要提前接着做，就在解除之后用 themis hub send ${task} --type 回复`], ["证据", `回合 ${turnId}`],
   ]));
   return at;
 }

@@ -30,7 +30,7 @@ import { globPaths } from "@themis/dispatcher/instruction";
 import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import { readRecords } from "@themis/dispatcher/metrics";
 import { compilePatterns, matches } from "@themis/dispatcher/patterns";
-import { childEnv } from "@themis/dispatcher/pi-cli";
+import { childEnv } from "@themis/dispatcher/process-env";
 import { ENV_FAILED_REASON } from "@themis/dispatcher/prepare";
 import { Repo } from "@themis/dispatcher/repo";
 import { getState } from "@themis/dispatcher/status";
@@ -149,7 +149,7 @@ export async function runExec(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_D
   if (left !== null && left <= 0n) {
     // 先于任何副作用：返工版本与 REVISE 结论都不该留给一个派不出去的 attempt
     const problem = `预算用完：${pyStrValue(pyItem(ts, "contract_task"))} 各版本已经领取到合同的 max_attempts_total。执行端派不出去，请站主决定：`
-      + "出新版本合同追加预算，或站主接手（kit_hub.py task close）";
+      + "出新版本合同追加预算，或站主接手（themis hub task close）";
     ts.set("exec", new Map<string, PyValue>([["run_dir", null], ["check_ok", false], ["error", problem], ["attempts_left", 0n]]));
     return new Map<string, PyValue>([["摘要", "预算用完，执行端没有开始"], ["提交", "无"], ["验证", problem], ["偏离", "无"], ["需协调人决定", "给站主发提问"], ["证据", "无"]]);
   }
@@ -311,7 +311,7 @@ export async function execEnvFailed(hub: Hub, ts: PyDict, agent: string, names: 
     ["摘要", `${task} 的执行端连着 ${count} 次撞上环境类错误，内核不再重开`], ["提交", "无"],
     ["验证", sliceText(`每次的错误码与时刻：${listing}。这几次都没跑检查，调度器记成 ABANDONED（${ENV_FAILED_REASON}），不计入 attempt 预算`, 1500)],
     ["偏离", "无"],
-    ["需协调人决定", `请站主查网络与模型接口（上游连接、额度、提供方的状态），好了之后用 kit_hub.py send ${task} --type 回复 恢复，`
+    ["需协调人决定", `请站主查网络与模型接口（上游连接、额度、提供方的状态），好了之后用 themis hub send ${task} --type 回复 恢复，`
       + "协调人重开执行端时内核直接重派这一版合同"],
     ["证据", sliceText(failures.map((item) => `.agent/runs/${pyStrValue(pyItem(ts, "contract_task"))}/${pyStrValue(pyItem(item, "attempt"))}`).join("、"), 600)],
   ]));
@@ -973,12 +973,12 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
 export const JEV_STUCK: readonly string[] = ["auth_failed", "credits_exhausted", "no_key"];
 const JEV_STUCK_TEXT: Readonly<Record<string, readonly [string, string]>> = {
   auth_failed: ["决策 API 拒绝了凭据（HTTP 401/403）",
-    "请站主核对决策 API 的 key：失效了就在 TypeSafe 换一个新 key，用 bash scripts/dispatch-pi.sh config secret set %s 存；"
-    + "要先分清是 key 失效还是网络层被拒，可以跑一次 bash scripts/dispatch-pi.sh doctor --probe-decisions（联网、花钱）"],
+    "请站主核对决策 API 的 key：失效了就在 TypeSafe 换一个新 key，用 themis config secret set %s 存；"
+    + "要先分清是 key 失效还是网络层被拒，可以跑一次 themis doctor --probe-decisions（联网、花钱）"],
   credits_exhausted: ["决策 API 的额度用完了（HTTP 402）",
-    "请站主给决策 API 的账户充值，或者换一个有额度的 key（bash scripts/dispatch-pi.sh config secret set %s）"],
+    "请站主给决策 API 的账户充值，或者换一个有额度的 key（themis config secret set %s）"],
   no_key: ["环境变量与凭据库里都没有决策 API 的 key",
-    "请站主用 bash scripts/dispatch-pi.sh config secret set %s 存决策 API 的 key；不用 JEV 的话，登记主任务时加 --no-jev"],
+    "请站主用 themis config secret set %s 存决策 API 的 key；不用 JEV 的话，登记主任务时加 --no-jev"],
 };
 
 /**

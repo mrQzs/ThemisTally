@@ -55,42 +55,25 @@ export function executionRoleProfile(repo: string): PyValue {
 export function boundSpec(agent: string, binding: PyDict | null | undefined): RosterSpec {
   const spec: Record<string, unknown> = { ...(ROSTER[agent] as RosterSpec) };
   if (binding == null || binding.size === 0) return spec as unknown as RosterSpec;
-  const carrier = binding.get("adapter") ?? null;
-  const adapter = carrier === "claude-code" ? "claude" : carrier;
-  if (spec["adapter"] !== "dispatcher") spec["adapter"] = adapter;
+  if (spec["adapter"] !== "dispatcher" && spec["adapter"] !== "jev") spec["adapter"] = "quizs";
   spec["model"] = binding.get("model") ?? null;
-  if (adapter === "claude") {
-    delete spec["provider"];
-    delete spec["thinking"];
-    spec["effort"] = binding.get("thinking") ?? null;
-  } else {
-    delete spec["effort"];
-    spec["provider"] = binding.get("provider") ?? null;
-    spec["thinking"] = binding.get("thinking") ?? null;
-  }
-  delete spec["fallback"];
-  const substitute = binding.get("fallback");
-  if (adapter === "quizs" && substitute instanceof Map && substitute.size > 0) {
-    spec["fallback"] = {
-      adapter: "pi",
-      provider: substitute.get("provider") ?? null,
-      model: substitute.get("model") ?? null,
-      thinking: substitute.get("thinking") ?? null,
-    };
-  }
+  delete spec["effort"];
+  spec["provider"] = binding.get("provider") ?? null;
+  spec["thinking"] = binding.get("thinking") ?? null;
   spec["binding_profile"] = binding.get("profile") ?? null;
   return spec as unknown as RosterSpec;
 }
 
 /**
- * kit_hub.executor_line：合同里执行模型的三元组与那一行的写法：执行端绑了 profile 就照它，没绑照名册。
- * 第 216 轮：绑的 profile 在 quizs 上时按角色写，三元组是 null（合同核对改查 config role 的 execution）。
+ * kit_hub.executor_line：合同里执行模型的写法；统一在 quizs 上按角色写（role:execution）。
  */
 export function executorLine(bindings: HubBindings | null = null): [readonly [PyValue, PyValue, PyValue] | null, string] {
   const binding = bindings?.get("exec");
-  if (binding?.get("adapter") === "quizs") return [null, ROLE_EXECUTOR_LINE];
-  const triple: readonly [PyValue, PyValue, PyValue] = binding
-    ? [binding.get("provider") ?? null, binding.get("model") ?? null, binding.get("thinking") ?? null]
-    : EXECUTOR;
+  if (!binding || binding.get("adapter") === "quizs") return [null, ROLE_EXECUTOR_LINE];
+  const triple: readonly [PyValue, PyValue, PyValue] = [
+    binding.get("provider") ?? EXECUTOR[0],
+    binding.get("model") ?? EXECUTOR[1],
+    binding.get("thinking") ?? EXECUTOR[2],
+  ];
   return [triple, `- executor: ${pyStrValue(triple[0])}/${pyStrValue(triple[1])} · thinking ${pyStrValue(triple[2])}`];
 }

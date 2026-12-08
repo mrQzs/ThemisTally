@@ -1,61 +1,66 @@
-// native 的白盒测试（Vitest 跑在 Node 上，走的是辅助进程那一路）：契约观察不到的约定。
+// native 的白盒测试（Bun 进程内经 bun:ffi 拿 Windows/POSIX 文件锁）。
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { FileLockLost, acquireFileLock, bunExecutable, withFileLock } from "../src/native.ts";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { FileLockLost, FileLockTimeout, acquireFileLock, bunExecutable, withFileLock } from "../src/native.ts";
 
-describe("native 文件锁（Node 经辅助进程）", () => {
+describe("native 文件锁（Bun FFI）", () => {
   let dir = "";
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "themis-native-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("辅助进程在持锁期间死了：锁当作已丢，assertHeld 报 FileLockLost，不再开始新的写入", async () => {
-    const lock = await acquireFileLock(join(dir, ".events.lock"), 5);
-    expect(lock.helperPid).toBeGreaterThan(0);
-    lock.assertHeld();
-    process.kill(lock.helperPid ?? 0);
-    const until = Date.now() + 10_000;
-    for (;;) {
-      try {
-        lock.assertHeld();
-      } catch (error) {
-        expect(error).toBeInstanceOf(FileLockLost);
-        break;
-      }
-      if (Date.now() > until) throw new Error("辅助进程死了，锁却还算持有");
-      await new Promise((done) => setTimeout(done, 20));
-    }
-    await lock.release();
-  });
-
-  it("辅助进程手上有活动句柄时，stdin 一关照样在限时内退出，锁也放掉", async () => {
-    const helper = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "native-helper.ts");
-    const child = spawn(bunExecutable(), [helper, "__native"], { stdio: ["pipe", "pipe", "pipe"] });
-    const answers: string[] = [];
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => answers.push(...chunk.split("\n").filter(Boolean)));
-    const exited = new Promise<number | null>((done) => child.on("exit", done));
-    const waitFor = async (count: number): Promise<void> => {
+  it("持锁进程在持锁期间死了：操作系统自动放锁，另一进程立刻拿到锁", async () => {
+    const lockPath = join(dir, ".events.lock");
+    const script = [
+      'import { acquireFileLock } from "@themis/base/native";',
+      "const lock = await acquireFileLock(process.argv[1]!, 5);",
+      'process.stdout.write("LOCKED\\n");',
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
+    const child = spawn(bunExecutable(), ["-e", script, lockPath], {
+      cwd: join(import.meta.dirname, "..", "..", ".."),
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    try {
       const until = Date.now() + 10_000;
-      while (answers.length < count) {
-        if (Date.now() > until) throw new Error(`辅助进程没有回话：${answers.join(" | ")}`);
+      while (!stdout.includes("LOCKED")) {
+        if (child.exitCode !== null) throw new Error(`持锁子进程提前退出（${child.exitCode}）：${stderr}`);
+        if (Date.now() > until) throw new Error(`持锁子进程没有就绪：${stdout} | ${stderr}`);
         await new Promise((done) => setTimeout(done, 20));
       }
-    };
-    child.stdin.write(`${JSON.stringify({ op: "lock", path: join(dir, ".events.lock"), wait: 5 })}\n`);
-    await waitFor(1);
-    child.stdin.write(`${JSON.stringify({ op: "__test_keepalive" })}\n`);
-    await waitFor(2);
-    expect(answers).toEqual(['{"ok":true}', '{"ok":true}']);
-    child.stdin.end(); // 父进程“死了”
-    const code = await Promise.race([exited, new Promise<string>((done) => setTimeout(() => done("没退出"), 5000))]);
-    child.kill();
-    expect(code).toBe(0);
-    const again = await acquireFileLock(join(dir, ".events.lock"), 2); // 锁放掉了
+      await expect(acquireFileLock(lockPath, 0.1)).rejects.toThrow(FileLockTimeout);
+      const exited = new Promise<number | null>((done) => child.once("exit", done));
+      child.kill();
+      await exited;
+      const acquired = await acquireFileLock(lockPath, 2);
+      acquired.assertHeld();
+      await acquired.release();
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  }, 15_000);
+
+  it("release 之后 assertHeld 报 FileLockLost，不再持有且可再次拿锁", async () => {
+    const lockPath = join(dir, ".events.lock");
+    const lock = await acquireFileLock(lockPath, 5);
+    lock.assertHeld();
+    await lock.release();
+    expect(() => lock.assertHeld()).toThrow(FileLockLost);
+    await lock.release(); // 幂等释放
+    const again = await acquireFileLock(lockPath, 2);
     await again.release();
   });
 

@@ -10,11 +10,12 @@ import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjs
 import { osPathJoin, purePathParent, purePathStr } from "@themis/base/pypath";
 import { pyLower, pyStrip } from "@themis/base/pyre";
 import { pyWhich } from "@themis/base/pyshutil";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path, { dirname, join } from "node:path";
+import type { V2ProviderBundle, V2RunnerProfileSpec } from "@themis/contracts/quizs/v2-launch-manifest";
 import { writeJson } from "./evidence.ts";
 import { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_FORMAT_RECOVERIES, QUIZS_EXEC_RAW_OUTPUT_BYTES } from "./instruction-quizs.ts";
-import { runCapture } from "./pi-cli.ts";
+import { runCapture } from "./process-env.ts";
 import { DispatchError } from "./repo.ts";
 
 const LF = String.fromCharCode(10);
@@ -26,8 +27,6 @@ const BS = String.fromCharCode(92);
  * Quizs 的提供方状态放在信箱的 quizs-state 下。交付是最后回答里的一个 json 代码块。
  */
 export const QUIZS_STATE_DIR = "quizs-state";
-export const QUIZS_FENCE_OPEN = "```json";
-export const QUIZS_FENCE_CLOSE = "```";
 /** 第 141 轮：真实请求要的三份文件（Quizs 的 live plan、提供方档案与资格证书）由环境给路径；测试与 fake 提供方都不设。 */
 export const QUIZS_LIVE_FILES: readonly (readonly [string, string])[] = [
   ["--live-plan", "QUIZS_LIVE_PLAN"], ["--provider-profile", "QUIZS_PROVIDER_PROFILE"], ["--qualification", "QUIZS_QUALIFICATION"],
@@ -62,7 +61,9 @@ export const QUIZS_PURPOSES: Readonly<Record<string, QuizsPurpose>> = {
  *  （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native。 */
 export const QUIZS_NATIVE_ENV = "QUIZS_NATIVE";
 export const QUIZS_NATIVE_FILES: readonly [string, string] = ["worktree-runner.exe", "worktree-fs.exe"];
-export const QUIZS_MAIN_TAIL = "ts/packages/quizs/cli/src/main.ts";
+export const BROKER_PIPE_FILE = "broker-pipe.exe";
+export const QUIZS_ALL_NATIVE_FILES: readonly [string, string, string] = ["worktree-runner.exe", "worktree-fs.exe", "broker-pipe.exe"];
+export const QUIZS_MAIN_TAIL = "ts/packages/quizs-cli/src/main.ts";
 /** 第 198 轮：回合目录里交给 Quizs 的三份文件；门禁的 npm、bun 缓存根在信箱下，跨回合保留，第一次用时打上 Low 标签。 */
 export const QUIZS_PROFILE_FILE = "command-profile.json";
 export const QUIZS_OUTPUT_FILE = "output-limits.json";
@@ -150,9 +151,9 @@ const ICACLS_EXE = osPathJoin(process.env["SystemRoot"] || "C:\\Windows", "Syste
  *  given 是实际起 quizs 的命令（执行端的命令可能来自本机文件）；不给时照 QUIZS_CMD 或 PATH。 */
 export function quizsNativeDir(given: readonly string[] | null = null): string | null {
   const raw = process.env[QUIZS_NATIVE_ENV];
-  let candidates: string[];
+  const candidates: string[] = [];
   if (raw) {
-    candidates = [raw];
+    candidates.push(raw);
   } else {
     let command: readonly string[] = given ?? [];
     if (given === null) {
@@ -162,13 +163,43 @@ export function quizsNativeDir(given: readonly string[] | null = null): string |
         if (!(error instanceof DispatchError) && !(error instanceof PyJsonError)) throw error;
       }
     }
-    candidates = command.filter((part) => part.split(BS).join("/").endsWith(QUIZS_MAIN_TAIL)).map((part) => {
-      let root = part;
-      for (let step = 0; step < 6; step++) root = purePathParent(root);
-      return purePathStr(root, "dist", "native");
-    });
+    const exeDir = dirname(process.execPath);
+    candidates.push(join(exeDir, "service"), join(exeDir, "native"), exeDir);
+    for (const part of command) {
+      const normalized = part.split(BS).join("/");
+      if (normalized.endsWith(QUIZS_MAIN_TAIL) || normalized.endsWith("ts/packages/quizs/cli/src/main.ts")) {
+        let root = part;
+        for (let step = 0; step < 5; step++) root = purePathParent(root);
+        candidates.push(purePathStr(root, "dist", "native"));
+        candidates.push(purePathStr(purePathParent(root), "dist", "native"));
+      }
+    }
+    const repoNative = path.resolve(import.meta.dirname, "../../../../dist/native");
+    candidates.push(repoNative);
   }
   return candidates.find((folder) => QUIZS_NATIVE_FILES.every((name) => isFile(purePathStr(folder, name)))) ?? null;
+}
+
+export interface QuizsNativeExecutables {
+  readonly dir: string;
+  readonly worktreeRunnerExe: string;
+  readonly worktreeFsExe: string;
+  readonly brokerPipeExe: string | null;
+}
+
+/** Resolve native executable paths for BrokerKernel (worktree-runner.exe, worktree-fs.exe, broker-pipe.exe). */
+export function quizsNativeExecutables(given: readonly string[] | null = null): QuizsNativeExecutables | null {
+  const dir = quizsNativeDir(given);
+  if (dir === null) return null;
+  const worktreeRunnerExe = purePathStr(dir, QUIZS_NATIVE_FILES[0]);
+  const worktreeFsExe = purePathStr(dir, QUIZS_NATIVE_FILES[1]);
+  const pipeCandidate = purePathStr(dir, BROKER_PIPE_FILE);
+  return {
+    dir,
+    worktreeRunnerExe,
+    worktreeFsExe,
+    brokerPipeExe: isFile(pipeCandidate) ? pipeCandidate : null,
+  };
 }
 
 /** 第 198 轮：pi_dispatch.quizs_worktree_unready：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 null。
@@ -177,7 +208,7 @@ export function quizsWorktreeUnready(purpose = "gate", command: readonly string[
   if (quizsNativeDir(command) === null) {
     return `找不到 Quizs 的原生组件（${QUIZS_NATIVE_FILES.join("、")}）：设 ${QUIZS_NATIVE_ENV} 指向放它们的目录，或让 QUIZS_CMD 指向 Quizs 源码入口`;
   }
-  const missing = ["python", "git", "node"].filter((name) => !pyWhich(name));
+  const missing = ["git"].filter((name) => !pyWhich(name));
   return missing.length > 0 ? `${(QUIZS_PURPOSES[purpose] as QuizsPurpose).label}的命令档案缺程序：${missing.join("、")} 不在 PATH 上` : null;
 }
 
@@ -198,14 +229,25 @@ export async function quizsCacheRoot(hubRoot: string, purpose = "gate"): Promise
 /** 第 198 轮：pi_dispatch.quizs_command_profile：门禁在 quizs 上的命令档案（Quizs M11）：python 脚本与 node，node、bun、git 的目录进 PATH，
  *  npm、bun 的缓存指到缓存根；git 照工作目录实际的 core.autocrlf 钉住（Quizs 藏起了系统与全局的 git 配置）。env 是找 Bun 用的环境。 */
 export async function quizsCommandProfile(workspace: string, cacheRoot: string, env: Readonly<Record<string, string>>): Promise<PyDict> {
-  const [python, git, node] = ["python", "git", "node"].map((name) => pyStrValue(pyWhich(name))) as [string, string, string];
+  const python = pyWhich("python");
+  const git = pyWhich("git");
+  const node = pyWhich("node");
   const bun = findBunOnPath(env);
-  const [code, out] = await runCapture([git, "-C", workspace, "config", "--get", "core.autocrlf"], { timeout: 60 });
+  const [code, out] = git !== null
+    ? await runCapture([git, "-C", workspace, "config", "--get", "core.autocrlf"], { timeout: 60 })
+    : [1, ""];
   const autocrlf = pyLower(pyStrip(out));
-  const folders = [node, ...(bun !== null ? [bun] : []), git].map((path) => purePathParent(path));
+  const folders = [node, bun, git].filter((item): item is string => item !== null).map((item) => purePathParent(item));
   const gitConfig: PyDict = code === 0 && ["true", "false", "input"].includes(autocrlf) ? new Map([["core.autocrlf", autocrlf]]) : new Map();
-  return new Map<string, PyValue>([["python", python], ["git", git], ["gitConfig", gitConfig], ["pythonScripts", true], ["node", node],
-    ["pathEntries", [...new Set(folders)]], ["cacheRoot", cacheRoot]]);
+  return new Map<string, PyValue>([
+    ["python", python],
+    ["git", git],
+    ["gitConfig", gitConfig],
+    ["pythonScripts", python !== null],
+    ["node", node],
+    ["pathEntries", [...new Set(folders)]],
+    ["cacheRoot", cacheRoot],
+  ]);
 }
 
 /** 第 198 轮：pi_dispatch.quizs_worktree_args：工作区模式的参数（Quizs M11），交回 [参数, 起不了的原因, 缓存根的问题]：写命令档案与两份上限进
@@ -228,40 +270,146 @@ export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turn
     "--job-limits", purePathStr(turnDir, QUIZS_JOB_FILE), ...limits.flat()], null, problem];
 }
 
-/** quizs 的命令：QUIZS_CMD 是 JSON 的字符串列表（测试与开发时指向源码入口），缺省是 PATH 里的 quizs。不合格式报 DispatchError。 */
+/** Resolve quizs command: QUIZS_CMD JSON array/path -> sibling quizs.exe -> repo quizs-cli/src/main.ts -> PATH quizs. */
 export function resolveQuizsCommand(): string[] {
   const raw = process.env["QUIZS_CMD"];
-  if (!raw) return [pyWhich("quizs") ?? "quizs"];
-  const value = loads(raw);
-  if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item !== "")) {
-    throw new DispatchError("QUIZS_CMD 要是非空的字符串列表（JSON）");
+  if (raw) {
+    let value: PyValue;
+    try {
+      value = loads(raw);
+    } catch (error) {
+      if (!(error instanceof PyJsonError) || error.kind === "RecursionError") throw error;
+      value = [raw];
+    }
+    if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item !== "")) {
+      throw new DispatchError("QUIZS_CMD 要是非空的字符串列表（JSON）或可执行文件路径");
+    }
+    return value as string[];
   }
-  return value as string[];
+  const exeName = process.platform === "win32" ? "quizs.exe" : "quizs";
+  const siblingExe = join(dirname(process.execPath), exeName);
+  if (isFile(siblingExe)) return [siblingExe];
+  const repoMain = path.resolve(import.meta.dirname, "../../quizs-cli/src/main.ts");
+  if (existsSync(repoMain) && isFile(repoMain)) {
+    const bunBin = findBunOnPath(Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined))) ?? process.execPath;
+    return [bunBin, repoMain];
+  }
+  return [pyWhich("quizs") ?? "quizs"];
 }
 
-/** quizs 回合的交付：最后的回答里恰好一个 json 代码块，内容是 JSON 对象；别的一律 null。 */
-export function fencedJson(text: string): PyDict | null {
-  const blocks: string[] = [];
-  let current: string[] | null = null;
-  for (const line of text.split(CR + LF).join(LF).split(LF)) {
-    if (current === null) {
-      if (pyStrip(line) === QUIZS_FENCE_OPEN) current = [];
-    } else if (pyStrip(line) === QUIZS_FENCE_CLOSE) {
-      blocks.push(current.join(LF));
-      current = null;
-    } else {
-      current.push(line);
+/** Synthesize Broker v2 LaunchManifest.runner_profiles for workspace command execution. */
+export async function buildQuizsRunnerProfiles(
+  workspace: string,
+  cacheRoot: string,
+  env: Readonly<Record<string, string>>,
+  purpose: "gate" | "exec" = "exec",
+): Promise<Record<string, V2RunnerProfileSpec>> {
+  const profileMap = await quizsCommandProfile(workspace, cacheRoot, env);
+  const commandProfile = Object.fromEntries(
+    [...profileMap].map(([k, v]) => [k, v instanceof Map ? Object.fromEntries(v) : v]),
+  );
+  const { output, job } = QUIZS_PURPOSES[purpose] as QuizsPurpose;
+  const bunBin = findBunOnPath(env);
+  const nodeBin = pyWhich("node");
+  const pyBin = pyWhich("python");
+  const gitBin = pyWhich("git");
+  return {
+    pytest: {
+      id: "pytest",
+      kind: "pytest",
+      executable: pyBin,
+      allow_script: false,
+      max_timeout_ms: 600_000,
+      command_profile: commandProfile,
+      output_limits: { ...output },
+      job_limits: { ...job },
+    },
+    python: {
+      id: "python",
+      kind: "python",
+      executable: pyBin,
+      allow_script: true,
+      max_timeout_ms: 600_000,
+      command_profile: commandProfile,
+      output_limits: { ...output },
+      job_limits: { ...job },
+    },
+    bun: {
+      id: "bun",
+      kind: "bun",
+      executable: bunBin,
+      allow_script: false,
+      allowed_subcommands: ["test", "run", "x", "install", "--version"],
+      max_timeout_ms: 600_000,
+      command_profile: commandProfile,
+      output_limits: { ...output },
+      job_limits: { ...job },
+    },
+    node: {
+      id: "node",
+      kind: "node",
+      executable: nodeBin,
+      allow_script: true,
+      max_timeout_ms: 600_000,
+      command_profile: commandProfile,
+      output_limits: { ...output },
+      job_limits: { ...job },
+    },
+    "git-ro": {
+      id: "git-ro",
+      kind: "git-ro",
+      executable: gitBin,
+      allow_script: false,
+      allowed_subcommands: ["status", "diff", "log", "show", "rev-parse", "ls-files"],
+      max_timeout_ms: 120_000,
+      command_profile: commandProfile,
+      output_limits: { ...output },
+      job_limits: { ...job },
+    },
+    "npm-view": {
+      id: "npm-view",
+      kind: "npm-view",
+      executable: pyWhich("npm"),
+      allow_script: false,
+      allowed_subcommands: ["view", "ls", "explain"],
+      max_timeout_ms: 120_000,
+      command_profile: commandProfile,
+      output_limits: { ...output },
+      job_limits: { ...job },
+    },
+  };
+}
+
+/** Construct a V2ProviderBundle from mailbox live files (or QUIZS_PROVIDER_BUNDLE override in tests). */
+export function buildQuizsProviderBundle(
+  mailbox: string,
+  provider: string,
+  liveFiles?: ReadonlyMap<string, string> | null,
+  turnPlanObj?: Record<string, unknown> | null,
+): V2ProviderBundle {
+  const stateDir = purePathStr(mailbox, QUIZS_STATE_DIR);
+  const files = liveFiles ?? quizsLiveFiles(mailbox, provider)[0];
+  if (!files) {
+    throw new DispatchError(`找不到提供方 ${provider} 的 live 文件（${QUIZS_LIVE_ROOT}/${provider}/）`);
+  }
+  const readObj = (filePath: string): Record<string, unknown> => {
+    const raw = JSON.parse(readFileSync(filePath, "utf-8"));
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new DispatchError(`live 文件格式无效：${filePath}`);
     }
-  }
-  if (blocks.length !== 1 || current !== null) return null;
-  let value: PyValue;
-  try {
-    value = loads(blocks[0] as string);
-  } catch (error) {
-    if (error instanceof PyJsonError) return null;
-    throw error;
-  }
-  return value instanceof Map ? value : null;
+    return raw as Record<string, unknown>;
+  };
+  const livePlan = turnPlanObj ?? readObj(files.get("--live-plan") as string);
+  const providerProfile = readObj(files.get("--provider-profile") as string);
+  const qualPath = files.get("--qualification");
+  const qualification = qualPath && isFile(qualPath) ? readObj(qualPath) : undefined;
+  return {
+    mode: "live",
+    provider_state_dir: stateDir,
+    live_plan: livePlan,
+    provider_profile: providerProfile,
+    ...(qualification !== undefined ? { qualification } : {}),
+  };
 }
 
 /** 第 152 轮：pi_dispatch.quizs_error_reason：Quizs 在 result 的 error_details 里写的具体原因，都是 Quizs 自己的固定字面量：provider_code 的

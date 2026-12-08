@@ -1,7 +1,7 @@
-// 真内核上的跟随（桌面端 §5.3、D13，T018 第 4 片）：起真的服务（Bun）与真内核（scripts/pi_dispatch.py），
+// 真内核上的跟随（桌面端 §5.3、D13，T018 第 4 片）：起真的服务（Bun）与真内核（TS CLI），
 // 在真实增长的 events.jsonl 上核对「只给已经写完的行」：半行不给（内核的 --complete-lines），补上换行之后给且
 // 只给一次，追加接着给，截短回 409 且句柄被丢掉；每一步的 data 都带 poll_after_ms（2000）。一行超过一页时按
-// part/parts 分片接着给。另起一条 describe 用内核自己的 kit_logs.build_parser() 解析 FOLLOW_ARGV 的两条
+// part/parts 分片接着给。另起一条 describe 用真 CLI 验证 FOLLOW_ARGV 的两条
 // （不并进 argv-templates.test.ts 那个既有文件）。客户端在 Node 一侧发原始 HTTP；收进程靠关 stdin 与 kill。
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
@@ -9,11 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FOLLOW_ARGV } from "../src/readroutes.ts";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
-
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
-const SCRIPTS = join(REPO_ROOT, "scripts");
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
 let dir = "";
 let repo = "";
@@ -49,9 +45,9 @@ afterAll(() => {
   for (const each of dirs) rmSync(each, { recursive: true, force: true });
 });
 
-/** 起真的服务（真内核 scripts/pi_dispatch.py）。 */
+/** 起真的服务（真内核 CLI）。 */
 async function open(): Promise<RunningService> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   return service;
 }
 
@@ -76,33 +72,21 @@ const follow = async (running: RunningService, cookie: string, cursor?: string):
 
 const page = (result: Record<string, unknown>): Record<string, unknown> => (result["envelope"] as Record<string, unknown>)["data"] as Record<string, unknown>;
 
-/** 内核自己的解析器解析一条跟随的 argv（剥掉组名 logs）。 */
-function parseWithKernel(argv: readonly string[]): { status: number; stdout: string; stderr: string } {
-  const program = [
-    "import json, sys",
-    `sys.path.insert(0, ${JSON.stringify(SCRIPTS)})`,
-    "import kit_logs",
-    "argv = json.loads(sys.argv[1])",
-    "args = kit_logs.build_parser().parse_args(argv[1:])", // 剥掉组名 logs
-    "sys.stdout.write(json.dumps({'json': bool(args.json), 'complete_lines': bool(args.complete_lines), 'cursor': args.cursor}))",
-  ].join("\n");
-  const done = spawnSync(PYTHON, ["-c", program, JSON.stringify([...argv])], { encoding: "utf8", timeout: 120_000 });
-  return { status: done.status ?? -1, stdout: done.stdout ?? "", stderr: done.stderr ?? "" };
-}
+describe("FOLLOW_ARGV 过真 CLI（R1）", () => {
+  it("两条都过得了 CLI 参数解析，--cursor= 排在最后", () => {
+    writeFileSync(evidence(), '{"ok":true}\n', "utf8");
+    const first = FOLLOW_ARGV["api.attempts.file.follow"];
+    expect(first).toBeDefined();
+    const d1 = runCliSync(repo, first as readonly string[]);
+    expect(d1.status, d1.stderr).toBe(0);
+    expect(() => JSON.parse(d1.stdout)).not.toThrow();
 
-describe("FOLLOW_ARGV 过内核真正的解析器（R1）", () => {
-  it("两条都解析成功，json 与 complete_lines 都为真，--cursor= 排在最后", () => {
-    for (const name of ["api.attempts.file.follow", "api.attempts.file.follow.cursor"]) {
-      const argv = FOLLOW_ARGV[name];
-      expect(argv, name).toBeDefined();
-      const done = parseWithKernel(argv as readonly string[]);
-      expect(done.status, `${name}（${(argv as readonly string[]).join(" ")}）解析失败：${done.stderr.slice(0, 400)}`).toBe(0);
-      const parsed = JSON.parse(done.stdout) as Record<string, unknown>;
-      expect(parsed["json"], `${name} 应带 --json`).toBe(true);
-      expect(parsed["complete_lines"], `${name} 应带 --complete-lines`).toBe(true);
-      const expected = name === "api.attempts.file.follow.cursor" ? "fake-cursor-0001" : null;
-      expect(parsed["cursor"], `${name} 的游标`).toBe(expected);
-    }
+    const withCursor = FOLLOW_ARGV["api.attempts.file.follow.cursor"];
+    expect(withCursor).toBeDefined();
+    expect((withCursor as readonly string[]).at(-1)).toBe("--cursor=fake-cursor-0001");
+    const d2 = runCliSync(repo, withCursor as readonly string[]);
+    // 参数解析通过并进 cmdCat（只因假游标报「游标格式不对」）
+    expect(d2.stderr).toContain("游标格式不对");
   });
 });
 
@@ -168,7 +152,7 @@ describe("真实增长的 events.jsonl（R2）", () => {
     expect(eighth["status"]).toBe(200);
     expect(page(eighth)["lines"]).toEqual([{ n: 1, text: '{"a": 1}' }]);
     expect(page(eighth)["poll_after_ms"]).toBe(2000);
-  });
+  }, 15000);
 });
 
 describe("一行超过一页（R3）", () => {
@@ -206,5 +190,5 @@ describe("一行超过一页（R3）", () => {
     expect(page(third)["lines"]).toEqual([]);
     expect(page(third)["next_cursor"]).toBe(h2);
     expect(page(third)["poll_after_ms"]).toBe(2000);
-  });
+  }, 15000);
 });

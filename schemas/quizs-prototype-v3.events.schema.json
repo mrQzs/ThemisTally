@@ -1,0 +1,4717 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quizs.local/schemas/events.v3",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "request"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "prepared": {
+          "type": "object",
+          "properties": {
+            "body_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "ir_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "native_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "profile_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "stable_prefix_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "count": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "exact"
+                },
+                "unit": {
+                  "enum": [
+                    "fixture_utf8_bytes",
+                    "http_body_bytes"
+                  ]
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "input_digest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "kind",
+                "unit",
+                "value",
+                "input_digest"
+              ],
+              "additionalProperties": false
+            },
+            "response_byte_limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8388608
+            },
+            "enforced_output_limit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "output_limit_unit": {
+              "const": "tokens"
+            },
+            "wire_observability": {
+              "enum": [
+                "simulated",
+                "captured"
+              ]
+            }
+          },
+          "required": [
+            "body_digest",
+            "ir_digest",
+            "native_digest",
+            "profile_digest",
+            "stable_prefix_digest",
+            "count",
+            "response_byte_limit",
+            "enforced_output_limit",
+            "wire_observability"
+          ],
+          "additionalProperties": false
+        },
+        "final_response_decision": {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "enum": [
+                "tools",
+                "draft",
+                "repair"
+              ]
+            },
+            "trigger": {
+              "enum": [
+                "tools",
+                "request_limit",
+                "time_reserve",
+                "repair"
+              ]
+            },
+            "remaining_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reserve_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "phase",
+            "trigger",
+            "remaining_ms",
+            "reserve_ms"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "prepared"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "queued"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "occupied": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "capacity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "scope",
+        "position",
+        "occupied",
+        "capacity"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "transport"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "transport": {
+          "enum": [
+            "http_sse",
+            "https_sse"
+          ]
+        },
+        "endpoint_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "sent_body_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "response_body_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "response_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "http_status": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 100,
+          "maximum": 599
+        },
+        "protocol_completed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "transport",
+        "endpoint_digest",
+        "sent_body_digest",
+        "response_body_digest",
+        "response_bytes",
+        "http_status",
+        "protocol_completed"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "usage"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "observation": {
+          "type": "object",
+          "properties": {
+            "observation_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "counter_epoch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "mode": {
+              "enum": [
+                "delta",
+                "cumulative",
+                "final"
+              ]
+            },
+            "total_input": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cache_read": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cache_write": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "output": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reasoning": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cost_microusd": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,29})$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "observation_id",
+            "counter_epoch",
+            "mode"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "observation"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "provider_response"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "response_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "finish_reason": {
+              "enum": [
+                "stop",
+                "tool_calls",
+                "length",
+                "content_filter"
+              ]
+            },
+            "usage": {
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "response_id",
+            "model",
+            "finish_reason",
+            "usage"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "message_start"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "const": "assistant"
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "message_delta"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4194304
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "message_end"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "complete": {
+          "const": true
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "model",
+        "complete",
+        "tool_calls"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "tool_call"
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "enum": [
+            "read",
+            "write",
+            "ls",
+            "grep",
+            "find",
+            "edit",
+            "bash"
+          ]
+        },
+        "arguments_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "authorized": {
+          "const": true
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "call_id",
+        "name",
+        "arguments_digest",
+        "authorized"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "tool_result"
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "effect_status": {
+          "const": "completed"
+        },
+        "object_ref": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 4194304
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "call_id",
+        "effect_status",
+        "object_ref",
+        "preview",
+        "truncated",
+        "total_bytes"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "tool_error"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "enum": [
+            "read",
+            "write",
+            "ls",
+            "grep",
+            "find",
+            "edit",
+            "bash"
+          ]
+        },
+        "arguments_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "error_class": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "effect_status": {
+          "enum": [
+            "failed",
+            "not_started"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "object_ref": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 4194304
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "call_id",
+        "name",
+        "arguments_digest",
+        "error_class",
+        "effect_status",
+        "reason",
+        "object_ref",
+        "preview",
+        "truncated",
+        "total_bytes"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "tool_batch_rejected"
+        },
+        "logical_request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "physical_attempt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "calls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "call_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "enum": [
+                  "read",
+                  "write",
+                  "ls",
+                  "grep",
+                  "find",
+                  "edit",
+                  "bash"
+                ]
+              },
+              "arguments_digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "INVALID_REGEX",
+                  "BATCH_REJECTED",
+                  "INVALID_ARGUMENT_JSON",
+                  "ARGUMENT_SCHEMA",
+                  "ARGUMENTS_TOO_LARGE",
+                  "NOT_A_FILE_PATH"
+                ]
+              },
+              "effect_status": {
+                "const": "not_started"
+              },
+              "field": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "call_id",
+              "name",
+              "arguments_digest",
+              "reason",
+              "effect_status"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "logical_request_id",
+        "physical_attempt_id",
+        "calls"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "heartbeat"
+        },
+        "phase": {
+          "enum": [
+            "initializing",
+            "queued",
+            "provider",
+            "tools"
+          ]
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "remaining_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "phase",
+        "elapsed_ms",
+        "remaining_ms"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "init"
+        },
+        "test_only": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "enum": [
+                  "read",
+                  "write",
+                  "ls"
+                ]
+              },
+              "schema_digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "name",
+              "schema_digest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tools_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "context_manifest": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "kind": {
+                "const": "explicit_file"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32767
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "layer": {
+                "enum": [
+                  "L1",
+                  "L2",
+                  "L3",
+                  "L4"
+                ]
+              }
+            },
+            "required": [
+              "source_id",
+              "kind",
+              "path",
+              "digest",
+              "layer"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "mcp_servers": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "memory_files": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "extensions": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "thinking": {
+          "type": "object",
+          "properties": {
+            "requested": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "mapped": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "effective": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                null
+              ]
+            },
+            "verification_status": {
+              "enum": [
+                "mapped_only",
+                "unknown",
+                "simulated_confirmed",
+                "provider_reported"
+              ]
+            },
+            "mapping_rule_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "degradation": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "policy": {
+                      "const": "cap"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "policy"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "requested",
+            "mapped",
+            "effective",
+            "verification_status",
+            "mapping_rule_ref",
+            "degradation"
+          ],
+          "additionalProperties": false
+        },
+        "registry_version": {
+          "enum": [
+            "quizs.local-registry.v2",
+            "quizs.provider-registry.v3"
+          ]
+        },
+        "profile": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 2048
+                },
+                "test_only": {
+                  "const": true
+                },
+                "transport": {
+                  "enum": [
+                    "in_process_fixture",
+                    "http_sse"
+                  ]
+                },
+                "protocol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "policy_status": {
+                  "const": "test_only"
+                },
+                "thinking": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 6,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "off",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "counting": {
+                  "enum": [
+                    "exact_fixture_utf8_bytes",
+                    "exact_http_body_utf8_bytes"
+                  ]
+                },
+                "cache": {
+                  "const": "not_supported"
+                },
+                "pricing": {
+                  "const": "no_external_calls"
+                },
+                "concurrency_scope": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "concurrency_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "usage_scope": {
+                  "enum": [
+                    "attempt_with_zero_baseline",
+                    "unknown"
+                  ]
+                },
+                "registry_version": {
+                  "const": "quizs.local-registry.v2"
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "valid_until": {
+                  "type": "null"
+                },
+                "context_limit_tokens": {
+                  "type": "null"
+                },
+                "output_limit_tokens": {
+                  "type": "null"
+                },
+                "image_input": {
+                  "const": false
+                },
+                "thinking_confirmation": {
+                  "const": "synthetic_report"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "const": true
+                    },
+                    "tool_calls": {
+                      "const": true
+                    },
+                    "streaming": {
+                      "const": "complete_response_only"
+                    },
+                    "host_filesystem": {
+                      "const": false
+                    },
+                    "shell": {
+                      "const": false
+                    },
+                    "remote_cache": {
+                      "const": false
+                    },
+                    "compaction": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "tool_calls",
+                    "streaming",
+                    "host_filesystem",
+                    "shell",
+                    "remote_cache",
+                    "compaction"
+                  ],
+                  "additionalProperties": false
+                },
+                "usage_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "total_input": {
+                      "const": "includes_cache"
+                    },
+                    "cache_read": {
+                      "const": "input_subset"
+                    },
+                    "cache_write": {
+                      "const": "input_subset"
+                    },
+                    "reasoning": {
+                      "const": "output_subset"
+                    },
+                    "source": {
+                      "const": "synthetic"
+                    }
+                  },
+                  "required": [
+                    "total_input",
+                    "cache_read",
+                    "cache_write",
+                    "reasoning",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "billing": {
+                  "const": "none_test_only"
+                },
+                "risk_acceptance": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": false
+                    },
+                    "source": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "model",
+                "endpoint",
+                "test_only",
+                "transport",
+                "protocol",
+                "policy_status",
+                "thinking",
+                "counting",
+                "cache",
+                "pricing",
+                "concurrency_scope",
+                "concurrency_limit",
+                "usage_scope",
+                "registry_version",
+                "verified_at",
+                "valid_until",
+                "context_limit_tokens",
+                "output_limit_tokens",
+                "image_input",
+                "thinking_confirmation",
+                "capabilities",
+                "usage_mapping",
+                "billing",
+                "risk_acceptance",
+                "evidence_refs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "const": "stepfun-cn-step-plan"
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "const": "step-5-preview"
+                },
+                "endpoint": {
+                  "const": "https://api.stepfun.com/step_plan/v1/chat/completions"
+                },
+                "test_only": {
+                  "const": false
+                },
+                "transport": {
+                  "const": "https_sse"
+                },
+                "protocol": {
+                  "const": "stepfun.chat.v1"
+                },
+                "policy_status": {
+                  "const": "official_api"
+                },
+                "thinking": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ]
+                  }
+                },
+                "counting": {
+                  "const": "exact_http_body_bytes_tokens_unverified"
+                },
+                "cache": {
+                  "const": "automatic_prefix_lru"
+                },
+                "pricing": {
+                  "const": "step_plan_credits_unknown"
+                },
+                "concurrency_scope": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "concurrency_limit": {
+                  "enum": [
+                    1,
+                    2
+                  ]
+                },
+                "usage_scope": {
+                  "const": "attempt_with_zero_baseline"
+                },
+                "registry_version": {
+                  "const": "quizs.provider-registry.v3"
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "valid_until": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "context_limit_tokens": {
+                  "const": 1000000
+                },
+                "output_limit_tokens": {
+                  "const": 64000
+                },
+                "image_input": {
+                  "const": false
+                },
+                "thinking_confirmation": {
+                  "const": "unreported"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "const": true
+                    },
+                    "tool_calls": {
+                      "const": true
+                    },
+                    "streaming": {
+                      "const": "complete_response_only"
+                    },
+                    "host_filesystem": {
+                      "const": false
+                    },
+                    "shell": {
+                      "const": false
+                    },
+                    "remote_cache": {
+                      "const": true
+                    },
+                    "compaction": {
+                      "const": false
+                    },
+                    "strict_window": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "tool_calls",
+                    "streaming",
+                    "host_filesystem",
+                    "shell",
+                    "remote_cache",
+                    "compaction",
+                    "strict_window"
+                  ],
+                  "additionalProperties": false
+                },
+                "usage_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "total_input": {
+                      "const": "includes_cache"
+                    },
+                    "cache_read": {
+                      "const": "input_subset"
+                    },
+                    "cache_write": {
+                      "const": "input_subset"
+                    },
+                    "reasoning": {
+                      "const": "output_subset"
+                    },
+                    "source": {
+                      "const": "provider_reported"
+                    }
+                  },
+                  "required": [
+                    "total_input",
+                    "cache_read",
+                    "cache_write",
+                    "reasoning",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "billing": {
+                  "const": "step_plan_credits"
+                },
+                "risk_acceptance": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": false
+                    },
+                    "source": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "model",
+                "endpoint",
+                "test_only",
+                "transport",
+                "protocol",
+                "policy_status",
+                "thinking",
+                "counting",
+                "cache",
+                "pricing",
+                "concurrency_scope",
+                "concurrency_limit",
+                "usage_scope",
+                "registry_version",
+                "verified_at",
+                "valid_until",
+                "context_limit_tokens",
+                "output_limit_tokens",
+                "image_input",
+                "thinking_confirmation",
+                "capabilities",
+                "usage_mapping",
+                "billing",
+                "risk_acceptance",
+                "evidence_refs"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "profile_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policy_status": {
+          "enum": [
+            "test_only",
+            "official_api"
+          ]
+        },
+        "budgets": {
+          "type": "object",
+          "properties": {
+            "max_requests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_tool_calls": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "max_input_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_response_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_object_bytes": {
+              "type": "integer",
+              "minimum": 4096,
+              "maximum": 8388608
+            },
+            "tool_preview_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "heartbeat_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            },
+            "final_reserve_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "max_requests",
+            "max_tool_calls",
+            "max_input_bytes",
+            "max_response_bytes",
+            "max_object_bytes",
+            "tool_preview_bytes",
+            "heartbeat_ms",
+            "final_reserve_ms"
+          ],
+          "additionalProperties": false
+        },
+        "session_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stable_prefix_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_provenance": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "authorization": {
+          "type": "object",
+          "properties": {
+            "authority": {
+              "const": "local_explicit_inputs"
+            },
+            "task_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "role_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "policy_revision": {
+              "const": "quizs.simulated-tools.v2"
+            },
+            "granted_tools": {
+              "type": "array",
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "read",
+                  "write",
+                  "ls"
+                ]
+              }
+            }
+          },
+          "required": [
+            "authority",
+            "task_id",
+            "role_id",
+            "policy_revision",
+            "granted_tools"
+          ],
+          "additionalProperties": false
+        },
+        "authorization_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_concurrency": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "capacity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            "state_directory_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "scope",
+            "capacity",
+            "state_directory_digest"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "test_only",
+        "provider",
+        "model",
+        "tools",
+        "tools_digest",
+        "context_manifest",
+        "mcp_servers",
+        "rules",
+        "memory_files",
+        "skills",
+        "extensions",
+        "thinking",
+        "registry_version",
+        "profile",
+        "profile_digest",
+        "policy_status",
+        "budgets",
+        "session_revision",
+        "stable_prefix_digest",
+        "provider_provenance",
+        "authorization",
+        "authorization_digest",
+        "provider_concurrency"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "init"
+        },
+        "test_only": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "enum": [
+                  "read",
+                  "grep",
+                  "find",
+                  "ls"
+                ]
+              },
+              "schema_digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "name",
+              "schema_digest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tools_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "context_manifest": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "kind": {
+                "const": "explicit_file"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32767
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "layer": {
+                "enum": [
+                  "L1",
+                  "L2",
+                  "L3",
+                  "L4"
+                ]
+              }
+            },
+            "required": [
+              "source_id",
+              "kind",
+              "path",
+              "digest",
+              "layer"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "mcp_servers": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "memory_files": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "extensions": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "thinking": {
+          "type": "object",
+          "properties": {
+            "requested": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "mapped": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "effective": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                null
+              ]
+            },
+            "verification_status": {
+              "enum": [
+                "mapped_only",
+                "unknown",
+                "simulated_confirmed",
+                "provider_reported"
+              ]
+            },
+            "mapping_rule_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "degradation": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "policy": {
+                      "const": "cap"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "policy"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "requested",
+            "mapped",
+            "effective",
+            "verification_status",
+            "mapping_rule_ref",
+            "degradation"
+          ],
+          "additionalProperties": false
+        },
+        "registry_version": {
+          "enum": [
+            "quizs.local-registry.v2",
+            "quizs.provider-registry.v3"
+          ]
+        },
+        "profile": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 2048
+                },
+                "test_only": {
+                  "const": true
+                },
+                "transport": {
+                  "enum": [
+                    "in_process_fixture",
+                    "http_sse"
+                  ]
+                },
+                "protocol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "policy_status": {
+                  "const": "test_only"
+                },
+                "thinking": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 6,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "off",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "counting": {
+                  "enum": [
+                    "exact_fixture_utf8_bytes",
+                    "exact_http_body_utf8_bytes"
+                  ]
+                },
+                "cache": {
+                  "const": "not_supported"
+                },
+                "pricing": {
+                  "const": "no_external_calls"
+                },
+                "concurrency_scope": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "concurrency_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "usage_scope": {
+                  "enum": [
+                    "attempt_with_zero_baseline",
+                    "unknown"
+                  ]
+                },
+                "registry_version": {
+                  "const": "quizs.local-registry.v2"
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "valid_until": {
+                  "type": "null"
+                },
+                "context_limit_tokens": {
+                  "type": "null"
+                },
+                "output_limit_tokens": {
+                  "type": "null"
+                },
+                "image_input": {
+                  "const": false
+                },
+                "thinking_confirmation": {
+                  "const": "synthetic_report"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "const": true
+                    },
+                    "tool_calls": {
+                      "const": true
+                    },
+                    "streaming": {
+                      "const": "complete_response_only"
+                    },
+                    "host_filesystem": {
+                      "const": false
+                    },
+                    "shell": {
+                      "const": false
+                    },
+                    "remote_cache": {
+                      "const": false
+                    },
+                    "compaction": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "tool_calls",
+                    "streaming",
+                    "host_filesystem",
+                    "shell",
+                    "remote_cache",
+                    "compaction"
+                  ],
+                  "additionalProperties": false
+                },
+                "usage_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "total_input": {
+                      "const": "includes_cache"
+                    },
+                    "cache_read": {
+                      "const": "input_subset"
+                    },
+                    "cache_write": {
+                      "const": "input_subset"
+                    },
+                    "reasoning": {
+                      "const": "output_subset"
+                    },
+                    "source": {
+                      "const": "synthetic"
+                    }
+                  },
+                  "required": [
+                    "total_input",
+                    "cache_read",
+                    "cache_write",
+                    "reasoning",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "billing": {
+                  "const": "none_test_only"
+                },
+                "risk_acceptance": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": false
+                    },
+                    "source": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "model",
+                "endpoint",
+                "test_only",
+                "transport",
+                "protocol",
+                "policy_status",
+                "thinking",
+                "counting",
+                "cache",
+                "pricing",
+                "concurrency_scope",
+                "concurrency_limit",
+                "usage_scope",
+                "registry_version",
+                "verified_at",
+                "valid_until",
+                "context_limit_tokens",
+                "output_limit_tokens",
+                "image_input",
+                "thinking_confirmation",
+                "capabilities",
+                "usage_mapping",
+                "billing",
+                "risk_acceptance",
+                "evidence_refs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "const": "stepfun-cn-step-plan"
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "const": "step-5-preview"
+                },
+                "endpoint": {
+                  "const": "https://api.stepfun.com/step_plan/v1/chat/completions"
+                },
+                "test_only": {
+                  "const": false
+                },
+                "transport": {
+                  "const": "https_sse"
+                },
+                "protocol": {
+                  "const": "stepfun.chat.v1"
+                },
+                "policy_status": {
+                  "const": "official_api"
+                },
+                "thinking": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ]
+                  }
+                },
+                "counting": {
+                  "const": "exact_http_body_bytes_tokens_unverified"
+                },
+                "cache": {
+                  "const": "automatic_prefix_lru"
+                },
+                "pricing": {
+                  "const": "step_plan_credits_unknown"
+                },
+                "concurrency_scope": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "concurrency_limit": {
+                  "enum": [
+                    1,
+                    2
+                  ]
+                },
+                "usage_scope": {
+                  "const": "attempt_with_zero_baseline"
+                },
+                "registry_version": {
+                  "const": "quizs.provider-registry.v3"
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "valid_until": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "context_limit_tokens": {
+                  "const": 1000000
+                },
+                "output_limit_tokens": {
+                  "const": 64000
+                },
+                "image_input": {
+                  "const": false
+                },
+                "thinking_confirmation": {
+                  "const": "unreported"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "const": true
+                    },
+                    "tool_calls": {
+                      "const": true
+                    },
+                    "streaming": {
+                      "const": "complete_response_only"
+                    },
+                    "host_filesystem": {
+                      "const": false
+                    },
+                    "shell": {
+                      "const": false
+                    },
+                    "remote_cache": {
+                      "const": true
+                    },
+                    "compaction": {
+                      "const": false
+                    },
+                    "strict_window": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "tool_calls",
+                    "streaming",
+                    "host_filesystem",
+                    "shell",
+                    "remote_cache",
+                    "compaction",
+                    "strict_window"
+                  ],
+                  "additionalProperties": false
+                },
+                "usage_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "total_input": {
+                      "const": "includes_cache"
+                    },
+                    "cache_read": {
+                      "const": "input_subset"
+                    },
+                    "cache_write": {
+                      "const": "input_subset"
+                    },
+                    "reasoning": {
+                      "const": "output_subset"
+                    },
+                    "source": {
+                      "const": "provider_reported"
+                    }
+                  },
+                  "required": [
+                    "total_input",
+                    "cache_read",
+                    "cache_write",
+                    "reasoning",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "billing": {
+                  "const": "step_plan_credits"
+                },
+                "risk_acceptance": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": false
+                    },
+                    "source": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "model",
+                "endpoint",
+                "test_only",
+                "transport",
+                "protocol",
+                "policy_status",
+                "thinking",
+                "counting",
+                "cache",
+                "pricing",
+                "concurrency_scope",
+                "concurrency_limit",
+                "usage_scope",
+                "registry_version",
+                "verified_at",
+                "valid_until",
+                "context_limit_tokens",
+                "output_limit_tokens",
+                "image_input",
+                "thinking_confirmation",
+                "capabilities",
+                "usage_mapping",
+                "billing",
+                "risk_acceptance",
+                "evidence_refs"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "profile_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policy_status": {
+          "enum": [
+            "test_only",
+            "official_api"
+          ]
+        },
+        "budgets": {
+          "type": "object",
+          "properties": {
+            "max_requests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_tool_calls": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "max_input_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_response_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_object_bytes": {
+              "type": "integer",
+              "minimum": 4096,
+              "maximum": 8388608
+            },
+            "tool_preview_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "heartbeat_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            },
+            "final_reserve_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "max_requests",
+            "max_tool_calls",
+            "max_input_bytes",
+            "max_response_bytes",
+            "max_object_bytes",
+            "tool_preview_bytes",
+            "heartbeat_ms",
+            "final_reserve_ms"
+          ],
+          "additionalProperties": false
+        },
+        "session_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stable_prefix_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_provenance": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "authorization": {
+          "type": "object",
+          "properties": {
+            "authority": {
+              "const": "local_explicit_inputs"
+            },
+            "task_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "role_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "policy_revision": {
+              "const": "quizs.git-readonly.v1"
+            },
+            "granted_tools": {
+              "type": "array",
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "read",
+                  "grep",
+                  "find",
+                  "ls"
+                ]
+              }
+            }
+          },
+          "required": [
+            "authority",
+            "task_id",
+            "role_id",
+            "policy_revision",
+            "granted_tools"
+          ],
+          "additionalProperties": false
+        },
+        "authorization_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_concurrency": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "capacity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            "state_directory_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "scope",
+            "capacity",
+            "state_directory_digest"
+          ],
+          "additionalProperties": false
+        },
+        "tool_context": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "git_snapshot"
+            },
+            "manifest_ref": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "kind",
+            "manifest_ref"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "test_only",
+        "provider",
+        "model",
+        "tools",
+        "tools_digest",
+        "context_manifest",
+        "mcp_servers",
+        "rules",
+        "memory_files",
+        "skills",
+        "extensions",
+        "thinking",
+        "registry_version",
+        "profile",
+        "profile_digest",
+        "policy_status",
+        "budgets",
+        "session_revision",
+        "stable_prefix_digest",
+        "provider_provenance",
+        "authorization",
+        "authorization_digest",
+        "provider_concurrency",
+        "tool_context"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "init"
+        },
+        "test_only": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 7,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "enum": [
+                  "bash",
+                  "edit",
+                  "find",
+                  "grep",
+                  "ls",
+                  "read",
+                  "write"
+                ]
+              },
+              "schema_digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "name",
+              "schema_digest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tools_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "context_manifest": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "kind": {
+                "const": "explicit_file"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32767
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "layer": {
+                "enum": [
+                  "L1",
+                  "L2",
+                  "L3",
+                  "L4"
+                ]
+              }
+            },
+            "required": [
+              "source_id",
+              "kind",
+              "path",
+              "digest",
+              "layer"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "mcp_servers": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "memory_files": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "skills": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "extensions": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "thinking": {
+          "type": "object",
+          "properties": {
+            "requested": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "mapped": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "effective": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                null
+              ]
+            },
+            "verification_status": {
+              "enum": [
+                "mapped_only",
+                "unknown",
+                "simulated_confirmed",
+                "provider_reported"
+              ]
+            },
+            "mapping_rule_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "degradation": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "policy": {
+                      "const": "cap"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "policy"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "requested",
+            "mapped",
+            "effective",
+            "verification_status",
+            "mapping_rule_ref",
+            "degradation"
+          ],
+          "additionalProperties": false
+        },
+        "registry_version": {
+          "enum": [
+            "quizs.local-registry.v2",
+            "quizs.provider-registry.v3"
+          ]
+        },
+        "profile": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 2048
+                },
+                "test_only": {
+                  "const": true
+                },
+                "transport": {
+                  "enum": [
+                    "in_process_fixture",
+                    "http_sse"
+                  ]
+                },
+                "protocol": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "policy_status": {
+                  "const": "test_only"
+                },
+                "thinking": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 6,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "off",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "counting": {
+                  "enum": [
+                    "exact_fixture_utf8_bytes",
+                    "exact_http_body_utf8_bytes"
+                  ]
+                },
+                "cache": {
+                  "const": "not_supported"
+                },
+                "pricing": {
+                  "const": "no_external_calls"
+                },
+                "concurrency_scope": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "concurrency_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "usage_scope": {
+                  "enum": [
+                    "attempt_with_zero_baseline",
+                    "unknown"
+                  ]
+                },
+                "registry_version": {
+                  "const": "quizs.local-registry.v2"
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "valid_until": {
+                  "type": "null"
+                },
+                "context_limit_tokens": {
+                  "type": "null"
+                },
+                "output_limit_tokens": {
+                  "type": "null"
+                },
+                "image_input": {
+                  "const": false
+                },
+                "thinking_confirmation": {
+                  "const": "synthetic_report"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "const": true
+                    },
+                    "tool_calls": {
+                      "const": true
+                    },
+                    "streaming": {
+                      "const": "complete_response_only"
+                    },
+                    "host_filesystem": {
+                      "const": false
+                    },
+                    "shell": {
+                      "const": false
+                    },
+                    "remote_cache": {
+                      "const": false
+                    },
+                    "compaction": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "tool_calls",
+                    "streaming",
+                    "host_filesystem",
+                    "shell",
+                    "remote_cache",
+                    "compaction"
+                  ],
+                  "additionalProperties": false
+                },
+                "usage_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "total_input": {
+                      "const": "includes_cache"
+                    },
+                    "cache_read": {
+                      "const": "input_subset"
+                    },
+                    "cache_write": {
+                      "const": "input_subset"
+                    },
+                    "reasoning": {
+                      "const": "output_subset"
+                    },
+                    "source": {
+                      "const": "synthetic"
+                    }
+                  },
+                  "required": [
+                    "total_input",
+                    "cache_read",
+                    "cache_write",
+                    "reasoning",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "billing": {
+                  "const": "none_test_only"
+                },
+                "risk_acceptance": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": false
+                    },
+                    "source": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "model",
+                "endpoint",
+                "test_only",
+                "transport",
+                "protocol",
+                "policy_status",
+                "thinking",
+                "counting",
+                "cache",
+                "pricing",
+                "concurrency_scope",
+                "concurrency_limit",
+                "usage_scope",
+                "registry_version",
+                "verified_at",
+                "valid_until",
+                "context_limit_tokens",
+                "output_limit_tokens",
+                "image_input",
+                "thinking_confirmation",
+                "capabilities",
+                "usage_mapping",
+                "billing",
+                "risk_acceptance",
+                "evidence_refs"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "const": "stepfun-cn-step-plan"
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "model": {
+                  "const": "step-5-preview"
+                },
+                "endpoint": {
+                  "const": "https://api.stepfun.com/step_plan/v1/chat/completions"
+                },
+                "test_only": {
+                  "const": false
+                },
+                "transport": {
+                  "const": "https_sse"
+                },
+                "protocol": {
+                  "const": "stepfun.chat.v1"
+                },
+                "policy_status": {
+                  "const": "official_api"
+                },
+                "thinking": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ]
+                  }
+                },
+                "counting": {
+                  "const": "exact_http_body_bytes_tokens_unverified"
+                },
+                "cache": {
+                  "const": "automatic_prefix_lru"
+                },
+                "pricing": {
+                  "const": "step_plan_credits_unknown"
+                },
+                "concurrency_scope": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "concurrency_limit": {
+                  "enum": [
+                    1,
+                    2
+                  ]
+                },
+                "usage_scope": {
+                  "const": "attempt_with_zero_baseline"
+                },
+                "registry_version": {
+                  "const": "quizs.provider-registry.v3"
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "valid_until": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "context_limit_tokens": {
+                  "const": 1000000
+                },
+                "output_limit_tokens": {
+                  "const": 64000
+                },
+                "image_input": {
+                  "const": false
+                },
+                "thinking_confirmation": {
+                  "const": "unreported"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "const": true
+                    },
+                    "tool_calls": {
+                      "const": true
+                    },
+                    "streaming": {
+                      "const": "complete_response_only"
+                    },
+                    "host_filesystem": {
+                      "const": false
+                    },
+                    "shell": {
+                      "const": false
+                    },
+                    "remote_cache": {
+                      "const": true
+                    },
+                    "compaction": {
+                      "const": false
+                    },
+                    "strict_window": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "tool_calls",
+                    "streaming",
+                    "host_filesystem",
+                    "shell",
+                    "remote_cache",
+                    "compaction",
+                    "strict_window"
+                  ],
+                  "additionalProperties": false
+                },
+                "usage_mapping": {
+                  "type": "object",
+                  "properties": {
+                    "total_input": {
+                      "const": "includes_cache"
+                    },
+                    "cache_read": {
+                      "const": "input_subset"
+                    },
+                    "cache_write": {
+                      "const": "input_subset"
+                    },
+                    "reasoning": {
+                      "const": "output_subset"
+                    },
+                    "source": {
+                      "const": "provider_reported"
+                    }
+                  },
+                  "required": [
+                    "total_input",
+                    "cache_read",
+                    "cache_write",
+                    "reasoning",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "billing": {
+                  "const": "step_plan_credits"
+                },
+                "risk_acceptance": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": false
+                    },
+                    "source": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "revision",
+                "model",
+                "endpoint",
+                "test_only",
+                "transport",
+                "protocol",
+                "policy_status",
+                "thinking",
+                "counting",
+                "cache",
+                "pricing",
+                "concurrency_scope",
+                "concurrency_limit",
+                "usage_scope",
+                "registry_version",
+                "verified_at",
+                "valid_until",
+                "context_limit_tokens",
+                "output_limit_tokens",
+                "image_input",
+                "thinking_confirmation",
+                "capabilities",
+                "usage_mapping",
+                "billing",
+                "risk_acceptance",
+                "evidence_refs"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "profile_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policy_status": {
+          "enum": [
+            "test_only",
+            "official_api"
+          ]
+        },
+        "budgets": {
+          "type": "object",
+          "properties": {
+            "max_requests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_tool_calls": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "max_input_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_response_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max_object_bytes": {
+              "type": "integer",
+              "minimum": 4096,
+              "maximum": 8388608
+            },
+            "tool_preview_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "heartbeat_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            },
+            "final_reserve_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "max_requests",
+            "max_tool_calls",
+            "max_input_bytes",
+            "max_response_bytes",
+            "max_object_bytes",
+            "tool_preview_bytes",
+            "heartbeat_ms",
+            "final_reserve_ms"
+          ],
+          "additionalProperties": false
+        },
+        "session_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stable_prefix_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_provenance": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "authorization": {
+          "type": "object",
+          "properties": {
+            "authority": {
+              "const": "local_explicit_inputs"
+            },
+            "task_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "role_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "policy_revision": {
+              "const": "quizs.worktree-tools.v1"
+            },
+            "granted_tools": {
+              "type": "array",
+              "maxItems": 7,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "bash",
+                  "edit",
+                  "find",
+                  "grep",
+                  "ls",
+                  "read",
+                  "write"
+                ]
+              }
+            }
+          },
+          "required": [
+            "authority",
+            "task_id",
+            "role_id",
+            "policy_revision",
+            "granted_tools"
+          ],
+          "additionalProperties": false
+        },
+        "authorization_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_concurrency": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "capacity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1024
+            },
+            "state_directory_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "scope",
+            "capacity",
+            "state_directory_digest"
+          ],
+          "additionalProperties": false
+        },
+        "tool_context": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "worktree"
+            },
+            "command_profile_digest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "output_limits": {
+              "type": "object",
+              "properties": {
+                "raw_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8388608
+                },
+                "summary_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8388608
+                },
+                "envelope_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8388608
+                }
+              },
+              "required": [
+                "raw_bytes",
+                "summary_bytes",
+                "envelope_bytes"
+              ],
+              "additionalProperties": false
+            },
+            "format_recovery_limit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16
+            }
+          },
+          "required": [
+            "kind",
+            "command_profile_digest",
+            "output_limits",
+            "format_recovery_limit"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "test_only",
+        "provider",
+        "model",
+        "tools",
+        "tools_digest",
+        "context_manifest",
+        "mcp_servers",
+        "rules",
+        "memory_files",
+        "skills",
+        "extensions",
+        "thinking",
+        "registry_version",
+        "profile",
+        "profile_digest",
+        "policy_status",
+        "budgets",
+        "session_revision",
+        "stable_prefix_digest",
+        "provider_provenance",
+        "authorization",
+        "authorization_digest",
+        "provider_concurrency",
+        "tool_context"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "result"
+        },
+        "stop_reason": {
+          "enum": [
+            "COMPLETED",
+            "USAGE_ERROR",
+            "QUOTA_HELD",
+            "UPSTREAM_ERROR",
+            "CANCELLED",
+            "POLICY_DENIED",
+            "INTERNAL_ERROR"
+          ]
+        },
+        "exit_code": {
+          "enum": [
+            0,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ]
+        },
+        "error_class": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "final_text": {
+          "type": "string",
+          "maxLength": 4194304
+        },
+        "thinking": {
+          "type": "object",
+          "properties": {
+            "requested": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "mapped": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "effective": {
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                null
+              ]
+            },
+            "verification_status": {
+              "enum": [
+                "mapped_only",
+                "unknown",
+                "simulated_confirmed",
+                "provider_reported"
+              ]
+            },
+            "mapping_rule_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "degradation": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "policy": {
+                      "const": "cap"
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "policy"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "requested",
+            "mapped",
+            "effective",
+            "verification_status",
+            "mapping_rule_ref",
+            "degradation"
+          ],
+          "additionalProperties": false
+        },
+        "actual_model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "total_input": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cache_read": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cache_write": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "output": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reasoning": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cost_microusd": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                }
+              ]
+            },
+            "cost_source": {
+              "enum": [
+                "simulated",
+                "unknown"
+              ]
+            },
+            "currency": {
+              "const": "USD"
+            },
+            "unknown_attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "total_input",
+            "cache_read",
+            "cache_write",
+            "output",
+            "reasoning",
+            "cost_microusd",
+            "cost_source",
+            "currency",
+            "unknown_attempts"
+          ],
+          "additionalProperties": false
+        },
+        "physical_attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "test_only": {
+          "type": "boolean"
+        },
+        "external_requests": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "external_cost_microusd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "local_http_attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cache": {
+          "type": "object",
+          "properties": {
+            "observed": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "source": {
+              "enum": [
+                "unknown",
+                "provider_reported"
+              ]
+            }
+          },
+          "required": [
+            "observed",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cancel_source": {
+          "enum": [
+            "signal",
+            "deadline",
+            "budget_controller"
+          ]
+        },
+        "cancel_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "retry_at": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+            }
+          ]
+        },
+        "retry_at_source": {
+          "enum": [
+            "unknown",
+            "http_header"
+          ]
+        },
+        "http_status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "error_details": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "not_started_tool_calls": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "call_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "name": {
+                    "enum": [
+                      "read",
+                      "write",
+                      "ls",
+                      "grep",
+                      "find",
+                      "edit",
+                      "bash"
+                    ]
+                  }
+                },
+                "required": [
+                  "call_id",
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        },
+        "not_started_tool_calls_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "stop_reason",
+        "exit_code",
+        "error_class",
+        "final_text",
+        "thinking",
+        "actual_model",
+        "usage",
+        "physical_attempts",
+        "tool_calls",
+        "test_only",
+        "external_requests",
+        "external_cost_microusd",
+        "local_http_attempts",
+        "cache",
+        "elapsed_ms"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "exit_code": {
+              "const": 0
+            },
+            "stop_reason": {
+              "const": "COMPLETED"
+            },
+            "error_class": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 2
+            },
+            "stop_reason": {
+              "const": "USAGE_ERROR"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 3
+            },
+            "stop_reason": {
+              "const": "QUOTA_HELD"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 4
+            },
+            "stop_reason": {
+              "const": "UPSTREAM_ERROR"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 5
+            },
+            "stop_reason": {
+              "const": "CANCELLED"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 6
+            },
+            "stop_reason": {
+              "const": "POLICY_DENIED"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 7
+            },
+            "stop_reason": {
+              "const": "INTERNAL_ERROR"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "result"
+        },
+        "stop_reason": {
+          "const": "INTERNAL_ERROR"
+        },
+        "exit_code": {
+          "const": 7
+        },
+        "error_class": {
+          "const": "RECOVERY_UNKNOWN"
+        },
+        "final_text": {
+          "const": ""
+        },
+        "recovery": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "stop_reason",
+        "exit_code",
+        "error_class",
+        "final_text",
+        "recovery"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "quizs.prototype.v3"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "session_id": {
+          "type": "null"
+        },
+        "turn_id": {
+          "type": "null"
+        },
+        "seq": {
+          "const": 1
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "type": {
+          "const": "result"
+        },
+        "stop_reason": {
+          "enum": [
+            "COMPLETED",
+            "USAGE_ERROR",
+            "QUOTA_HELD",
+            "UPSTREAM_ERROR",
+            "CANCELLED",
+            "POLICY_DENIED",
+            "INTERNAL_ERROR"
+          ]
+        },
+        "exit_code": {
+          "enum": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ]
+        },
+        "error_class": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "final_text": {
+          "type": "string",
+          "maxLength": 4194304
+        }
+      },
+      "required": [
+        "schema_version",
+        "event_id",
+        "session_id",
+        "turn_id",
+        "seq",
+        "at",
+        "type",
+        "stop_reason",
+        "exit_code",
+        "error_class",
+        "final_text"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "exit_code": {
+              "const": 0
+            },
+            "stop_reason": {
+              "const": "COMPLETED"
+            },
+            "error_class": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 2
+            },
+            "stop_reason": {
+              "const": "USAGE_ERROR"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 3
+            },
+            "stop_reason": {
+              "const": "QUOTA_HELD"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 4
+            },
+            "stop_reason": {
+              "const": "UPSTREAM_ERROR"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 5
+            },
+            "stop_reason": {
+              "const": "CANCELLED"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 6
+            },
+            "stop_reason": {
+              "const": "POLICY_DENIED"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        },
+        {
+          "properties": {
+            "exit_code": {
+              "const": 7
+            },
+            "stop_reason": {
+              "const": "INTERNAL_ERROR"
+            },
+            "final_text": {
+              "const": ""
+            },
+            "error_class": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "exit_code",
+            "stop_reason"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -163,7 +163,7 @@ export function cmdReviewDraft(args: ReviewDraftArgs, out: PyOut, here: string):
   const integration = or(get(or(get(contract, "authorization"), new Map()), "integration"), []);
   const shownRun = displayPath(runDir, repo.root);
   const action = pyIn("local_branch", integration) && pyIn("merge", integration)
-    ? `local_branch、merge：${code(`bash scripts/dispatch-pi.sh integrate ${shownRun}`)}（当前末端上验证后落地）`
+    ? `local_branch、merge：${code(`themis integrate ${shownRun}`)}（当前末端上验证后落地）`
     : pyIn("local_branch", integration)
       ? `local_branch：${code(`integrate ${shownRun}`)} 只验证并打印落地命令（合同没有 merge），或 ${code(`branch ${shownRun}`)}`
       : "合同没有授权集成动作：交付候选，等待决定";

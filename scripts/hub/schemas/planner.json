@@ -1,5 +1,5 @@
 {
-  "description": "规划端交差（七端改造第 1 条，第 101 轮；claude 的 --json-schema）：交给协调人的信、report.md 与 state.md 的全文，以及计划依赖的仓库外事实。",
+  "description": "规划端交差（Broker v2 worker run：draft/report.md、draft/state.md、draft/external-facts.json + mail_send）：交给协调人的信、report.md 与 state.md 的全文，以及计划依赖的仓库外事实。",
   "type": "object",
   "additionalProperties": false,
   "required": ["letter", "report", "state", "external_facts"],

@@ -64,7 +64,7 @@ describe("native.ts 的源码", () => {
   });
 });
 
-describe.runIf(process.platform === "win32")("Bun 下起不存在的程序", () => {
+describe.skipIf(process.platform !== "win32")("Bun 下起不存在的程序", () => {
   it("带着分配压力起 3000 次：错误码都是 2，没有一次是 0", () => {
     const done = spawnSync(bunExecutable(), [join(HERE, "fixtures", "spawn-missing.ts"), "3000"], { encoding: "utf8", timeout: 120_000 });
     expect(done.status, done.stderr).toBe(0);

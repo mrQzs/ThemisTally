@@ -21,7 +21,7 @@ import { candidatePatchOk, loadAttempt, logEvent, removeWorktree, sha256File, st
 import { plannerAttemptPublicationErrors } from "./gates.ts";
 import { snapshotTree, treeDrift } from "./gitops.ts";
 import { repoConfig } from "./kernel-config.ts";
-import { childEnv } from "./pi-cli.ts";
+import { childEnv } from "./process-env.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, Repo, readJsonOr } from "./repo.ts";
 import type { AssessBattery, DecisionSession, SessionFactory } from "./run-health.ts";
 import { getState, resolveRunDir } from "./status.ts";

@@ -3,20 +3,36 @@
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.2",
-  "engines": {
-    "node": ">=24.19.0"
-  },
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
     "postinstall": "bun tools/stamp-install.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "bun test"
+  },
+  "dependencies": {
+    "ajv": "8.17.1",
+    "canonicalize": "5.1.0",
+    "eventsource-parser": "4.1.2"
   },
   "devDependencies": {
+    "@themis/base": "workspace:*",
+    "@themis/broker": "workspace:*",
+    "@themis/config": "workspace:*",
+    "@themis/contracts": "workspace:*",
+    "@themis/dispatcher": "workspace:*",
+    "@themis/hub": "workspace:*",
+    "@themis/quizs-auth": "workspace:*",
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-cli": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-core": "workspace:*",
+    "@themis/quizs-providers": "workspace:*",
+    "@themis/quizs-shadow": "workspace:*",
+    "@themis/quizs-tools": "workspace:*",
     "@types/node": "24.19.0",
-    "ajv": "8.17.1",
+    "fast-check": "4.10.2",
     "typescript": "6.0.3",
     "vitest": "2.1.8"
   },

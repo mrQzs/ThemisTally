@@ -1,9 +1,9 @@
-// 内核目录与内核的 git 调用（迁移第 ⑤d 片）：kit_hub.py 的 HERE、TEMPLATE_DIR、DELIVER_EXTENSION、GUARD_EXTENSION、SCHEMA_DIR 与 git()。
+// 内核目录与内核的 git 调用：HERE、TEMPLATE_DIR、SCHEMA_DIR 与 git()。
 // 路径照 Path(__file__).resolve() 解析到真实路径（8.3 短名展开、联接跟随）：hub 从短名或联接起，写进提示词、命令行的内核路径两边照样一样。
 // 模板、schema、扩展仍是 scripts/hub 下那一份，两套实现读同一份（第 1.2 节：数据与模板照原样沿用）。
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PyCrash, pyReprValue } from "@themis/base/pyfmt";
@@ -16,20 +16,30 @@ import { HubError } from "./errors.ts";
 const TAB = String.fromCharCode(9);
 const NUL = String.fromCharCode(0);
 
-/** kit_hub 的 HERE（scripts 目录）。这份源码在 ts/packages/hub/src 下，往上四层是仓库根。 */
-export const SCRIPTS_DIR = pyResolve(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "scripts"));
+declare const THEMIS_COMPILED: boolean | undefined;
+
+function resolveScriptsDir(): string {
+  const envRoot = process.env["THEMIS_KIT_ROOT"];
+  if (envRoot && existsSync(join(envRoot, "scripts", "hub"))) return pyResolve(join(envRoot, "scripts"));
+  if (typeof THEMIS_COMPILED !== "undefined" && THEMIS_COMPILED) {
+    const exeDir = dirname(process.execPath);
+    if (existsSync(join(exeDir, "hub", "worker.md"))) return pyResolve(exeDir);
+    if (existsSync(join(exeDir, "scripts", "hub", "worker.md"))) return pyResolve(join(exeDir, "scripts"));
+    if (existsSync(join(dirname(exeDir), "scripts", "hub", "worker.md"))) return pyResolve(join(dirname(exeDir), "scripts"));
+    if (existsSync(join(process.cwd(), "scripts", "hub", "worker.md"))) return pyResolve(join(process.cwd(), "scripts"));
+    return join(exeDir, "scripts");
+  }
+  return pyResolve(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "scripts"));
+}
+
+/** kit_hub 的 HERE（scripts 目录）。编译态从 THEMIS_KIT_ROOT / exe 目录 / cwd 找，避免落在 B:/~BUN 下。 */
+export const SCRIPTS_DIR = resolveScriptsDir();
 /** HERE.parent：内核自己的仓库（engineering_rules 在这里读已提交的 AGENTS.md），不一定是 hub 管的仓库。 */
 export const KERNEL_ROOT = dirname(SCRIPTS_DIR);
 export const TEMPLATE_DIR = join(SCRIPTS_DIR, "hub");
-/** 交差工具（第 90 轮）与守卫扩展（第 106 轮）：pi 工人进程里跑的内核文件。 */
-export const DELIVER_EXTENSION = join(TEMPLATE_DIR, "deliver.ts");
-export const GUARD_EXTENSION = join(TEMPLATE_DIR, "guard.ts");
 export const SCHEMA_DIR = join(TEMPLATE_DIR, "schemas");
-/**
- * kit_hub 的 HUB_SHA256：kit_hub.py 的 sha256，本进程载入时算（result.json 记它）。只代表 kit_hub.py：hub 选 ts 时它标的是启动器与 Python
- * 参照那一版，标不出实际在跑的 TS 代码（迁移计划第 10 节）。
- */
-export const HUB_SHA256 = createHash("sha256").update(readFileSync(join(SCRIPTS_DIR, "kit_hub.py"))).digest("hex");
+const HUB_SHA_SOURCE = existsSync(join(SCRIPTS_DIR, "kit_hub.py")) ? join(SCRIPTS_DIR, "kit_hub.py") : fileURLToPath(import.meta.url);
+export const HUB_SHA256 = createHash("sha256").update(readFileSync(HUB_SHA_SOURCE)).digest("hex");
 
 /** kit_hub 的 HUB_IMPL（第 ⑤ 步切换）：写这条记录的是哪一套 hub，Python 写 "python"。 */
 export const HUB_IMPL = "ts";

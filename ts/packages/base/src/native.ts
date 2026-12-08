@@ -63,10 +63,7 @@
 // 第 0 字节、长度 1，非阻塞，每 10ms 重试，FILE_LOCK_SECONDS 秒超时，超时报“等文件锁超时：<路径>”。
 // 持有锁的进程退出时操作系统自动放锁。
 //
-// 运行方式：Bun 下在本进程里经 bun:ffi 调用；Node 下（后备）每次拿锁起一个辅助进程（native-helper.ts，
-// 第 ⑥ 步之后是单文件程序的隐藏子命令 __native）替本进程持锁。辅助进程用 stdin/stdout 每行一个 JSON 通信，
-// stdin 一关就退出、由操作系统放锁；辅助进程意外退出时本进程把锁当作已丢，assertHeld 报错，不再开始新的写入。
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+// 运行方式：只在 Bun 下在本进程里经 bun:ffi 调用（Step ⑥ 已移除 Node 24 辅助进程后备）。
 import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -204,10 +201,10 @@ async function acquireInProcess(path: string, waitSeconds: number): Promise<File
 }
 
 // ---------------------------------------------------------------------------
-// 辅助进程（Node 后备）
+// Bun 查找（供 dispatcher/hub/tests 解析 PATH 上的 bun.exe）
 // ---------------------------------------------------------------------------
 
-/** TS 工作区的根（本文件在 ts/packages/base/src）。 */
+/** TS 工作区的根（本文件在 ts/packages/base/src；编译态不依赖它）。 */
 const TS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 /** pi_dispatch.find_bun：PATH 里的绝对路径上找 bun.exe，没有时取 PATH 上第一个 npm 垫片 bun.cmd 旁边的
@@ -231,9 +228,7 @@ export function findBunOnPath(env: NodeJS.ProcessEnv = process.env): string | nu
   return isFile(candidate) ? candidate : null;
 }
 
-/** 起 Bun 用哪一个可执行文件（与启动器同一个来源，themistally-15 复核 ④a）：环境变量 THEMIS_BUN；装好戳记里记的
- * bun_path（装依赖时用的那一个）；PATH 上照 find_bun 的规则找。不按名字起 "bun"：npm 全局装的 Bun 在 PATH 上只有
- * bun.cmd 之类的垫片，Node 不经 shell 起不了 .cmd。都找不到就报错。 */
+/** 起 Bun 用哪一个可执行文件：环境变量 THEMIS_BUN；装好戳记里记的 bun_path；PATH 上照 find_bun 的规则找。 */
 export function bunExecutable(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env["THEMIS_BUN"];
   if (configured) return configured;
@@ -248,92 +243,14 @@ export function bunExecutable(env: NodeJS.ProcessEnv = process.env): string {
   throw new Error("找不到 Bun：没有设 THEMIS_BUN，装好戳记里没有可用的 bun_path，PATH 上也没有 bun.exe 或 npm 的 bun.cmd 垫片");
 }
 
-/** 辅助进程的命令：环境变量 THEMIS_NATIVE_CMD（JSON 数组）优先，缺省用 bunExecutable() 跑 native-helper.ts。 */
-export function nativeHelperCommand(): string[] {
-  const configured = process.env["THEMIS_NATIVE_CMD"];
-  if (configured) return JSON.parse(configured) as string[];
-  return [bunExecutable(), resolve(dirname(fileURLToPath(import.meta.url)), "native-helper.ts")];
-}
-
-/** 读辅助进程 stdout 的下一行（JSON）。辅助进程起不来（spawn 的 error 事件）时报清楚的错，不让调用方整个崩掉。 */
-function nextLine(child: ChildProcessWithoutNullStreams, command: string): Promise<Record<string, unknown>> {
-  return new Promise((done, fail) => {
-    let buffer = "";
-    const onData = (chunk: Buffer): void => {
-      buffer += chunk.toString("utf8");
-      const end = buffer.indexOf("\n");
-      if (end < 0) return;
-      cleanup();
-      // 解析失败不能从 data 回调里抛（会逃出 Promise），报错也不带原文：cred_read 的回复里是凭据的值
-      let answer: Record<string, unknown>;
-      try {
-        answer = JSON.parse(buffer.slice(0, end)) as Record<string, unknown>;
-      } catch {
-        fail(new Error(`辅助进程（${command}）的回复不是 JSON`));
-        return;
-      }
-      done(answer);
-    };
-    const onExit = (code: number | null): void => {
-      cleanup();
-      fail(new FileLockLost(`文件锁的辅助进程退出了（退出码 ${String(code)}）`));
-    };
-    const onError = (error: Error): void => {
-      cleanup();
-      fail(new Error(`起不了文件锁的辅助进程（${command}）：${error.message}`));
-    };
-    const cleanup = (): void => {
-      child.stdout.off("data", onData);
-      child.off("exit", onExit);
-      child.off("error", onError);
-    };
-    child.stdout.on("data", onData);
-    child.on("exit", onExit);
-    child.on("error", onError);
-  });
-}
-
-async function acquireThroughHelper(path: string, waitSeconds: number): Promise<FileLock> {
-  const [command, ...args] = nativeHelperCommand();
-  const child = spawn(command ?? "bun", [...args, "__native"], { stdio: ["pipe", "pipe", "pipe"] });
-  child.on("error", () => undefined); // 起不来时由 nextLine 报错；之后的 error 事件不再让进程崩掉
-  child.stdin.on("error", () => undefined); // 辅助进程起不来时写 stdin 会 EPIPE
-  let alive = true;
-  child.on("exit", () => {
-    alive = false;
-  });
-  child.stdin.write(`${JSON.stringify({ op: "lock", path, wait: waitSeconds })}\n`);
-  const answer = await nextLine(child, command ?? "bun");
-  if (answer["ok"] !== true) {
-    child.stdin.end();
-    if (answer["error"] === "timeout") throw new FileLockTimeout(path);
-    throw new Error(`文件锁的辅助进程报错：${String(answer["message"] ?? answer["error"])}`);
-  }
-  let held = true;
-  return {
-    ...(child.pid === undefined ? {} : { helperPid: child.pid }),
-    assertHeld: () => {
-      if (!held) throw new FileLockLost(`文件锁已经释放：${path}`);
-      if (!alive) throw new FileLockLost(`持有文件锁的辅助进程退出了，锁已丢：${path}`);
-    },
-    release: async () => {
-      if (!held) return;
-      held = false;
-      if (!alive) return;
-      child.stdin.write(`${JSON.stringify({ op: "unlock" })}\n`);
-      await nextLine(child, command ?? "bun").catch(() => ({}));
-      child.stdin.end();
-    },
-  };
-}
-
 // ---------------------------------------------------------------------------
 // 对外接口
 // ---------------------------------------------------------------------------
 
-/** 拿 path 上的文件锁（kit_hub.file_lock）。Bun 下进程内拿，Node 下经辅助进程拿。 */
+/** 拿 path 上的文件锁（kit_hub.file_lock）。只在 Bun 下进程内拿。 */
 export async function acquireFileLock(path: string, waitSeconds: number = FILE_LOCK_SECONDS): Promise<FileLock> {
-  return isBun ? acquireInProcess(path, waitSeconds) : acquireThroughHelper(path, waitSeconds);
+  if (!isBun) throw new Error("acquireFileLock 只在 Bun 下可用");
+  return acquireInProcess(path, waitSeconds);
 }
 
 /** 拿着文件锁做一件事，做完（或出错）释放。 */
@@ -350,9 +267,6 @@ export async function withFileLock<T>(
     await lock.release();
   }
 }
-
-/** 辅助进程一侧：只在 Bun 下运行，进程内拿锁（native-helper.ts 调用）。 */
-export const helperAcquire = acquireInProcess;
 
 // ---------------------------------------------------------------------------
 // 文件属性（Windows，Bun FFI）
@@ -562,27 +476,16 @@ export interface Win32Failure {
 let win32Files: ((request: Win32FileOp) => Win32Failure | null) | null | undefined;
 let win32Message: ((winerror: number) => string) | null | undefined;
 
-/** 同步问一次辅助进程（Node 后备）：发一行 JSON，等它回一行再退出。 */
-function askHelperSync(request: Record<string, unknown>): Record<string, unknown> {
-  const [command, ...args] = nativeHelperCommand();
-  const done = spawnSync(command ?? "bun", [...args, "__native"], { input: `${JSON.stringify(request)}\n`, encoding: "utf8", windowsHide: true });
-  const line = (done.stdout ?? "").split("\n").find((text) => text.trim() !== "");
-  if (done.error || !line) throw new Error(`辅助进程没有回答（${String(request["op"])}）：${done.error?.message ?? done.stderr}`);
-  const answer = JSON.parse(line) as Record<string, unknown>;
-  if (answer["error"] !== undefined) throw new Error(`辅助进程出错（${String(request["op"])}）：${String(answer["error"])}`);
-  return answer;
-}
-
-/** 做一次 Win32 文件操作：成功为 null，失败给出错误码与文字。只在 Windows 上调用。 */
+/** 做一次 Win32 文件操作：成功为 null，失败给出错误码与文字。只在 Windows + Bun 下调用（需先 initFileAttributes）。 */
 export function win32FileOp(request: Win32FileOp): Win32Failure | null {
-  if (win32Files) return win32Files(request);
-  return (askHelperSync({ op: "file", request })["failure"] as Win32Failure | null | undefined) ?? null;
+  if (!win32Files) throw new Error("win32FileOp 只在 Bun、Windows 下且 initFileAttributes() 之后可用");
+  return win32Files(request);
 }
 
-/** FormatMessageW 给这个错误码的原文（未去掉末尾的换行与句点；跟着系统界面的语言）。只在 Windows 上调用。 */
+/** FormatMessageW 给这个错误码的原文（未去掉末尾的换行与句点；跟着系统界面的语言）。只在 Windows + Bun 下调用（需先 initFileAttributes）。 */
 export function win32ErrorMessage(winerror: number): string {
-  if (win32Message) return win32Message(winerror);
-  return String(askHelperSync({ op: "message", winerror })["message"]);
+  if (!win32Message) throw new Error("win32ErrorMessage 只在 Bun、Windows 下且 initFileAttributes() 之后可用");
+  return win32Message(winerror);
 }
 
 /** GetFileAttributesW 的值；没有绑定、或取不到（路径不存在等）时为 null，调用方退回 lstat。 */
@@ -601,10 +504,12 @@ export function fileAttributes(path: string): number | null {
 // ---------------------------------------------------------------------------
 
 const CRED_TYPE_GENERIC = 1;
+const CRED_PERSIST_LOCAL_MACHINE = 2;
 
 interface CredentialApi {
   blobSize(target: string): number | null;
   blob(target: string): Buffer | null;
+  write(target: string, blob: Buffer | Uint8Array): boolean;
   remove(target: string): boolean;
 }
 
@@ -615,11 +520,13 @@ async function bindCredentialApi(): Promise<CredentialApi> {
   const { FFIType } = ffi;
   const advapi32 = ffi.dlopen("advapi32.dll", {
     CredReadW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+    CredWriteW: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
     CredDeleteW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32], returns: FFIType.i32 },
     CredFree: { args: [FFIType.ptr], returns: FFIType.void },
   });
   const call = advapi32.symbols as unknown as {
     CredReadW(target: number, type: number, flags: number, out: number): number;
+    CredWriteW(credential: number, flags: number): number;
     CredDeleteW(target: number, type: number, flags: number): number;
     CredFree(credential: number): void;
   };
@@ -647,6 +554,20 @@ async function bindCredentialApi(): Promise<CredentialApi> {
         call.CredFree(credential);
       }
     },
+    write(target, blob) {
+      const name = Buffer.from(`${target}\0`, "utf16le");
+      const payload = Buffer.isBuffer(blob) ? blob : Buffer.from(blob);
+      const credential = new Uint8Array(80);
+      const view = new DataView(credential.buffer);
+      view.setUint32(0, 0, true);
+      view.setUint32(4, CRED_TYPE_GENERIC, true);
+      view.setBigUint64(8, BigInt(ffi.ptr(name)), true);
+      view.setUint32(32, payload.byteLength, true);
+      view.setBigUint64(40, payload.byteLength > 0 ? BigInt(ffi.ptr(payload)) : 0n, true);
+      view.setUint32(48, CRED_PERSIST_LOCAL_MACHINE, true);
+      retain([name, payload, credential]);
+      return call.CredWriteW(ffi.ptr(credential), 0) !== 0;
+    },
     remove(target) {
       const name = Buffer.from(`${target}\0`, "utf16le");
       return call.CredDeleteW(ffi.ptr(name), CRED_TYPE_GENERIC, 0) !== 0;
@@ -654,49 +575,37 @@ async function bindCredentialApi(): Promise<CredentialApi> {
   };
 }
 
-/** 问一次辅助进程（Node 后备）：发一行 JSON，读一行回答。 */
-async function askHelper(request: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const [command, ...args] = nativeHelperCommand();
-  const child = spawn(command ?? "bun", [...args, "__native"], { stdio: ["pipe", "pipe", "pipe"] });
-  child.on("error", () => undefined);
-  child.stdin.on("error", () => undefined);
-  child.stdin.write(`${JSON.stringify(request)}\n`);
-  try {
-    return await nextLine(child, command ?? "bun");
-  } finally {
-    child.stdin.end();
-  }
-}
-
 /** 凭据管理器里 target 这一项的 CredentialBlobSize（字节数）；没有这一项、或不在 Windows 上时为 null。 */
 export async function credentialBlobSize(target: string): Promise<number | null> {
   if (process.platform !== "win32") return null;
-  if (!isBun) {
-    const answer = await askHelper({ op: "cred_size", target });
-    return typeof answer["size"] === "number" ? answer["size"] : null;
-  }
+  if (!isBun) throw new Error("credentialBlobSize 只在 Bun、Windows 下可用");
   credentialApi ??= bindCredentialApi();
   return (await credentialApi).blobSize(target);
 }
 
 /**
  * 凭据管理器里 target 这一项的值（CredentialBlob 的原始字节）；没有这一项为 null。只给决策会话构造请求头用（④b4，
- * codekit/secrets.resolve），调用方不打印、不记录。Node 后备经辅助进程的管道传回。
+ * codekit/secrets.resolve），调用方不打印、不记录。
  */
 export async function credentialRead(target: string): Promise<Buffer | null> {
   if (process.platform !== "win32") return null;
-  if (!isBun) {
-    const answer = await askHelper({ op: "cred_read", target });
-    return typeof answer["blob"] === "string" ? Buffer.from(answer["blob"], "base64") : null;
-  }
+  if (!isBun) throw new Error("credentialRead 只在 Bun、Windows 下可用");
   credentialApi ??= bindCredentialApi();
   return (await credentialApi).blob(target);
+}
+
+/** 写入凭据管理器里 target 这一项的值；成功为 true。 */
+export async function credentialWrite(target: string, blob: Buffer | Uint8Array): Promise<boolean> {
+  if (process.platform !== "win32") return false;
+  if (!isBun) throw new Error("credentialWrite 只在 Bun、Windows 下可用");
+  credentialApi ??= bindCredentialApi();
+  return (await credentialApi).write(target, blob);
 }
 
 /** 删掉凭据管理器里 target 这一项；删掉了为 true。 */
 export async function credentialDelete(target: string): Promise<boolean> {
   if (process.platform !== "win32") return false;
-  if (!isBun) return (await askHelper({ op: "cred_delete", target }))["deleted"] === true;
+  if (!isBun) throw new Error("credentialDelete 只在 Bun、Windows 下可用");
   credentialApi ??= bindCredentialApi();
   return (await credentialApi).remove(target);
 }
@@ -791,9 +700,11 @@ const CREATE_NEW_PROCESS_GROUP = 0x200;
 const CREATE_UNICODE_ENVIRONMENT = 0x400;
 const EXTENDED_STARTUPINFO_PRESENT = 0x80000;
 const CREATE_NO_WINDOW = 0x08000000;
+export const CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
 const STARTF_USESTDHANDLES = 0x100;
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x20002n;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+export const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x800;
 const JOB_EXTENDED_LIMIT_INFORMATION = 9;
 const JOB_BASIC_ACCOUNTING_INFORMATION = 1;
 const FILE_APPEND_DATA = 0x4;
@@ -803,12 +714,40 @@ const OPEN_EXISTING = 3;
 const CTRL_BREAK_EVENT = 1;
 const WAIT_OBJECT_0 = 0;
 const DUPLICATE_SAME_ACCESS = 0x2;
-/** GetStdHandle 的参数（DWORD 的 -11、-12）。 */
+export const HANDLE_FLAG_INHERIT = 0x1;
+/** GetStdHandle 的参数（DWORD 的 -10、-11、-12）。 */
+const STD_INPUT_HANDLE = 0xfffffff6;
 const STD_OUTPUT_HANDLE = 0xfffffff5;
 const STD_ERROR_HANDLE = 0xfffffff4;
+const ENABLE_ECHO_INPUT = 0x4;
+const ERROR_BROKEN_PIPE = 109;
 const INVALID_HANDLE = -1n;
 
+export interface AnonymousPipe {
+  readonly readHandle: bigint;
+  readonly writeHandle: bigint;
+}
+
+interface ExtendedKernelApi {
+  createBreakawayJob(): bigint;
+  createPipe(inheritRead: boolean, inheritWrite: boolean, bufferSize: number): AnonymousPipe;
+  writePipeAndClose(handle: bigint, data: Uint8Array): void;
+  readPipeAndClose(handle: bigint, maxBytes: number): Buffer;
+  closeHandle(handle: bigint): void;
+  spawnWithHandles(
+    cmdline: string,
+    environment: Buffer | null,
+    cwd: string | null,
+    std: StdHandles,
+    extraHandles: readonly bigint[],
+    flags: number,
+  ): Spawned;
+  isConsoleStdin(): boolean;
+  readHiddenConsoleLine(): string | null;
+}
+
 let processApi: Promise<WinProcessApi> | undefined;
+let extendedKernelApi: ExtendedKernelApi | undefined;
 
 /** 让缓冲区活到这里：存进模块级变量（可观察的写入，JIT 不会删掉），下一次调用时才换掉。 */
 let retained: unknown = null;
@@ -846,6 +785,13 @@ async function bindWinProcessApi(): Promise<WinProcessApi> {
     GetConsoleProcessList: { args: [T.ptr, T.u32], returns: T.u32 },
     CloseHandle: { args: [T.i64], returns: T.i32 },
     GetStdHandle: { args: [T.u32], returns: T.i64 },
+    GetConsoleMode: { args: [T.i64, T.ptr], returns: T.i32 },
+    SetConsoleMode: { args: [T.i64, T.u32], returns: T.i32 },
+    ReadConsoleW: { args: [T.i64, T.ptr, T.u32, T.ptr, T.ptr], returns: T.i32 },
+    CreatePipe: { args: [T.ptr, T.ptr, T.ptr, T.u32], returns: T.i32 },
+    SetHandleInformation: { args: [T.i64, T.u32, T.u32], returns: T.i32 },
+    ReadFile: { args: [T.i64, T.ptr, T.u32, T.ptr, T.ptr], returns: T.i32 },
+    WriteFile: { args: [T.i64, T.ptr, T.u32, T.ptr, T.ptr], returns: T.i32 },
     GetCurrentProcess: { args: [], returns: T.i64 },
     DuplicateHandle: { args: [T.i64, T.i64, T.i64, T.ptr, T.u32, T.i32, T.u32], returns: T.i32 },
     GetLastError: { args: [], returns: T.u32 },
@@ -876,6 +822,13 @@ async function bindWinProcessApi(): Promise<WinProcessApi> {
     GetConsoleProcessList(list: Uint32Array, count: number): number;
     CloseHandle(handle: bigint): number;
     GetStdHandle(which: number): bigint;
+    GetConsoleMode(handle: bigint, mode: Buf): number;
+    SetConsoleMode(handle: bigint, mode: number): number;
+    ReadConsoleW(handle: bigint, buffer: Buf, charsToRead: number, charsRead: Buf, inputControl: null): number;
+    CreatePipe(readPipe: Buf, writePipe: Buf, security: Buf | null, size: number): number;
+    SetHandleInformation(handle: bigint, mask: number, flags: number): number;
+    ReadFile(handle: bigint, buffer: Buf, bytesToRead: number, bytesRead: Buf, overlapped: null): number;
+    WriteFile(handle: bigint, buffer: Buf, bytesToWrite: number, bytesWritten: Buf, overlapped: null): number;
     GetCurrentProcess(): bigint;
     DuplicateHandle(source: bigint, handle: bigint, target: bigint, copy: Buf, access: number, inherit: number, options: number): number;
     GetLastError(): number;
@@ -895,9 +848,15 @@ async function bindWinProcessApi(): Promise<WinProcessApi> {
   const inheritable = new Uint8Array(24);
   new DataView(inheritable.buffer).setUint32(0, 24, true);
   new DataView(inheritable.buffer).setUint32(16, 1, true);
-  /** CreateProcessW：只让 std 这几个句柄被继承（PROC_THREAD_ATTRIBUTE_HANDLE_LIST）；flags 由调用方给，另加 EXTENDED_STARTUPINFO_PRESENT。 */
-  const create = (cmdline: string, environment: Buffer | null, cwd: string | null, std: StdHandles, flags: number): Spawned => {
-    const handles = [...new Set([std.stdin, std.stdout, std.stderr])];
+  const createWithHandles = (
+    cmdline: string,
+    environment: Buffer | null,
+    cwd: string | null,
+    std: StdHandles,
+    extraHandles: readonly bigint[],
+    flags: number,
+  ): Spawned => {
+    const handles = [...new Set([std.stdin, std.stdout, std.stderr, ...extraHandles])];
     const size = new BigUint64Array(1);
     k.InitializeProcThreadAttributeList(null, 1, 0, size); // 先问要多大（这一次照例失败）
     const list = new Uint8Array(Number(size[0]));
@@ -928,6 +887,109 @@ async function bindWinProcessApi(): Promise<WinProcessApi> {
       k.DeleteProcThreadAttributeList(list);
       retain([list, inherited]);
     }
+  };
+  /** CreateProcessW：只让 std 这几个句柄被继承（PROC_THREAD_ATTRIBUTE_HANDLE_LIST）；flags 由调用方给，另加 EXTENDED_STARTUPINFO_PRESENT。 */
+  const create = (cmdline: string, environment: Buffer | null, cwd: string | null, std: StdHandles, flags: number): Spawned =>
+    createWithHandles(cmdline, environment, cwd, std, [], flags);
+  extendedKernelApi = {
+    createBreakawayJob() {
+      const job = check("CreateJobObjectW", () => k.CreateJobObjectW(null, null), (handle) => handle === 0n);
+      const limit = new Uint8Array(144);
+      new DataView(limit.buffer).setUint32(16, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK, true);
+      const set = retryWin32(() => k.SetInformationJobObject(job, JOB_EXTENDED_LIMIT_INFORMATION, limit, 144), falsy, lastError);
+      if ("winerror" in set) {
+        k.CloseHandle(job);
+        throw new Win32Error("SetInformationJobObject", set.winerror);
+      }
+      return job;
+    },
+    createPipe(inheritRead, inheritWrite, bufferSize) {
+      const readOut = new BigInt64Array(1);
+      const writeOut = new BigInt64Array(1);
+      check("CreatePipe", () => k.CreatePipe(readOut, writeOut, inheritRead || inheritWrite ? inheritable : null, bufferSize), falsy);
+      const readHandle = readOut[0] as bigint;
+      const writeHandle = writeOut[0] as bigint;
+      try {
+        check("SetHandleInformation", () => k.SetHandleInformation(readHandle, HANDLE_FLAG_INHERIT, inheritRead ? HANDLE_FLAG_INHERIT : 0), falsy);
+        check("SetHandleInformation", () => k.SetHandleInformation(writeHandle, HANDLE_FLAG_INHERIT, inheritWrite ? HANDLE_FLAG_INHERIT : 0), falsy);
+        return { readHandle, writeHandle };
+      } catch (error) {
+        k.CloseHandle(readHandle);
+        k.CloseHandle(writeHandle);
+        throw error;
+      }
+    },
+    writePipeAndClose(handle, data) {
+      try {
+        let offset = 0;
+        const written = new Uint32Array(1);
+        while (offset < data.byteLength) {
+          const slice = data.subarray(offset);
+          check("WriteFile", () => k.WriteFile(handle, slice, slice.byteLength, written, null), falsy);
+          const count = written[0] ?? 0;
+          if (count === 0) throw new Win32Error("WriteFile", 29);
+          offset += count;
+        }
+      } finally {
+        k.CloseHandle(handle);
+      }
+    },
+    readPipeAndClose(handle, maxBytes) {
+      try {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const chunk = new Uint8Array(65536);
+        const readCount = new Uint32Array(1);
+        for (;;) {
+          const outcome = retryWin32(() => k.ReadFile(handle, chunk, chunk.byteLength, readCount, null), falsy, lastError);
+          if ("winerror" in outcome) {
+            if (outcome.winerror === ERROR_BROKEN_PIPE) break;
+            throw new Win32Error("ReadFile", outcome.winerror);
+          }
+          const n = readCount[0] ?? 0;
+          if (n === 0) break;
+          total += n;
+          if (total > maxBytes) throw new Error(`Inherited pipe payload exceeds ${maxBytes} bytes`);
+          chunks.push(Buffer.from(chunk.subarray(0, n)));
+        }
+        return Buffer.concat(chunks, total);
+      } finally {
+        k.CloseHandle(handle);
+      }
+    },
+    closeHandle: (handle) => void k.CloseHandle(handle),
+    spawnWithHandles: (cmdline, environment, cwd, std, extraHandles, flags) =>
+      createWithHandles(cmdline, environment, cwd, std, extraHandles, flags),
+    isConsoleStdin() {
+      const handle = k.GetStdHandle(STD_INPUT_HANDLE);
+      if (handle === 0n || handle === INVALID_HANDLE) return false;
+      const mode = new Uint32Array(1);
+      return k.GetConsoleMode(handle, mode) !== 0;
+    },
+    readHiddenConsoleLine() {
+      const handle = k.GetStdHandle(STD_INPUT_HANDLE);
+      if (handle === 0n || handle === INVALID_HANDLE) return null;
+      const origMode = new Uint32Array(1);
+      if (k.GetConsoleMode(handle, origMode) === 0) return null;
+      const previous = origMode[0] ?? 0;
+      check("SetConsoleMode", () => k.SetConsoleMode(handle, previous & ~ENABLE_ECHO_INPUT), falsy);
+      try {
+        const parts: string[] = [];
+        const buffer = new Uint16Array(4096);
+        const readChars = new Uint32Array(1);
+        for (;;) {
+          check("ReadConsoleW", () => k.ReadConsoleW(handle, buffer, buffer.length, readChars, null), falsy);
+          const count = readChars[0] ?? 0;
+          if (count === 0) break;
+          const text = Buffer.from(buffer.buffer, 0, count * 2).toString("utf16le");
+          parts.push(text);
+          if (text.includes("\n") || text.includes("\r")) break;
+        }
+        return parts.join("").replace(/[\r\n]+$/u, "");
+      } finally {
+        k.SetConsoleMode(handle, previous);
+      }
+    },
   };
   return {
     createKillOnCloseJob() {
@@ -993,4 +1055,127 @@ async function bindWinProcessApi(): Promise<WinProcessApi> {
       return Buffer.from(buffer.buffer, 0, n * 2).toString("utf16le");
     },
   };
+}
+
+async function getExtendedKernelApi(): Promise<ExtendedKernelApi> {
+  await winProcessApi();
+  if (!extendedKernelApi) throw new Error("Extended Win32 kernel API unavailable");
+  return extendedKernelApi;
+}
+
+/** 创建带 KILL_ON_JOB_CLOSE | BREAKAWAY_OK 的 Job Object（用于允许浏览器脱离 Job）。 */
+export async function createBreakawayJob(): Promise<bigint> {
+  return (await getExtendedKernelApi()).createBreakawayJob();
+}
+
+/** 创建匿名管道；按需只允许读端或写端可继承。 */
+export async function createAnonymousPipe(options: {
+  readonly inheritRead?: boolean;
+  readonly inheritWrite?: boolean;
+  readonly bufferSize?: number;
+} = {}): Promise<AnonymousPipe> {
+  if (process.platform === "win32") {
+    const api = await getExtendedKernelApi();
+    return api.createPipe(options.inheritRead ?? false, options.inheritWrite ?? false, options.bufferSize ?? 0);
+  }
+  const ffi = await import("bun:ffi");
+  const libc = ffi.dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+    pipe: { args: [ffi.FFIType.ptr], returns: ffi.FFIType.i32 },
+  });
+  const fds = new Int32Array(2);
+  try {
+    const rc = (libc.symbols as unknown as { pipe(fds: Int32Array): number }).pipe(fds);
+    if (rc !== 0) throw new Error("POSIX pipe() failed");
+    return { readHandle: BigInt(fds[0]!), writeHandle: BigInt(fds[1]!) };
+  } finally {
+    libc.close();
+  }
+}
+
+/** 将完整数据写入管道写端后关闭句柄。 */
+export async function writePipeAndClose(handle: bigint, data: Uint8Array | string): Promise<void> {
+  const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+  if (process.platform === "win32") {
+    const api = await getExtendedKernelApi();
+    api.writePipeAndClose(handle, bytes);
+    return;
+  }
+  const { writeSync } = await import("node:fs");
+  const fd = Number(handle);
+  try {
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      offset += writeSync(fd, bytes, offset, bytes.byteLength - offset);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 从子进程继承的管道句柄读取全部字节并关闭该句柄（--launch-fd 启动信封专用）。 */
+export async function readInheritedPipe(handleArg: string | number | bigint, maxBytes = 4 * 1024 * 1024): Promise<Buffer> {
+  let handle: bigint;
+  if (typeof handleArg === "bigint") {
+    handle = handleArg;
+  } else if (typeof handleArg === "number") {
+    if (!Number.isSafeInteger(handleArg) || handleArg < 0) throw new RangeError("Invalid inherited pipe handle");
+    handle = BigInt(handleArg);
+  } else {
+    if (!/^[0-9]+$/.test(handleArg)) throw new RangeError("Invalid inherited pipe handle");
+    handle = BigInt(handleArg);
+  }
+  if (process.platform === "win32") {
+    const api = await getExtendedKernelApi();
+    return api.readPipeAndClose(handle, maxBytes);
+  }
+  const { readSync } = await import("node:fs");
+  const fd = Number(handle);
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.allocUnsafe(65536);
+    for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(`Inherited pipe payload exceeds ${maxBytes} bytes`);
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 关闭原生句柄（Windows HANDLE / POSIX fd）。 */
+export async function closeNativeHandle(handle: bigint): Promise<void> {
+  if (process.platform === "win32") {
+    (await getExtendedKernelApi()).closeHandle(handle);
+    return;
+  }
+  closeSync(Number(handle));
+}
+
+/** 创建进程并只继承 std 与 extraHandles 列出的句柄。 */
+export async function spawnWithInheritedHandles(
+  cmdline: string,
+  environment: Buffer | null,
+  cwd: string | null,
+  std: StdHandles,
+  extraHandles: readonly bigint[],
+  flags = CREATE_NEW_PROCESS_GROUP,
+): Promise<Spawned> {
+  return (await getExtendedKernelApi()).spawnWithHandles(cmdline, environment, cwd, std, extraHandles, flags);
+}
+
+/** 判断 stdin 是否是交互式 Windows 控制台。 */
+export async function isConsoleStdin(): Promise<boolean> {
+  if (process.platform !== "win32") return Boolean(process.stdin.isTTY);
+  return (await getExtendedKernelApi()).isConsoleStdin();
+}
+
+/** 在关闭回显下从控制台读取一行密钥（--tty 专用）；非控制台 stdin 返回 null。 */
+export async function readHiddenConsoleLine(): Promise<string | null> {
+  if (process.platform !== "win32") return null;
+  return (await getExtendedKernelApi()).readHiddenConsoleLine();
 }

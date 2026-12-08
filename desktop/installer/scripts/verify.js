@@ -20,7 +20,16 @@ const RESOURCES = path.join(UNPACKED, "resources");
 const APP_EXE = path.join(UNPACKED, "Themis Tally.exe");
 const ASAR = path.join(RESOURCES, "app.asar");
 const SETUP_EXE = path.join(DIST, `Themis Tally Setup ${SHELL_VERSION}.exe`);
-const SERVICE_EXE = path.join(RESOURCES, "service", "themis-ui.exe");
+const SERVICE_DIR = path.join(RESOURCES, "service");
+const THEMIS_EXE = path.join(SERVICE_DIR, "themis.exe");
+const QUIZS_EXE = path.join(SERVICE_DIR, "quizs.exe");
+const SERVICE_BINARIES = [
+  "themis.exe",
+  "quizs.exe",
+  "worktree-runner.exe",
+  "worktree-fs.exe",
+  "broker-pipe.exe",
+];
 const BUILD_META = path.join(INSTALLER, "build", "service", "build-meta.json");
 const WEB_RESOURCES = path.join(RESOURCES, "web");
 const WEB_DIST = path.resolve(INSTALLER, "../web/dist");
@@ -46,17 +55,6 @@ const DEV_FUSE_STATES = {
   enableNodeCliInspectArguments: "Enabled",
   onlyLoadAppFromAsar: "Disabled",
   enableEmbeddedAsarIntegrityValidation: "Disabled",
-};
-
-const DESKTOP_OFF_PYARGS = {
-  command: ["ui"],
-  repo: REPO_ROOT,
-  desktop: false,
-  assets: WEB_DIST,
-  transcript: [],
-  idle_timeout: null,
-  python: "python",
-  kernel: "kernel",
 };
 
 function fail(message) {
@@ -117,6 +115,16 @@ function checkAsar() {
   const pkg = JSON.parse(extractFile(ASAR, "package.json").toString("utf8"));
   if (pkg.name !== "themistally-desktop-shell") fail(`asar 内 package.json 的 name 是 ${pkg.name}`);
   if (pkg.productName !== "Themis Tally") fail(`asar 内 package.json 的 productName 是 ${pkg.productName}`);
+  if (entries.includes("src/python.js")) fail("app.asar 里残留了已删除的 src/python.js");
+  for (const entry of entries) {
+    if (!entry.endsWith(".js")) continue;
+    const text = extractFile(ASAR, entry).toString("utf8");
+    for (const forbidden of ["--pyargs" + "-b64", "pi_dispatch" + ".py", "python" + ".js", "themis-ui" + ".exe"]) {
+      if (text.includes(forbidden)) {
+        fail(`app.asar/${entry} 残留了禁用词 ${forbidden}`);
+      }
+    }
+  }
 }
 
 function checkWeb() {
@@ -170,35 +178,43 @@ function checkFuses(exe, expected, label) {
   }
 }
 
-function pyArgsBase64(pyargs) {
-  return Buffer.from(JSON.stringify(pyargs), "utf8").toString("base64");
-}
-
-function runService(args, options) {
-  return spawnSync(SERVICE_EXE, args, Object.assign({ encoding: "utf8" }, options || {}));
+function runThemis(args, options) {
+  return spawnSync(THEMIS_EXE, args, Object.assign({ encoding: "utf8", env: cleanEnv() }, options || {}));
 }
 
 function checkServiceProgram() {
-  nonEmpty(SERVICE_EXE, "resources/service/themis-ui.exe");
-  nonEmpty(BUILD_META, "build/service/build-meta.json");
-  const meta = JSON.parse(fs.readFileSync(BUILD_META, "utf8"));
-  const argv = Array.isArray(meta.argv) ? meta.argv : [];
-  for (const flag of ["--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig"]) {
-    if (!argv.includes(flag)) fail(`编译 argv 里没有 ${flag}（.env / bunfig.toml 会被自动读取）`);
+  for (const bin of SERVICE_BINARIES) {
+    nonEmpty(path.join(SERVICE_DIR, bin), `resources/service/${bin}`);
   }
-  if (!argv.includes("--compile")) fail(`编译 argv 里没有 --compile：${argv.join(" ")}`);
+  nonEmpty(BUILD_META, "build/service/build-meta.json");
+  nonEmpty(path.join(SERVICE_DIR, "build-meta.json"), "resources/service/build-meta.json");
+  const meta = JSON.parse(fs.readFileSync(BUILD_META, "utf8"));
+  const targets = Array.isArray(meta.targets) ? meta.targets : [];
+  if (targets.length < 2) fail(`build-meta.json targets 数量不足：${targets.length}`);
+  for (const target of targets) {
+    const argv = Array.isArray(target.argv) ? target.argv : [];
+    for (const flag of [
+      "--compile",
+      "--no-compile-autoload-dotenv",
+      "--no-compile-autoload-bunfig",
+      "--no-compile-autoload-tsconfig",
+      "--no-compile-autoload-package-json",
+    ]) {
+      if (!argv.includes(flag)) fail(`${target.name} 编译 argv 里没有 ${flag}`);
+    }
+  }
 }
 
 // 不带 --desktop：退出码 2 且 stderr 是那句用法错误（服务不会真的起来）
 function checkDesktopGuard() {
-  const result = runService(["--pyargs-b64", pyArgsBase64(DESKTOP_OFF_PYARGS)]);
+  const result = runThemis(["ui", "--repo", REPO_ROOT, "--assets", WEB_DIST]);
   if (result.status !== 2) fail(`不带 --desktop 起服务程序，退出码是 ${result.status}，应为 2`);
   if (String(result.stderr).includes("管理台只由桌面应用启动") === false) {
     fail(`stderr 里没有「管理台只由桌面应用启动」：${JSON.stringify(result.stderr)}`);
   }
 }
 
-// 编译 argv 里的两个开关要真的生效：运行时所在的目录放了 .env 与 bunfig.toml（preload 会写标记文件）也不许被读
+// 编译 argv 里的开关要真的生效：运行时所在的目录放了 .env 与 bunfig.toml（preload 会写标记文件）也不许被读
 function checkAutoloadOff() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "t068-autoload-"));
   const marker = path.join(base, "marker.txt");
@@ -210,7 +226,7 @@ function checkAutoloadOff() {
       'import { appendFileSync } from "node:fs";\nappendFileSync("./marker.txt", "loaded");\n',
       "utf8",
     );
-    const result = runService(["--pyargs-b64", pyArgsBase64(DESKTOP_OFF_PYARGS)], { cwd: base });
+    const result = runThemis(["ui", "--repo", REPO_ROOT, "--assets", WEB_DIST], { cwd: base });
     if (result.status !== 2) fail(`临时目录里跑服务程序，退出码是 ${result.status}，应为 2`);
     if (String(result.stderr).includes("管理台只由桌面应用启动") === false) {
       fail(`临时目录里 stderr 里没有「管理台只由桌面应用启动」：${JSON.stringify(result.stderr)}`);
@@ -223,13 +239,59 @@ function checkAutoloadOff() {
 
 // BUN_BE_BUN 会让编出的程序表现成 bun CLI：外壳起它之前必须删掉（serviceEnv 负责）
 function checkBunBeBun() {
-  const withIt = spawnSync(SERVICE_EXE, ["--version"], { encoding: "utf8", env: Object.assign({}, process.env, { BUN_BE_BUN: "1" }) });
-  if (String(withIt.stdout).includes("1.4.2") === false) {
-    fail(`带 BUN_BE_BUN=1 跑 --version 没有打印 1.4.2：${JSON.stringify(withIt.stdout)}`);
+  for (const [label, exe, prefix] of [
+    ["themis.exe", THEMIS_EXE, "themis "],
+    ["quizs.exe", QUIZS_EXE, "quizs "],
+  ]) {
+    const withIt = spawnSync(exe, ["--version"], {
+      encoding: "utf8",
+      env: Object.assign({}, process.env, { BUN_BE_BUN: "1" }),
+    });
+    if (String(withIt.stdout).includes("1.4.2") === false) {
+      fail(`${label} 带 BUN_BE_BUN=1 跑 --version 没有打印 1.4.2：${JSON.stringify(withIt.stdout)}`);
+    }
+    const without = spawnSync(exe, ["--version"], { encoding: "utf8", env: cleanEnv() });
+    if (without.status !== 0) fail(`${label} --version 退出码 ${without.status}: ${without.stderr}`);
+    if (String(without.stdout).includes("1.4.2")) {
+      fail(`${label} 不带 BUN_BE_BUN 跑 --version 也打印了 1.4.2：${JSON.stringify(without.stdout)}`);
+    }
+    if (!String(without.stdout).startsWith(prefix)) {
+      fail(`${label} --version 输出应以 ${prefix} 开头：${JSON.stringify(without.stdout)}`);
+    }
   }
-  const without = spawnSync(SERVICE_EXE, ["--version"], { encoding: "utf8", env: cleanEnv() });
-  if (String(without.stdout).includes("1.4.2")) {
-    fail(`不带 BUN_BE_BUN 跑 --version 也打印了 1.4.2：${JSON.stringify(without.stdout)}`);
+  const providers = spawnSync(QUIZS_EXE, ["providers", "list"], { encoding: "utf8", env: cleanEnv() });
+  if (providers.status !== 0) {
+    fail(`quizs.exe providers list 失败：${providers.status} ${providers.stderr}`);
+  }
+  const doctor = spawnSync(QUIZS_EXE, ["doctor"], { encoding: "utf8", env: cleanEnv() });
+  if (doctor.status !== 0) {
+    fail(`quizs.exe doctor 失败：${doctor.status} ${doctor.stderr}`);
+  }
+}
+
+function checkUiHandshake() {
+  const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), "t068-ui-"));
+  try {
+    const initRes = spawnSync("git", ["init", tempRepo], { encoding: "utf8", env: cleanEnv() });
+    if (initRes.status !== 0) {
+      fail(`git init ${tempRepo} 失败：${initRes.stderr}`);
+    }
+    fs.mkdirSync(path.join(tempRepo, ".agent"));
+    const res = spawnSync(
+      THEMIS_EXE,
+      ["ui", "--repo", tempRepo, "--desktop", "--assets", WEB_RESOURCES],
+      { cwd: tempRepo, input: "", encoding: "utf8", env: cleanEnv(), timeout: 15000 },
+    );
+    if (res.status !== 0) {
+      fail(`packaged themis.exe ui handshake 退出码 ${res.status}：${res.stderr}`);
+    }
+    const line = String(res.stdout).trim().split(/\r?\n/)[0] || "";
+    const parsed = JSON.parse(line);
+    if (parsed.themis_ui !== 1) {
+      fail(`packaged themis.exe ui handshake 缺少 themis_ui=1：${line}`);
+    }
+  } finally {
+    fs.rmSync(tempRepo, { recursive: true, force: true });
   }
 }
 
@@ -250,4 +312,5 @@ checkServiceProgram();
 checkDesktopGuard();
 checkAutoloadOff();
 checkBunBeBun();
+checkUiHandshake();
 process.stdout.write("OK: verify\n");

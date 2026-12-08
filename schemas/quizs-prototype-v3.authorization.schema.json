@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quizs.local/schemas/authorization.v2",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "authority": {
+          "const": "local_explicit_inputs"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "role_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "policy_revision": {
+          "const": "quizs.simulated-tools.v2"
+        },
+        "granted_tools": {
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "read",
+              "write",
+              "ls"
+            ]
+          }
+        }
+      },
+      "required": [
+        "authority",
+        "task_id",
+        "role_id",
+        "policy_revision",
+        "granted_tools"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "authority": {
+          "const": "local_explicit_inputs"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "role_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "policy_revision": {
+          "const": "quizs.git-readonly.v1"
+        },
+        "granted_tools": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "read",
+              "grep",
+              "find",
+              "ls"
+            ]
+          }
+        }
+      },
+      "required": [
+        "authority",
+        "task_id",
+        "role_id",
+        "policy_revision",
+        "granted_tools"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "authority": {
+          "const": "local_explicit_inputs"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "role_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "policy_revision": {
+          "const": "quizs.worktree-tools.v1"
+        },
+        "granted_tools": {
+          "type": "array",
+          "maxItems": 7,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "bash",
+              "edit",
+              "find",
+              "grep",
+              "ls",
+              "read",
+              "write"
+            ]
+          }
+        }
+      },
+      "required": [
+        "authority",
+        "task_id",
+        "role_id",
+        "policy_revision",
+        "granted_tools"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

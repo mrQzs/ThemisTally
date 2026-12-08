@@ -32,10 +32,10 @@ export interface KitRoles {
   resolveRoleExecutor(config: PyDict, role: PyValue): [PyDict | null, { readonly message: string; readonly code: number } | null];
 }
 
-/** 启动器经 context 交来的 kit 根与选择文件，加上调用方交进来的 kit_roles（Python 找不到它时是 None）。 */
+/** 启动器经 context 交来的 kit 根与选择文件（kernelImpl 可选），加上调用方交进来的 kit_roles。 */
 export interface PlanContext {
   readonly kitRoot: string;
-  readonly kernelImpl: Readonly<Record<string, string>>;
+  readonly kernelImpl?: Readonly<Record<string, string>> | undefined;
   readonly roles: KitRoles | null;
 }
 
@@ -207,7 +207,7 @@ export function roleBindingWarnings(repo: Repo, raw: PyValue, ctx: PlanContext):
     if (error instanceof BindingRecordError) return [error.message];
     throw error;
   }
-  if (ctx.roles === null) return ["合同按角色写 executor，但 scripts/kit_roles.py 不在本工具旁边：prepare 会拒绝"];
+  if (ctx.roles === null) return ["合同按角色写 executor，但角色绑定解析器未加载：prepare 会拒绝"];
   let config: PyDict;
   try {
     config = repoConfig(repo);

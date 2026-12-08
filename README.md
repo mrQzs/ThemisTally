@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <code>调度器 2.12.0</code> · <code>桌面端 1.0.0</code> · TypeScript 内核（Bun 1.4.2）· Python 3.10+ 启动器 · Windows 实测（macOS / Linux 未实测）· Claude Code / Codex × Pi
+  <code>调度器 2.12.0</code> · <code>桌面端 1.0.0</code> · TypeScript + Bun 原生单文件程序（`themis.exe` / `quizs.exe`）· Broker v2 · Windows 实测（macOS / Linux 未实测）· Claude Code / Codex × Quizs / Pi
 </p>
 
 ---
@@ -62,8 +62,8 @@
 **做法**：把一件事拆给互不隶属的三方，它们之间只交接机器核对过的产物。
 
 - **规划端**（Claude Code 或 Codex）先调查仓库，再把目标、范围与验收命令写死成任务合同；派遣时合同被冻结，并记下哈希。
-- **执行器**（Pi）在独立的 worktree 里照合同实现，只能动合同允许的文件；验收用的测试它看得见，却改不了。
-- **调度器**（TypeScript 内核，跑在 Bun 上，入口 `scripts/pi_dispatch.py`）负责限时运行、取证与范围判定：
+- **执行器**（Quizs）在独立的 worktree 里照合同实现，只能动合同允许的文件；验收用的测试它看得见，却改不了。
+- **调度器**（TypeScript 原生单文件可执行程序 `themis.exe`，入口 `scripts/dispatch-pi.sh` 或直接运行 `themis`）负责限时运行、取证与范围判定：
   - 在“基线 + 候选补丁”的干净副本上，自己把合同检查重跑一遍；
   - 用变异检查确认这些测试真能抓住错误；
   - 落地之前，再在“分支末端 + 候选”这棵树上验一次，通过才快进。
@@ -76,11 +76,11 @@
 
 | 层 | 内容 | 状态 |
 |---|---|---|
-| 内核 | TypeScript，跑在 Bun 上（`ts/packages/`）：调度器、配置中心、只读命令、七端 hub 与桌面端的本机服务都由它执行。Python 只剩一层启动器和留作对照的参考实现，见[分层与运行时](#分层与运行时) | 现役：2026-11-06 起四项全部切到 TS |
-| 调度器 | 三方分工、任务合同、取证、机械门禁 G0–G6、验证后落地 | 已发布 2.12.0；之后实现换成 TS，行为不变 |
+| 内核 | TypeScript 原生单文件可执行程序（`themis.exe`、`quizs.exe`）及 Win32 原生辅助程序（`worktree-runner.exe`、`worktree-fs.exe`、`broker-pipe.exe`）：调度器、配置中心、只读命令、七端 hub 与桌面端本机服务全部由 TS 实现，Python 运行时与对照脚本已于第 ⑥ 步移除 | 现役：3.0 第 ⑥ 步完成 |
+| 调度器 | 三方分工、任务合同、取证、机械门禁 G0–G6、验证后落地 | 已发布 2.12.0；全量由 `@themis/dispatcher` 执行 |
 | 七端 hub | 一个主任务由七个岗位接力：规划、合同、战前门禁、一审、执行、战后门禁、终审。岗位之间只经内核校验过的信件往来，状态只由内核写 | 2026-10-19 起边跑边改，已迭代到第 244 轮；登记 105 个主任务，结项 104 个，T029 停下 |
-| 桌面端 | Electron 外壳、React 界面、只绑 127.0.0.1 的本机服务，Windows 安装包 | 1.0.0 已发布：T001–T105 落地，安装包已打出并在打包产物上复跑冒烟 |
-| Quizs | 自研的无头工人 CLI（独立仓库），逐步接替 pi | 协调人从第 145 轮起在 Quizs 上运行 |
+| 桌面端 | Electron 外壳、React 界面、只绑 127.0.0.1 的本机服务（`themis.exe ui`），Windows 安装包 | 1.0.0 已发布：T001–T105 落地，打包进原生可执行程序 |
+| Quizs + Broker v2 | 自研无头工人 CLI（`quizs.exe`）与共享凭证/限流管道（`broker-pipe.exe`），已集成于本机原生分发与桌面端 | 已替代 Python 启动器并逐步接替 pi |
 
 ### 七个角色
 
@@ -89,11 +89,11 @@
 | # | 角色 | 阶段 | 做什么 | 交什么 | 缺省载体 · 模型 |
 |---|---|---|---|---|---|
 | 1 | 调度代理端（协调人） | 全程 | 只管调度与例外 | 下一阶段的任务书与信件 | Quizs · deepseek-flash（high） |
-| 2 | 规划端 | 1 规划 | 把站主的任务拆成概要步骤，列出要核实的仓库外事实 | 规划报告 | claude · Claude Opus 5.5（max） |
-| 3 | 合同端 | 2 合同 | 把规划写成能机械验收的任务合同 | 任务合同 | pi · MiniMax-M3.1-Flash（high） |
-| 4 | 门禁端 | 3 战前门禁、6 战后门禁 | 执行之前写黑盒基准测试；执行之后写白盒测试与变异清单 | 基准测试；白盒测试与变异清单 | pi · GLM-5.3（high） |
-| 5 | 审核端 | 4 一审、7 终审 | 一审合同与测试；终审候选与证据 | 结论：通过，或返工并写明退回给谁 | pi · MiniMax-M3.1-Flash（max） |
-| 6 | 执行端 | 5 执行 | 只读合同，在独立 worktree 里写代码 | 候选补丁与执行报告 | 调度器（pi）· step-5-preview（high） |
+| 2 | 规划端 | 1 规划 | 把站主的任务拆成概要步骤，列出要核实的仓库外事实 | 规划报告 | Quizs · Claude Opus 5.5（max） |
+| 3 | 合同端 | 2 合同 | 把规划写成能机械验收的任务合同 | 任务合同 | Quizs · MiniMax-M3.1-Flash（high） |
+| 4 | 门禁端 | 3 战前门禁、6 战后门禁 | 执行之前写黑盒基准测试；执行之后写白盒测试与变异清单 | 基准测试；白盒测试与变异清单 | Quizs · GLM-5.3（high） |
+| 5 | 审核端 | 4 一审、7 终审 | 一审合同与测试；终审候选与证据 | 结论：通过，或返工并写明退回给谁 | Quizs · MiniMax-M3.1-Flash（max） |
+| 6 | 执行端 | 5 执行 | 只读合同，在独立 worktree 里写代码 | 候选补丁与执行报告 | 调度器（Quizs）· step-5-preview（high） |
 | 7 | JEV 端 | 3j、6j | 用固定题库筛查合同概述与执行概述 | 筛查判断，只给审核端参考 | 内核代办 · 决策插件（Jev） |
 
 **1. 调度代理端（协调人）**
@@ -101,7 +101,7 @@
 - 只做三件事：读信和工人的报告，写下一阶段的任务书，发信推进。代码、合同、测试一律不动。
 - 顺利的路径由内核代办，它只在例外时被唤醒：站主回了话；内核发来核验信或阻塞信；工人提问或阻塞；信里有“需协调人决定”的事；执行端的检查没过；审核结论缺失；内核想代办却过不了状态机的那一步；以及某一阶段的最后一次返工。
 - 它发的每一封信都要先过内核的状态机，条件不满足就被拒收，拒收原因写回给它。
-- 每个回合都开新会话，只有读工具，回合时限 600 秒；Quizs 起不来时，这一回合退回 pi，并记账。
+- 每个回合都开新会话，只有读工具，回合时限 600 秒。
 
 **2. 规划端**
 
@@ -135,7 +135,7 @@
 
 **6. 执行端**：这一端由内核代办。
 
-- 内核按顺序替它跑调度器的 `prepare`、`run`、`check --fresh`；真正动手写代码的是 Pi 上的执行模型，在独立的 worktree 里照合同实现。
+- 内核按顺序替它跑调度器的 `prepare`、`run`、`check --fresh`；真正动手写代码的是 Quizs 执行模型，在独立的 worktree 里照合同实现。
 - 它只读合同，看不到协调人的任务书；基准测试它看得见，可一改就被范围门禁拦下。
 - 执行报告里写的解读、合同矛盾、局限与未决问题，由内核转成给协调人的信。
 - 返工时在上一轮的候选上接着改：内核把上一轮的候选做成返工提交，作为新一版合同的基线。attempt 次数由合同的预算封顶。
@@ -226,7 +226,7 @@ W(E_1,\dots,E_k) \;=\; \sum_{i=1}^{k} W(E_i) .
   - 范围判定的结果 `scope.json`；
   - 事件流里的可疑命令，以及新增的跳过标记。
 - 执行报告排在材料优先级的最末：它只供复审对照（`interpretations`、`contract_conflicts`、`limitations`），在机械门禁里只作提示，不决定通过与否。
-- Pi 的退出码为 0 只是 G1 的必要条件，从来不是通过的依据。AGENTS.md 把这条写死了：“执行器的自述不能代替证据；进程退出码为 0 也不代表通过。”
+- 执行器的退出码为 0 只是 G1 的必要条件，从来不是通过的依据。AGENTS.md 把这条写死了：“执行器的自述不能代替证据；进程退出码为 0 也不代表通过。”
 
 《韩非子·显学》说“无参验而必之者，愚也”。换成这里的话：拿似然比接近 1 的东西下结论，等于只凭先验在赌。
 
@@ -545,8 +545,7 @@ p_{u} \;=\; 1 - 0.05^{1/1625} \;\approx\; 0.18\% .
 
 **落实**：
 
-- 选择文件 `scripts/kernel-impl.json` 指向 `ts` 之后，依赖没装、PATH 上找不到 Bun、或者找到的 Bun 不是装依赖时的那一个，命令一律报错，不退回 Python（这是迁移计划里定下的“不回退”）。
-- 真需要替补的地方就显式记账：协调人的 Quizs 资格证书过期，或者相关文件没设全，这一回合就退回 pi；回合摘要里记 `quizs_fallback`，`result.json` 里记实际用的绑定 `binding_profile`。替补保住了可用性，记账保住了可归因。
+- 第 ⑥ 步完成并撤掉 Python 运行时与对照脚本后，内核与原生单文件程序（`themis.exe`、`quizs.exe`）直接启动执行，不再依赖系统 Python，也不回退到旧实现。
 
 ### 这些论证不保证什么
 
@@ -560,52 +559,33 @@ p_{u} \;=\; 1 - 0.05^{1/1625} \;\approx\; 0.18\% .
 
 ### 分层与运行时
 
-内核用 TypeScript 写成，跑在 Bun 上（`ts/packages/`）；Python 只留下最外面一层启动器，和一套留作对照的参考实现。
+内核全部用 TypeScript 写成，第 ⑥ 步撤掉 Python 运行时与参考实现后，可直接以源代码跑在 Bun 1.4.2 上，或由 `bun build --compile` 编成单文件可执行程序 `themis.exe` / `quizs.exe`（附带本地资产嵌包与原生 Win32 辅助程序 `worktree-runner.exe`、`worktree-fs.exe`、`broker-pipe.exe`）：
 
 ```mermaid
 flowchart TB
-    U["规划端 · 站主 · 桌面外壳"] -->|"命令行"| L["Python 启动器<br/>scripts/pi_dispatch.py · scripts/kit_hub.py"]
-    L -->|"起 Bun 进程，交出解析好的参数"| CLI["@themis/cli"]
-    CLI --> D["@themis/dispatcher<br/>调度、取证、门禁、落地、只读命令"]
-    CLI --> C["@themis/config<br/>配置中心与插件"]
+    U["规划端 · 站主 · 桌面外壳"] -->|"CLI / scripts/dispatch-pi.sh"| CLI["@themis/cli (themis.exe)"]
+    CLI --> D["@themis/dispatcher<br/>调度、取证、门禁、落地、只读命令、install/update"]
+    CLI --> C["@themis/config<br/>配置中心（含 secret set）、角色与插件"]
     CLI --> H["@themis/hub<br/>七端内核"]
     CLI --> UI["@themis/ui<br/>桌面端本机服务"]
-    D --> B["@themis/base<br/>共享基础"]
+    D --> B["@themis/base<br/>bun:ffi 原生绑定与基础库"]
     C --> B
     H --> B
     UI --> B
 ```
 
-**启动器只做三件事**：
-
-1. 解析参数。`-h` 与用法错误由它当场回答，所以命令行的写法与报错和以前逐字相同。
-2. 核对选择文件 `scripts/kernel-impl.json`、TS 入口、装好戳记与依赖哈希，以及 PATH 上的 Bun 是不是装依赖时的那一个。任何一项不满足就报错，不退回 Python（原理 12）。
-3. 起一个 Bun 进程，把解析好的参数经 `--pyargs-b64` 交给 `ts/packages/cli/src/main.ts`。之后的事都由 TS 做。
-
-本仓库的选择文件里，`readonly`、`config`、`dispatcher`、`hub` 四项都指向 `ts`；`ui` 则只有 TS 这一种实现。
-
 | TS 包 | 内容 |
 |---|---|
-| `@themis/cli` | TS 的唯一入口：接启动器交来的参数，分派给各包 |
+| `@themis/cli` | 原生 TS 唯一入口（编译为 `themis.exe`）：参数解析、资产嵌包回退、`install/update/check` 与子命令路由 |
 | `@themis/dispatcher` | 调度器：合同、prepare、run、取证、check、mutate、门禁、integrate，以及 `status`、`logs` 等只读命令 |
-| `@themis/config` | 配置中心（含七端岗位绑定 `config hub`）与插件管理 |
+| `@themis/config` | 配置中心（含 `config secret set`、七端岗位绑定 `config hub`）与插件管理 |
 | `@themis/hub` | 七端 hub 内核：信箱、状态机、回合、审计、落地 |
 | `@themis/ui` | 桌面端的本机服务 |
-| `@themis/base` | 共享基础：publish、pyjson、locks、jsonl、secrets、进程监督，以及照 Python 语义写的读写、正则与 JSON |
-| `@themis/contracts` | 两套实现的对照契约与影子重放工具 |
+| `@themis/base` | 共享基础：publish、pyjson、locks、jsonl、secrets、进程监督（Win32 `bun:ffi` / POSIX） |
+| `@themis/quizs-*` | Quizs 工人 CLI（编译为 `quizs.exe`）及 Broker v2 共享凭证与限流客户端 |
+| `@themis/contracts` | 行为契约与回归验证套件 |
 
-**还留在 Python 的部分**：
-
-| 部分 | 说明 |
-|---|---|
-| 启动器 | 上面三件事 |
-| `config secret set` | 一次性本机网页或隐藏输入，把凭据值直接存进系统凭据库。迁移时留在 Python，是唯一还由 Python 执行的子命令 |
-| `kit_install.py` | 把 kit 装进或更新到目标仓库 |
-| 装进目标仓库的 kit | 不带 `ts/` 与选择文件，全部走 Python 实现；它的行为与 TS 内核由契约测试逐字节对照 |
-| 参考实现 | `scripts/` 下其余的 Python 模块：契约测试拿它逐字节对照 TS |
-| 门禁测试 | hub 的门禁端用 pytest 写测试，内核用 pytest 收集与运行（`tests/test_gate_t0*.py`），和内核用什么语言无关 |
-
-**迁移进度**（计划见 [TS 迁移](docs/themis-tally-3.0-ts迁移.md)）。这次迁移只换实现语言，不改行为：三方分工、合同格式、证据布局、门禁 G0–G6、七端的阶段与信件协议都保持原样。两套实现由 `ts/packages/contracts/` 的契约测试逐字节对照（原理 11）；在第 ⑥ 步之前，要改内核行为就得两边一起改。
+**迁移进度**（计划见 [TS 迁移](docs/themis-tally-3.0-ts迁移.md)）：
 
 | 步 | 内容 | 状态 |
 |---|---|---|
@@ -614,7 +594,7 @@ flowchart TB
 | ③ | 配置中心 | 已切到 TS（第 122 轮） |
 | ④ | 证据与门禁（调度器） | 已切到 TS（第 129 轮），验收片 T024 |
 | ⑤ | 七端 hub 内核 | 已切到 TS（2026-11-06），验收片 T026 |
-| ⑥ | 撤掉 Python：删掉 Python 模块，移植 `secret set`，`dispatch-pi.sh` 直接调用 `bun build --compile` 打出的单文件程序，`kit_install` 换成最终形态 | 未开始 |
+| ⑥ | 撤掉 Python：删掉 Python 运行时与对照脚本，完成原生 `config secret set` 与 `install/update/check`，`dispatch-pi.sh`、`hub` 与桌面端直接运行 `themis.exe` / `quizs.exe` 单文件程序 | 完成 |
 
 **平台**：开发机只有 Windows。TS 内核的 POSIX 路径（进程组与信号、文件锁、发布时的硬链接）已经写了，但没有在 macOS、Linux 上实机验证过。
 
@@ -623,13 +603,13 @@ flowchart TB
 | 角色 | 由谁担任 | 职责 |
 |---|---|---|
 | **规划端** | Claude Code 或 Codex 会话 | 调查仓库、决定设计、写任务合同、复审与验收 |
-| **执行器** | Pi（`@earendil-works/pi-coding-agent`） | 在独立 worktree 中按合同实现，不扩展目标 |
-| **调度器** | TS 内核的 `@themis/dispatcher`，入口 `scripts/pi_dispatch.py` | 启动、限时、取证、范围判定与门禁 |
+| **执行器** | Quizs（`quizs.exe`） | 在独立 worktree 中按合同实现，不扩展目标 |
+| **调度器** | TS 内核 `@themis/dispatcher`（`themis.exe` / `scripts/dispatch-pi.sh`） | 启动、限时、取证、范围判定与门禁 |
 
 ```mermaid
 flowchart LR
     A["规划端<br/>Claude Code / Codex"] -- "任务合同<br/>.agent/plans/" --> B["调度器<br/>TS 内核（Bun）"]
-    B -- "独立 worktree<br/>限时运行" --> C["执行器<br/>Pi"]
+    B -- "独立 worktree<br/>限时运行" --> C["执行器<br/>Quizs"]
     C -- "候选补丁<br/>事件流" --> B
     B -- "证据、重跑检查<br/>变异结果" --> A
     A -- "verdict / integrate" --> D[("仓库")]
@@ -724,16 +704,16 @@ flowchart LR
 - **站主随时可以往分支上提交**：先经 `exclusive` 拿到落地锁再提交；提交之后内核会自动跑一遍门禁回归与落地预演（`owner-sweep`）。
 - **花费**：hub 的每个回合都会调用模型、产生费用，所以只在用户明确要求时启动。`task new` 的 `--cap-usd`、`--cap-tokens` 给主任务设上限，快到时内核扣住，并写信给站主。
 
-**缺省名册**（`ts/packages/hub/src/constants.ts` 的 `ROSTER`；Python 参考实现里的同一份在 `scripts/kit_hub.py`，两份由契约逐项核对）：
+**缺省名册**（`ts/packages/hub/src/constants.ts` 的 `ROSTER`）：
 
 | 岗位 | 名册里的名字 | 载体 | 缺省模型 · 思考档位 | 工具 | 回合时限 | 工作目录 |
 |---|---|---|---|---|---|---|
-| 协调人（调度代理端） | `womovie-c8` | Quizs，起不来时退回 pi | deepseek-flash · high | read、grep、find、ls | 600 秒 | 任务基线（只读） |
-| 规划端 | `planner-opus` | claude | Claude Opus 5.5 · max | Read、Grep、Glob；Bash 只许 `npm view` | 2400 秒 | 任务基线（只读） |
-| 合同端 | `contract-glm` | pi | MiniMax-M3.1-Flash · high | read、grep、find、ls | 2400 秒 | 任务基线（只读） |
-| 门禁端 | `gate-sonnet` | pi | GLM-5.3 · high | read、grep、find、ls、edit、write、bash；守卫拦住工作目录之外的写入 | 2400 秒 | 战前：门禁草稿；战后：候选 |
-| 审核端 | `audit-sonnet` | pi | MiniMax-M3.1-Flash · max | read、grep、find、ls | 2400 秒 | 一审：门禁草稿；终审：候选（只读） |
-| 执行端 | `exec-step` | 调度器（pi） | step-5-preview · high | 按合同 | 按合同的预算 | attempt 的独立 worktree |
+| 协调人（调度代理端） | `womovie-c8` | Quizs | deepseek-flash · high | read、grep、find、ls | 600 秒 | 任务基线（只读） |
+| 规划端 | `planner-opus` | Quizs | Claude Opus 5.5 · max | read、grep、find、ls | 2400 秒 | 任务基线（只读） |
+| 合同端 | `contract-glm` | Quizs | MiniMax-M3.1-Flash · high | read、grep、find、ls | 2400 秒 | 任务基线（只读） |
+| 门禁端 | `gate-sonnet` | Quizs | GLM-5.3 · high | read、grep、find、ls、edit、write、bash；守卫拦住工作目录之外的写入 | 2400 秒 | 战前：门禁草稿；战后：候选 |
+| 审核端 | `audit-sonnet` | Quizs | MiniMax-M3.1-Flash · max | read、grep、find、ls | 2400 秒 | 一审：门禁草稿；终审：候选（只读） |
+| 执行端 | `exec-step` | 调度器（Quizs） | step-5-preview · high | 按合同 | 按合同的预算 | attempt 的独立 worktree |
 | JEV 端 | `jev-judge` | 内核代办（决策插件） | 决策插件的配置 | — | — | — |
 
 名册里的名字是历史遗留（比如 `gate-sonnet` 现在跑的是 GLM-5.3）；配置中心里绑定了的岗位以绑定为准，没绑的照名册的缺省。
@@ -741,12 +721,12 @@ flowchart LR
 写代码的（执行端）、写测试的（门禁端）、审代码的（审核端）、做规划的（规划端）分属四个不同厂商的模型，这是原理 2 里“让门禁不相关”的一部分。各岗位用哪个运行时、模型与档位，可以在配置中心里改（`config hub`，见[配置](#配置)），也可以在桌面端的“七端岗位”页里改；工具、时限与工作目录属于安全边界，留在内核里，不可配置。换模型或思考档位要征得用户同意。
 
 ```bash
-python scripts/kit_hub.py init                                   # 建信箱目录
-python scripts/kit_hub.py task new T001 --slug <短名> --title <标题> --brief <任务书.md>   # 登记主任务，任务信投给协调人
-python scripts/kit_hub.py run                                    # 调度循环，放后台运行；一段时间没有事可做就退出
-python scripts/kit_hub.py status                                 # 主任务与信箱概况
-python scripts/kit_hub.py take                                   # 站主收信（--peek 只看）
-python scripts/kit_hub.py send T001 --type 回复 --file <回复.md>   # 站主回复协调人
+themis hub init                                   # 建信箱目录
+themis hub task new T001 --slug <短名> --title <标题> --brief <任务书.md>   # 登记主任务，任务信投给协调人
+themis hub run                                    # 调度循环，放后台运行；一段时间没有事可做就退出
+themis hub status                                 # 主任务与信箱概况
+themis hub take                                   # 站主收信（--peek 只看）
+themis hub send T001 --type 回复 --file <回复.md>   # 站主回复协调人
 ```
 
 hub 的全部命令见[命令参考](#命令参考)。
@@ -757,10 +737,10 @@ hub 的全部命令见[命令参考](#命令参考)。
 
 | 目录 | 内容 |
 |---|---|
-| `ts/packages/ui` | 本机服务：Bun 运行，只绑 127.0.0.1，是桌面端唯一的后端，也是安全边界。经 `pi_dispatch.py ui` 启动，只由桌面外壳调用 |
-| `desktop/shell` | Electron 外壳：找到 Python 来跑启动器，起本机服务、校验握手、开窗口；不带参数启动时进外壳页（首次启动、设置、服务状态与恢复）；托盘、单实例、外观（主题与密度） |
+| `ts/packages/ui` | 本机服务：跑在 Bun 或编译后的 `themis.exe` 内，只绑 127.0.0.1，是桌面端唯一的后端，也是安全边界。经 `themis.exe ui` 启动，只由桌面外壳调用 |
+| `desktop/shell` | Electron 外壳：起 `resources/service/themis.exe ui`、校验握手、开窗口；不带参数启动时进外壳页（首次启动、设置、服务状态与恢复）；托盘、单实例、外观（主题与密度） |
 | `desktop/web` | 界面：React 18 + TypeScript + Vite |
-| `desktop/installer` | Windows 安装包（NSIS）：带前端资源、字体、图标与打包好的本机服务；版本号读 `desktop/shell/package.json` |
+| `desktop/installer` | Windows 安装包（NSIS）：带前端资源、字体、图标与编译打包的 5 个原生程序（`themis.exe`、`quizs.exe`、`worktree-runner.exe`、`worktree-fs.exe`、`broker-pipe.exe`）；版本号读 `desktop/shell/package.json` |
 
 **本机服务的安全基线**：
 
@@ -775,12 +755,10 @@ hub 的全部命令见[命令参考](#命令参考)。
 
 ### Quizs 工人运行时
 
-Quizs 是自研的无头工人 CLI（独立仓库，TypeScript + Bun），用来逐步接替 pi，充当 hub 的工人运行时。
+Quizs 是自研的无头工人 CLI（TypeScript + Bun，`quizs.exe`）与 Broker v2 客户端，第 ⑥ 步已全面接管 hub 各岗位及调度器执行端。
 
-- **现状**：协调人从第 145 轮起就跑在 Quizs 上，模型不变（deepseek-flash）；其余岗位还在 pi 上。
-- **回合**：输入先冻成只读快照；交差是回合末尾的一个 JSON 块，内核照岗位 schema 核验，没过就带着原因当场重交一次。
-- **真实请求要三份文件**：每回合一份新的 live plan、提供方档案、资格证书（24 小时有效，绑定构建）。环境变量 `QUIZS_CMD`、`QUIZS_LIVE_PLAN`、`QUIZS_PROVIDER_PROFILE`、`QUIZS_QUALIFICATION` 没设全，或者证书撑不完这一回合，这一回合就退回 pi，并记账（原理 12）。
-- **离线重放**：30 个历史协调人回合里交付了 25 个；没交的 5 个都是交差格式与预算问题，第 144、145 轮已经改掉，没有一个是缺上下文。
+- **回合**：输入先冻成只读快照；交差是回合末尾的结构化结果，内核照岗位 schema 核验。
+- **真实请求与凭证**：由 Broker v2（`broker-pipe.exe`）管理提供方凭证与限流，`quizs doctor` 与 `quizs providers list` 用于只读检查运行就绪状态。
 
 ## 现状与实测数据
 
@@ -818,14 +796,13 @@ Quizs 是自研的无头工人 CLI（独立仓库，TypeScript + Bun），用来
 
 | 组件 | 要求 |
 |---|---|
-| Bun | 1.4.2（`ts/package.json` 固定的版本）：内核的运行时，调度器、配置中心、七端 hub 与桌面端的本机服务都由它运行。依赖在 `ts/` 下用 `bun install --frozen-lockfile` 安装。装进目标仓库的 kit 走 Python 实现，不需要 |
-| Python | 3.10 及以上：启动器、`config secret set`、`kit_install` 与门禁测试（pytest）要用。装进目标仓库的 kit 全部走 Python 实现（调度器主体兼容 3.8；`config` 子命令和决策插件重写锁文件需要 3.10） |
+| Bun | 1.4.2（`ts/package.json` 固定的版本）：源码开发、编译 `themis.exe` / `quizs.exe` 单文件可执行程序与运行 TS 测试需要；使用编译好的单文件可执行程序时，目标机器无需安装 Bun |
 | Git | 2.40 及以上：`integrate` 用 `git merge-tree --write-tree` 预演合并；还要支持 `git worktree` |
 | 操作系统 | Windows 上实测。TS 内核的 POSIX 路径已经写了，没有在 macOS、Linux 上实机验证 |
-| Bash | 可选。Windows 上可用 Git Bash；没有 `bash` 时用 `python scripts/pi_dispatch.py <子命令>`，与 `bash scripts/dispatch-pi.sh <子命令>` 等价 |
-| Pi 执行器 | `@earendil-works/pi-coding-agent`（需要 Node.js）；也可以用环境变量 `PI_DISPATCH_PI_CMD` 指定调用方式，按角色写的合同还可以用本机文件 `.agent/dispatch.local.json` 给出命令（见[配置](#配置)） |
+| Bash | 可选。Windows 上可用 Git Bash；没有 `bash` 时直接运行 `themis.exe <子命令>`，与 `bash scripts/dispatch-pi.sh <子命令>` 等价 |
+| Quizs 执行器 | `quizs.exe`（与 `themis.exe` 同包编译或随 `install` 发放），按角色写的合同也可用 `.agent/dispatch.local.json` 指定命令行 |
 | 规划端 | Claude Code（2.1.277 起原生读取 `AGENTS.md`）或 Codex CLI |
-| 七端 hub（可选） | 名册各岗位用到的 CLI 都要装好并登录：`claude`（规划端）与 `pi`（合同、门禁、审核、执行）。协调人缺省走 Quizs，相关环境变量没设全时退回 `pi` |
+| 七端 hub（可选） | 全部六个活跃岗位默认使用 `quizs`，凭证经 Broker v2 / 系统凭据库提供 |
 | 桌面端（可选） | Node.js 与 npm：Electron 外壳与界面的安装、构建 |
 
 ## 快速开始
@@ -842,32 +819,30 @@ git clone https://github.com/mrQzs/ThemisTally.git
 
 两种接法选一种就行。
 
-**接法一：直接用 ThemisTally 目录**。目标仓库里什么都不用复制，跑的是 TS 内核（见[分层与运行时](#分层与运行时)）。第一次要先装依赖，需要 Bun 1.4.2：
+**接法一：编译或直接运行本仓库的 `themis.exe`**（或开发态 `bun run ts/packages/cli/src/main.ts`）：
 
 ```bash
 cd <ThemisTally>/ts && bun install --frozen-lockfile
+cd .. && bun ts/tools/build-native.mjs && bun ts/tools/build-executables.mjs
 cd <目标仓库>
-python <ThemisTally>/scripts/pi_dispatch.py doctor
+<ThemisTally>/dist/themis.exe doctor
 ```
 
-依赖没装、或者 PATH 上找不到 Bun，命令会直接报错并说明缺什么，不会悄悄改用 Python 实现。
-
-目标仓库这边只要有 `.agent/` 目录，再把 `gitignore.append.txt` 里的规则补进 `.gitignore`：`.agent/runs/`，以及配置中心留在本机的状态（`dispatch.local.json`、`config-history/`、`audit/`、`.config.lock/`）。目标仓库里没有 `scripts/`，所以后文写成 `bash scripts/dispatch-pi.sh <子命令>` 的地方，都要换成 `python <ThemisTally>/scripts/pi_dispatch.py <子命令>`。
+目标仓库这边只要有 `.agent/` 目录，再把 `gitignore.append.txt` 里的规则补进 `.gitignore`：`.agent/runs/`，以及配置中心留在本机的状态（`dispatch.local.json`、`config-history/`、`audit/`、`.config.lock/`）。
 
 **接法二：把 kit 装进目标仓库**。装完之后，技能里写的 `bash scripts/dispatch-pi.sh …` 可以原样执行：
 
 ```bash
-python <ThemisTally>/scripts/kit_install.py check   <目标仓库>
-python <ThemisTally>/scripts/kit_install.py install <目标仓库>   # 首次安装
-python <ThemisTally>/scripts/kit_install.py update  <目标仓库>   # 按安装记录更新
+<ThemisTally>/dist/themis.exe check   <目标仓库>
+<ThemisTally>/dist/themis.exe install <目标仓库>   # 首次安装
+<ThemisTally>/dist/themis.exe update  <目标仓库>   # 按安装记录更新
 ```
 
-- 装进去的是调度器、它加载的模块、决策插件、四个技能（连同 Claude Code 的副本）和示例，一律按字节复制；装了什么记在 `.agent/kit-install.json`。
+- 装进去的是编译好的 `{themis,quizs,worktree-runner,worktree-fs,broker-pipe}.exe`、`scripts/dispatch-pi.sh`、`scripts/hub/**`、决策插件（`plugins/decisions/**`）、四个技能与示例；装了什么记在 `.agent/kit-install.json`。
 - 目标仓库已有的 `AGENTS.md` 不会被改动，需要手工合并的章节会在输出里列出来。
 - 你在本地改过的文件不会被覆盖；确实要覆盖时加 `--force`，原文件先备份到 `.agent/kit-backup/<时间>/`。
 - `.gitignore` 与 `.gitattributes` 只补上缺的规则，不动已有的（规则见 `gitignore.append.txt`、`gitattributes.append.txt`）。
 - 装完跑 `doctor`，它会报告目录布局对不对、缺了哪些文件、安装之后又被改过什么。
-- 选择文件 `scripts/kernel-impl.json`、`ts/`、七端 hub 与桌面端都不随 kit 走：装进目标仓库的 kit 一律由 Python 实现执行，用不着 Bun；它与 TS 内核的行为由契约测试逐字节对照。
 
 ### 3. 核验环境
 
@@ -899,9 +874,9 @@ bash scripts/dispatch-pi.sh integrate <run-dir>       # 验证后落地：末端
 
 ## 命令参考
 
-调度命令有两种等价的写法：`bash scripts/dispatch-pi.sh <子命令>` 或 `python scripts/pi_dispatch.py <子命令>`；按“接法一”接入时写成 `python <ThemisTally>/scripts/pi_dispatch.py <子命令>`。每个命令的完整参数看 `--help`。
+调度命令有两种等价的写法：`bash scripts/dispatch-pi.sh <子命令>` 或直接运行 `themis <子命令>`（`dist/themis.exe` 或 `bun run ts/packages/cli/src/main.ts`）。每个命令的完整参数看 `--help`。
 
-在本仓库里，除 `config secret set` 之外，下面这些命令都由 TS 内核执行，Python 启动器只管解析参数、回答 `-h` 和用法错误；装进目标仓库的 kit 则全部由 Python 实现执行。
+自第 ⑥ 步起，以下全部命令（含 `config secret set`、`install` / `update` / `check` 与 `hub`）均由 TS 原生 CLI 执行，不再依赖 Python 运行时。
 
 **调度器**：
 
@@ -934,7 +909,7 @@ bash scripts/dispatch-pi.sh integrate <run-dir>       # 验证后落地：末端
 | | `sync-adapters` | 把 `.agents/skills` 中的技能复制到 `.claude/skills` |
 | 桌面端 | `ui` | 桌面端的本机服务，只由桌面外壳启动（只有 TS 实现） |
 
-**七端 hub**（`python scripts/kit_hub.py <子命令>`）：
+**七端 hub**（`themis hub <子命令>`）：
 
 | 命令 | 作用 |
 |---|---|
@@ -972,15 +947,15 @@ bash scripts/dispatch-pi.sh config secret set <环境变量名> # 把凭据直�
 - 凭据的值，配置管理器既不打印也不记录；`secret check <环境变量名>` 只告诉你它在哪一层被找到。
 - 配置与本机文件里只写环境变量名，值交给 `config secret set` 存。配置里一旦出现疑似凭据（键名或取值长得像凭据、令牌），调度器整份拒绝读取；改掉之前 `prepare`、`run`、`metrics` 等命令都不执行，`config show` 与 `config validate` 只指出位置，不显示取值。
 - 仓库里放一个 `.agent/DECISIONS_OFF` 文件，决策插件就一票否决，等于关掉。
-- 插件的启用与权限记在配置的 `plugins` 段（`enabled`、`allowed_permissions`，缺省不限制），用 `plugins enable|disable` 改。从 kit 目录运行时内置插件全部可用；`kit_install` 装进目标仓库时只发放决策插件（`plugins/decisions/**`），`plugins list` 在目标仓库里也就只列得出它，配置里写了别的插件时，`plugins verify` 会报“列入但未安装”。
+- 插件的启用与权限记在配置的 `plugins` 段（`enabled`、`allowed_permissions`，缺省不限制），用 `plugins enable|disable` 改。从 kit 目录运行时内置插件全部可用；`themis install` 装进目标仓库时只发放决策插件（`plugins/decisions/**`），`plugins list` 在目标仓库里也就只列得出它，配置里写了别的插件时，`plugins verify` 会报“列入但未安装”。
 
-执行模型缺省用 Step 系列，思考级别 `high`。provider 与 model 要和 `.agent/environment.md` 以及 `pi --list-models` 里的 ID 一字不差。
+执行模型缺省用 Step 系列，思考级别 `high`。provider 与 model 要和 `.agent/environment.md` 以及 `quizs` / `config models` 中的 ID 一字不差。
 
 **角色绑定**（3.0 第二轮）：
 
 ```bash
-bash scripts/dispatch-pi.sh config runtime scan --add              # 在 PATH 上找 pi、claude、codex、opencode 并登记
-bash scripts/dispatch-pi.sh config profile add step --runtime pi --model step/step-5-preview --thinking high
+bash scripts/dispatch-pi.sh config runtime scan --add              # 在 PATH 上找 quizs、claude、codex、opencode 并登记
+bash scripts/dispatch-pi.sh config profile add step --runtime quizs --model step/step-5-preview --thinking high
 bash scripts/dispatch-pi.sh config role set execution step         # 按角色写的合同（role:execution）用它
 bash scripts/dispatch-pi.sh config doctor                          # 每个角色的就绪总览，不调用模型
 bash scripts/dispatch-pi.sh config doctor --record <task-id>.v<N>   # 重试已派遣过的版本前：按它的版本记录核验
@@ -988,7 +963,7 @@ bash scripts/dispatch-pi.sh config preset save default             # 方案：sa
 ```
 
 - 合同的 executor 写成 `role:execution`（JSON 写 `{"role": "execution", …}`）时，执行模型取自绑定；第一次 prepare 把当时的绑定记进 `.agent/runs/<task>/binding-v<N>.json`，这个版本之后的几次 attempt 都沿用它。合同里写死模型的，仍以合同为准。
-- 本机 CLI 的路径只写进不提交的 `.agent/dispatch.local.json`（`config runtime add <id> --adapter pi --command '["<程序>"]'`，路径用绝对路径）；提交进仓库的配置里只有适配器名。
+- 本机 CLI 的路径只写进不提交的 `.agent/dispatch.local.json`（`config runtime add <id> --adapter quizs --command '["<程序>"]'`，路径用绝对路径）；提交进仓库的配置里只有适配器名。
 - 动绑定（`role set`、`hub set`、`preset use`、`profile edit`）就是换执行模型，得先征得用户同意。已经留下版本记录的合同不受影响，要出新版本才会用上新的绑定。
 
 **七端岗位绑定**（第 154 轮，设计见 [模型配置](docs/themis-tally-3.0-模型配置.md)）：
@@ -1008,12 +983,9 @@ bash scripts/dispatch-pi.sh config hub letters --task <T> --json              # 
 
   | 岗位 | 允许的适配器 |
   |---|---|
-  | coordinator | `quizs`、`pi` |
-  | planner | `claude-code` |
-  | contract、gate、audit | `pi` |
-  | exec | `pi`（经调度器） |
+  | `coordinator`、`planner`、`contract`、`gate`、`audit`、`exec` | `quizs` |
 
-  同一个载体里换模型、换档位现在就能配；`fallback` 只给跑在 Quizs 上的岗位用，替补本身不能再是 Quizs。
+  同一个载体里换模型、换档位现在就能配；`fallback` 不能再指向同类受限载体。
 
 ## 规划端适配
 
@@ -1058,21 +1030,13 @@ ThemisTally/
 ├── 设计文档_修订完整版.md      # v2 目标规范（THEMIS-DESIGN-002）
 ├── 证明文档_修订完整版.md      # v2 证明、反例与验证（THEMIS-PROOF-002）
 ├── ts/                        # 内核：TypeScript 工作区（Bun）
-│   ├── packages/              # cli（入口）、dispatcher、config、hub、ui（本机服务）、base；contracts：两套实现的对照契约
+│   ├── packages/              # cli（入口）、dispatcher、config、hub、ui（本机服务）、base、broker、quizs-*、contracts
 │   ├── mutations/             # 变异清单
-│   └── tools/                 # 装好戳记、hub 存活检查等工具
+│   └── tools/                 # embed-assets、build-executables、build-native、build-identity 等构建脚本
+├── dist/                      # 编译输出的原生可执行程序（themis.exe、quizs.exe、native/*.exe）
 ├── scripts/
-│   ├── pi_dispatch.py         # 启动器：解析参数，转交 TS 内核；也是调度器的 Python 参考实现
-│   ├── dispatch-pi.sh         # Bash 入口，自动寻找可用的 Python
-│   ├── kernel-impl.json       # 选择文件：各组件用 TS 还是 Python 实现（本仓库全是 ts）
-│   ├── kit_hub.py             # 七端 hub 的启动器与 Python 参考实现
-│   ├── hub/                   # 岗位提示词模板、pi 的交差工具与守卫（TS）、岗位 schema、JEV 题库
-│   ├── kit_install.py         # 安装 / 更新到目标仓库（Python）
-│   ├── kit_config.py          # 配置管理器的 Python 参考实现；config secret set 只在这里
-│   ├── kit_roles.py           # 角色绑定与配置中心的 Python 参考实现（含 config hub）
-│   ├── kit_logs.py            # 日志管理的 Python 参考实现
-│   ├── kit_plugins.py         # 插件管理的 Python 参考实现
-│   └── codekit/               # Python 参考实现加载的模块
+│   ├── dispatch-pi.sh         # POSIX 包装入口：转发至 sibling/dist themis 或 bun CLI
+│   └── hub/                   # 岗位提示词模板、交差工具与守卫（TS）、岗位 schema、JEV 题库
 ├── .agents/skills/            # 四个技能的唯一来源
 ├── .claude/                   # Claude Code 适配：技能副本、pi-reviewer 子代理、权限示例
 ├── .codex/                    # Codex 配置示例
@@ -1085,7 +1049,7 @@ ThemisTally/
 │   ├── web/                   # 桌面端的界面（React + Vite）
 │   └── installer/             # Windows 安装包（NSIS）的构建与校验
 ├── docs/                      # 各版本的设计说明、界面设计稿与资料
-├── tests/                     # Python 测试：参考实现的测试，以及各结项任务留下的门禁基准 test_gate_t0*.py
+├── tests/                     # 归档的永久门禁基准测试 test_gate_t0*.py（按需以 pytest 运行）
 ├── gitignore.append.txt       # 安装时追加到目标仓库 .gitignore 的规则
 └── gitattributes.append.txt   # 安装时追加到目标仓库 .gitattributes 的规则
 ```
@@ -1095,7 +1059,7 @@ ThemisTally/
 ## 安全须知
 
 > [!WARNING]
-> 调度器**不是**安全沙箱。Pi、setup 和检查命令用的都是调用者的操作系统账户，证据目录和主工作区也在同一个账户下，同账户里的进程改得了它们。要无人值守地跑、或者处理不可信的输入，就得放进容器、虚拟机或受控沙箱，并且让保存证据的账户是执行器写不进去的。
+> 调度器**不是**安全沙箱。执行器、setup 和检查命令用的都是调用者的操作系统账户，证据目录和主工作区也在同一个账户下，同账户里的进程改得了它们。要无人值守地跑、或者处理不可信的输入，就得放进容器、虚拟机或受控沙箱，并且让保存证据的账户是执行器写不进去的。
 
 - `.agent/runs/` 里的证据只读：不提交、不删除、不编辑。
 - 七端 hub 的工人用的同样是调用者的账户，每个回合都调用模型、都花钱；给主任务设上限用 `task new` 的 `--cap-usd`、`--cap-tokens`。
@@ -1109,26 +1073,19 @@ ThemisTally/
 
 ```bash
 cd ts
-bun install --frozen-lockfile   # 装依赖并写装好戳记，启动器靠它确认 TS 实现可用
+bun install --frozen-lockfile
 bun run typecheck               # tsc -p tsconfig.json
-bun run test                    # vitest run：单元测试，以及 Python 与 TS 两套实现的对照契约
+bun run test                    # vitest run：单元测试与 TS 契约套件
+cd ..
+bun ts/tools/build-native.mjs        # 编译 Win32 原生辅助程序（worktree-runner/worktree-fs/broker-pipe）
+bun ts/tools/build-executables.mjs   # 生成资产嵌包并编译单文件可执行程序（themis.exe / quizs.exe）
 ```
 
 - 全量契约跑起来慢，可以给 vitest 传路径前缀、只跑其中一块，例如 `bun run test packages/contracts/test/hub-`。
-- 内核文件与 HEAD 不一致时，`kit_hub.py run` 缺省不启动（`--allow-dirty-kernel` 可以放行）；所以那些要起真 hub 的契约（比如 `hub-handoff`），得等内核改动提交之后才跑。
+- 内核文件与 HEAD 不一致时，`themis hub run` 缺省不启动（`--allow-dirty-kernel` 可以放行）；所以那些要起真 hub 的契约，得等内核改动提交之后才跑。
 - 变异清单放在 `ts/mutations/`；`packages/contracts/test/mutation-specs.test.ts` 会核对每条变异的原文还在不在目标文件里。
 
-**Python**（参考实现、启动器与门禁基准）：测试用 `unittest` 写、拿 pytest 跑，在仓库根目录执行：
-
-```bash
-python -m pytest tests --basetemp=<仓库之外的专用目录>/pytest
-```
-
-- `--basetemp` 必须指到**任何 Git 仓库之外**的专用目录，比如在系统临时目录下新建一个。`tests/test_kernel_impl.py` 里有两条用例要求临时目录不在仓库里，放到本仓库的 `.agent/runs/` 下会多出两条假失败。pytest 不会替你建上级目录，而且每次运行前都会清空 basetemp。
-- 全量测试很花时间，日常改动先跑相关的几个文件；内存紧张时一个文件一个文件地跑。hub 正在运行时，别把全量和它的门禁回归、基线检查叠在一起。
-- `tests/test_dispatch.py` 也可以当脚本直接跑（`python tests/test_dispatch.py`，约 5 分钟）：它把场景一个个打印出来，最后一行是检查数与失败数。
-- 本机设了 `TYPESAFE_API_KEY` 的话，个别决策插件的测试会读到它而失败，跑之前先清掉这个环境变量。
-- Python 环境里要是装了名字叫 `tests` 的第三方包，它会遮住仓库自己的 `tests/`，换个干净的环境。
+**归档门禁基准**（`tests/test_gate_t*_baseline.py`）：按需在目标门禁环境用 pytest 运行，第 ⑥ 步起主仓库运行时与 CLI 均不再依赖 Python。
 
 **桌面端**：`desktop/web` 和 `desktop/shell` 各自 `npm ci` 之后 `npm test`，细节看两个目录的 README；安装包由 `desktop/installer` 的构建脚本产出，版本号取自 `desktop/shell/package.json`。
 

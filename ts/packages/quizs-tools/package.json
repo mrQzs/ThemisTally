@@ -1,0 +1,24 @@
+{
+  "name": "@themis/quizs-tools",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./index": "./src/index.ts",
+    "./command-output": "./src/command-output.ts",
+    "./command-policy": "./src/command-policy.ts",
+    "./git-snapshot": "./src/git-snapshot.ts",
+    "./native-command-runner": "./src/native-command-runner.ts",
+    "./native-job-limits": "./src/native-job-limits.ts",
+    "./native-worktree-fs": "./src/native-worktree-fs.ts",
+    "./readonly-tools": "./src/readonly-tools.ts",
+    "./v2-tools": "./src/v2-tools.ts",
+    "./windows-path": "./src/windows-path.ts",
+    "./worktree-tools": "./src/worktree-tools.ts"
+  },
+  "dependencies": {
+    "@themis/contracts": "workspace:*",
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*"
+  }
+}

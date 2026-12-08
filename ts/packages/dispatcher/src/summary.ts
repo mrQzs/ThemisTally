@@ -374,7 +374,7 @@ export function writeSummary(runDir: string, repo: Repo, context: SummaryContext
     "## 下一步",
     "",
     "```bash",
-    `bash scripts/dispatch-pi.sh check ${rel}`,
+    `themis check ${rel}`,
     "```",
     "",
     "证据文件：events.jsonl、stderr.log、run.json、events-summary.json、candidate.patch、scope.json、executor-report.md。",

@@ -4,14 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
 let dir = "", repo = "", assets = "", cookie = "";
 let service: RunningService | null = null;
 function cli(...args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(PYTHON, [KERNEL, "--repo", repo, ...args], { encoding: "utf8", timeout: 120_000 });
+  return runCliSync(repo, args);
 }
 function makeRepo(): void {
   mkdirSync(repo, { recursive: true });
@@ -47,7 +45,7 @@ afterEach(() => {
   dir = "";
 });
 async function open(): Promise<void> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   expect(booted.status).toBe(302);

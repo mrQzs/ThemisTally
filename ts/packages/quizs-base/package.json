@@ -1,0 +1,22 @@
+{
+  "name": "@themis/quizs-base",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./backup": "./src/backup.ts",
+    "./build-identity": "./src/build-identity.ts",
+    "./encoding": "./src/encoding.ts",
+    "./object-reader": "./src/object-reader.ts",
+    "./permit-scope": "./src/permit-scope.ts",
+    "./permits": "./src/permits.ts",
+    "./spend-budget": "./src/spend-budget.ts",
+    "./sqlite": "./src/sqlite.ts",
+    "./store": "./src/store.ts"
+  },
+  "dependencies": {
+    "@themis/base": "workspace:*",
+    "@themis/quizs-auth": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-tools": "workspace:*"
+  }
+}

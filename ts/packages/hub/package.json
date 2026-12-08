@@ -36,7 +36,9 @@
   },
   "dependencies": {
     "@themis/base": "workspace:*",
+    "@themis/broker": "workspace:*",
     "@themis/config": "workspace:*",
+    "@themis/contracts": "workspace:*",
     "@themis/dispatcher": "workspace:*"
   }
 }

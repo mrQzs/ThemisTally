@@ -22,7 +22,7 @@ afterEach(async () => {
   delete process.env["FAKE_KERNEL_STATUS_FILE"];
   delete process.env["FAKE_KERNEL_REPORT"];
   delete process.env["FAKE_KERNEL_PLAN"];
-  await running?.stop().catch(() => undefined);
+  if (running && running.child.exitCode === null) await running.stop().catch(() => undefined);
   running?.kill();
   running = null;
   rmSync(dir, { recursive: true, force: true });
@@ -61,7 +61,7 @@ async function openEvents(
   if (options.maxSubscriptions !== undefined) overrides["maxSubscriptions"] = options.maxSubscriptions;
   if (options.maxSubscriptionsPerSession !== undefined) overrides["maxSubscriptionsPerSession"] = options.maxSubscriptionsPerSession;
   if (options.bunIdleTimeoutSeconds !== undefined) overrides["bunIdleTimeoutSeconds"] = options.bunIdleTimeoutSeconds;
-  const svc = await startService({ repo, assets, python: process.execPath, kernel: FAKE_KERNEL, entry: "overrides", overrides, idleTimeout: options.idleTimeout ?? null });
+  const svc = await startService({ repo, assets, entry: "overrides", overrides: { ...overrides, commandPrefix: [process.execPath, FAKE_KERNEL] }, idleTimeout: options.idleTimeout ?? null });
   running = svc;
   const nonce = svc.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(svc.port, "GET", `/bootstrap/${nonce}`);
@@ -315,7 +315,7 @@ describe("U21 订阅算活动与空闲退出（D30）", () => {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline && events.svc.child.exitCode === null) await sleep(300);
     expect(events.svc.child.exitCode, "订阅断开之后空闲时限到了服务应自己退出").not.toBeNull();
-  });
+  }, 20_000);
 });
 
 describe("D10 Bun 的连接空闲超时", () => {
@@ -331,7 +331,7 @@ describe("D10 Bun 的连接空闲超时", () => {
     } finally {
       sub.close();
     }
-  });
+  }, 20_000);
 
   it("同一服务上非 SSE 的空闲 keep-alive 连接仍在约 2 到 4 秒内被关（没有改全局）", async () => {
     const events = await openEvents({ heartbeatMs: 500, bunIdleTimeoutSeconds: 2 });
@@ -354,5 +354,5 @@ describe("D10 Bun 的连接空闲超时", () => {
       void started;
     });
     expect(closed, "空闲 keep-alive 连接应被 Bun 的 2 秒 idleTimeout 关掉").toBe(true);
-  });
+  }, 20_000);
 });

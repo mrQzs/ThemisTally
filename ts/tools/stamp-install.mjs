@@ -53,7 +53,9 @@ export function depsDigest(tsRoot) {
   return digest.digest("hex");
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === HERE) {
+const isCompiledBinary = (typeof THEMIS_COMPILED !== "undefined" && THEMIS_COMPILED) || (typeof QUIZS_COMPILED !== "undefined" && QUIZS_COMPILED) || HERE.includes("~BUN");
+
+if (!isCompiledBinary && process.argv[1] !== undefined && path.resolve(process.argv[1]) === HERE) {
   const at = process.argv.indexOf("--digest");
   if (at >= 0) {
     process.stdout.write(`${depsDigest(path.resolve(process.argv[at + 1] ?? "."))}\n`);

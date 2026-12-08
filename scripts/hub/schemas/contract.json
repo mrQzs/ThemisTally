@@ -1,5 +1,5 @@
 {
-  "description": "合同端交差（七端改造第 1 条，第 99 轮）：交给协调人的信、report.md 与 state.md 的全文，以及合同 Markdown 全文（第 241 轮起可以改交工作目录里的合同文件：contract_md 与 contract_md_file 二选一，内核核验）。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
+  "description": "合同端交差（Broker v2 worker run：draft/report.md、draft/state.md、draft/contract.md + mail_send）：交给协调人的信、report.md 与 state.md 的全文，以及合同 Markdown 全文。",
   "type": "object",
   "additionalProperties": false,
   "required": ["letter", "report", "state"],

@@ -29,5 +29,6 @@ plugins/decisions/** -text
 plugins/*/README.md -text
 tests/fixtures/11/*.txt -text
 
-# TS 工作区一律 LF：同一份源码给 Bun、Node 与 tsc 读，契约用例按字节比对
+# TS 工作区与原生组件源码一律 LF：同一份源码给 Bun、tsc 与 build-identity 按字节算哈希
 ts/** text eol=lf
+native/** text eol=lf

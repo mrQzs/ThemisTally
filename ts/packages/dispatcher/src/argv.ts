@@ -21,7 +21,7 @@ export function ensureArgvSafe(cmd: readonly string[]): void {
   for (const arg of cmd.slice(1)) {
     if ([...arg].some((char) => BATCH_UNSAFE_CHARS.has(char))) {
       throw new DispatchError(
-        `参数 ${pyRepr(arg)} 含批处理特殊字符，不能安全传给 ${program}；请改用 PI_DISPATCH_PI_CMD 指向 node 与入口脚本`,
+        `参数 ${pyRepr(arg)} 含批处理特殊字符，不能安全传给 ${program}；请使用可执行文件或脚本路径而非批处理包装`,
         EXIT_USAGE,
       );
     }

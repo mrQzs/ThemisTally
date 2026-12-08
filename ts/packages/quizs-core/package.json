@@ -1,0 +1,24 @@
+{
+  "name": "@themis/quizs-core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./exit-trap": "./src/exit-trap.ts",
+    "./failure": "./src/failure.ts",
+    "./ipc-client": "./src/ipc-client.ts",
+    "./permissions": "./src/permissions.ts",
+    "./prepare": "./src/prepare.ts",
+    "./turn": "./src/turn.ts",
+    "./usage": "./src/usage.ts",
+    "./worker-run": "./src/worker-run.ts"
+  },
+  "dependencies": {
+    "@themis/base": "workspace:*",
+    "@themis/contracts": "workspace:*",
+    "@themis/quizs-auth": "workspace:*",
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-providers": "workspace:*",
+    "@themis/quizs-tools": "workspace:*"
+  }
+}

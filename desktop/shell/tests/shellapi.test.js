@@ -37,37 +37,47 @@ function makeHarness(over) {
   const confirm = { answer: true, throwIt: false, calls: [] };
   const opener = { throwIt: false, calls: [] };
   const probeState = {
-    pythonResult: { ok: true, version: "3.12.9", path: "/fake/python-exe" },
-    kitResult: { ok: true, version: "2.12.0" },
-    autoPython: { status: "ok", source: "auto", path: "/auto/py", version: "3.13.1" },
-    pythonCalls: [],
-    kitCalls: [],
-    autoPythonCalls: [],
-    autoKitCalls: [],
+    quizsResult: { ok: true, version: "3.0.0", path: "/fake/quizs.exe", command: ["/fake/quizs.exe"] },
+    themisResult: { ok: true, version: "2.12.0", path: "/fake/themis.exe", command: ["/fake/themis.exe"] },
+    autoRuntime: { status: "ok", source: "auto", path: "/auto/quizs.exe", version: "3.0.0", command: ["/auto/quizs.exe"] },
+    quizsCalls: [],
+    themisCalls: [],
+    detectCalls: [],
   };
   const probe = {
-    async probePython(commandArgs) {
-      probeState.pythonCalls.push(commandArgs);
-      return JSON.parse(JSON.stringify(probeState.pythonResult));
+    async probeQuizs(commandArgs) {
+      probeState.quizsCalls.push(commandArgs);
+      return JSON.parse(JSON.stringify(probeState.quizsResult));
     },
-    async probeKit(pythonPath, kitDir) {
-      probeState.kitCalls.push([pythonPath, kitDir]);
-      return JSON.parse(JSON.stringify(probeState.kitResult));
+    async probeThemis(commandArgs) {
+      probeState.themisCalls.push(commandArgs);
+      return JSON.parse(JSON.stringify(probeState.themisResult));
     },
-    async detectPython() {
-      probeState.autoPythonCalls.push(true);
-      return JSON.parse(JSON.stringify(probeState.autoPython));
-    },
-    async detectKit(options) {
-      probeState.autoKitCalls.push(options);
-      const kitDir = (options && (options.kitPath || options.repoPath)) || null;
-      if (!kitDir) return { status: "missing", source: "repo", path: "", version: "" };
-      return {
-        status: "ok",
-        source: options.kitPath ? "external" : "repo",
-        path: path.join(kitDir, "scripts", "pi_dispatch.py"),
-        version: "2.12.0",
-      };
+    async detectThemisRuntime(options) {
+      probeState.detectCalls.push(options || {});
+      const kitDir = (options && (options.kitPath || options.repoPath)) || "";
+      const hasCustomRt = Boolean(options && options.runtimePath);
+      const runtime = hasCustomRt
+        ? (probeState.quizsResult && probeState.quizsResult.ok
+            ? { status: "ok", source: "custom", path: probeState.quizsResult.path || options.runtimePath, version: probeState.quizsResult.version, command: [options.runtimePath] }
+            : { status: "missing", source: "custom", path: "", version: "", command: [] })
+        : JSON.parse(JSON.stringify(probeState.autoRuntime));
+      const themis = kitDir && probeState.themisResult && probeState.themisResult.ok
+        ? {
+            status: "ok",
+            source: options.kitPath ? "external" : "repo",
+            path: path.join(kitDir, "scripts", "themis.exe"),
+            version: probeState.themisResult.version,
+            command: [path.join(kitDir, "scripts", "themis.exe")],
+          }
+        : {
+            status: "missing",
+            source: options && options.kitPath ? "external" : "repo",
+            path: "",
+            version: "",
+            command: [],
+          };
+      return { themis, runtime };
     },
   };
   const ops = { captured: null, calls: 0 };
@@ -148,7 +158,7 @@ test("getState：appVersion 与 homepage 的缺省值", async () => {
   assert.deepEqual(st.app, { version: "", homepage: HOMEPAGE });
 });
 
-test("getState：设置里的 pythonPath 非空 → probePython([该路径])、source custom；kit 走 external", async () => {
+test("getState：设置里的 pythonPath 非空 → source custom；kit 走 external", async () => {
   const h = makeHarness();
   const kitDir = h.plainDir("mykit");
   h.writeSettings((s) => {
@@ -156,39 +166,37 @@ test("getState：设置里的 pythonPath 非空 → probePython([该路径])、s
     s.kitPath = kitDir;
   });
   const st = (await h.api.getState()).value;
-  assert.deepEqual(h.probeState.pythonCalls, [[process.execPath]]);
-  assert.deepEqual(st.python, { status: "ok", source: "custom", path: "/fake/python-exe", version: "3.12.9" });
+  assert.deepEqual(st.python, { status: "ok", source: "custom", path: "/fake/quizs.exe", version: "3.0.0" });
   assert.equal(st.kit.status, "ok");
   assert.equal(st.kit.source, "external");
   assert.equal(st.kit.version, "2.12.0");
-  assert.equal(path.resolve(st.kit.path), path.resolve(path.join(kitDir, "scripts", "pi_dispatch.py")));
-  assert.equal(h.probeState.kitCalls.length, 1);
-  assert.equal(h.probeState.kitCalls[0][0], "/fake/python-exe", "probeKit 要用探测到的解释器");
-  assert.equal(h.probeState.kitCalls[0][1], kitDir);
+  assert.equal(path.resolve(st.kit.path), path.resolve(path.join(kitDir, "scripts", "themis.exe")));
+  assert.equal(h.probeState.detectCalls.length, 1);
+  assert.equal(h.probeState.detectCalls[0].kitPath, kitDir);
+  assert.equal(h.probeState.detectCalls[0].runtimePath, process.execPath);
 });
 
 test("getState：pythonPath 为空 → 自动检测直通（source auto）", async () => {
   const h = makeHarness();
   const st = (await h.api.getState()).value;
-  assert.equal(h.probeState.autoPythonCalls.length, 1);
-  assert.equal(h.probeState.pythonCalls.length, 0);
-  assert.deepEqual(st.python, { status: "ok", source: "auto", path: "/auto/py", version: "3.13.1" });
+  assert.equal(h.probeState.detectCalls.length, 1);
+  assert.deepEqual(st.python, { status: "ok", source: "auto", path: "/auto/quizs.exe", version: "3.0.0" });
   assert.equal(st.kit.status, "missing", "既没有 kitPath 也没有当前仓库时 kit 必须 missing");
 });
 
-test("getState：自定义 Python 不可用 → missing(custom)；external kit 没有可用 Python → missing", async () => {
+test("getState：自定义运行时不可用 → missing(custom)", async () => {
   const h = makeHarness();
   h.writeSettings((s) => {
     s.pythonPath = process.execPath;
     s.kitPath = h.plainDir("k");
   });
-  h.probeState.pythonResult = { ok: false, reason: "version-too-old" };
-  h.probeState.autoPython = { status: "missing", source: "auto", path: "", version: "" };
+  h.probeState.quizsResult = { ok: false, reason: "runtime-unusable" };
+  h.probeState.themisResult = { ok: false, reason: "kit-unusable" };
+  h.probeState.autoRuntime = { status: "missing", source: "auto", path: "", version: "", command: [] };
   const st = (await h.api.getState()).value;
   assert.deepEqual(st.python, { status: "missing", source: "custom", path: "", version: "" });
   assert.equal(st.kit.status, "missing");
   assert.equal(st.kit.source, "external");
-  assert.equal(h.probeState.kitCalls.length, 0, "没有可用 Python 时不许探测 kit");
 });
 
 test("getState：currentRepoCheck 按 checkRepo 判（ok / not-git / no-agent），id 找不到为 null", async () => {
@@ -305,14 +313,14 @@ test("pickPython：取消 → cancelled，不写盘", async () => {
 
 test("pickPython：探测失败 → rejected(python-unusable)，不写盘", async () => {
   const h = makeHarness();
-  h.chooser.file = "C:/nowhere/py.exe";
-  h.probeState.pythonResult = { ok: false, reason: "version-too-old" };
+  h.chooser.file = "C:/nowhere/quizs.exe";
+  h.probeState.quizsResult = { ok: false, reason: "runtime-unusable" };
   assert.deepEqual(await h.api.pickPython(), {
     ok: true,
-    value: { kind: "rejected", problem: "python-unusable", path: "C:/nowhere/py.exe" },
+    value: { kind: "rejected", problem: "python-unusable", path: "C:/nowhere/quizs.exe" },
   });
   assert.equal(h.bytes(), null);
-  assert.deepEqual(h.probeState.pythonCalls, [["C:/nowhere/py.exe"]]);
+  assert.deepEqual(h.probeState.quizsCalls, [["C:/nowhere/quizs.exe"]]);
 });
 
 test("pickPython：成功 → saved 没有 id 字段、pythonPath 写盘", async () => {
@@ -335,27 +343,12 @@ test("pickKit：取消 → cancelled，不写盘", async () => {
   assert.equal(h.bytes(), null);
 });
 
-test("pickKit：没有可用 Python → rejected(python-unusable)，不写盘", async () => {
-  const h = makeHarness();
-  const kitDir = h.plainDir("kit1");
-  h.chooser.dir = kitDir;
-  h.probeState.autoPython = { status: "missing", source: "auto", path: "", version: "" };
-  assert.deepEqual(await h.api.pickKit(), {
-    ok: true,
-    value: { kind: "rejected", problem: "python-unusable", path: kitDir },
-  });
-  assert.equal(h.bytes(), null);
-});
-
 test("pickKit：探测失败 → rejected(kit-unusable)，文件字节不变", async () => {
   const h = makeHarness();
   const kitDir = h.plainDir("kit2");
   h.chooser.dir = kitDir;
-  h.writeSettings((s) => {
-    s.pythonPath = process.execPath;
-  });
   const before = h.bytes();
-  h.probeState.kitResult = { ok: false, reason: "kit-unusable" };
+  h.probeState.themisResult = { ok: false, reason: "kit-unusable" };
   assert.deepEqual(await h.api.pickKit(), {
     ok: true,
     value: { kind: "rejected", problem: "kit-unusable", path: kitDir },
@@ -403,17 +396,17 @@ test("缓存：getState 不重复探测；pickPython 与 saveSettings(resetPytho
   const h = makeHarness();
   await h.api.getState();
   await h.api.getState();
-  assert.equal(h.probeState.autoPythonCalls.length, 1, "两次 getState 只许探测一次 Python");
+  assert.equal(h.probeState.detectCalls.length, 1, "两次 getState 只许探测一次");
   h.chooser.file = null;
   await h.api.pickPython();
   await h.api.getState();
-  assert.equal(h.probeState.autoPythonCalls.length, 2, "pickPython 之后要重新探测（取消也算）");
+  assert.equal(h.probeState.detectCalls.length, 2, "pickPython 之后要重新探测（取消也算）");
   await h.api.getState();
-  assert.equal(h.probeState.autoPythonCalls.length, 2);
+  assert.equal(h.probeState.detectCalls.length, 2);
   const r = await h.api.saveSettings({ resetPython: true });
   assert.equal(r.ok, true, JSON.stringify(r));
   await h.api.getState();
-  assert.equal(h.probeState.autoPythonCalls.length, 3, "saveSettings(resetPython) 之后要重新探测");
+  assert.equal(h.probeState.detectCalls.length, 3, "saveSettings(resetPython) 之后要重新探测");
 });
 
 test("缓存：saveSettings({resetKit:true}) 之后 kit 缓存刷新", async () => {
@@ -426,13 +419,12 @@ test("缓存：saveSettings({resetKit:true}) 之后 kit 缓存刷新", async () 
   });
   await h.api.getState();
   await h.api.getState();
-  const kitProbes = () => h.probeState.kitCalls.length + h.probeState.autoKitCalls.length;
-  assert.equal(kitProbes(), 1, "两次 getState 只许探测一次 kit");
+  assert.equal(h.probeState.detectCalls.length, 1, "两次 getState 只许探测一次 kit");
   const r = await h.api.saveSettings({ resetKit: true });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.value.kit.source, "repo", "resetKit 之后 kitPath 已清空，改按当前仓库探测");
   await h.api.getState();
-  assert.equal(kitProbes(), 2, "saveSettings(resetKit) 之后要重新探测 kit");
+  assert.equal(h.probeState.detectCalls.length, 2, "saveSettings(resetKit) 之后要重新探测 kit");
 });
 
 test("缓存：有当前仓库时 pickKit 之后 kit 缓存刷新", async () => {
@@ -444,12 +436,11 @@ test("缓存：有当前仓库时 pickKit 之后 kit 缓存刷新", async () => 
   });
   await h.api.getState();
   await h.api.getState();
-  const kitProbes = () => h.probeState.kitCalls.length + h.probeState.autoKitCalls.length;
-  assert.equal(kitProbes(), 1, "两次 getState 只许探测一次 kit");
+  assert.equal(h.probeState.detectCalls.length, 1, "两次 getState 只许探测一次 kit");
   h.chooser.dir = null;
   await h.api.pickKit();
   await h.api.getState();
-  assert.equal(kitProbes(), 2, "pickKit 之后要重新探测（取消也算）");
+  assert.equal(h.probeState.detectCalls.length, 2, "pickKit 之后要重新探测（取消也算）");
 });
 
 test("saveSettings：垃圾输入与各类拒绝都回信封、文件字节与内存状态都不变", async () => {
@@ -610,23 +601,27 @@ test("startService 按仓库 id 真起服务；restartService 按当前设置重
       s.kitPath = kitPath;
     });
   setup(kitDir);
-  // 假的 probe 与假的控制器：现场记录 kit 是按哪个目录探测的
-  const kitCalls = [];
-  const autoPython = { status: "ok", source: "auto", path: "/auto/py", version: "3.13.1" };
-  const kitResult = { ok: true, version: "2.12.0" };
+  // 假的 probe 与假的控制器：现场记录 themis 是按哪个目录探测的
+  const detectCalls = [];
+  let kitOk = true;
   const probe = {
-    async probePython() {
-      return { ok: true, version: "3.12.9", path: "/fake/python-exe" };
+    async probeThemis(cmd) {
+      return { ok: kitOk, version: "2.12.0", path: cmd[0], command: cmd };
     },
-    async probeKit(pythonPath, kitDir) {
-      kitCalls.push([pythonPath, kitDir]);
-      return JSON.parse(JSON.stringify(kitResult));
+    async probeQuizs(cmd) {
+      return { ok: true, version: "3.0.0", path: cmd[0], command: cmd };
     },
-    async detectPython() {
-      return JSON.parse(JSON.stringify(autoPython));
-    },
-    async detectKit() {
-      return { status: "missing", source: "repo", path: "", version: "" };
+    async detectThemisRuntime(options) {
+      detectCalls.push(options || {});
+      const targetDir = (options && (options.kitPath || options.repoPath)) || "";
+      const exePath = targetDir ? path.join(targetDir, "scripts", "themis.exe") : "";
+      return {
+        themis:
+          kitOk && exePath
+            ? { status: "ok", source: options.kitPath ? "external" : "repo", path: exePath, version: "2.12.0", command: [exePath] }
+            : { status: "missing", source: options && options.kitPath ? "external" : "repo", path: "", version: "", command: [] },
+        runtime: { status: "ok", source: "auto", path: "/auto/quizs.exe", version: "3.0.0", command: ["/auto/quizs.exe"] },
+      };
     },
   };
   const listeners = new Set();
@@ -676,38 +671,27 @@ test("startService 按仓库 id 真起服务；restartService 按当前设置重
       ),
     );
   // 命令形状与带参数那条路同一个 serviceCommand（同一个模块、同一份产物）
-  const { serviceCommand } = require("../src/service.js");
+  const { serviceCommand, serviceEnv } = require("../src/service.js");
 
   // 仓库 id 不在设置列表 → unknown-repo，控制器没被调用（没起进程）、状态不变
   assert.deepEqual(await makeApi().startService("ghost"), { ok: false, reason: "unknown-repo" });
   assert.equal(ctl.starts.length, 0, "id 不在设置列表不许起进程");
   assert.deepEqual((await makeApi().getState()).value.service, { kind: "idle" });
 
-  // Python 不可用 → python-missing，不起进程、不探测 kit
-  autoPython.status = "missing";
-  autoPython.path = "";
-  autoPython.version = "";
-  kitCalls.length = 0;
-  assert.deepEqual(await makeApi().startService("beta"), { ok: false, reason: "python-missing" });
-  assert.equal(ctl.starts.length, 0);
-  assert.equal(kitCalls.length, 0, "没有可用 Python 时不许探测 kit");
-  autoPython.status = "ok";
-  autoPython.path = "/auto/py";
-  autoPython.version = "3.13.1";
-
   // kit 不可用 → kit-missing；kit 按目标仓库算（当前仓库是 alpha，起的是 beta）
-  kitResult.ok = false;
+  kitOk = false;
+  detectCalls.length = 0;
   assert.deepEqual(await makeApi().startService("beta"), { ok: false, reason: "kit-missing" });
   assert.equal(ctl.starts.length, 0);
-  assert.equal(kitCalls.length, 1, "现场探测 kit 只许一次");
-  assert.deepEqual(kitCalls[0], ["/auto/py", kitDir], "kitPath 非空时按它探测");
+  assert.equal(detectCalls.length, 1, "现场探测只许一次");
+  assert.equal(detectCalls[0].kitPath, kitDir, "kitPath 非空时按它探测");
   setup(null);
-  kitResult.ok = false;
-  kitCalls.length = 0;
+  kitOk = false;
+  detectCalls.length = 0;
   assert.deepEqual(await makeApi().startService("beta"), { ok: false, reason: "kit-missing" });
-  assert.deepEqual(kitCalls[0], ["/auto/py", beta], "kitPath 为空时按目标仓库的 path 探测");
-  assert.equal(kitCalls[0][1] === alpha, false, "不许用当前仓库的目录");
-  kitResult.ok = true;
+  assert.equal(detectCalls[0].repoPath, beta, "kitPath 为空时按目标仓库的 path 探测");
+  assert.equal(detectCalls[0].repoPath === alpha, false, "不许用当前仓库的目录");
+  kitOk = true;
 
   // 别的仓库正忙 → busy；同一个仓库正忙 → 幂等 ok。两者都不再起进程
   ctl.currentState = { kind: "starting", repo: "alpha" };
@@ -725,21 +709,15 @@ test("startService 按仓库 id 真起服务；restartService 按当前设置重
   assert.deepEqual(
     arg.command,
     serviceCommand({
-      python: ["/auto/py"],
-      kit: beta,
+      exe: [path.join(beta, "scripts", "themis.exe")],
       repo: beta,
       assets: "/assets/root",
       transcripts: [logs],
     }),
   );
-  // env 用 process.env（假控制器存的是深拷贝，逐键比对，不把整份环境打印出来）
-  const sameEnv = (value) => {
-    if (value === null || typeof value !== "object") return false;
-    const keys = Object.keys(process.env);
-    if (Object.keys(value).length !== keys.length) return false;
-    return keys.every((key) => value[key] === process.env[key]);
-  };
-  assert.ok(arg.env === process.env || sameEnv(arg.env), "env 用 process.env");
+  // env 经 serviceEnv 清理（不包含 BUN_BE_BUN）
+  assert.equal("BUN_BE_BUN" in arg.env, false);
+  assert.equal(arg.env.PATH, serviceEnv(process.env).PATH);
   ctl.nextStart = { ok: false, reason: "handshake-failed" };
   assert.deepEqual(await makeApi().startService("beta"), { ok: false, reason: "handshake-failed" });
 
@@ -787,8 +765,7 @@ test("startService 按仓库 id 真起服务；restartService 按当前设置重
   assert.deepEqual(
     restartArg.command,
     serviceCommand({
-      python: ["/auto/py"],
-      kit: kitDir,
+      exe: [path.join(kitDir, "scripts", "themis.exe")],
       repo: beta,
       assets: "/assets/root",
       transcripts: [logs],
@@ -892,10 +869,12 @@ test("initialSettings：当内存初值（深拷贝）、一次 store.load() 都
     },
     initialSettings: initial,
     probe: {
-      probePython: async () => null,
-      probeKit: async () => null,
-      detectPython: async () => ({ status: "missing", path: "", version: "" }),
-      detectKit: async () => null,
+      probeThemis: async () => ({ ok: false, reason: "no-command" }),
+      probeQuizs: async () => ({ ok: false, reason: "no-command" }),
+      detectThemisRuntime: async () => ({
+        themis: { status: "missing", source: "repo", path: "", version: "", command: [] },
+        runtime: { status: "missing", source: "auto", path: "", version: "", command: [] },
+      }),
     },
   });
   const r = await api.getState();
@@ -982,7 +961,7 @@ test("selectRepo 成功：存盘 currentRepo 与 lastOpened、回 {ok:true}、�
   const h = makeHarness();
   twoRepos(h);
   await h.api.getState();
-  const detectsBefore = h.probeState.autoPythonCalls.length;
+  const detectsBefore = h.probeState.detectCalls.length;
   const at = 1765830000456;
   assert.deepEqual(await h.ops.captured.selectRepo("b", "a", at), { ok: true });
   const onDisk = JSON.parse(fs.readFileSync(h.store.filePath, "utf8"));
@@ -990,7 +969,7 @@ test("selectRepo 成功：存盘 currentRepo 与 lastOpened、回 {ok:true}、�
   assert.equal(onDisk.repos.find((e) => e.id === "b").lastOpened, new Date(at).toISOString());
   const after = await h.api.getState();
   assert.equal(after.value.settings.currentRepo, "b", "内存设置也换成新的");
-  assert.equal(h.probeState.autoPythonCalls.length, detectsBefore + 1, "成功之后下次 getState 重新探测（dropCache）");
+  assert.equal(h.probeState.detectCalls.length, detectsBefore + 1, "成功之后下次 getState 重新探测（dropCache）");
 });
 
 test("selectRepo 写盘失败：回 write-failed，内存里的 currentRepo 仍是旧值", async () => {

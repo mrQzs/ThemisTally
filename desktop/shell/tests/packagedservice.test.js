@@ -5,226 +5,241 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { packagedServiceCommand, serviceEnv, serviceCommand } = require("../src/service.js");
-const { createShellApi } = require("../src/shellapi.js");
+const { serviceCommand, packagedServiceCommand, serviceEnv } = require("../src/service.js");
 const { createSettingsStore, DEFAULT_SETTINGS } = require("../src/settings.js");
-const { createServiceFlow } = require("../src/serviceflow.js");
+const { createShellApi } = require("../src/shellapi.js");
 
-const EXE = "C:\\Program Files\\Themis Tally\\resources\\service\\themis-ui.exe";
-const PYTHON = "C:\\Users\\u\\py\\python.exe";
-const KIT = "C:\\fake kit";
-const ASSETS = "C:\\Program Files\\Themis Tally\\resources\\web";
-
-function decode(command) {
-  assert.equal(command.length, 3);
-  assert.equal(command[0], EXE);
-  assert.equal(command[1], "--pyargs-b64");
-  return JSON.parse(Buffer.from(command[2], "base64").toString("utf8"));
-}
-
-test("packagedServiceCommand：pyargs 恰好 8 个键、键序与取值照合同", () => {
-  const decoded = decode(
-    packagedServiceCommand({ exe: EXE, python: PYTHON, kernel: path.join(KIT, "scripts", "pi_dispatch.py"), repo: "C:\\repos\\demo repo", assets: ASSETS, transcripts: ["C:\\t1", "C:\\t two"] }),
-  );
-  assert.deepEqual(Object.keys(decoded), ["command", "repo", "desktop", "assets", "transcript", "idle_timeout", "python", "kernel"]);
-  assert.deepEqual(decoded.command, ["ui"]);
-  assert.equal(decoded.repo, "C:\\repos\\demo repo");
-  assert.equal(decoded.desktop, true);
-  assert.equal(decoded.assets, ASSETS);
-  assert.deepEqual(decoded.transcript, ["C:\\t1", "C:\\t two"]);
-  assert.equal(decoded.idle_timeout, null);
-  assert.equal(decoded.python, PYTHON);
-  assert.equal(decoded.kernel, path.join(KIT, "scripts", "pi_dispatch.py"));
+const bases = [];
+test.after(() => {
+  for (const dir of bases) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("packagedServiceCommand：transcripts 未给 → transcript 是 []", () => {
-  const decoded = decode(packagedServiceCommand({ exe: EXE, python: PYTHON, kernel: path.join(KIT, "scripts", "pi_dispatch.py"), repo: "r", assets: ASSETS }));
-  assert.deepEqual(decoded.transcript, []);
-  assert.equal(decoded.idle_timeout, null);
-  assert.equal(decoded.desktop, true);
+function mkBase() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t068b-")));
+  bases.push(dir);
+  return dir;
+}
+
+test("packagedServiceCommand：直接拼 themis.exe ui 参数（无 --pyargs-b64）", () => {
+  const exe = "C:\\Program Files\\Themis Tally\\resources\\service\\themis.exe";
+  const argv = packagedServiceCommand({
+    exe,
+    repo: "C:\\repos\\demo repo",
+    assets: "C:\\Program Files\\Themis Tally\\resources\\web",
+    transcripts: ["C:\\logs\\a & b", "C:\\logs\\c"],
+  });
+  assert.deepEqual(argv, [
+    exe,
+    "ui",
+    "--repo",
+    "C:\\repos\\demo repo",
+    "--desktop",
+    "--assets",
+    "C:\\Program Files\\Themis Tally\\resources\\web",
+    "--transcript",
+    "C:\\logs\\a & b",
+    "--transcript",
+    "C:\\logs\\c",
+  ]);
+  assert.ok(!argv.includes("--pyargs-b64"));
+});
+
+test("packagedServiceCommand：transcripts 未给时不带 --transcript", () => {
+  const exe = "C:\\svc\\themis.exe";
+  assert.deepEqual(
+    packagedServiceCommand({
+      exe,
+      repo: "C:\\r",
+      assets: "C:\\a",
+    }),
+    [exe, "ui", "--repo", "C:\\r", "--desktop", "--assets", "C:\\a"],
+  );
 });
 
 test("serviceEnv：六个运行时注入变量按大写比较换名，THEMIS_PARENT_NAMES 记原名", () => {
-  const out = serviceEnv({
-    BUN_OPTIONS: "--preload x",
-    NODE_OPTIONS: "--enable-source-maps",
-    NODE_PATH: "np",
-    BUN_INSPECT: "brk",
+  const src = {
+    PATH: "C:\\bin",
+    BUN_OPTIONS: "--preload a.js",
+    node_options: "--max-old-space-size=512",
+    Node_Path: "C:\\node_modules",
+    bun_inspect: "127.0.0.1:0",
     BUN_INSPECT_CONNECT_TO: "ws://x",
-    BUN_INSPECT_NOTIFY: "n",
-    node_path: "lower",
-    PATH_LIKE_KEEP: "keep-me",
-  });
-  assert.ok(!("BUN_OPTIONS" in out));
-  assert.equal(out["THEMIS_PARENT_BUN_OPTIONS"], "--preload x");
-  assert.ok(!("NODE_OPTIONS" in out));
-  assert.equal(out["THEMIS_PARENT_NODE_OPTIONS"], "--enable-source-maps");
-  assert.ok(!("NODE_PATH" in out));
-  assert.equal(out["THEMIS_PARENT_NODE_PATH"], "np");
-  assert.ok(!("BUN_INSPECT" in out));
-  assert.equal(out["THEMIS_PARENT_BUN_INSPECT"], "brk");
-  assert.ok(!("BUN_INSPECT_CONNECT_TO" in out));
-  assert.equal(out["THEMIS_PARENT_BUN_INSPECT_CONNECT_TO"], "ws://x");
-  assert.ok(!("BUN_INSPECT_NOTIFY" in out));
-  assert.equal(out["THEMIS_PARENT_BUN_INSPECT_NOTIFY"], "n");
-  assert.ok(!("node_path" in out));
-  assert.equal(out["THEMIS_PARENT_node_path"], "lower");
-  assert.equal(out.PATH_LIKE_KEEP, "keep-me");
-  assert.deepEqual(String(out.THEMIS_PARENT_NAMES).split(",").sort(), [
-    "BUN_INSPECT", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY", "BUN_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "node_path",
-  ].sort());
+    bun_inspect_notify: "1",
+    KEEP_ME: "yes",
+  };
+  const env = serviceEnv(src);
+  assert.equal(env.KEEP_ME, "yes");
+  assert.equal(env.BUN_OPTIONS, undefined);
+  assert.equal(env.node_options, undefined);
+  assert.equal(env.Node_Path, undefined);
+  assert.equal(env.bun_inspect, undefined);
+  assert.equal(env.BUN_INSPECT_CONNECT_TO, undefined);
+  assert.equal(env.bun_inspect_notify, undefined);
+  assert.equal(env.THEMIS_PARENT_BUN_OPTIONS, "--preload a.js");
+  assert.equal(env.THEMIS_PARENT_node_options, "--max-old-space-size=512");
+  assert.equal(env.THEMIS_PARENT_Node_Path, "C:\\node_modules");
+  assert.equal(env.THEMIS_PARENT_bun_inspect, "127.0.0.1:0");
+  assert.equal(env.THEMIS_PARENT_BUN_INSPECT_CONNECT_TO, "ws://x");
+  assert.equal(env.THEMIS_PARENT_bun_inspect_notify, "1");
+  assert.deepEqual(env.THEMIS_PARENT_NAMES.split(",").sort(), [
+    "BUN_INSPECT_CONNECT_TO",
+    "BUN_OPTIONS",
+    "Node_Path",
+    "bun_inspect",
+    "bun_inspect_notify",
+    "node_options",
+  ]);
 });
 
 test("serviceEnv：没有可换名的变量 → 不设 THEMIS_PARENT_NAMES", () => {
-  const out = serviceEnv({ A: "1", B: "2" });
-  assert.ok(!("THEMIS_PARENT_NAMES" in out));
-  assert.equal(out.A, "1");
+  const env = serviceEnv({ PATH: "C:\\bin", HOME: "C:\\Users\\u" });
+  assert.equal(env.THEMIS_PARENT_NAMES, undefined);
 });
 
 test("serviceEnv：删掉 BUN_BE_BUN；Windows 上设 NoDefaultCurrentDirectoryInExePath", () => {
-  const out = serviceEnv({ BUN_BE_BUN: "1", KEEP: "k" });
-  assert.ok(!("BUN_BE_BUN" in out));
-  assert.equal(out.KEEP, "k");
+  const env = serviceEnv({ BUN_BE_BUN: "1", KEEP: "v" });
+  assert.equal("BUN_BE_BUN" in env, false);
+  assert.equal(env.KEEP, "v");
   if (process.platform === "win32") {
-    assert.equal(out.NoDefaultCurrentDirectoryInExePath, "1");
-  } else {
-    assert.ok(!("NoDefaultCurrentDirectoryInExePath" in out));
+    assert.equal(env.NoDefaultCurrentDirectoryInExePath, "1");
   }
 });
 
 test("serviceEnv 不改传入的环境对象本身", () => {
-  const source = { BUN_BE_BUN: "1", BUN_OPTIONS: "x" };
-  const out = serviceEnv(source);
-  assert.equal(source.BUN_BE_BUN, "1");
-  assert.equal(source.BUN_OPTIONS, "x");
-  assert.ok(!("BUN_BE_BUN" in out));
+  const orig = { BUN_OPTIONS: "--x", BUN_BE_BUN: "1", KEEP: "1" };
+  const snap = Object.assign({}, orig);
+  serviceEnv(orig);
+  assert.deepEqual(orig, snap);
 });
 
-test("开发态的命令形状没变：serviceCommand 仍是 Python 起 pi_dispatch.py", () => {
-  const command = serviceCommand({ python: [PYTHON], kit: KIT, repo: "C:\\repos\\demo repo", assets: ASSETS, transcripts: ["C:\\t1"] });
-  assert.deepEqual(command, [
-    PYTHON,
-    path.join(KIT, "scripts", "pi_dispatch.py"),
-    "--repo", "C:\\repos\\demo repo",
-    "ui",
-    "--desktop",
-    "--assets", ASSETS,
-    "--transcript", "C:\\t1",
-  ]);
+test("开发态命令形状：serviceCommand 直接生成 themis ui CLI 参数", () => {
+  assert.deepEqual(
+    serviceCommand({
+      exe: ["C:\\bun\\bun.exe", "C:\\repo\\ts\\packages\\cli\\src\\main.ts"],
+      repo: "C:\\repos\\demo repo",
+      assets: "C:\\Program Files\\Themis Tally\\resources\\web",
+      transcripts: ["C:\\t1"],
+    }),
+    [
+      "C:\\bun\\bun.exe",
+      "C:\\repo\\ts\\packages\\cli\\src\\main.ts",
+      "ui",
+      "--repo",
+      "C:\\repos\\demo repo",
+      "--desktop",
+      "--assets",
+      "C:\\Program Files\\Themis Tally\\resources\\web",
+      "--transcript",
+      "C:\\t1",
+    ],
+  );
 });
 
-// ---- shellapi 的接线：注入 serviceExe 前后交给控制器的命令与 env ----
-
-const ASSETS_ROOT = "/assets/root";
-
-function shellApiHarness(serviceExe) {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t068-api-")));
-  // userData 与仓库目录都让被测代码自己建（settings.save 自己 mkdir）；起服务不查仓库目录在不在
-  const userData = path.join(base, "userData");
-  const repoDir = path.join(base, "demo repo");
-  const logs = path.join(base, "logs");
-  const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-  settings.repos = [{ id: "beta", name: "demo repo", path: repoDir, lastOpened: null }];
-  settings.currentRepo = "beta";
-  settings.transcriptDirs = [{ id: "dir", path: logs }];
-  settings.kitPath = KIT;
+function makeShellHarness(serviceExe) {
+  const dir = mkBase();
+  const userData = path.join(dir, "userData");
+  const repo = path.join(dir, "repo");
+  const logs = path.join(dir, "logs");
+  fs.mkdirSync(userData);
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(repo, ".agent"), { recursive: true });
+  fs.mkdirSync(logs);
   const store = createSettingsStore({ dir: userData });
-  store.save(settings);
+  const s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  s.repos = [{ id: "r1", name: "repo", path: repo, lastOpened: null }];
+  s.currentRepo = "r1";
+  s.transcriptDirs = [{ id: "d1", path: logs }];
+  store.save(s);
+
+  const devExe = path.join(repo, "scripts", "themis.exe");
   const starts = [];
   const ctl = {
-    start(arg) {
-      starts.push(arg);
-      return Promise.resolve({ ok: true, value: null });
-    },
-    stop() { return Promise.resolve({ exited: true, code: 0, signal: null }); },
-    abort() { return Promise.resolve(); },
+    starts,
     state: () => ({ kind: "idle" }),
+    start: async (arg) => {
+      starts.push(arg);
+      return { ok: true, value: null };
+    },
+    stop: async () => ({ exited: true, code: 0, signal: null }),
+    abort: async () => {},
     subscribe: () => () => {},
-  };
-  const probe = {
-    async probePython() { return { ok: true, version: "3.12.9", path: PYTHON }; },
-    async probeKit() { return { ok: true, version: "2.12.0" }; },
-    async detectPython() { return { status: "ok", source: "auto", path: PYTHON, version: "3.13.1" }; },
-    async detectKit() { return { status: "missing", source: "repo", path: "", version: "" }; },
   };
   const api = createShellApi({
     store,
     service: ctl,
-    assets: ASSETS_ROOT,
-    chooseDirectory: async () => null,
-    chooseFile: async () => null,
-    confirmExternal: async () => true,
-    openExternal: async () => {},
-    appVersion: "9.9.9",
-    probe,
+    assets: "C:\\Program Files\\Themis Tally\\resources\\web",
     serviceExe,
+    probe: {
+      probeThemis: async () => ({ ok: true, version: "2.12.0", path: devExe, command: [devExe] }),
+      probeQuizs: async () => ({ ok: true, version: "3.0.0", path: "quizs.exe", command: ["quizs.exe"] }),
+      detectThemisRuntime: async () => ({
+        themis: { status: "ok", source: "repo", path: devExe, version: "2.12.0", command: [devExe] },
+        runtime: { status: "ok", source: "auto", path: "quizs.exe", version: "3.0.0", command: ["quizs.exe"] },
+      }),
+    },
   });
-  return { api, starts, repoDir, logs };
+  return { api, starts, repo, logs, devExe };
 }
 
-test("未注入 serviceExe：命令与 serviceCommand 的输出逐字相同，env 就是 process.env", async () => {
-  const h = shellApiHarness(undefined);
-  assert.deepEqual(await h.api.startService("beta"), { ok: true, value: null });
+test("未注入 serviceExe：命令与 serviceCommand 一致，env 经 serviceEnv 清理", async () => {
+  const h = makeShellHarness(undefined);
+  const r = await h.api.startService("r1");
+  assert.deepEqual(r, { ok: true, value: null });
   assert.equal(h.starts.length, 1);
-  const arg = h.starts[0];
-  assert.equal(arg.repo, "beta");
   assert.deepEqual(
-    arg.command,
-    serviceCommand({ python: [PYTHON], kit: KIT, repo: h.repoDir, assets: ASSETS_ROOT, transcripts: [h.logs] }),
+    h.starts[0].command,
+    serviceCommand({
+      exe: [h.devExe],
+      repo: h.repo,
+      assets: "C:\\Program Files\\Themis Tally\\resources\\web",
+      transcripts: [h.logs],
+    }),
   );
-  assert.equal(arg.env, process.env);
 });
 
-test("注入 serviceExe：命令是 [exe, --pyargs-b64, pyargs]，env 经 serviceEnv", async () => {
-  const h = shellApiHarness(EXE);
-  assert.deepEqual(await h.api.startService("beta"), { ok: true, value: null });
-  const arg = h.starts[0];
-  const decoded = decode(arg.command);
-  assert.equal(decoded.repo, h.repoDir);
-  assert.equal(decoded.assets, ASSETS_ROOT);
-  assert.deepEqual(decoded.transcript, [h.logs]);
-  assert.equal(decoded.kernel, path.join(KIT, "scripts", "pi_dispatch.py"));
-  assert.notEqual(arg.env, process.env);
-  assert.ok(!("BUN_BE_BUN" in arg.env));
+test("注入 serviceExe：命令直接起 serviceExe ui（无 --pyargs-b64），env 经 serviceEnv", async () => {
+  const exe = "C:\\Program Files\\Themis Tally\\resources\\service\\themis.exe";
+  const h = makeShellHarness(exe);
+  const prevBun = process.env.BUN_OPTIONS;
+  const prevBe = process.env.BUN_BE_BUN;
+  process.env.BUN_OPTIONS = "--leak";
+  process.env.BUN_BE_BUN = "1";
+  try {
+    const r = await h.api.startService("r1");
+    assert.deepEqual(r, { ok: true, value: null });
+    assert.equal(h.starts.length, 1);
+    const { command, env } = h.starts[0];
+    assert.deepEqual(
+      command,
+      packagedServiceCommand({
+        exe,
+        repo: h.repo,
+        assets: "C:\\Program Files\\Themis Tally\\resources\\web",
+        transcripts: [h.logs],
+      }),
+    );
+    assert.equal(env.BUN_OPTIONS, undefined);
+    assert.equal(env.THEMIS_PARENT_BUN_OPTIONS, "--leak");
+    assert.equal("BUN_BE_BUN" in env, false);
+  } finally {
+    if (prevBun === undefined) delete process.env.BUN_OPTIONS;
+    else process.env.BUN_OPTIONS = prevBun;
+    if (prevBe === undefined) delete process.env.BUN_BE_BUN;
+    else process.env.BUN_BE_BUN = prevBe;
+  }
 });
 
 test("serviceExe 空串 = 没注入：仍走 serviceCommand 那条路", async () => {
-  const h = shellApiHarness("");
-  assert.deepEqual(await h.api.startService("beta"), { ok: true, value: null });
-  const arg = h.starts[0];
-  assert.equal(arg.command[0], PYTHON);
-  assert.equal(arg.env, process.env);
-});
-
-test("注入 serviceExe 但程序不在：走既有的 start-failed，不新增错误码", async () => {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "t068-missing-")));
-  const userData = path.join(base, "userData");
-  const repoDir = path.join(base, "repo");
-  const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-  settings.repos = [{ id: "beta", name: "repo", path: repoDir, lastOpened: null }];
-  settings.currentRepo = "beta";
-  settings.kitPath = KIT;
-  const store = createSettingsStore({ dir: userData });
-  store.save(settings);
-  const flow = createServiceFlow({});
-  const api = createShellApi({
-    store,
-    service: flow,
-    assets: ASSETS_ROOT,
-    chooseDirectory: async () => null,
-    chooseFile: async () => null,
-    confirmExternal: async () => true,
-    openExternal: async () => {},
-    appVersion: "9.9.9",
-    probe: {
-      async probePython() { return { ok: true, version: "3.12.9", path: PYTHON }; },
-      async probeKit() { return { ok: true, version: "2.12.0" }; },
-      async detectPython() { return { status: "ok", source: "auto", path: PYTHON, version: "3.13.1" }; },
-      async detectKit() { return { status: "missing", source: "repo", path: "", version: "" }; },
-    },
-    serviceExe: path.join(base, "no-such-dir", "themis-ui.exe"),
-  });
-  const envelope = await api.startService("beta");
-  assert.deepEqual(envelope, { ok: false, reason: "start-failed" });
-  assert.deepEqual(flow.state().kind, "exited");
+  const h = makeShellHarness("");
+  const r = await h.api.startService("r1");
+  assert.deepEqual(r, { ok: true, value: null });
+  assert.deepEqual(
+    h.starts[0].command,
+    serviceCommand({
+      exe: [h.devExe],
+      repo: h.repo,
+      assets: "C:\\Program Files\\Themis Tally\\resources\\web",
+      transcripts: [h.logs],
+    }),
+  );
 });

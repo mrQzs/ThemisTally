@@ -44,10 +44,8 @@ describe("空闲超时：读路由/预览/写路由在生产 Bun.serve 选项下
     service = await startService({
       repo,
       assets,
-      python: process.execPath,
-      kernel: FAKE_WRITE_KERNEL,
       entry: "overrides",
-      overrides: {}, // 不传 bunIdleTimeoutSeconds 与 timeouts：走生产的 Bun.serve 选项
+      overrides: { commandPrefix: [process.execPath, FAKE_WRITE_KERNEL] }, // 不传 bunIdleTimeoutSeconds 与 timeouts：走生产的 Bun.serve 选项
       env: { FAKE_KERNEL_REPORT: report, FAKE_WRITE_SLOW_GATE: gate, FAKE_WRITE_SLEEP_MS: String(SLEEP_MS) },
     });
     const port = service.port;

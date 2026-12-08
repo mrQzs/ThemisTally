@@ -185,7 +185,7 @@ describe("错误映射", () => {
   });
 
   it("起不了子进程：500", async () => {
-    started = await startApp({ python: "themis-no-such-python-xyz" });
+    started = await startApp({ commandPrefix: ["themis-no-such-python-xyz"] });
     const response = await started.get("/api/v1/status");
     expect(response.status).toBe(500);
     const body = await envelopeOf(response);

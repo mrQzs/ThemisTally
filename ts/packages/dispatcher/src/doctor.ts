@@ -2,25 +2,27 @@
 //   - 本机的 platform.platform()、platform.machine() 与 Python 版本由启动器放进 context（迁移计划 D1），TS 原样用。
 //   - decisions 块（_doctor_decisions）在 @themis/config 的 doctor-decisions，由 cli 交进来：本包不依赖 config。
 import { statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { type PyOut, pyGet } from "@themis/base/pyfmt";
 import { pyReadTextReplace } from "@themis/base/pyio";
-import { type PyDict, type PyValue, dumps } from "@themis/base/pyjson";
+import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { isWithin, normCase, normcase, purePathStr, pyExists, pyResolve } from "@themis/base/pypath";
 import { cmpCodePoints, pyStrip } from "@themis/base/pyre";
 import { redactObj } from "@themis/base/secrets";
 import { pyWhich } from "@themis/base/pyshutil";
 import { KIT_SKILLS, SKILL_SOURCE_DIR, adapterDrift, claudeSkillTarget } from "./adapters.ts";
 import { sha256File } from "./evidence.ts";
-import { resolvePiCommand } from "./executor.ts";
 import { effectiveAutocrlf } from "./gitops.ts";
 import { safeOutputPath } from "./metrics.ts";
 import { KIT_LOADED_FILES } from "./patterns.ts";
-import { MIN_PI_VERSION, REQUIRED_PI_FLAGS, RESOURCE_FLAGS, compareVersion, parseHelp, parseVersion, piModelReadiness, runCapture } from "./pi-cli.ts";
-import { contextEvidence, piAgentDir } from "./preflight.ts";
+import { childEnv, runCapture } from "./process-env.ts";
+import { contextEvidence } from "./preflight.ts";
 import { TOOL_VERSION } from "./prepare.ts";
+import { BROKER_PIPE_FILE, QUIZS_NATIVE_FILES, QUIZS_PROFILE_IDS, quizsNativeExecutables, resolveQuizsCommand } from "./quizs.ts";
 import { DispatchError, EXIT_FAIL, EXIT_OK, Repo, git, gitChecked, gitText, readJsonOr } from "./repo.ts";
+import { quizsReadiness } from "./run-quizs.ts";
 
 const WIN = process.platform === "win32";
 const LF = String.fromCharCode(10);
@@ -42,12 +44,12 @@ export interface DoctorArgs {
   readonly probe_decisions: boolean;
 }
 
-/** 启动器交来的本机事实（迁移计划 D1）与 kit 的位置（pi_dispatch.KIT_ROOT）。 */
+/** 本机事实与 kit 的位置（缺省时由 Bun/OS 自动推断）。 */
 export interface DoctorContext {
   readonly kitRoot: string;
-  readonly platform: string;
-  readonly machine: string;
-  readonly python: string;
+  readonly platform?: string | undefined;
+  readonly machine?: string | undefined;
+  readonly python?: string | undefined;
   /** _doctor_decisions：往 facts 里放 decisions，问题与提示各自追加。 */
   readonly decisions: (facts: PyDict, problems: string[], notes: string[]) => Promise<void>;
 }
@@ -55,8 +57,16 @@ export interface DoctorContext {
 /** cmd_doctor：有 problems 时退出码 1。 */
 export async function cmdDoctor(args: DoctorArgs, out: PyOut, context: DoctorContext): Promise<number> {
   const outPath = safeOutputPath(args.out, args.repo);
+  const discoveredRepo = discoverOrNull(args.repo);
+  const effectiveKitRoot = context.kitRoot || discoveredRepo?.root || path.resolve(import.meta.dirname, "../../../..");
+  const family = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "Darwin" : "Linux";
+  const bunVer = process.versions["bun"];
   const facts: PyDict = new Map<string, PyValue>([
-    ["generated_at", utcNow()], ["tool_version", TOOL_VERSION], ["platform", context.platform], ["machine", context.machine], ["python", context.python],
+    ["generated_at", utcNow()],
+    ["tool_version", TOOL_VERSION],
+    ["platform", context.platform || `${family}-${os.release()}-${os.arch()}`],
+    ["machine", context.machine || os.arch()],
+    ["runtime", context.python || (bunVer ? `bun@${bunVer}` : `node@${process.versions.node}`)],
   ]);
   const problems: string[] = [];
   const notes: string[] = [];
@@ -64,10 +74,9 @@ export async function cmdDoctor(args: DoctorArgs, out: PyOut, context: DoctorCon
   facts.set("git", pyStrip(gitOut) || pyStrip(gitErr));
   if (gitCode !== 0) problems.push("git 不可用");
   await plannerVersions(facts, notes);
-  searchToolNotes(notes);
-  await piFacts(args, facts, problems, notes);
+  await quizsFacts(args, discoveredRepo, facts, problems, notes);
   repositoryFacts(args.repo, facts, problems, notes);
-  doctorKit(discoverOrNull(args.repo), context.kitRoot, facts, notes);
+  doctorKit(discoveredRepo, effectiveKitRoot, facts, notes);
   await context.decisions(facts, problems, notes);
   facts.set("problems", problems);
   facts.set("notes", notes);
@@ -90,40 +99,64 @@ async function plannerVersions(facts: PyDict, notes: string[]): Promise<void> {
   if (!found) notes.push("PATH 中没有 claude 或 codex（在规划端会话内运行时可忽略）");
 }
 
-function searchToolNotes(notes: string[]): void {
-  const piBin = purePathStr(piAgentDir(), "bin");
-  for (const tool of ["rg", "fd"]) {
-    if (!pyWhich(tool) && ![tool, tool + ".exe"].some((name) => isFile(purePathStr(piBin, name)))) {
-      notes.push(`未找到 ${tool}：Pi 的 grep/find 工具首次使用时会从 GitHub 下载到 ~/.pi/agent/bin`);
-    }
-  }
-}
-
-/** pi 的命令、版本、--help 里的参数与思考级别；带了 --provider 与 --model 时再核对模型列表、凭据与思考级别。 */
-async function piFacts(args: DoctorArgs, facts: PyDict, problems: string[], notes: string[]): Promise<void> {
+/** quizs 二进制、原生组件（worktree-runner / worktree-fs / broker-pipe）、提供方路由与凭据检查。 */
+async function quizsFacts(args: DoctorArgs, repo: Repo | null, facts: PyDict, problems: string[], notes: string[]): Promise<void> {
   try {
-    const piCmd = resolvePiCommand();
-    facts.set("pi_command", piCmd);
-    const [, versionOut, versionErr] = await runCapture([...piCmd, "--version"], { timeout: 60 });
-    const versionText = pyStrip(versionOut || versionErr);
-    facts.set("pi_version", versionText);
-    const version = parseVersion(versionText);
-    if (!version) problems.push("无法读取 pi 版本");
-    else if (compareVersion(version, MIN_PI_VERSION) < 0) notes.push(`pi 版本低于 ${MIN_PI_VERSION.join(".")}，建议升级`);
-    const [, helpOut, helpErr] = await runCapture([...piCmd, ...RESOURCE_FLAGS, "--help"], { timeout: 90 });
-    const info = parseHelp(helpOut + helpErr);
-    const missing = [...REQUIRED_PI_FLAGS, "--no-context-files"].filter((flag) => !info.flags.includes(flag));
-    facts.set("pi_help", new Map<string, PyValue>([
-      ["thinking_levels", info.thinking_levels], ["builtin_tools", info.builtin_tools], ["required_flags_missing", missing],
-    ]));
-    if (missing.length) problems.push(`pi 缺少参数：${missing.join(", ")}`);
-    if (args.provider && args.model) {
-      const [readiness, found] = await piModelReadiness(piCmd, args.provider, args.model, args.thinking, info.thinking_levels, null);
-      for (const [key, value] of readiness) facts.set(key, value);
-      problems.push(...found);
+    const quizsCmd = resolveQuizsCommand();
+    facts.set("quizs_command", quizsCmd);
+    const [rtCode, rtOut, rtErr] = await runCapture([...quizsCmd, "runtime"], { timeout: 30 });
+    let runtimeParsed: PyValue = null;
+    if (rtCode === 0 && pyStrip(rtOut)) {
+      try {
+        runtimeParsed = loads(pyStrip(rtOut));
+      } catch {
+        runtimeParsed = pyStrip(rtOut);
+      }
+    }
+    if (rtCode !== 0) problems.push(`quizs 不可用（退出码 ${rtCode}）：${pyStrip(rtErr || rtOut)}`);
+    else facts.set("quizs_runtime", runtimeParsed);
+
+    const native = quizsNativeExecutables(quizsCmd);
+    const nativeInfo: PyDict = new Map<string, PyValue>([
+      ["dir", native ? native.dir : null],
+      [QUIZS_NATIVE_FILES[0], native !== null],
+      [QUIZS_NATIVE_FILES[1], native !== null],
+      [BROKER_PIPE_FILE, native !== null && native.brokerPipeExe !== null],
+    ]);
+    facts.set("quizs_native", nativeInfo);
+    if (native === null) {
+      problems.push(`找不到 Quizs 原生组件：${QUIZS_NATIVE_FILES.join("、")}`);
+    } else if (native.brokerPipeExe === null) {
+      problems.push(`找不到 ${BROKER_PIPE_FILE}（位于 ${native.dir}）`);
+    }
+
+    const [provCode, provOut] = await runCapture([...quizsCmd, "providers", "list"], { timeout: 30 });
+    if (provCode === 0 && pyStrip(provOut)) {
+      try {
+        facts.set("quizs_providers", loads(pyStrip(provOut)));
+      } catch {
+        facts.set("quizs_providers", Object.keys(QUIZS_PROFILE_IDS));
+      }
     } else {
-      // 2.5.0：技能写了要带参数，但容易漏；没有 executor_* 三个键的输出要自己说明。
-      notes.push("未检查执行模型与凭据：带 --provider 与 --model（可加 --thinking）再运行 doctor，才会核对 pi 的模型列表、auth check 与思考级别");
+      facts.set("quizs_providers", Object.keys(QUIZS_PROFILE_IDS));
+    }
+
+    if (args.provider && args.model && repo !== null) {
+      const mailbox = purePathStr(repo.root, ".agent", "mailbox");
+      const [env] = childEnv(new Map());
+      const executor: PyDict = new Map<string, PyValue>([
+        ["provider", args.provider],
+        ["model", args.model],
+        ["thinking", args.thinking ?? "high"],
+      ]);
+      const [readyProblems, readyNotes, status] = await quizsReadiness(quizsCmd, executor, mailbox, repo.root, env);
+      facts.set("quizs_live_status", status);
+      problems.push(...readyProblems);
+      notes.push(...readyNotes);
+    } else if (args.provider && args.model) {
+      notes.push("未发现 Git 仓库，跳过 quizs live status 与凭据检查");
+    } else {
+      notes.push("未检查执行模型与凭据：带 --provider 与 --model（可加 --thinking）再运行 doctor，才会核对 quizs 的提供方档案与凭据");
     }
   } catch (error) {
     if (!(error instanceof DispatchError)) throw error;
@@ -157,7 +190,7 @@ function repositoryFacts(repoArg: string | null, facts: PyDict, problems: string
     repository.set("git_identity", identity === null);
     if (identity) notes.push(identity);
     const context = contextEvidence(root, "project");
-    facts.set("pi_context_from_repo_root", context);
+    facts.set("context_from_repo_root", context);
     notes.push(...(context.get("warnings") as string[]));
   } catch (error) {
     if (!(error instanceof DispatchError)) throw error;
@@ -220,7 +253,7 @@ function plannerFileNotes(root: string, facts: PyDict): string[] {
     notes.push(`.agents/skills 中缺少技能：${missing.join(", ")}`);
   }
   if (drift.length && installed) {
-    notes.push(`Claude Code 的技能副本（.claude/skills）与 .agents/skills 不一致 ${drift.length} 处：运行 bash scripts/dispatch-pi.sh sync-adapters`);
+    notes.push(`Claude Code 的技能副本（.claude/skills）与 .agents/skills 不一致 ${drift.length} 处：运行 themis sync-adapters`);
   }
   return notes;
 }
@@ -242,21 +275,16 @@ export function gitIdentityProblem(root: string): string | null {
 function kitLayout(kitRoot: string, repoRoot: string | null): string {
   if (repoRoot === null) return "unknown";
   if (normCase(kitRoot) !== normCase(pyResolve(repoRoot))) return "external";
-  return isFile(purePathStr(kitRoot, "scripts", "kit_install.py")) ? "source" : "installed";
+  return isDir(purePathStr(kitRoot, "ts", "packages", "broker")) ? "source" : "installed";
 }
 
-/**
- * _doctor_kit：kit 是否齐全、是哪种布局、装进来的文件在安装之后有没有变化（2.9.0）。只作提示：缺文件时调度照常，
- * 只是决策、配置管理器等功能不可用；本地改过的文件 update 时列为 KEEP，不会被覆盖。
- */
 function doctorKit(repo: Repo | null, kitRoot: string, facts: PyDict, notes: string[]): void {
-  const needed = ["scripts/pi_dispatch.py", "scripts/dispatch-pi.sh", ...KIT_LOADED_FILES];
+  const needed = ["scripts/dispatch-pi.sh", "scripts/hub/worker.md", "scripts/hub/coordinator.md", "scripts/hub/schemas/**", ...KIT_LOADED_FILES];
   const missing = needed.filter((rel) => !(rel.endsWith("/**") ? isDir(purePathStr(kitRoot, rel.slice(0, -3))) : isFile(purePathStr(kitRoot, rel))));
   const layout = kitLayout(kitRoot, repo === null ? null : repo.root);
   const kit: PyDict = new Map<string, PyValue>([["root", kitRoot], ["layout", layout], ["missing", missing]]);
   if (missing.length) {
-    notes.push(`kit 不完整（${kitRoot} 下缺少 ${missing.slice(0, 8).join("、")}）：决策与配置管理器等功能不可用。从 kit 目录运行 ` +
-      `${code("python <kit>/scripts/kit_install.py update <本仓库>")} 补齐（2.9.0）`);
+    notes.push(`kit 不完整（${kitRoot} 下缺少 ${missing.slice(0, 8).join("、")}）`);
   }
   if (layout === "installed" && repo !== null) installRecordFacts(repo.root, kit, notes);
   facts.set("kit", kit);
@@ -266,7 +294,7 @@ function installRecordFacts(root: string, kit: PyDict, notes: string[]): void {
   const record = readJsonOr(path.join(root, KIT_INSTALL_RECORD), null);
   const files = record instanceof Map ? record.get("files") : undefined;
   if (!(record instanceof Map) || !(files instanceof Map)) {
-    notes.push(`kit 装在本仓库里，但没有安装记录 ${KIT_INSTALL_RECORD}：多半是手工复制的。用 kit 目录的 kit_install.py install 登记` +
+    notes.push(`kit 装在本仓库里，但没有安装记录 ${KIT_INSTALL_RECORD}：多半是手工复制的。用 kit 目录的 themis install 登记` +
       "（已有的文件会列为 CONFLICT，核对后加 --force）");
     return;
   }

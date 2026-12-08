@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { REPO_ROOT, startServiceProcess } from "./harness.ts";
+import { bunPath, CLI_ENTRY, REPO_ROOT, startServiceProcess } from "./harness.ts";
 
 let dir = "";
 let assets = "";
@@ -30,9 +30,8 @@ afterEach(() => {
 
 describe("经启动器的端到端", () => {
   it("握手一行、关 stdin 退出 0、锁目录被清除", async () => {
-    const launcher = process.env["THEMIS_PYTHON"] ?? "python";
     const service = await startServiceProcess(
-      [launcher, join(REPO_ROOT, "scripts", "pi_dispatch.py"), "--repo", repo, "ui", "--desktop", "--assets", assets],
+      [bunPath(), CLI_ENTRY, "--repo", repo, "ui", "--desktop", "--assets", assets],
       REPO_ROOT,
       60_000,
     );

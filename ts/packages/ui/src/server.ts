@@ -48,6 +48,8 @@ export interface ServeOverrides {
   readonly maxSubscriptionsPerSession?: number | undefined;
   /** 确认号的有效期（毫秒）：只给测试入口覆盖确认号的 TTL，生产路径用缺省值（不设数字字面量）。 */
   readonly confirmationTtlMs?: number | undefined;
+  /** 可选内核命令前缀（仅测试覆盖用）。 */
+  readonly commandPrefix?: readonly string[] | undefined;
 }
 
 /** Bun.serve 用到的这几样（ts/ 里没有 Bun 的类型声明，只声明用到的）。 */
@@ -124,8 +126,7 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
   // 第 2 片：19 条只读数据路由各起一个内核子进程；执行器、句柄表与临时根目录都归服务所有，关停时收干净
   const runner = new KernelRunner({
     repo: args.repo,
-    python: args.python,
-    kernel: args.kernel,
+    ...(overrides.commandPrefix === undefined ? {} : { commandPrefix: overrides.commandPrefix }),
     ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }),
     ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }),
   });

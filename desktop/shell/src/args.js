@@ -6,13 +6,12 @@ const path = require("node:path");
 
 const OPTIONS = {
   repo: { type: "string" },
-  kit: { type: "string" },
   assets: { type: "string" },
-  python: { type: "string" },
+  "themis-exe": { type: "string" },
   transcript: { type: "string", multiple: true },
 };
 
-const REQUIRED = ["repo", "kit", "assets"];
+const REQUIRED = ["repo", "assets"];
 
 function isDirectory(target) {
   try {
@@ -58,14 +57,6 @@ function parseShellArgs(argv) {
     return { ok: false, error: `--repo 不是目录：${repo}` };
   }
 
-  const kit = path.resolve(values.kit);
-  if (!isDirectory(kit)) {
-    return { ok: false, error: `--kit 不是目录：${kit}` };
-  }
-  if (!isFile(path.join(kit, "scripts", "pi_dispatch.py"))) {
-    return { ok: false, error: `--kit 下没有 scripts/pi_dispatch.py：${kit}` };
-  }
-
   const assets = path.resolve(values.assets);
   if (!isDirectory(assets)) {
     return { ok: false, error: `--assets 不是目录：${assets}` };
@@ -74,13 +65,20 @@ function parseShellArgs(argv) {
     return { ok: false, error: `--assets 下没有 index.html：${assets}` };
   }
 
+  let themisExe = null;
+  if (values["themis-exe"] !== undefined) {
+    themisExe = path.resolve(values["themis-exe"]);
+    if (!isFile(themisExe)) {
+      return { ok: false, error: `--themis-exe 不是文件：${themisExe}` };
+    }
+  }
+
   return {
     ok: true,
     value: {
       repo,
-      kit,
       assets,
-      python: values.python !== undefined ? values.python : null,
+      themisExe,
       transcripts: values.transcript !== undefined ? values.transcript : [],
     },
   };

@@ -135,7 +135,7 @@ export function cmdSyncAdapters(args: SyncAdaptersArgs, out: PyOut): number {
     for (const item of drift) out.print(`DRIFT ${item}`);
     if (drift.length || missing.length) {
       out.print(`Claude Code 的技能副本与 ${SKILL_SOURCE_DIR} 不一致：${drift.length} 处${missing.length ? `；另有 ${missing.length} 个技能缺少源文件` : ""}。` +
-        "补齐源文件后运行 bash scripts/dispatch-pi.sh sync-adapters 同步。");
+        "补齐源文件后运行 themis sync-adapters 同步。");
       return EXIT_FAIL;
     }
     out.print(`Claude Code 的技能副本（${CLAUDE_SKILL_DIR}）与 ${SKILL_SOURCE_DIR} 一致。`);

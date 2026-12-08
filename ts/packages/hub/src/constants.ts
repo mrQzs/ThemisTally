@@ -87,7 +87,7 @@ export const ROUTINE_NEXT: Readonly<Record<string, string>> = {
 export interface RosterSpec {
   readonly role: string;
   readonly label: string;
-  readonly adapter: "pi" | "claude" | "quizs" | "dispatcher" | "jev";
+  readonly adapter: "quizs" | "dispatcher" | "jev";
   readonly provider?: string;
   readonly model?: string;
   readonly thinking?: string;
@@ -97,74 +97,54 @@ export interface RosterSpec {
   readonly timeout?: number;
   readonly workspace?: "base" | "stage";
   readonly routing?: "kernel";
-  /** 第 143 轮：quizs 岗位的替补：证书过期、文件没设时这一回合改用这些字段（例如退回 pi），开新会话。 */
-  readonly fallback?: Partial<RosterSpec>;
   /** 第 154 轮：这个岗位的配置来自配置中心的哪个 profile；照名册缺省跑时没有这一项。 */
   readonly binding_profile?: string;
 }
 
-/** 七个岗位（键序与 kit_hub.ROSTER 相同：协调人在前）。 */
+/** 七个岗位（键序与 kit_hub.ROSTER 相同：协调人在前；全部使用 quizs / Broker v2，无 fallback）。 */
 export const ROSTER: Readonly<Record<string, RosterSpec>> = {
   [COORDINATOR]: {
-    // 第 138 轮：时限 1200 → 600 秒（446 个回合最长 419 秒、p99 291 秒；卡死时少等 10 分钟，用户 2026-11-07 同意）
-    // 第 145 轮：换到 quizs 载体（模型不变，用户 2026-11-07“全部按你的推荐完成任务”）；证书过期、文件没设时退回 pi
     role: "coordinator", label: "调度代理端（协调人）", adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high",
-    tools: ["read", "grep", "find", "ls"], timeout: 600, workspace: "base", routing: "kernel", fallback: { adapter: "pi", provider: "dsf" },
+    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "state_record", "mail_send"], timeout: 600, workspace: "base", routing: "kernel",
   },
   "planner-opus": {
-    role: "planner", label: "规划端", adapter: "claude", model: "claude-opus-5-5", effort: "max",
-    tools: ["Read", "Grep", "Glob", "Bash"], allowed_rules: ["Bash(npm view:*)"], timeout: 2400, workspace: "base",
+    role: "planner", label: "规划端", adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high",
+    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"],
+    allowed_rules: ["npm-view"], timeout: 2400, workspace: "base",
   },
   "contract-glm": {
-    role: "contract", label: "合同端", adapter: "pi", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "high",
-    tools: ["read", "grep", "find", "ls"], timeout: 2400, workspace: "base",
+    role: "contract", label: "合同端", adapter: "quizs", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "high",
+    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "state_record", "mail_send"], timeout: 2400, workspace: "base",
   },
   "gate-sonnet": {
-    role: "gate", label: "门禁端", adapter: "pi", provider: "cc-switch-zhipu-glm", model: "glm-5.3", thinking: "high",
-    tools: ["read", "grep", "find", "ls", "edit", "write", "bash"], timeout: 2400, workspace: "stage",
+    role: "gate", label: "门禁端", adapter: "quizs", provider: "stepfun", model: "step-5", thinking: "high",
+    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"], timeout: 2400, workspace: "stage",
   },
   "audit-sonnet": {
-    role: "audit", label: "审核端", adapter: "pi", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "max",
-    tools: ["read", "grep", "find", "ls"], timeout: 2400, workspace: "stage",
+    role: "audit", label: "审核端", adapter: "quizs", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "max",
+    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "state_record", "mail_send"], timeout: 2400, workspace: "stage",
   },
-  "exec-step": { role: "exec", label: "执行端", adapter: "dispatcher", provider: "cc-switch-step-fun", model: "step-5-preview", thinking: "high" },
+  "exec-step": { role: "exec", label: "执行端", adapter: "dispatcher", provider: "stepfun", model: "step-5", thinking: "high" },
   "jev-judge": { role: "jev", label: "JEV 端", adapter: "jev" },
 };
 export const WORKERS: readonly string[] = Object.keys(ROSTER).filter((name) => name !== COORDINATOR);
 const EXEC = ROSTER["exec-step"] as RosterSpec;
 export const EXECUTOR: readonly [string, string, string] = [EXEC.provider ?? "", EXEC.model ?? "", EXEC.thinking ?? ""];
 export const CONTRACT_EXECUTOR_LINE = `- executor: ${EXECUTOR[0]}/${EXECUTOR[1]} · thinking ${EXECUTOR[2]}`;
-/** 第 216 轮（执行端迁 Quizs 阶段 F1）：执行岗绑在 quizs 上时合同按角色写，执行模型在 prepare 时取 config role 的 execution。 */
 export const ROLE_EXECUTOR_LINE = "- executor: role:execution";
 
-// --- 回合审计（第 ⑤c 片）：kit_hub.py 的同名常量 ---------------------------------------------------------------------
+// --- 回合审计（第 ⑤c 片） ---------------------------------------------------------------------
 
-/** pi 工人交差的工具（第 90 轮）。 */
-export const DELIVER_TOOL = "deliver";
-/** claude 的 --json-schema 交差时，CLI 自己加上的工具（第 101 轮）。 */
-export const STRUCTURED_TOOL = "StructuredOutput";
 /** 第 169 轮：交差的 letter 给模型看英文键，内核收下时按这张表换回中文栏目（kit_hub.py 的 LETTER_KEYS，逐项相同）。 */
 export const LETTER_KEYS: readonly (readonly [string, string])[] = [
   ["summary", "摘要"], ["commits", "提交"], ["verification", "验证"], ["deviations", "偏离"],
   ["needs_coordinator_decision", "需协调人决定"], ["downstream_notes", "下游须知"], ["evidence", "证据"],
   ["conclusion", "结论"], ["return_to", "退回"], ["blockers", "阻塞项"],
 ];
-/** 第 169 轮：交给 pi 的那份 schema（toolSchema）写在回合目录里，deliver.ts 读它。 */
-export const TOOL_SCHEMA_FILE = "deliver-schema.json";
-/** 守卫扩展（scripts/hub/guard.ts，第 106 轮）拦下的结果以这个前缀开头、以这个结尾收尾，与 guard.ts 的同名常量逐字相同。 */
-export const GUARD_PREFIX = "内核拦下：";
-export const GUARD_SUFFIX =
-  "。这一步没有执行：在工作目录里写，读只读输入目录或工作目录里的那一份，已经装好的依赖用 read、grep、find、ls 按路径读，接着干；不要换写法绕过去";
 /** 第 56 轮：审计读不出来的行不再静默跳过（%d 是行数）。 */
 export const UNREADABLE_STREAM = "事件流里有 %d 行读不出来（不是 JSON 对象）：审计看不全这一回合，按越界处理";
-/** claude 的工具名对应到 pi 的（第 88 轮）：碰没碰主工作区与 pi 用同一套判断。 */
-export const CLAUDE_REACH_NAMES: Readonly<Record<string, string>> = {
-  Read: "read", Grep: "grep", Glob: "find", LS: "ls", Write: "write", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Bash: "bash",
-};
-/** 工人可以按路径读的主工作区子树（第 88 轮）：已经装好的依赖，只许 READ_TOOLS 读。 */
+/** 工人可以按路径读的主工作区子树（第 88 轮）：已经装好的依赖，只许只读工具读。 */
 export const DEPENDENCY_DIRS: readonly string[] = ["ts/node_modules", "desktop/web/node_modules"];
-/** pi 上按路径读与搜索的工具：参数里的 path 就是读的位置。 */
-export const READ_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
 
 // --- 回合启动与输入（第 ⑤d 片）：kit_hub.py 的同名常量 ---------------------------------------------------------------
 
@@ -174,9 +154,6 @@ export const MAX_INLINE_PROMPT = 20000;
 export const DECISIONS_KEY_ENV = "TYPESAFE_API_KEY";
 /** 工人进程不继承的会话变量：让 hub 无论从哪里启动，工人的行为都一样。 */
 export const WORKER_ENV_DROP: readonly string[] = [DECISIONS_KEY_ENV, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
-export const CLAUDE_SETTINGS = { autoMemoryEnabled: false, advisorModel: "" } as const;
-/** claude 工人另加的环境（第 28 轮）：每条 Bash 命令之后 shell 回到工作目录。 */
-export const CLAUDE_WORKER_ENV: Readonly<Record<string, string>> = { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" };
 /** 模板读到空文件时再读几次（合入内核时文件正被替换，第 26 轮）。 */
 export const TEMPLATE_READ_TRIES = 5;
 /** 回合的只读输入目录（第 88 轮）：worktree 根目录下的 <仓库名>-hub-inputs/<键>；%s 是仓库名。 */
@@ -190,22 +167,17 @@ export const INPUT_PRUNED_DIRS: readonly (readonly [string, string])[] = [["quiz
 export const SNAPSHOT_MANIFEST_LIMIT = 200;
 /** 交差格式（逐字进提示词）。 */
 export const OUTPUT_SPECS: Readonly<Record<string, string>> = {
-  coordinator: "{\"letters\": [{\"to\": \"<收信人>\", \"type\": \"开工|返工|通过|等待|停止|汇报|提问\", \"task_id\": \"<阶段任务或主任务>\", \"in_reply_to\": \"<msg-id 或 none>\", \"摘要\": \"…\", \"提交\": \"无\", \"验证\": \"…\", \"偏离\": \"无\", \"需协调人决定\": \"无\", \"证据\": \"…\", \"brief\": \"<开工、返工时必填：下一阶段任务书的 Markdown 全文>\"}], \"state\": \"<你的进度断点，Markdown>\"}",
-  worker: "{\"letter\": {\"type\": \"交付|返工完成|提问|阻塞|交接|进度\", \"in_reply_to\": \"<msg-id>\", \"summary\": \"<摘要>\", \"commits\": \"<提交>\", \"verification\": \"<验证>\", \"deviations\": \"<偏离>\", \"needs_coordinator_decision\": \"<需协调人决定>\", \"downstream_notes\": \"<下游须知>\", \"evidence\": \"<证据>\"}, \"report\": \"<report.md 全文>\", \"state\": \"<state.md 全文>\"}",
-  /** 第 176 轮（候选 #51）：审核端的 letter 里就带结论、退回、阻塞项（原来示例里没有、另起一句，Quizs 上的一审一回漏写、一回写到 letter 外面）。 */
-  audit: "{\"letter\": {\"type\": \"交付|返工完成|提问|阻塞|交接|进度\", \"in_reply_to\": \"<msg-id>\", \"summary\": \"<摘要>\", \"commits\": \"<提交>\", \"verification\": \"<验证>\", \"deviations\": \"<偏离>\", \"needs_coordinator_decision\": \"<需协调人决定>\", \"downstream_notes\": \"<下游须知>\", \"evidence\": \"<证据>\", \"conclusion\": \"<结论>\", \"return_to\": \"<退回>\", \"blockers\": \"<阻塞项>\"}, \"report\": \"<report.md 全文>\", \"state\": \"<state.md 全文>\"}",
+  coordinator: "写入 `draft/coordinator-letters.json`（JSON 数组：`[{\"to\": \"<收信人>\", \"type\": \"开工|返工|通过|等待|停止|汇报|提问\", \"task_id\": \"<阶段任务或主任务>\", \"in_reply_to\": \"<msg-id 或 none>\", \"摘要\": \"…\", \"提交\": \"无\", \"验证\": \"…\", \"偏离\": \"无\", \"需协调人决定\": \"无\", \"证据\": \"…\", \"brief\": \"<开工、返工时必填：下一阶段任务书的 Markdown 全文>\"}]`）与 `draft/state.md`（进度断点 Markdown），然后调用 `mail_send`（`to`: `\"womovie-c8\"` 或目标收信人，不输出正文的孤立 JSON 代码块）",
+  worker: "通过 `fs_write` / `fs_patch` 将 `report.md`、`state.md` 等产物写入 `draft/`（按 `下游须知` 需要可写入 `draft/downstream-notes.txt`），然后调用 `mail_send`（`to=\"womovie-c8\"`, `kind=\"DELIVERY\"|\"REWORK_DONE\"|\"QUESTION\"|\"BLOCKED\"|\"HANDOFF\"`, `disposition=\"DELIVERED\"|\"BLOCKED\"|\"QUESTION\"|\"HANDOFF\"`, `in_reply_to=\"<msg-id>\"`, `summary`, `commit_oid`, `verification`, `deviation`, `decision_needed`, `evidence_ids`）交差；不在正文输出孤立 JSON 代码块",
+  audit: "通过 `fs_write` / `fs_patch` 写入 `draft/report.md`、`draft/state.md` 与 `draft/review.json`（`{\"conclusion\": \"通过|返工\", \"return_to\": \"合同端|门禁端|战后门禁|执行端|规划端|无\", \"blockers\": \"…\", \"downstream_notes\": \"…\"}`），然后调用 `mail_send`（`to=\"womovie-c8\"`, `kind=\"DELIVERY\"|\"QUESTION\"|\"BLOCKED\"`, `disposition=\"DELIVERED\"|\"QUESTION\"|\"BLOCKED\"`, `in_reply_to=\"<msg-id>\"`, `summary`, `verification`, `deviation`, `decision_needed`, `evidence_ids`）交差",
 };
 /** 各岗位另加的输出要求（逐字进提示词）。 */
 export const ROLE_EXTRA_OUTPUT: Readonly<Record<string, string>> = {
-  planner: "另加 \"external_facts\": [{\"fact\": \"<计划依赖的仓库外事实>\", \"source\": \"<出处>\", \"verified\": \"<核实的命令与结果；没核实就写“未核实”>\"}]，没有仓库外事实就写 []",
-  // 第 241 轮（候选 #127）：合同长时按文件交
-  contract: '另加 "contract_md": "<合同 Markdown 全文>"；合同长（超过约 30 KB）、这一回合又有 write、edit 时，改成先用它们把全文分几次写进 .agent/runs/_scratch/contract.md，'
-    + '再另加 "contract_md_file": ".agent/runs/_scratch/contract.md"，不给 contract_md（两样只给一样）；推旧门禁一代时再加 "gate_compat": [{"file": "<tests/test_gate_tNNN_baseline.py>", '
-    + '"test": "<用例名或函数名>", "old": "<原值>", "new": "<新值>"}]（见“合同要求”）',
-  // 第 241 轮（候选 #126）：战前模式交正例
-  gate: "战前模式另加 \"static_tests\": [\"<静态断言用例的 pytest 节点名，tests/test_gate_tNNN_baseline.py::…>\"] 与 \"positive_patch_file\": \"positive.patch\"（工作目录根下的正例补丁：基线上只实现合同写死的片段、让这些静态用例都过，git diff 的格式）；门禁里没有静态断言时写 \"static_tests\": []、不给补丁；"
-    + "战后模式把变异清单写进工作目录根下的 mutation-spec.json：{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}，输出里另加 \"mutation_spec_file\": \"mutation-spec.json\"，不要再把清单抄进输出（内核读的就是这个文件）；commands 里每一条都是检验命令，每条变异缺省要被每一条抓住，某条命令本来就测不到的变异（例如静态检查碰不到的行为改动），在那一条里加 \"expect_missed\": [\"<命令 id>\"]（至少留一条命令抓它，终审会看）；安装依赖这类准备步骤不要放进 commands：mutate 在你的工作目录里原地跑，依赖在你的回合里照合同的 setup 装好就在；交差前在工作目录里把 commands 每条跑一遍、都要退出 0（mutate 的基线就是这一步，缺依赖、cwd 错、路径错都能当场发现）；确实测不出来的等价改写，在那一条里加 \"equivalent\": \"<为什么改了行为也不变>\"（终审会逐条复核），其余每条都必须被抓住；执行端改动的每个非测试文件至少一条变异，确实没法变异的（例如二进制文件）另加 \"unmutated\": [{\"file\": \"<相对路径>\", \"reason\": \"<为什么>\"}]（终审会复核）；候选不满足合同写明的行为时另加 \"candidate_defects\": [{\"test\": \"<红的用例 node id 或函数名>\", \"contract\": \"<合同原文>\", \"where\": \"<候选文件:行>\"}]（这时可以不给 mutation_spec_file）",
-  audit: "letter 里最后这三项都要写（在 letter 的花括号里面，不和 report 平级）：\"conclusion\"（结论）: \"通过|返工\"（交付以外的信写“无”）；\"return_to\"（退回）: \"合同端|门禁端|战后门禁|执行端|规划端\"（一审只能退回规划端、合同端、门禁端；几个对象都要改时用“、”隔开，例如 \"合同端、门禁端\"；不是返工写“无”）；\"blockers\"（阻塞项）: \"<逐条列出必须改的问题，只列会导致打回的；退回几个对象时注明每条归谁>\"（不是返工写“无”）",
+  planner: "另写入 `draft/external-facts.json`（JSON 数组：`[{\"fact\": \"<计划依赖的仓库外事实>\", \"source\": \"<出处>\", \"verified\": \"<核实的命令与结果；没核实就写“未核实”>\"}]`，没有仓库外事实就写 `[]`）",
+  contract: "另写入 `draft/contract.md`（合同 Markdown 全文；若需声明推旧门禁 `gate_compat` 或 `downstream_notes`，可另写 `draft/contract-meta.json`：`{\"gate_compat\": [{\"file\": \"<tests/test_gate_tNNN_baseline.py>\", \"test\": \"<用例名或函数名>\", \"old\": \"<原值>\", \"new\": \"<新值>\"}], \"downstream_notes\": \"…\"}`）",
+  gate: "战前模式另在工作目录根（`src`）写 `positive.patch`（基线上只实现合同写死的片段、让静态用例全过，git diff 格式），并在 `draft/gate-pre.json` 写 `{\"static_tests\": [\"<tests/test_gate_tNNN_baseline.py::…>\"], \"positive_patch_file\": \"positive.patch\"}`（无静态断言时 `static_tests` 写 `[]`、不写补丁）；"
+    + "战后模式另在工作目录根（`src`）写 `mutation-spec.json`（`{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}`），并在 `draft/gate-post.json` 写 `{\"mutation_spec_file\": \"mutation-spec.json\", \"unmutated\": [...], \"candidate_defects\": [...]}`（候选不满足合同时可仅交 `candidate_defects`，写进 `draft/gate-post.json`）。每条变异缺省要被每条 command 抓住（静态检查碰不到的行为改动加 `expect_missed`，等价改写加 `equivalent`）；交差前用 `bash_exec` 在工作目录把每条 command 跑一遍都要退出 0",
+  audit: "在 `draft/review.json` 填写 `conclusion`（`\"通过\"` 或 `\"返工\"`）、`return_to`（`\"合同端|门禁端|战后门禁|执行端|规划端\"`，一审只能退回规划端、合同端、门禁端；不是返工写 `\"无\"`）与 `blockers`（逐条列出必须改的问题；不是返工写 `\"无\"`）",
 };
 /** 第 96 轮：这几个 pi 岗位带 --no-context-files，读不到 AGENTS.md，内核把“通用工程要求”一节拼进它们的角色提示词。 */
 export const ENGINEERING_ROLES: readonly string[] = ["contract", "gate", "audit"];
@@ -284,7 +256,7 @@ export const THROTTLE_RESET_HORIZON = 86400;
  *  第 212 轮（执行端迁 Quizs 阶段 D4）加上执行端也用的证书余量、工具结果预览、live status 时限、每回合的 plan 与交差 schema 的文件名、
  *  代码块交差的策略名。 */
 export {
-  QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_CERT_MARGIN, QUIZS_FENCE_CLOSE, QUIZS_FENCE_OPEN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_JOB_FILE,
+  QUIZS_CACHE_DIR, QUIZS_CACHE_MARK, QUIZS_CERT_MARGIN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_JOB_FILE,
   QUIZS_JOB_LIMITS, QUIZS_LIVE_FILES, QUIZS_LIVE_NAMES, QUIZS_LIVE_ROOT, QUIZS_MAIN_TAIL, QUIZS_NATIVE_ENV, QUIZS_NATIVE_FILES, QUIZS_OUTPUT_CUT,
   QUIZS_OUTPUT_FILE, QUIZS_OUTPUT_LIMITS, QUIZS_OVERLOADED, QUIZS_PROFILE_FILE, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
   QUIZS_TOOL_PREVIEW, QUIZS_TURN_PLAN, QUIZS_WORKTREE_LIMITS,
@@ -298,22 +270,22 @@ export const QUIZS_TURN_BUDGETS: readonly (readonly [string, string])[] = [
 ];
 /** 第 145 轮：quizs 因模型的做法结束回合的错误类别（不是环境问题）：记成交差不合格，内核带着这段说明当场重交一次。 */
 export const QUIZS_BEHAVIOR_ERRORS: Readonly<Record<string, string>> = {
-  BUDGET_EXHAUSTED: "这一回合用完了请求或工具调用的预算还没交差。重交时少翻目录，只读要用的文件，尽早写出 json 代码块",
+  BUDGET_EXHAUSTED: "这一回合用完了请求或工具调用的预算还没交差。重交时少翻目录，只读要用的文件，尽早写入 draft/ 并调用 mail_send 交差",
   // 第 198 轮：工作区模式里被拒的命令超过每回合的上限也是这一类
-  POLICY: "调了没有授权的工具，或者被拒的命令超过了每回合的上限（门禁的 bash 没有 shell，只收 `python -m pytest`、`python -c`、"
-    + "`python 文件.py`、`node 文件` 与只读 git）。交差不调用任何工具，把 json 代码块直接写在最后的回答里",
+  POLICY: "调了没有授权的工具，或者被拒的命令超过了每回合的上限（门禁的 bash_exec 没有 shell，只收 `python -m pytest`、`python -c`、"
+    + "`python 文件.py`、`node 文件` 与只读 git）。交差请写入 draft/ 并调用 mail_send",
   TOOL_ERROR: "工具参数不合格式（JSON、路径写法或字段），回合被 Quizs 结束。重交时照工具说明写参数",
   // 第 149 轮：P2b 30 个回合里 1 个这样结束（回应完整、是工具调用，Quizs 不认）；提供方回应残缺也归这一类，同样重来一次
-  PROVIDER_FORMAT: "Quizs 读不了模型这一次的回应，回合被结束（多半是工具调用的参数不是合法 JSON、不合工具说明里的格式，或者该写最后回答时还在调工具）。重交时照工具说明写参数，读够了就直接写 json 代码块",
+  PROVIDER_FORMAT: "Quizs 读不了模型这一次的回应，回合被结束（多半是工具调用的参数不是合法 JSON、不合工具说明里的格式）。重交时照工具说明写参数，读够了就写 draft/ 并调用 mail_send",
   // 第 149 轮：Quizs 的 fenced 交差策略自己先让模型改一次，还不对就这样结束
-  FINAL_OUTPUT_FORMAT: "最后的回答不是恰好一个 json 代码块，Quizs 让改过一次还是不对。重交时最后的回答只写一个 json 代码块，前后不加别的文字",
+  FINAL_OUTPUT_FORMAT: "没有在结束前通过 mail_send 交差。重交时先写好 draft/ 产物，再调用 mail_send 交差",
   // 第 152 轮：P2c 30 个回合里有协调人把单次输出上限全用在思考上（finish_reason 是 length），Quizs 报成 UPSTREAM 加 provider_code；这是模型这一次的做法，不是接口坏了
-  OUTPUT_TOKEN_LIMIT: "这一次的回应写到单次输出的上限被截断了（思考也算在里面），回合被结束。重交时少想多写：要用的文件读完就直接写 json 代码块，任务书只写下一阶段要用的内容",
+  OUTPUT_TOKEN_LIMIT: "这一次的回应写到单次输出的上限被截断了（思考也算在里面），回合被结束。重交时少想多写：要用的文件读完就直接写 draft/ 并调用 mail_send，任务书只写下一阶段要用的内容",
   // 第 187 轮：工具结果整页进对话之后，读得太多会先撑满单次请求的输入上限（live plan 的 max_input_bytes）
-  CONTEXT_BUDGET_EXCEEDED: "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时先用 grep、find 定位，只读要用的文件与段落，同一处不重复读，读够了就直接写 json 代码块",
+  CONTEXT_BUDGET_EXCEEDED: "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时用 fs_read / fs_list 只读要用的文件与段落，同一处不重复读，读够了就写 draft/ 并调用 mail_send",
 };
-/** 第 241 轮（候选 #127）：kit_hub.QUIZS_CONTRACT_OUTPUT_CUT：合同端写到单次输出上限时的那一句（12-04 05:31Z T099-2-contract 把 84–90 KB 的合同整份写进交差 JSON，被截断）。 */
-export const QUIZS_CONTRACT_OUTPUT_CUT = "这一次的回应写到单次输出的上限被截断了（思考也算在里面），回合被结束。合同用 contract_md_file 分次写文件再交：先用 write 在 .agent/runs/_scratch/ 下写第一段，再用 edit 一段段接在末尾，交差 JSON 里只给 contract_md_file（文件的相对路径），不再给 contract_md";
+/** 第 241 轮（候选 #127）：kit_hub.QUIZS_CONTRACT_OUTPUT_CUT：合同端写到单次输出上限时的那一句。 */
+export const QUIZS_CONTRACT_OUTPUT_CUT = "这一次的回应写到单次输出的上限被截断了（思考也算在里面），回合被结束。合同长时请用 fs_write / fs_patch 分段写入 draft/contract.md，再调用 mail_send 交差";
 /** 第 202 轮（候选 #84）：Quizs 回报的上游连接错（请求发出去没拿到任何响应）的 error_class，api_error 里带它；归第 158 轮的临时报错一类扣信重试。 */
 export const QUIZS_UPSTREAM_CONNECTION = "UPSTREAM_CONNECTION";
 /** 第 225 轮：单纯的上游错（error_class 恰是 UPSTREAM、没带具体原因：上游的结果不明）也归第 158 轮的临时报错一类（11-25 10:18Z T074 的合同端
@@ -364,31 +336,29 @@ export const QUIZS_WORKTREE_ROLES: readonly string[] = ["gate"];
  * 第 241 轮（候选 #127）：kit_hub.QUIZS_DRAFT_TOOLS：原生组件在时也走工作区模式、在名册的工具之外另给这几样的岗位（合同端的 edit、write 只写合同草稿）。
  * 原生组件不在时照旧读仓库视图、内联交；名册照旧只读。
  */
-export const QUIZS_DRAFT_TOOLS: Readonly<Record<string, readonly string[]>> = { contract: ["edit", "write"] };
-/** 第 198 轮：门禁每回合的预算。pi 上 290 个门禁回合工具调用中位 32、九成在 69 以内、超过 128 的 3 个；128 也是 GLM live plan 的上限。 */
+export const QUIZS_DRAFT_TOOLS: Readonly<Record<string, readonly string[]>> = { contract: ["fs_write", "fs_patch"] };
+/** 第 198 轮：门禁每回合的预算。 */
 export const QUIZS_WORKTREE_BUDGETS: readonly (readonly [string, string])[] = [
   ["--max-requests", "160"], ["--max-tool-calls", "128"], ["--max-input-bytes", "2097152"], ["--max-response-bytes", "8388608"], ["--max-object-bytes", "8388608"],
 ];
 /** 第 198 轮：开门禁回合之前在 Medium 预装 ts/node_modules 的时限（实测三：执行域的低完整性令牌建不了 symlink）。 */
 export const QUIZS_PREPARE_TIMEOUT = 300;
-/** 第 198 轮：门禁在 quizs 上的工具说明。pi 上门禁 290 个回合 bash 四千多次，多半是 head、grep、cat 与内联 python；Quizs 的 bash
- *  没有 shell，照 shell 的习惯写会被拒（被拒的回反馈，第 6 次结束回合）。 */
+/** 第 198 轮：门禁在 quizs v2 上的工具说明。 */
 export const QUIZS_WORKTREE_NOTE: readonly string[] = [
-  "", "## 这一回合的工具（Quizs 的工作区模式）", "",
-  "- bash 收的是 argv 数组，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令。"
-    + "看文件用 read、grep、find、ls；改文件用 edit、write。",
-  "- bash 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`（代码可以多行）、"
-    + "`python 文件.py …`、`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。",
+  "", "## 这一回合的工具（Quizs Broker v2）", "",
+  "- bash_exec 只收白名单前缀/参数，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令。"
+    + "看文件用 fs_read、fs_list；改文件用 fs_write、fs_patch（工作区文件写 `src/...`，草稿产物写 `draft/...`）。",
+  "- bash_exec 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、`node 文件.mjs …`、`npm view` 与只读 git（status、log、diff、show、rev-parse、ls-files）。",
   "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
-  "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一回合里被拒到第 6 次，回合就结束。",
+  "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。",
 ];
-/** 第 241 轮（候选 #127）：kit_hub.QUIZS_CONTRACT_NOTE：合同端在 quizs 工作区模式上的工具说明（没有 bash，只写合同草稿）。 */
+/** 第 241 轮（候选 #127）：合同端在 quizs Broker v2 上的工具说明（没有 bash_exec，只写草稿产物）。 */
 export const QUIZS_CONTRACT_NOTE: readonly string[] = [
   "",
-  "## 这一回合的工具（Quizs 的工作区模式）",
+  "## 这一回合的工具（Quizs Broker v2）",
   "",
-  "- 没有 bash。看文件用 read、grep、find、ls；write、edit 只用来写合同草稿，写在工作目录的 `.agent/runs/_scratch/` 下（被 Git 忽略），别处一律不写。",
-  "- 合同长（几十 KB）时分几次写：先用 write 写第一段（一次最多 65536 个字符），再用 edit 接在末尾：old_text 取文件最后几行（在文件里独一无二），new_text 写这几行再加下一段。写完在交差 JSON 里给 contract_md_file（这个文件相对工作目录的路径），不再给 contract_md。",
+  "- 没有 bash_exec。看文件用 fs_read、fs_list（工作区用 `src/<路径>`，只读输入用 `inputs/<路径>`）；fs_write、fs_patch 只用来写 `draft/` 产物（`draft/report.md`、`draft/state.md`、`draft/contract.md`、可选 `draft/contract-meta.json`），`src/` 一律不写。",
+  "- 合同长时可用 `fs_write` 先写 `draft/contract.md` 第一段，再用 `fs_patch` 分段追加，最后调用 `mail_send` 交差。",
 ];
 /** 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）。 */
 export const QUIZS_VIEW_INDEX = "view.index";

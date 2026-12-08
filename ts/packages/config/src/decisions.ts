@@ -339,7 +339,7 @@ export function verifyBatteryLock(pluginDir: string): Map<string, string> {
   if (problems.length) {
     throw new DecisionError(
       "battery_drift",
-      `${problems.join("; ")}; after a reviewed change run: python scripts/codekit/decisions.py --write-lock ${pluginDir}`,
+      `${problems.join("; ")}; after a reviewed change update the decisions lock in ${pluginDir}`,
     );
   }
   return locked;

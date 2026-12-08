@@ -1,5 +1,5 @@
 {
-  "description": "协调人交差（七端改造第 1 条，第 90 轮）：这一回合要投递的信与进度断点。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
+  "description": "协调人交差（Broker v2 worker run：draft/coordinator-letters.json + draft/state.md，再调用 mail_send）：这一回合要投递的信与进度断点。",
   "type": "object",
   "additionalProperties": false,
   "required": ["letters", "state"],

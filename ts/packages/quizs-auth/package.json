@@ -1,0 +1,16 @@
+{
+  "name": "@themis/quizs-auth",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./credentials": "./src/credentials.ts",
+    "./failure": "./src/failure.ts",
+    "./input": "./src/input.ts",
+    "./secrets": "./src/secrets.ts"
+  },
+  "dependencies": {
+    "@themis/base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-providers": "workspace:*"
+  }
+}

@@ -31,7 +31,7 @@ async function startApp(): Promise<SecretApp> {
   const dir = mkdtempSync(join(tmpdir(), "themis-ui-secret-verify-"));
   const report = join(dir, "report.jsonl");
   process.env["FAKE_KERNEL_REPORT"] = report;
-  const runner = new KernelRunner({ repo: TS_ROOT, python: process.execPath, kernel: FAKE });
+  const runner = new KernelRunner({ repo: TS_ROOT, commandPrefix: [process.execPath, FAKE] });
   const jobs = new JobTable();
   const app = createApp({
     port: 1,

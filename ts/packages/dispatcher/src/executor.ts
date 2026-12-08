@@ -1,17 +1,15 @@
 // pi_dispatch 的执行模型判定（迁移第 ③c 片，配置中心用到的部分）：executor_class、allowed_executor_check、按合同版本的
 // 执行模型记录（load_binding_record）、resolve_pi_command（不带 runtime 的那一种；带 runtime 时读本机文件，第 ④ 步再接）。
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { pyTruthy } from "@themis/base/pyfmt";
 import { PyUnicodeDecodeError, pyDecodeUtf8, pyReadBytes, pyOSErrorType, PyOSError } from "@themis/base/pyio";
 import { type PyDict, PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
-import { firstLinkComponent, purePathParent, purePathStr } from "@themis/base/pypath";
+import { firstLinkComponent } from "@themis/base/pypath";
 import { pyLstatStrerror } from "@themis/base/pyos";
-import { pyLower } from "@themis/base/pyre";
-import { pyWhich } from "@themis/base/pyshutil";
 import { pyEq } from "@themis/base/pyvalue";
 import { secretLikePaths } from "@themis/base/secrets";
-import { DispatchError, EXIT_USAGE } from "./repo.ts";
+import { DispatchError } from "./repo.ts";
 
 export const EXIT_DRIFT = 4;
 export const DEFAULT_THINKING = "high";
@@ -78,61 +76,4 @@ export function loadBindingRecord(root: string, taskId: string, version: bigint)
   const secret = secretLikePaths(data);
   if (secret.length) throw new BindingRecordError(`版本记录无效（${rel}）：有疑似凭据（${secret.slice(0, 5).join("、")}）；确认后删除它，或出新版本合同`, EXIT_DRIFT);
   return data;
-}
-
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
-const BS = String.fromCharCode(92);
-/** npm 的 .cmd 包装里入口脚本的写法："%dp0%\…\cli.js"（re.I：i 加 u 才与 Python 一样让 s 也配 ſ）。 */
-const SHIM_SCRIPT = new RegExp(`"%dp0%${BS}${BS}([^"]+?${BS}.(?:c|m)?js)"`, "iu");
-
-/** CPython 的 errors="replace" 与 TextDecoder 一样按最大子部分换成 U+FFFD；读文本再做通用换行。 */
-function readShim(path: string): string {
-  try {
-    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(pyReadBytes(path)).replace(/\r\n?/gu, "\n");
-  } catch (error) {
-    if (error instanceof PyOSError) return "";
-    throw error;
-  }
-}
-
-/**
- * pi_dispatch.resolve_pi_command()（不带 runtime）：PI_DISPATCH_PI_CMD；否则 PATH 上的 pi，Windows 上是 npm 的 .cmd 包装时
- * 绕过它，直接用 node 运行入口脚本（包装旁边的 node.exe 优先）。
- */
-export function resolvePiCommand(): string[] {
-  const override = process.env["PI_DISPATCH_PI_CMD"];
-  if (override) {
-    let value: PyValue;
-    try {
-      value = loads(override);
-    } catch (error) {
-      if (!(error instanceof PyJsonError) || error.kind === "RecursionError") throw error;
-      value = [override];
-    }
-    if (!(Array.isArray(value) && value.length && value.every((part) => typeof part === "string" && part))) {
-      throw new DispatchError("PI_DISPATCH_PI_CMD 必须是 JSON 字符串数组或单个可执行文件路径", EXIT_USAGE);
-    }
-    return value as string[];
-  }
-  const exe = pyWhich("pi");
-  if (!exe) throw new DispatchError("PATH 中找不到 pi；请安装 @earendil-works/pi-coding-agent 或设置 PI_DISPATCH_PI_CMD");
-  const lower = pyLower(exe);
-  if (process.platform === "win32" && (lower.endsWith(".cmd") || lower.endsWith(".bat"))) {
-    const match = SHIM_SCRIPT.exec(readShim(exe));
-    if (match) {
-      const parent = purePathParent(exe);
-      const script = purePathStr(parent, match[1] as string);
-      const localNode = purePathStr(parent, "node.exe");
-      const node = isFile(localNode) ? localNode : pyWhich("node");
-      if (isFile(script) && node) return [node, script];
-    }
-  }
-  return [exe];
 }

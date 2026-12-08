@@ -1,15 +1,23 @@
-// 内核子进程的执行器（桌面端设计第 7 版 §5.2、D08–D10）：每一条读路由起一个子进程跑内核 CLI，命令行是
-// [python, kernel, "--repo", repo, ...argv]（argv 是列表、不经 shell），cwd 是仓库目录，环境照 kernelenv。
-// 同时最多 4 个在跑（DEFAULT_MAX_CONCURRENT），FIFO 队列最多 16 个在等（DEFAULT_MAX_QUEUE），每条路由各有时限
-// （超时由 runSupervised 处理：先 CTRL_BREAK、宽限 2 秒之后结束 Job，整棵树一起完）；客户端断开（请求的 signal）
-// 与服务关停（shutdownController）任一发生就取消那一次运行——取消经手工合成的 AbortSignal 传给 runSupervised
-// （handleSignals: false：Ctrl+C 停的是服务本身，由服务把取消传给每一次运行）。stdout 与 stderr 写到服务私有的
-// 临时根目录（系统临时目录下 themis-ui- 前缀的 mkdtemp）里每次运行一个子目录，读完删子目录，关停删根目录。
+// 内核子进程的执行器（Step ⑥：直接起 process.execPath / themis CLI，不再经 Python 或 --pyargs-b64）。
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runSupervised, type SuperviseResult } from "@themis/base/supervise";
 import { kernelEnv } from "./kernelenv.ts";
+
+declare const THEMIS_COMPILED: boolean | undefined;
+
+function defaultKernelPrefix(): readonly string[] {
+  if (
+    (typeof THEMIS_COMPILED !== "undefined" && THEMIS_COMPILED) ||
+    fileURLToPath(import.meta.url).includes("~BUN")
+  ) {
+    return [process.execPath];
+  }
+  const cliMainTs = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "src", "main.ts");
+  return [process.execPath, cliMainTs];
+}
 
 /** 同时在跑的子进程上限。 */
 export const DEFAULT_MAX_CONCURRENT = 4;
@@ -37,10 +45,8 @@ export type RunOutcome =
 export interface KernelRunnerOptions {
   /** 仓库根目录（cwd 与 --repo 都用它）。 */
   readonly repo: string;
-  /** 内核用的 Python 解释器（UiArgs.python）。 */
-  readonly python: string;
-  /** 内核 CLI 的入口（UiArgs.kernel）。 */
-  readonly kernel: string;
+  /** 可选内核命令前缀（仅测试覆盖用；缺省为编译态 [process.execPath] 或源码态 [process.execPath, cliMainTs]）。 */
+  readonly commandPrefix?: readonly string[] | undefined;
   /** 同时在跑的上限（只给测试入口）。 */
   readonly maxConcurrent?: number;
   /** 队列长度（只给测试入口）。 */
@@ -115,8 +121,7 @@ export interface RunKernel {
 /** 内核子进程的执行器：一个服务一个实例（并发计数、队列、临时根目录、关停都在它身上）。 */
 export class KernelRunner implements RunKernel {
   private readonly repo: string;
-  private readonly python: string;
-  private readonly kernel: string;
+  private readonly commandPrefix: readonly string[];
   private readonly maxConcurrent: number;
   private readonly maxQueue: number;
   private readonly stdoutLimitBytes: number;
@@ -129,8 +134,7 @@ export class KernelRunner implements RunKernel {
 
   constructor(options: KernelRunnerOptions) {
     this.repo = options.repo;
-    this.python = options.python;
-    this.kernel = options.kernel;
+    this.commandPrefix = options.commandPrefix ?? defaultKernelPrefix();
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
     this.maxQueue = Math.max(0, options.maxQueue ?? DEFAULT_MAX_QUEUE);
     this.stdoutLimitBytes = options.stdoutLimitBytes ?? MAX_STDOUT_BYTES;
@@ -243,7 +247,7 @@ export class KernelRunner implements RunKernel {
     }, OUTPUT_POLL_MS);
     poll.unref?.();
     try {
-      const result = await runSupervised([this.python, this.kernel, "--repo", this.repo, ...entry.argv], {
+      const result = await runSupervised([...this.commandPrefix, "--repo", this.repo, ...entry.argv], {
         cwd: this.repo,
         env: kernelEnv(),
         stdout: { path: stdoutPath, how: "create-new" },

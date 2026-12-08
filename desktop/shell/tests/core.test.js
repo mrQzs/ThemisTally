@@ -24,15 +24,27 @@ function makeDirs(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "t025-core-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const repo = path.join(base, "repo");
-  const kit = path.join(base, "kit");
   const assets = path.join(base, "assets");
+  const exe = path.join(base, "themis.exe");
   fs.mkdirSync(repo);
-  fs.mkdirSync(kit);
   fs.mkdirSync(assets);
-  fs.mkdirSync(path.join(kit, "scripts"));
-  fs.writeFileSync(path.join(kit, "scripts", "pi_dispatch.py"), "");
   fs.writeFileSync(path.join(assets, "index.html"), "");
-  return { repo, kit, assets };
+  fs.writeFileSync(exe, "");
+  return { repo, assets, exe };
+}
+
+function foundThemis(exe) {
+  return async () => ({
+    themis: { status: "ok", source: "repo", path: exe, version: "2.12.0", command: [exe] },
+    runtime: { status: "missing", source: "auto", path: "", version: "", command: [] },
+  });
+}
+
+async function missingThemis() {
+  return {
+    themis: { status: "missing", source: "repo", path: "", version: "", command: [] },
+    runtime: { status: "missing", source: "auto", path: "", version: "", command: [] },
+  };
 }
 
 function fakeSpawn(opts) {
@@ -136,7 +148,7 @@ test("参数错：退出码 2、不开窗口、不起服务", async (t) => {
   const w = makeWindow();
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--assets", d.assets],
+    argv: ["--repo", d.repo],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
   });
   assert.equal(code, 2);
@@ -145,14 +157,15 @@ test("参数错：退出码 2、不开窗口、不起服务", async (t) => {
   assert.ok(io.errors().includes("ERROR: "), io.errors());
 });
 
-test("指定的 Python 不可用：退出码 1、不起服务、不开窗口", async (t) => {
+test("找不到可用的 themis 可执行文件：退出码 1、不起服务、不开窗口", async (t) => {
   const d = makeDirs(t);
   const io = makeIo();
   const w = makeWindow();
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "t025-no-such-python-xyz"],
+    argv: ["--repo", d.repo, "--assets", d.assets],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
+    detectRuntime: missingThemis,
   });
   assert.equal(code, 1);
   assert.equal(spawn.calls.length, 0);
@@ -166,13 +179,14 @@ test("正常流程：关窗口、服务以 0 退出 → 0；openWindow 只收 bo
   const w = makeWindow({ closed: Promise.resolve() });
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
   });
   assert.equal(code, 0, io.all());
   assert.equal(w.calls.length, 1);
   assert.deepEqual(Object.keys(w.calls[0]).sort(), ["bootstrap", "origin"]);
   assert.equal(w.calls[0].origin, ORIGIN);
+  assert.deepEqual(spawn.calls[0], [d.exe, "ui", "--repo", path.resolve(d.repo), "--desktop", "--assets", path.resolve(d.assets)]);
   assertNoSecrets(io, w);
 });
 
@@ -182,8 +196,9 @@ test("服务意外退出：退出码 1、stderr 有退出码、窗口被关掉",
   const w = makeWindow();
   const spawn = fakeSpawn({ exitAfter: 3 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
+    detectRuntime: foundThemis(d.exe),
   });
   assert.equal(code, 1);
   assert.ok(io.errors().includes("服务意外退出（退出码 3）"), io.errors());
@@ -197,7 +212,7 @@ test("关窗口后服务以 7 退出：退出码 1", async (t) => {
   const w = makeWindow({ closed: Promise.resolve() });
   const spawn = fakeSpawn({ exitOnStdinEnd: 7 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
   });
   assert.equal(code, 1);
@@ -227,7 +242,7 @@ test("窗口在 openWindow 返回前就关了：仍走「关窗口」收尾，�
   };
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow, spawn, env: process.env,
   });
   assert.equal(code, 0, io.all());
@@ -253,7 +268,7 @@ test("服务在握手后、开窗口完成前以 3 退出：退出码 1、stderr
   };
   const spawn = fakeSpawn({ exitAfterHandshake: 3 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow, spawn, env: process.env,
   });
   assert.equal(code, 1, io.all());
@@ -279,7 +294,7 @@ test("服务在开窗口之前就已经没了：一行 ERROR、不开窗口、�
     return child;
   };
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
   });
   assert.equal(code, 1, io.all());
@@ -299,7 +314,7 @@ test("openWindow 失败：一行 ERROR、收干净子进程、退出码 1", { ti
     throw err;
   };
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow, spawn, env: process.env,
   });
   assert.equal(code, 1, io.all());
@@ -334,7 +349,7 @@ test("开窗口期间服务退出导致 openWindow 失败：报的是服务意�
     throw new Error(`ERR_FAILED (-2) loading ${ORIGIN}/bootstrap/${NONCE}`);
   };
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow, spawn, env: process.env,
   });
   assert.equal(code, 1, io.all());
@@ -356,7 +371,7 @@ test("不传 io：参数错时用默认的 process.stderr 写一行 ERROR，退�
   const w = makeWindow();
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--assets", d.assets],
+    argv: ["--repo", d.repo],
     openWindow: w.openWindow,
     spawn,
     env: process.env,
@@ -377,7 +392,7 @@ test("onServiceReady 在 openWindow 之前调用，收到恰好 origin、control
   };
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow, spawn, env: process.env,
     onServiceReady: (arg) => { events.push(["onServiceReady", arg]); },
   });
@@ -403,7 +418,7 @@ test("onServiceReady 抛错：一行 ERROR、不开窗口、收服务、退出�
   const openWindow = async (arg) => { openCalls.push(arg); return { closed: Promise.resolve(), close: () => {} }; };
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow, spawn, env: process.env,
     onServiceReady: () => { throw new Error("令牌侧出问题"); },
   });
@@ -423,7 +438,7 @@ test("不传 onServiceReady：一切照旧，openWindow 仍只收 bootstrap 与 
   const w = makeWindow({ closed: Promise.resolve() });
   const spawn = fakeSpawn({ exitOnStdinEnd: 0 });
   const code = await runShell({
-    argv: ["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--python", "python"],
+    argv: ["--repo", d.repo, "--assets", d.assets, "--themis-exe", d.exe],
     io: io.io, openWindow: w.openWindow, spawn, env: process.env,
   });
   assert.equal(code, 0, io.all());

@@ -6,10 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
-
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
 let dir = "";
 let repo = "";
@@ -19,7 +16,7 @@ let cookie = "";
 
 /** 经 CLI 直接跑内核（夹具仓库的预备与审计读取用）。 */
 function cli(...args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(PYTHON, [KERNEL, "--repo", repo, ...args], { encoding: "utf8", timeout: 120_000 });
+  return runCliSync(repo, args);
 }
 
 beforeEach(() => {
@@ -52,7 +49,7 @@ afterEach(() => {
 
 /** 起真的服务并经引导地址拿会话 cookie。 */
 async function open(): Promise<void> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   expect(booted.status).toBe(302);

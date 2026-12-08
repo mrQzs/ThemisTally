@@ -63,7 +63,7 @@ async function startHubService(kernel: string, env: Readonly<Record<string, stri
   const assets = join(dir, "assets");
   mkdirSync(assets, { recursive: true });
   writeFileSync(join(assets, "index.html"), "<!doctype html><title>hub</title>\n");
-  const service = await startService({ repo: dir, assets, python: process.execPath, kernel, entry: "overrides", overrides, env: { FAKE_KERNEL_REPORT: report, ...env } });
+  const service = await startService({ repo: dir, assets, entry: "overrides", overrides: { ...overrides, commandPrefix: [process.execPath, kernel] }, env: { FAKE_KERNEL_REPORT: report, ...env } });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   const cookie = (header(booted, "set-cookie") ?? "").split(";")[0] ?? "";

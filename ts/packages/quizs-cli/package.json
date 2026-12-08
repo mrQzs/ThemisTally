@@ -1,0 +1,20 @@
+{
+  "name": "@themis/quizs-cli",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./main": "./src/main.ts",
+    "./runtime": "./src/runtime.ts",
+    "./worker-run-cmd": "./src/worker-run-cmd.ts"
+  },
+  "dependencies": {
+    "@themis/base": "workspace:*",
+    "@themis/contracts": "workspace:*",
+    "@themis/quizs-auth": "workspace:*",
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-core": "workspace:*",
+    "@themis/quizs-providers": "workspace:*",
+    "@themis/quizs-tools": "workspace:*"
+  }
+}

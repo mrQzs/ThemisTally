@@ -1,4 +1,4 @@
-// 真内核的端到端（桌面端 §5.3、D09/D15、U9）：起真的服务（Bun）与真内核（scripts/pi_dispatch.py），在 git 夹具仓库上
+// 真内核的端到端（桌面端 §5.3、D09/D15、U9）：起真的服务（Bun）与真内核（TS CLI），在 git 夹具仓库上
 // 比对 status 与 file 的 data 与 CLI stdout 逐字节一致；file 路由超时时整棵树（含孙进程）被结束，期间 ping 与
 // /control/bootstrap 照常响应。客户端在 Node 一侧发原始 HTTP；收进程靠关 stdin 与 kill，不发控制台信号。
 import { spawnSync } from "node:child_process";
@@ -8,10 +8,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dumps, loads } from "@themis/base/pyjson";
 import { pidAlive } from "@themis/base/process";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
-
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
 let dir = "";
 let repo = "";
@@ -58,15 +55,16 @@ afterAll(() => {
   for (const each of dirs) rmSync(each, { recursive: true, force: true });
 });
 
-/** 起真的服务（python 与 kernel 都可指向真内核或夹具内核）。 */
-async function open(options: { kernel?: string; timeouts?: Record<string, number> } = {}): Promise<RunningService> {
+/** 起真的服务（commandPrefix 可指向夹具内核）。 */
+async function open(options: { commandPrefix?: readonly string[]; timeouts?: Record<string, number> } = {}): Promise<RunningService> {
   service = await startService({
     repo,
     assets,
-    python: PYTHON,
-    kernel: options.kernel ?? KERNEL,
     entry: "overrides",
-    overrides: { ...(options.timeouts === undefined ? {} : { timeouts: options.timeouts }) },
+    overrides: {
+      ...(options.commandPrefix === undefined ? {} : { commandPrefix: options.commandPrefix }),
+      ...(options.timeouts === undefined ? {} : { timeouts: options.timeouts }),
+    },
   });
   return service;
 }
@@ -103,7 +101,7 @@ describe("真内核逐字节一致（U9）", () => {
     const statusEnvelope = envelopeOf(status.body);
     expect(statusEnvelope["ok"]).toBe(true);
     expect(statusEnvelope["command"]).toEqual(["status", "--json"]);
-    const cliStatus = spawnSync(PYTHON, [KERNEL, "--repo", repo, "status", "--json"], { encoding: "utf8", timeout: 120_000 });
+    const cliStatus = runCliSync(repo, ["status", "--json"]);
     expect(cliStatus.status).toBe(0);
     expect(rendered(statusEnvelope["data"])).toBe(cliText(cliStatus.stdout));
 
@@ -112,10 +110,7 @@ describe("真内核逐字节一致（U9）", () => {
     const page = envelopeOf(first.body)["data"] as Record<string, unknown>;
     const handle = page["next_cursor"] as string;
     expect(handle).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-    const cliPage = spawnSync(PYTHON, [KERNEL, "--repo", repo, "logs", "cat", "demo-task/attempt-001", "notes.txt", "--json"], {
-      encoding: "utf8",
-      timeout: 120_000,
-    });
+    const cliPage = runCliSync(repo, ["logs", "cat", "demo-task/attempt-001", "notes.txt", "--json"]);
     expect(cliPage.status).toBe(0);
     const cliPageData = JSON.parse(cliPage.stdout) as Record<string, unknown>;
     const mine = JSON.parse(JSON.stringify(page)) as Record<string, unknown>;
@@ -147,7 +142,7 @@ describe("角色的 data：execution 绑 quizs（第 214 轮，执行端迁 Quiz
     expect(roles.status).toBe(200);
     const envelope = envelopeOf(roles.body);
     expect(envelope["ok"]).toBe(true);
-    const cli = spawnSync(PYTHON, [KERNEL, "--repo", repo, "config", "role", "show", "--json"], { encoding: "utf8", timeout: 120_000 });
+    const cli = runCliSync(repo, ["config", "role", "show", "--json"]);
     expect(cli.status).toBe(0);
     expect(rendered(envelope["data"])).toBe(cliText(cli.stdout));
     const rows = (envelope["data"] as { roles: Record<string, unknown>[] }).roles;
@@ -192,23 +187,24 @@ describe("超时结束整棵树（D09）", () => {
     const pidfile = join(dir, "grandchild.pid");
     process.env["TREE_KERNEL_PIDFILE"] = pidfile;
     // 夹具内核：起一个孙进程之后睡（真内核的 logs cat 不起孙进程，这一条钉的是执行器结束整棵树）
-    const treeKernel = join(dir, "tree-kernel.py");
+    const treeKernel = join(dir, "tree-kernel.mjs");
     writeFileSync(
       treeKernel,
       [
-        "import os, subprocess, sys, time",
-        "pidfile = os.environ.get('TREE_KERNEL_PIDFILE')",
-        "if pidfile:",
-        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])",
-        "    with open(pidfile, 'w', encoding='utf-8') as handle:",
-        "        handle.write(str(child.pid))",
-        "time.sleep(120)",
+        'import { spawn } from "node:child_process";',
+        'import { writeFileSync } from "node:fs";',
+        'const pidfile = process.env["TREE_KERNEL_PIDFILE"];',
+        'if (pidfile) {',
+        '  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });',
+        '  writeFileSync(pidfile, String(child.pid), "utf8");',
+        '}',
+        'setTimeout(() => {}, 120000);',
       ].join("\n"),
       "utf8",
     );
     let running: RunningService | null = null;
     try {
-      running = await open({ kernel: treeKernel, timeouts: { "api.attempts.file": 1 } });
+      running = await open({ commandPrefix: [process.execPath, treeKernel], timeouts: { "api.attempts.file": 1 } });
       const cookie = await sessionOf(running);
       const timedOut = await request(running.port, "GET", "/api/v1/attempts/demo-task/attempt-001/file?path=notes.txt", [["Cookie", cookie]]);
       expect(timedOut.status).toBe(504);

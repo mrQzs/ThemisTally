@@ -14,7 +14,7 @@ describe("ui 的参数", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const base = (): UiArgs => ({
-    command: ["ui"], repo: dir, desktop: true, assets: dir, transcript: [], idle_timeout: null, python: "python", kernel: "pd.py",
+    command: ["ui"], repo: dir, desktop: true, assets: dir, transcript: [], idle_timeout: null,
   });
 
   it("不带 --desktop：退出 2，提示管理台只由桌面应用启动", async () => {

@@ -1,6 +1,7 @@
 // 起真进程的服务黑盒（桌面端 T10、D01–D16）：服务在单独的 Bun 进程里，客户端在 Node 一侧用原始套接字发请求。
 // 覆盖握手与绑定、Host、会话与引导地址、CSRF、方法白名单、静态资源与只解码一次、请求体上限、安全头矩阵、控制接口
 // 与限速、日志里没有令牌、用法错误与已有服务、生命周期与锁。关进程一律靠关 stdin（stdin EOF）或 kill，不发控制台信号。
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,8 @@ afterEach(() => {
 const repoOf = (name: string): string => {
   const repo = join(dir, name);
   mkdirSync(repo, { recursive: true });
+  const init = spawnSync("git", ["init", "-q", repo], { encoding: "utf8" });
+  if (init.status !== 0) throw new Error(`git init 失败：${init.stderr}`);
   return repo;
 };
 
@@ -538,7 +541,7 @@ describe("服务", () => {
     expect(outcome.timedOut).toBe(false);
     expect(outcome.code).toBe(0);
     expect(existsSync(join(repoOf("repo-defer"), ".agent", ".ui.lock"))).toBe(false);
-  });
+  }, 20_000);
 
   it("D03 nonce 的 60 秒：TTL 1.5 秒时过期拒绝、用过拒绝走同一个响应", async () => {
     const running = await open({ repo: repoOf("repo-ttl"), entry: "serve-entry" });

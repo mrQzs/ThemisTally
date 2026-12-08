@@ -9,7 +9,6 @@ import {
 } from "./commands.ts";
 import { HubError } from "./errors.ts";
 import { armProcessGuard, cmdExclusive, cmdOwnerSweep, cmdRun, setKitHub } from "./runner.ts";
-import { setKernelPython } from "./runpd.ts";
 
 type HubCommand = (args: CommandArgs, out: CommandOut) => number | Promise<number>;
 
@@ -42,7 +41,6 @@ export interface HubContext {
 
 /** 换代、主任务 runner、owner-sweep 照启动器给的这两项起（runHub 先调；契约不经启动器时直接调）。 */
 export function useLauncherContext(context: HubContext): void {
-  setKernelPython(context.executable);
   setKitHub(context.kit_hub);
 }
 

@@ -29,33 +29,23 @@ export interface AdapterSpec {
 
 /** 适配器登记表（D2）：静态表，不是插件。 */
 export const ADAPTERS: Readonly<Record<string, AdapterSpec>> = {
-  pi: { program: "pi", headless_roles: ["execution", "contract"], host: false, list_models: true, auth: true, options: ["thinking"] },
-  // r3 第 154 轮：七端的规划端在 claude 上无头运行，档位写在 options.thinking（hub 传给 claude 的 --effort）
   "claude-code": { program: "claude", headless_roles: [], host: true, list_models: false, auth: false, options: ["thinking"] },
   codex: { program: "codex", headless_roles: [], host: true, list_models: false, auth: false, options: [] },
   opencode: { program: "opencode", headless_roles: [], host: false, list_models: false, auth: false, options: [] },
-  // r3 第 154 轮起 quizs 承载七端的岗位（hub_roles）；第 214 轮（执行端迁 Quizs 阶段 D6）接通 execution：按角色写的合同绑到 quizs 时
-  // run 走 Quizs 分支（第 212、213 轮）。contract 仍只给 pi；hub 的执行岗第 216 轮（阶段 F1）起也许 quizs（HUB_POST_ADAPTERS）
-  quizs: { program: "quizs", headless_roles: ["execution"], host: false, list_models: false, auth: false, options: ["thinking"] },
+  quizs: { program: "quizs", headless_roles: ["execution", "contract"], host: false, list_models: false, auth: false, options: ["thinking"] },
 };
 const ADAPTER_NAMES = Object.keys(ADAPTERS);
 export const HOST_ADAPTERS = ADAPTER_NAMES.filter((name) => ADAPTERS[name]?.host);
 const RUNTIME_KEYS = ["adapter"];
 const PROFILE_KEYS = ["runtime", "model", "options", "credential_env"];
 const PRESET_KEYS = ["description", "roles"];
-/**
- * kit_roles.HUB_POST_ADAPTERS：七端的岗位 → 这个岗位现在允许的适配器（只列已经跑过的载体；r3 第 156 轮合同端、审核端加 quizs：工具映射在假提供方上跑过，真实模型的重放跑完之前不绑）。
- * r3 第 200 轮：门禁端加 quizs（GLM、工作区模式），M12 用真 GLM 重放三个门禁回合 3/3 交上。
- * r3 第 216 轮（执行端迁 Quizs 阶段 F1）：执行端加 quizs：绑到 quizs 上时 hub 写的合同按角色写（role:execution），派遣时取 config role 的
- * execution，hub 的合同核对要它与执行岗绑同一个 profile。
- */
 export const HUB_POST_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
-  coordinator: ["quizs", "pi"],
-  planner: ["claude-code"],
-  contract: ["pi", "quizs"],
-  gate: ["pi", "quizs"],
-  audit: ["pi", "quizs"],
-  exec: ["pi", "quizs"],
+  coordinator: ["quizs"],
+  planner: ["quizs"],
+  contract: ["quizs"],
+  gate: ["quizs"],
+  audit: ["quizs"],
+  exec: ["quizs"],
 };
 export const HUB_POSTS = Object.keys(HUB_POST_ADAPTERS);
 export const HUB_BINDING_KEYS = ["profile", "fallback"];
@@ -70,17 +60,14 @@ export interface HubDefault {
   readonly fallback: { readonly adapter: string; readonly provider: string; readonly model: string; readonly thinking: string } | null;
 }
 
-/** kit_roles.HUB_DEFAULTS：各岗位没配时 hub 用的缺省，与 hub 名册的同名字段逐项相同（契约里有一条核对）。 */
+/** kit_roles.HUB_DEFAULTS：各岗位没配时 hub 用的缺省，与 hub 名册的同名字段逐项相同。 */
 export const HUB_DEFAULTS: Readonly<Record<string, HubDefault>> = {
-  coordinator: {
-    adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high",
-    fallback: { adapter: "pi", provider: "dsf", model: "deepseek-flash", thinking: "high" },
-  },
-  planner: { adapter: "claude-code", provider: null, model: "claude-opus-5-5", thinking: "max", fallback: null },
-  contract: { adapter: "pi", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "high", fallback: null },
-  gate: { adapter: "pi", provider: "cc-switch-zhipu-glm", model: "glm-5.3", thinking: "high", fallback: null },
-  audit: { adapter: "pi", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "max", fallback: null },
-  exec: { adapter: "pi", provider: "cc-switch-step-fun", model: "step-5-preview", thinking: "high", fallback: null },
+  coordinator: { adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high", fallback: null },
+  planner: { adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high", fallback: null },
+  contract: { adapter: "quizs", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "high", fallback: null },
+  gate: { adapter: "quizs", provider: "stepfun", model: "step-5", thinking: "high", fallback: null },
+  audit: { adapter: "quizs", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "max", fallback: null },
+  exec: { adapter: "quizs", provider: "stepfun", model: "step-5", thinking: "high", fallback: null },
 };
 /**
  * kit_roles.HUB_POST_AGENTS：岗位在 hub 名册里的工人与中文名，改岗位绑定时查这个岗位此刻有没有回合在跑（模型配置 §3.3，
@@ -346,8 +333,8 @@ function checkHubRoles(config: PyDict): string[] {
         errors.push(`${where}.${field} 的适配器 ${adapter} 不能用在 ${post} 岗位（允许：${allowed.join("、")}）`);
       }
     }
-    if (adapters.has("fallback") && (adapters.get("profile") !== "quizs" || adapters.get("fallback") === "quizs")) {
-      errors.push(`${where}.fallback 只用于 quizs 上的岗位，替补自己不能是 quizs`);
+    if (adapters.has("fallback")) {
+      errors.push(`${where}.fallback 已下线：所有岗位均直接使用 quizs`);
     }
   }
   return errors;

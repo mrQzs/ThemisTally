@@ -11,7 +11,7 @@
   "files": ["**/*", "!node_modules/**/*", "!tests/**", "!README.md", "!package-lock.json"],
   "extraResources": [
     { "from": "../web/dist", "to": "web" },
-    { "from": "build/service/themis-ui.exe", "to": "service/themis-ui.exe" }
+    { "from": "build/service", "to": "service" }
   ],
   "win": {
     "target": [{ "target": "nsis", "arch": ["x64"] }],

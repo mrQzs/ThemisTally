@@ -2,6 +2,7 @@
 // 合同校验通过之后冻结合同对的字节、按合同版本发布执行模型记录、建 worktree、跑 setup；任何一步出错都把 attempt 标成
 // PREPARE_FAILED。run（④b7b）复用 budgetUsage 与 allocateAttempt。
 import { readdirSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { PyCrash, type PyOut, pyFixed, pyFloatOf, pyGet, pyItem, pyRound, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
@@ -37,11 +38,21 @@ export interface PrepareArgs {
   readonly plan_key: string;
 }
 
-/** prepare 的 context：PlanContext 的 kit_roles 多用两个函数，另有本机的 platform.platform() 与 Python 版本（迁移计划 D1）。 */
+/** prepare 的 context：kitRoot / kernelImpl / platform / python 缺省或空串时从 Node/Bun 环境推断。 */
 export interface PrepareContext extends PlanContext {
   readonly roles: BindingRoles | null;
-  readonly platform: string;
-  readonly python: string;
+  readonly platform?: string | undefined;
+  readonly python?: string | undefined;
+}
+
+function defaultPlatformString(): string {
+  const family = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "Darwin" : "Linux";
+  return `${family}-${os.release()}-${os.arch()}`;
+}
+
+function defaultRuntimeString(): string {
+  const bunVer = process.versions["bun"];
+  return bunVer ? `bun@${bunVer}` : `node@${process.versions.node}`;
 }
 
 /** decisions_session(config, agent_dir, None, strict=True)：配置写错或问题清单与内容锁不符时抛 DispatchError，结果不用。 */
@@ -320,7 +331,7 @@ async function freezeAndSetUp(
     ["kernel_protected", kernelProtected], ["attempt_no", number], ["attempt_id", at.attemptId], ["repository", repo.root], ["base_sha", contract.get("base_sha") as string],
     ["worktree", worktree], ["plan_md_sha256", sha256File(path.join(runDir, "plan.md"))], ["contract_json_sha256", sha256File(path.join(runDir, "contract.json"))],
     ["risk_level", contract.get("risk_level") as PyValue], ["source_worktree_dirty", sourceStatus.length > 0], ["created_at", utcNow()],
-    ["platform", ctx.platform], ["python", ctx.python],
+    ["platform", ctx.platform || defaultPlatformString()], ["python", ctx.python || defaultRuntimeString()],
     // 行尾归一化配置：之后所有快照与补丁重建都沿用它，不受运行期间全局配置变化影响
     ["git_autocrlf", effectiveAutocrlf(repo.root)],
   ]);

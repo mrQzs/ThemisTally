@@ -12,7 +12,7 @@ import { ShlexError, shlexSplit } from "@themis/base/pyshlex";
 import { pyEq } from "@themis/base/pyvalue";
 import { DEFAULT_THINKING, executorClass } from "./executor.ts";
 import { compilePatterns, matches, patternError, PROTECTED_PATTERNS } from "./patterns.ts";
-import { FALLBACK_THINKING_LEVELS } from "./pi-cli.ts";
+import { FALLBACK_THINKING_LEVELS } from "./process-env.ts";
 import { PLAN_KEY_RE } from "./status.ts";
 
 const BT = "`";

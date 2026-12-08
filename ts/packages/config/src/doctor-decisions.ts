@@ -2,9 +2,7 @@
 // 本包，dispatcher 不依赖本包，所以由 cli 把它交给 cmdDoctor。
 //   - 决策模块是否在：照 Python 的 import，看 kit 的 scripts/codekit/decisions.py 在不在（第 ⑥ 步撤掉 Python 时再改）。
 //   - --probe-decisions 会联网、会花钱：只在用户批准后使用；契约只对本机的假端点用它。
-import { statSync } from "node:fs";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
-import { purePathStr } from "@themis/base/pypath";
 import { ConfigSecretError, repoConfig } from "@themis/dispatcher/kernel-config";
 import { DispatchError, Repo } from "@themis/dispatcher/repo";
 import { DecisionError, type Settings, batteryLinkProblem, settingsActive, settingsFromConfig, settingsOfficial } from "./decisions.ts";
@@ -24,11 +22,6 @@ export async function doctorDecisions(
     facts.set("decisions", new Map([["mode", "off"], ["reason", "config_invalid"]]));
     problems.push(problem);
   };
-  if (!isFile(purePathStr(kitRoot, "scripts", "codekit", "decisions.py"))) {
-    facts.set("decisions", new Map([["mode", "off"], ["reason", "module_missing"]]));
-    notes.push("决策模块不可用：scripts/codekit/decisions.py 不在本工具旁边，决策功能等同 off");
-    return;
-  }
   let config: PyDict = new Map();
   let agentDir: string | null = null;
   try {
@@ -95,12 +88,4 @@ async function describeDecisions(settings: Settings, kitRoot: string): Promise<P
   described.set("battery_lock", "link");
   described.set("battery_problems", [`问题清单经过链接，不读取：${link}`]);
   return described;
-}
-
-function isFile(file: string): boolean {
-  try {
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
 }

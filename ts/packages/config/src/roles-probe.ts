@@ -1,8 +1,9 @@
 // kit_roles.py 里会运行本机 CLI 的配置中心命令（迁移第 ③d 片）：runtime scan [--add]、runtime probe、models、
 // doctor [--record]，以及 quizs providers、quizs live（r3 第 165 轮）。只运行只读探测（--version、--help、--list-models、auth check --no-refresh；
-// 第 214 轮起 quizs 的 providers list 与 live status），不调用模型；子进程的环境是 child_env(config)，经 run_capture 起（@themis/dispatcher/pi-cli）。
+// 第 214 轮起 quizs 的 providers list 与 live status），不调用模型；子进程的环境是 child_env(config)，经 run_capture 起（@themis/dispatcher/process-env）。
 // 输出照 Python 的 print 与 "%-Ns" 逐字。
 import { readdirSync, statSync } from "node:fs";
+import { listProviders } from "@themis/quizs-providers/registry";
 import { pyTruthy } from "@themis/base/pyfmt";
 import { pyEq } from "@themis/base/pyvalue";
 import { type PyDict, PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
@@ -12,7 +13,8 @@ import { pyWhich } from "@themis/base/pyshutil";
 import { redactSecrets } from "@themis/base/secrets";
 import { ensureArgvSafe } from "@themis/dispatcher/argv";
 import { allowedExecutorCheck, bindingRecordRel, loadBindingRecord } from "@themis/dispatcher/executor";
-import { REQUIRED_PI_FLAGS, RESOURCE_FLAGS, childEnv, listModelsEmptyReason, listModelsLines, parseHelp, piModelReadiness, runCapture } from "@themis/dispatcher/pi-cli";
+import { childEnv, runCapture } from "@themis/dispatcher/process-env";
+import { resolveQuizsCommand } from "@themis/dispatcher/quizs";
 import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { PLAN_KEY_RE } from "@themis/dispatcher/status";
 import { ADAPTERS, adapterOf, shownValue } from "./roles-check.ts";
@@ -24,31 +26,12 @@ import { ConfigError } from "./validate.ts";
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;
 type Env = ReadonlyMap<string, string>;
 
-interface HelpProbe {
-  readonly exit_code: number;
-  readonly thinking_levels: string[];
-  readonly missing_flags: string[];
-}
-
 async function probeVersion(command: readonly string[], env: Env): Promise<[number, string]> {
-  ensureArgvSafe(command); // 本机文件给出的批处理包装：参数含特殊字符时不运行（D3）
+  ensureArgvSafe(command);
   const [code, out, err] = await runCapture([...command, "--version"], { env, timeout: 30 });
-  const first = pySplitlines(redactSecrets(pyStrip(out || err))); // CLI 的输出照 doctor 脱敏
+  const first = pySplitlines(redactSecrets(pyStrip(out || err)));
   return [code, first[0] ?? ""];
 }
-
-async function probeHelp(command: readonly string[], env: Env): Promise<HelpProbe> {
-  const [code, out, err] = await runCapture([...command, ...RESOURCE_FLAGS, "--help"], { env, timeout: 90 });
-  const info = parseHelp(out + err);
-  return {
-    exit_code: code,
-    thinking_levels: info.thinking_levels,
-    missing_flags: [...REQUIRED_PI_FLAGS, "--no-context-files"].filter((flag) => !info.flags.includes(flag)),
-  };
-}
-
-const helpValue = (help: HelpProbe): PyDict =>
-  new Map<string, PyValue>([["exit_code", BigInt(help.exit_code)], ["thinking_levels", help.thinking_levels], ["missing_flags", help.missing_flags]]);
 
 // --- runtime scan | probe ----------------------------------------------------------------------------
 
@@ -103,7 +86,6 @@ async function runtimeProbe(env: RolesEnv): Promise<number> {
   for (const line of lines) env.out.printErr(line);
   if (command === null) throw new ConfigError(`找不到 runtime ${runtimeId} 的命令`);
   const [childEnvironment] = childEnv(config);
-  // 第 214 轮：quizs 不认 --version，版本取 providers list 的 build_id，读不出另记问题
   let problem: string | null = null;
   let [code, version] = [0, ""];
   if (adapter === "quizs") [code, version, problem] = await quizsVersion(command, childEnvironment);
@@ -116,22 +98,13 @@ async function runtimeProbe(env: RolesEnv): Promise<number> {
     ["version_exit_code", BigInt(code)],
     ["version", version],
   ]);
-  let help: HelpProbe | null = null;
-  if (adapter === "pi") {
-    help = await probeHelp(command, childEnvironment); // pi 另加 --help，报缺少的参数（M3）
-    result.set("help", helpValue(help));
-  }
   if (adapter === "quizs") result.set("version_problem", problem);
-  const ok = code === 0 && problem === null && (help === null || (help.exit_code === 0 && !help.missing_flags.length));
+  const ok = code === 0 && problem === null;
   if (env.args.json) {
     printJson(env.out, new Map([...result, ["ok", ok]]));
   } else {
     env.out.print(`${runtimeId}（${adapter}，来源 ${source}）：${version || "版本未知"}`);
     if (problem !== null) env.out.print(`  ${problem}`);
-    if (help !== null) {
-      env.out.print(`  缺少的参数：${help.missing_flags.length ? help.missing_flags.join("、") : "无"}`);
-      env.out.print(`  思考级别：${help.thinking_levels.join("、")}`);
-    }
   }
   return ok ? EXIT_OK : EXIT_FAIL;
 }
@@ -139,28 +112,20 @@ async function runtimeProbe(env: RolesEnv): Promise<number> {
 // --- models -------------------------------------------------------------------------------------------
 
 async function models(env: RolesEnv): Promise<number> {
-  const { ctx, config } = openChecked(env);
+  const { config } = openChecked(env);
   const runtime = env.args.runtime as string;
   const adapter = adapterOf(config, runtime);
   if (adapter === null) throw new ConfigError(`没有登记 runtime ${shownValue(runtime)}（或它的 adapter 无效）`);
-  if (!ADAPTERS[adapter]?.list_models) throw new ConfigError(`${adapter} 适配器列不出模型（本轮只有 pi 支持 --list-models）`);
-  const { command, lines } = runtimeCommand(ctx.repo, config, runtime);
-  for (const line of lines) env.out.printErr(line);
-  if (command === null) throw new ConfigError(`找不到 runtime ${runtime} 的命令`);
-  ensureArgvSafe(command);
-  const [childEnvironment] = childEnv(config);
-  const [code, out, err] = await runCapture([...command, ...RESOURCE_FLAGS, "--list-models"], { env: childEnvironment, timeout: 90 });
-  if (code !== 0) throw new ConfigError(`${runtime} --list-models 退出码 ${code}：${codePoints(redactSecrets(pyStrip(err || out))).slice(0, 200).join("")}`);
+  if (adapter !== "quizs") throw new ConfigError(`${adapter} 适配器列不出模型（仅 quizs 支持提供方模型目录）`);
   const listed = config.get("allowed_executors");
   const allowed = Array.isArray(listed) ? listed.filter(isDict) : [];
-  // CLI 的输出按整行判断疑似凭据，跨列的写法也算：有就整行遮掉；允许列表仍按原值比较（闸二第 4 片 B2）
-  const rows = listModelsLines(out).map(([provider, model, secret]) => new Map<string, PyValue>([
-    ["provider", secret ? "<redacted>" : provider],
-    ["model", secret ? "<redacted>" : model],
-    ["allowed", allowed.length ? allowed.some((entry) => entry.get("provider") === provider && entry.get("model") === model) : null],
+  const rows = listProviders().map((item) => new Map<string, PyValue>([
+    ["provider", item.provider],
+    ["model", item.model],
+    ["allowed", allowed.length ? allowed.some((entry) => entry.get("provider") === item.provider && entry.get("model") === item.model) : null],
   ]));
   if (env.args.json) return printJson(env.out, new Map<string, PyValue>([["runtime", runtime], ["models", rows], ["allowed_executors_set", allowed.length > 0]]));
-  if (!rows.length) env.out.print(`没有可用的模型（${listModelsEmptyReason(out) ?? "输出里没有表格"}）`);
+  if (!rows.length) env.out.print("没有可用的模型");
   for (const row of rows) {
     const mark = row.get("allowed") === null ? "不限制" : row.get("allowed") ? "在允许列表" : "不在允许列表";
     env.out.print(`${padRight(text(row.get("provider")), 20)} ${padRight(text(row.get("model")), 36)} ${mark}`);
@@ -209,28 +174,22 @@ interface RuntimeProbe {
   readonly notes: string[];
   version: string | null;
   versionExitCode: number | null;
-  help?: HelpProbe;
   /** 第 214 轮：quizs 读不出版本（providers list）的问题。 */
   versionProblem?: string | null;
 }
 
-/** 版本与 --help 按 runtime 缓存，模型列表与 auth check 按（runtime, provider, model）缓存（D10）。 */
 interface Caches {
   readonly byRuntime: Map<string, RuntimeProbe>;
-  readonly byModel: Map<string, [PyDict, string[]]>;
 }
 
 async function probeRuntime(repo: LocalRepo, config: PyDict, env: Env, runtime: string, adapter: string): Promise<RuntimeProbe> {
   const { command, source, lines } = runtimeCommand(repo, config, runtime, adapter);
   const probe: RuntimeProbe = { command, source, notes: lines, version: null, versionExitCode: null };
   if (command !== null && adapter === "quizs") {
-    // 第 214 轮：quizs 不认 --version，版本取 providers list 的 build_id（同样按 runtime 缓存）；没有 --version 的退出码可查，这一项记 0，
-    // 读不出版本的问题记在 versionProblem
     [, probe.version, probe.versionProblem] = await quizsVersion(command, env);
     probe.versionExitCode = 0;
   } else if (command !== null) {
     [probe.versionExitCode, probe.version] = await probeVersion(command, env);
-    if (adapter === "pi") probe.help = await probeHelp(command, env);
   }
   return probe;
 }
@@ -263,25 +222,6 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
     }
     if (probe.versionExitCode !== 0) problems.push(`${text(runtime)} --version 退出码 ${probe.versionExitCode}`);
     if (probe.versionProblem) problems.push(probe.versionProblem);
-    if (field("adapter") === "pi" && pyTruthy(field("provider")) && pyTruthy(field("model"))) {
-      const help = probe.help as HelpProbe;
-      const key = JSON.stringify([runtime, field("provider"), field("model")]);
-      let readiness = caches.byModel.get(key);
-      if (readiness === undefined) {
-        readiness = await piModelReadiness(probe.command, field("provider") as string, field("model") as string, null, help.thinking_levels, env);
-        caches.byModel.set(key, readiness);
-      }
-      const [facts, found] = readiness;
-      out.set("model_listed", facts.get("executor_model_listed") ?? null);
-      const auth = facts.get("executor_auth_check");
-      out.set("auth_ready", isDict(auth) && auth.get("exit_code") === 0n);
-      const thinkingSupported = help.thinking_levels.includes(field("thinking") as string);
-      out.set("thinking_supported", thinkingSupported);
-      problems.push(...found);
-      if (!thinkingSupported) problems.push(`思考级别 ${text(field("thinking"))} 不受本机 pi 支持`); // 逐个角色判断，不进缓存的键
-      if (help.exit_code !== 0) problems.push(`${text(runtime)} --help 退出码 ${help.exit_code}`);
-      if (help.missing_flags.length) problems.push(`pi 缺少参数：${help.missing_flags.join("、")}`);
-    }
     if (field("adapter") === "quizs" && pyTruthy(field("provider")) && pyTruthy(field("model"))) {
       // 第 214 轮：就绪是 run 的预检里与 attempt 无关的那几条（quizsReadiness，同样的 helper）；三项事实取 live status：档案的模型就是
       // 绑定的模型、state 是 ready、档位在档案的 thinking 里
@@ -373,7 +313,7 @@ function printDoctor(env: RolesEnv, rows: PyDict[]): void {
 async function doctor(env: RolesEnv): Promise<number> {
   const { ctx, config } = openChecked(env);
   const [childEnvironment] = childEnv(config);
-  const caches: Caches = { byRuntime: new Map(), byModel: new Map() };
+  const caches: Caches = { byRuntime: new Map() };
   const rows: PyDict[] = [];
   // 按版本记录核验：与 run 用同一条命令、同一个模型与思考级别（闸二总复核第 2 轮 S4）
   if (env.args.record) rows.push(await recordReadiness(ctx.repo, config, childEnvironment, caches, env.args.record));
@@ -415,16 +355,8 @@ function loadsOrNone(text: string): PyValue {
   }
 }
 
-/** kit_roles.quizs_command：QUIZS_CMD 是 JSON 的字符串列表，缺省是 PATH 里的 quizs。 */
-function quizsCommand(): string[] {
-  const raw = process.env["QUIZS_CMD"];
-  if (!raw) return [pyWhich("quizs") ?? "quizs"];
-  const value = loadsOrNone(raw);
-  if (!Array.isArray(value) || !value.length || !value.every((item) => typeof item === "string" && item !== "")) {
-    throw new ConfigError("QUIZS_CMD 要是非空的字符串列表（JSON）");
-  }
-  return value as string[];
-}
+/** quizs_command: use @themis/dispatcher/quizs resolveQuizsCommand. */
+const quizsCommand = (): string[] => resolveQuizsCommand();
 
 /** kit_roles._quizs_json：跑一条 Quizs 的只读命令，交回 [输出的 JSON 对象, 问题, 退出码]；读出来了就是退出 0，不另带退出码。 */
 async function quizsJson(command: readonly string[], words: readonly string[], env: Env, schema: string): Promise<[PyDict, null] | [null, string, number]> {

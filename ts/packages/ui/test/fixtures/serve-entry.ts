@@ -4,10 +4,10 @@ import { initFileAttributes } from "@themis/base/native";
 import { serveUi } from "../../src/server.ts";
 
 await initFileAttributes();
-const at = process.argv.indexOf("--pyargs-b64");
+const at = process.argv.indexOf("--uiargs-b64");
 const encoded = at >= 0 ? process.argv[at + 1] : undefined;
 if (encoded === undefined) {
-  process.stderr.write("ERROR: serve-entry 只接受 --pyargs-b64 <base64>\n");
+  process.stderr.write("ERROR: serve-entry 只接受 --uiargs-b64 <base64>\n");
   process.exitCode = 2;
 } else {
   const args = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as Parameters<typeof serveUi>[0];

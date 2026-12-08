@@ -28,26 +28,25 @@ function svcOptions(mode, extra) {
   }, extra || {});
 }
 
-test("serviceCommand：参数列表、空格 & \" % 原样、--repo 在 ui 之前", () => {
-  const python = ["py", "-3"];
-  const kit = "C:/Kit Dir";
+test("serviceCommand：参数列表、空格 & \" % 原样、ui 在 --repo 之前", () => {
+  const exe = ["bun", "C:/Kit Dir/ts/packages/cli/src/main.ts"];
   const repo = "C:/My Repo&a";
   const assets = "C:/As\"sets%";
-  const argv = serviceCommand({ python, kit, repo, assets, transcripts: ["t one", "t&two", "q\"uote%"] });
+  const argv = serviceCommand({ exe, repo, assets, transcripts: ["t one", "t&two", "q\"uote%"] });
   assert.ok(Array.isArray(argv));
-  assert.deepEqual(argv.slice(0, 2), python);
-  assert.equal(path.normalize(argv[2]), path.normalize(path.join(kit, "scripts", "pi_dispatch.py")));
+  assert.deepEqual(argv.slice(0, 2), exe);
+  assert.equal(argv[2], "ui");
   assert.equal(argv[3], "--repo");
   assert.equal(argv[4], repo);
-  assert.equal(argv[5], "ui");
-  assert.equal(argv[6], "--desktop");
-  assert.equal(argv[7], "--assets");
-  assert.equal(argv[8], assets);
-  assert.deepEqual(argv.slice(9), ["--transcript", "t one", "--transcript", "t&two", "--transcript", "q\"uote%"]);
+  assert.equal(argv[5], "--desktop");
+  assert.equal(argv[6], "--assets");
+  assert.equal(argv[7], assets);
+  assert.deepEqual(argv.slice(8), ["--transcript", "t one", "--transcript", "t&two", "--transcript", "q\"uote%"]);
 });
 
 test("serviceCommand：没有 transcripts 就没有 --transcript 项", () => {
-  const argv = serviceCommand({ python: ["python"], kit: "K", repo: "R", assets: "A", transcripts: [] });
+  const argv = serviceCommand({ exe: "themis.exe", repo: "R", assets: "A", transcripts: [] });
+  assert.deepEqual(argv, ["themis.exe", "ui", "--repo", "R", "--desktop", "--assets", "A"]);
   assert.ok(!argv.includes("--transcript"));
 });
 

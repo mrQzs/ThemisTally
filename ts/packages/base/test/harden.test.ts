@@ -88,8 +88,7 @@ describe.skipIf(!onWindows)("按名字起程序不查当前目录（第 77 轮�
 
   it("TS 的 status（cli 的 main.ts 第一个 import 就是 harden）在植入了 git.exe 的仓库里照常回答", () => {
     expect(spawnSync("git", ["init", "-q", plant]).status).toBe(0);
-    const pyargs = Buffer.from(JSON.stringify({ command: ["status"], repo: plant, task_id: null, json: true })).toString("base64");
-    const done = spawnSync(process.execPath, [CLI_MAIN, "--pyargs-b64", pyargs], { cwd: plant, env: bareEnv(), encoding: "utf8" });
+    const done = spawnSync(bunExecutable(), [CLI_MAIN, "status", "--repo", plant, "--json"], { cwd: plant, env: bareEnv(), encoding: "utf8" });
     expect(done.status, done.stderr).toBe(0);
     expect(done.stdout.trim()).toBe("[]");
   });

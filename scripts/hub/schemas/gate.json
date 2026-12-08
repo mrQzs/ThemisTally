@@ -1,5 +1,5 @@
 {
-  "description": "门禁端交差（七端改造第 1 条，第 98 轮）：交给协调人的信、report.md 与 state.md 的全文；战前另交静态断言的用例与正例补丁文件名（第 241 轮）；战后另交变异清单文件名、没法变异的文件与候选缺陷。变异清单只交文件（mutation-spec.json），不内联。只用内核校验器支持的子集：type、properties、required、additionalProperties: false、enum、const、items、minLength、maxLength、pattern（只写 ASCII）。",
+  "description": "门禁端交差（Broker v2 worker run：draft/report.md、draft/state.md + mail_send）：交给协调人的信、report.md 与 state.md 的全文；战前另交静态断言用例与正例补丁；战后另交变异清单文件名、没法变异的文件与候选缺陷。",
   "type": "object",
   "additionalProperties": false,
   "required": ["letter", "report", "state"],

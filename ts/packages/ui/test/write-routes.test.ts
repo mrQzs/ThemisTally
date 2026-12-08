@@ -53,8 +53,7 @@ async function startApp(overrides: WriteOverrides = {}): Promise<WriteApp> {
   process.env["FAKE_KERNEL_REPORT"] = report;
   const runner = new KernelRunner({
     repo: TS_ROOT,
-    python: process.execPath,
-    kernel: FAKE_WRITE_KERNEL,
+    commandPrefix: [process.execPath, FAKE_WRITE_KERNEL],
     ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }),
     ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }),
   });

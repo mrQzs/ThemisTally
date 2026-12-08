@@ -40,7 +40,7 @@ test("electron-builder.json：键集合与逐项取值照合同", () => {
   assert.deepEqual(cfg.files, ["**/*", "!node_modules/**/*", "!tests/**", "!README.md", "!package-lock.json"]);
   assert.deepEqual(cfg.extraResources, [
     { from: "../web/dist", to: "web" },
-    { from: "build/service/themis-ui.exe", to: "service/themis-ui.exe" },
+    { from: "build/service", to: "service" },
   ]);
   assert.deepEqual(cfg.win, {
     target: [{ target: "nsis", arch: ["x64"] }],

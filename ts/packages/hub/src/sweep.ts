@@ -21,7 +21,7 @@ import { pyEq } from "@themis/base/pyvalue";
 import { type SuperviseOptions, type SuperviseResult, runSupervised } from "@themis/base/supervise";
 import { pathArg } from "@themis/dispatcher/evidence";
 import { globPaths } from "@themis/dispatcher/instruction";
-import { TS_STAMP, readKernelImpl } from "@themis/dispatcher/kernel-impl";
+import { TS_STAMP } from "@themis/dispatcher/kernel-impl";
 import { depsDigest } from "../../../tools/stamp-install.mjs";
 import { COORDINATOR, KERNEL, OWNER } from "./constants.ts";
 import { tail } from "./contract.ts";
@@ -33,7 +33,7 @@ import { git, hubImpl } from "./kernel.ts";
 import { NET_MERGE_NOTE, OWN_GATES_NOTE, coveredChecks, landedMeanwhile, landingBaseProblem, landingCandidate, landingChain, netMergeTree, onBranch, ownGatesOnly } from "./land.ts";
 import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { REGRESSION_SECONDS_PER_GATE } from "./prompt.ts";
-import { KERNEL_IMPL_PATH, kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
+import { kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
 import { type ExecDeps, REAL_EXEC_DEPS, attemptContract, checkLabel, checksLog, execMarks, runGit, runMerged, scratchWorktree } from "./runexec.ts";
 import { gateFile } from "./taskstate.ts";
 
@@ -82,7 +82,7 @@ export const REAL_SWEEP_DEPS: SweepDeps = {
   rerunGates: (path, ids, seconds) => rerunFailedGates(path, ids, seconds),
   rehearseLanding: (hub, ts) => rehearseLanding(hub, ts),
   findBun: (env) => findBunOnPath(Object.fromEntries(env)),
-  readKernelImpl: () => readKernelImpl(KERNEL_IMPL_PATH),
+  readKernelImpl: () => new Map([["readonly", "ts"], ["config", "ts"], ["dispatcher", "ts"], ["hub", "ts"]]),
   runSupervised,
   tsInstallIfStale: (hub) => tsInstallIfStale(hub),
   landLockWaitSeconds: LAND_WAIT_SECONDS,

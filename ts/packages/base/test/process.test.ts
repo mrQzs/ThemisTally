@@ -2,25 +2,14 @@
 // uv_kill。ESRCH（没有这个进程，或已退出）为 false，EPERM（进程在、只是不让问）为 true，别的错误为 null。原来起 tasklist：
 // 11-25 控制台没了起不来，一直答 null，接手不了主人已死的车道锁。Python 那一份在 tests/test_pid_alive.py；locks 契约的 PA2
 // 让三边（Python、Node、Bun）在同样的进程号上各答一遍。
+import * as cp from "node:child_process";
 import { spawnSync } from "node:child_process";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, spyOn } from "bun:test";
 import { pidAlive } from "../src/process.ts";
 
 const onWindows = process.platform === "win32";
 /** 不是 4 的倍数，不会是哪个进程的编号。 */
 const NEVER_VALID = 999_999_991;
-/** node:child_process 的闸：关上时谁起子进程都当场报错（pidAlive 不该起）。 */
-const gate = vi.hoisted(() => ({ open: true }));
-
-vi.mock("node:child_process", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:child_process")>();
-  const guard = (name: string, fn: (...args: unknown[]) => unknown) => (...args: unknown[]): unknown => {
-    if (!gate.open) throw new Error(`pidAlive 起了子进程（${name}）`);
-    return fn(...args);
-  };
-  const names = ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"] as const;
-  return { ...real, ...Object.fromEntries(names.map((name) => [name, guard(name, real[name] as unknown as (...args: unknown[]) => unknown)])) };
-});
 
 /** process.kill(pid, 0) 报的错误码；没报错为 null。 */
 function killCode(pid: number): string | null {
@@ -55,13 +44,18 @@ describe.skipIf(!onWindows)("pidAlive 在 Windows 上（第 226 轮）", () => {
   });
 
   it("不起子进程：node:child_process 关上闸照样答", () => {
-    gate.open = false;
+    const names = ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"] as const;
+    const spies = names.map((name) =>
+      spyOn(cp, name).mockImplementation((() => {
+        throw new Error(`pidAlive 起了子进程（${name}）`);
+      }) as never),
+    );
     try {
       expect(pidAlive(process.pid)).toBe(true);
       expect(pidAlive(NEVER_VALID)).toBe(false);
       expect(pidAlive(4)).toBe(true);
     } finally {
-      gate.open = true;
+      for (const s of spies) s.mockRestore();
     }
   });
 });

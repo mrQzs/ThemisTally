@@ -69,8 +69,8 @@ const REWORK_STAGES = ["1-plan", "2-contract", "3-gate-pre", "4-audit-pre", "5-e
 const MODEL_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/u;
 /** thinking 的七个取值（scripts/pi_dispatch.py:95 的 FALLBACK_THINKING_LEVELS）。 */
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-/** adapter 的五个取值（scripts/kit_roles.py:45 的 ADAPTERS：五值，quizs 只承载七端岗位，runtime.add 也认）。 */
-const ADAPTERS = ["pi", "claude-code", "codex", "opencode", "quizs"] as const;
+/** adapter 的四个取值（ts/packages/config/src/roles-check.ts 的 ADAPTERS）。 */
+const ADAPTERS = ["claude-code", "codex", "opencode", "quizs"] as const;
 
 /** role 的取值（kit_roles.py 的 ROLES）。 */
 const ROLES = ["planning_review", "contract", "execution", "scheduler_agent"] as const;
@@ -135,7 +135,7 @@ export const WRITE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "profile.add": ["config", "profile", "add", "demo-profile", "--runtime=demo-runtime", "--model=demo-provider/demo-model", "--thinking=high", "--credential-env=DEMO_API_KEY", "--credential-env=OTHER_KEY"],
   "profile.edit": ["config", "profile", "edit", "demo-profile", "--model=demo-provider/demo-model", "--credential-env=DEMO_API_KEY"],
   "profile.remove": ["config", "profile", "remove", "demo-profile"],
-  "runtime.add": ["config", "runtime", "add", "demo-runtime", "--adapter=pi", "--command=[\"C:/tools/pi.exe\",\"--flag\"]", "--force"],
+  "runtime.add": ["config", "runtime", "add", "demo-runtime", "--adapter=quizs", "--command=[\"C:/tools/quizs.exe\",\"--flag\"]", "--force"],
   "runtime.remove": ["config", "runtime", "remove", "demo-runtime"],
   "hub.set": ["config", "hub", "set", "coordinator", "demo-profile", "--fallback=demo-fallback"],
   "hub.unset": ["config", "hub", "unset", "coordinator"],

@@ -183,7 +183,7 @@ export async function requeueLetters(hub: Hub, ts: PyDict, events: readonly PyVa
   if (last !== undefined) {
     const turns = [pyGet(last, "turn"), turn].map((item) => (pyTruthy(item) ? pyStrValue(item) : "没跑完")).join("、");
     const text = `${label}（${agent}）的回合续接之后又被打断（回合 ${turns}），内核不再放回它的信${agent === COORDINATOR ? "" : "，阶段已标为 failed"}。`
-      + `多半是回合里跑的东西把机器顶到了内存回收：查明之后用 kit_hub.py send ${pyStrValue(task)} --type 回复 恢复，再让协调人重新安排`;
+      + `多半是回合里跑的东西把机器顶到了内存回收：查明之后用 themis hub send ${pyStrValue(task)} --type 回复 恢复，再让协调人重新安排`;
     const notes = pyItem(ts, "notes");
     if (!Array.isArray(notes)) throw new PyCrash("AttributeError", `'${pyTypeName(notes)}' object has no attribute 'append'`);
     notes.push(new Map<string, PyValue>([["at", utcNow()], ["text", text]]));
@@ -192,7 +192,7 @@ export async function requeueLetters(hub: Hub, ts: PyDict, events: readonly PyVa
       ["turns", [pyGet(last, "turn"), turn]]]);
     await hub.deliver(letterMeta(KERNEL, OWNER, task, "阻塞"), new Map<string, PyValue>([
       ["摘要", `${label} 的回合两次被打断，内核不再续接`], ["提交", "无"], ["验证", "内核"], ["偏离", text],
-      ["需协调人决定", `请站主处理后用 kit_hub.py send ${pyStrValue(task)} --type 回复 恢复`], ["证据", ".agent/mailbox/ledger/events.jsonl（letters.requeued）"],
+      ["需协调人决定", `请站主处理后用 themis hub send ${pyStrValue(task)} --type 回复 恢复`], ["证据", ".agent/mailbox/ledger/events.jsonl（letters.requeued）"],
     ]));
     return null;
   }
@@ -224,10 +224,10 @@ export async function reportStrandedExec(hub: Hub, ts: PyDict, stage: PyDict, na
   let how: string;
   try {
     const attempt = interruptedAttempt(hub, ts);
-    how = `${purePathName(attempt)} 跑完了、还没有结论：用 kit_hub.py exec-recheck ${pyStrValue(task)} 重新核验（不重跑执行端）`;
+    how = `${purePathName(attempt)} 跑完了、还没有结论：用 themis hub exec-recheck ${pyStrValue(task)} 重新核验（不重跑执行端）`;
   } catch (error) {
     if (!(error instanceof HubError)) throw error;
-    how = `${error.message}。没开始就被打断的，用 kit_hub.py task unstick ${pyStrValue(task)} 5-exec --reason … 标成 failed，再让协调人重发开工`;
+    how = `${error.message}。没开始就被打断的，用 themis hub task unstick ${pyStrValue(task)} 5-exec --reason … 标成 failed，再让协调人重发开工`;
   }
   stage.set("stranded_notice", [...names]);
   await hub.appendEvent("exec.stranded", [["task", task], ["letters", [...names]]]);

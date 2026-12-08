@@ -8,7 +8,6 @@ import { firstLinkComponent } from "@themis/base/pypath";
 import { pyLstatStrerror } from "@themis/base/pyos";
 import { pyWhich } from "@themis/base/pyshutil";
 import { redactSecrets, secretLikePaths } from "@themis/base/secrets";
-import { resolvePiCommand } from "@themis/dispatcher/executor";
 import { resolveQuizsCommand } from "@themis/dispatcher/quizs";
 import { DispatchError, git } from "@themis/dispatcher/repo";
 import { joinPath } from "./decisions.ts";
@@ -128,21 +127,17 @@ export interface RuntimeCommand {
 }
 
 /**
- * runtime 的命令、来源与提示行，按 D3 的解析顺序：PI_DISPATCH_PI_CMD（只对 pi 适配器）→ 本机文件 → PATH。只读，不运行命令。
- * adapter 给出时按它解析、不要求 runtime 仍在配置里登记（config doctor --record，第 ③d 片）。第 214 轮：quizs 适配器照 run 的
- * quizsExecCommand：QUIZS_CMD（照 resolveQuizsCommand 解析）→ 本机文件 → PATH。
+ * runtime 的命令、来源与提示行，按解析顺序：QUIZS_CMD（对 quizs 适配器）→ 本机文件 → PATH。只读，不运行命令。
  */
 export function runtimeCommand(repo: LocalRepo, config: PyDict, runtimeId: PyValue, adapter: string | null = null): RuntimeCommand {
   const resolved = adapter !== null && Object.hasOwn(ADAPTERS, adapter) ? adapter : adapterOf(config, runtimeId);
   if (resolved === null) return { command: null, source: "missing", lines: [`ERROR runtime ${shownValue(runtimeId)} 没有登记（或它的 adapter 无效）`] };
   let lines: string[] = [];
   try {
-    if (resolved === "pi" && process.env["PI_DISPATCH_PI_CMD"]) return { command: resolvePiCommand(), source: "env", lines };
     if (resolved === "quizs" && process.env["QUIZS_CMD"]) {
       try {
         return { command: resolveQuizsCommand(), source: "env", lines };
       } catch (error) {
-        // 不是 JSON：run 在这里抛 JSONDecodeError，这里照它的说法记一行，不崩
         if (!(error instanceof PyJsonError) || error.kind === "RecursionError") throw error;
         return { command: null, source: "missing", lines: [...lines, `ERROR ${error.message}`] };
       }
@@ -150,7 +145,7 @@ export function runtimeCommand(repo: LocalRepo, config: PyDict, runtimeId: PyVal
     const local = localCommand(repo, config, String(runtimeId));
     lines = local.lines;
     if (local.command !== null) return { command: local.command, source: "local", lines };
-    if (resolved === "pi") return { command: resolvePiCommand(), source: "path", lines };
+    if (resolved === "quizs") return { command: resolveQuizsCommand(), source: "path", lines };
   } catch (error) {
     if (error instanceof DispatchError) return { command: null, source: "missing", lines: [...lines, `ERROR ${error.message}`] };
     throw error;

@@ -3,10 +3,15 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./status-inputs.json": "./status-inputs.json"
+    "./status-inputs.json": "./status-inputs.json",
+    "./quizs": "./src/quizs/public.ts",
+    "./quizs/*": "./src/quizs/*.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",
+    "ajv": "8.17.1"
+  },
+  "devDependencies": {
     "@themis/config": "workspace:*",
     "@themis/dispatcher": "workspace:*",
     "@themis/hub": "workspace:*"

@@ -110,7 +110,7 @@ export function guardStart(ts: PyDict, suffix: string): string | null {
   if (suffix === "2-contract") {
     if (!pyEq(pyItem(stageAt(ts, "1-plan"), "status"), "delivered")) return "规划端还没交付（1-plan）";
     const pending = pyGet(orDict(pyGet(ts, "external_facts")), "pending");
-    if (pyTruthy(pending)) return `规划依赖 ${pyLenValue(pending)} 条未核实的仓库外事实，等站主核实（kit_hub.py send --facts-checked）`;
+    if (pyTruthy(pending)) return `规划依赖 ${pyLenValue(pending)} 条未核实的仓库外事实，等站主核实（themis hub send --facts-checked）`;
     return null;
   }
   if (suffix === "3-gate-pre") return pyTruthy(pyGet(pyItem(ts, "contract"), "validated")) ? null : "合同还没写进 .agent/plans/ 并通过 validate";

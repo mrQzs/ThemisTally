@@ -20,8 +20,10 @@ import { acceptContract, acceptGatePre } from "./accept.ts";
 import { voidBudgetQueue } from "./budgetqueue.ts";
 import {
   AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_BLOCKED, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
-  READ_TOOLS, ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
+  ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
 } from "./constants.ts";
+
+const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "read", "grep", "find", "ls"];
 import { dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
@@ -215,7 +217,7 @@ export class Engine implements Landing {
     await this.hub.deliver(letterMeta(KERNEL, OWNER, main, "阻塞"), new Map<string, PyValue>([
       ["摘要", `${agent} 的回合出了意外，这几封信读了还没办：${head(names.join("、"), 600)}`], ["提交", "无"], ["验证", `${kind}: ${head(text, 300)}`],
       ["偏离", detail],
-      ["需协调人决定", `请站主看错误、处理好之后用 kit_hub.py send ${main} --type 回复 恢复${stuck ? `（阶段 ${stuck} 已标成 failed，协调人可以照原信重新开工或返工）` : ""}`],
+      ["需协调人决定", `请站主看错误、处理好之后用 themis hub send ${main} --type 回复 恢复${stuck ? `（阶段 ${stuck} 已标成 failed，协调人可以照原信重新开工或返工）` : ""}`],
       ["证据", ".agent/mailbox/ledger/events.jsonl（step.error）"],
     ]));
   }
@@ -443,7 +445,7 @@ export class Engine implements Landing {
       const live = ts as PyDict; // guard 放行了开工、返工，主任务一定登记过
       const stage = suffix as string;
       const brief = pyGet(item, "brief");
-      if (rosterSpec(to).adapter === "claude" || rosterSpec(to).adapter === "pi") {
+      if (rosterSpec(to).adapter === "quizs") {
         if (typeof brief !== "string" || !pyStrip(brief)) return "开工、返工要附 brief（下一阶段任务书的 Markdown 全文）";
         this.writeBrief(meta.get("task-id") as string, brief);
       }
@@ -501,7 +503,7 @@ export class Engine implements Landing {
     const task = pyItem(ts, "task");
     await this.hub.deliver(letterMeta(KERNEL, OWNER, task, "阻塞"), new Map<string, PyValue>([
       ["摘要", head(firstLine(text), 200)], ["提交", "无"], ["验证", "内核"], ["偏离", head(text, 1500)],
-      ["需协调人决定", `请站主处理后用 kit_hub.py send ${pyStrValue(task)} --type 回复 恢复`], ["证据", ".agent/mailbox/ledger/events.jsonl"],
+      ["需协调人决定", `请站主处理后用 themis hub send ${pyStrValue(task)} --type 回复 恢复`], ["证据", ".agent/mailbox/ledger/events.jsonl"],
     ]));
   }
 
@@ -522,7 +524,7 @@ export class Engine implements Landing {
         ["letters", taken.map((path) => purePathName(path))]]);
       return;
     }
-    if (["pi", "claude"].includes(rosterSpec(agent).adapter)) {
+    if (rosterSpec(agent).adapter === "quizs") {
       const problem = spendCapProblem(this.hub, ts, agent);
       if (problem !== null) {
         await capLetters(this.hub, ts, agent, taken.map((path) => purePathName(path)), suffix, problem);
@@ -827,7 +829,7 @@ export class Engine implements Landing {
         await this.hub.deliver(letterMeta(KERNEL, OWNER, task, "提问"), new Map<string, PyValue>([
           ["摘要", `规划依赖 ${pending.length} 条没核实的仓库外事实，核实之前内核不放合同端开工`], ["提交", "无"],
           ["验证", "内核读规划端的 external_facts"], ["偏离", head(listed, 1500)],
-          ["需协调人决定", `请站主逐条核实，用 kit_hub.py send ${pyStrValue(task)} --type 回复 --facts-checked 写明每条的结果`],
+          ["需协调人决定", `请站主逐条核实，用 themis hub send ${pyStrValue(task)} --type 回复 --facts-checked 写明每条的结果`],
           ["证据", `.agent/mailbox/tasks/${pyStrValue(task)}-1-plan/report.md`],
         ]));
       }
@@ -920,7 +922,7 @@ export class Engine implements Landing {
       // 第 180 轮：只读的岗位（工具里没有写文件的：合同端、审核端）超时了就开新会话重做。原会话的上下文已经很长，
       // 每一步更慢：账本里这样续的 5 次（T016 两次、T033、T041、T042）都照样跑满，接着开的新会话 4 次都交上了。
       // 门禁端、规划端照旧在原会话里续：工作目录里留着改动，超时多半是在跑命令
-      const restart = pyTruthy(pyGet(turn, "timed_out")) && ((ROSTER[agent] as RosterSpec).tools ?? []).every((tool) => READ_TOOLS.includes(tool));
+      const restart = pyTruthy(pyGet(turn, "timed_out")) && ((ROSTER[agent] as RosterSpec).tools ?? []).every((tool) => READ_TOOL_NAMES.includes(tool));
       prompt = turnPrompt(this.hub, ts, agent, taskId, texts, workspace, restart ? TIMEOUT_RESTART_NOTE : error, inputs);
       turn = await this.runner.run(agent, taskId, workspace, this.deps.rolePrompt(agent), prompt, pyItem(turn, "turn_id") as string, restart, inputs, null);
       error = problemText(this.outputProblem(agent, taskId, turn));

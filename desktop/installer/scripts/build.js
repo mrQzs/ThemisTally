@@ -15,7 +15,13 @@ const SHELL = path.join(REPO_ROOT, "desktop", "shell");
 const WEB = path.join(REPO_ROOT, "desktop", "web");
 const STAGE = path.join(INSTALLER, "build", "app");
 const SERVICE_DIR = path.join(INSTALLER, "build", "service");
-const SERVICE_EXE = path.join(SERVICE_DIR, "themis-ui.exe");
+const SERVICE_BINARIES = [
+  "themis.exe",
+  "quizs.exe",
+  "worktree-runner.exe",
+  "worktree-fs.exe",
+  "broker-pipe.exe",
+];
 const DIST = path.join(INSTALLER, "dist");
 const SETUP_EXE = path.join(DIST, `Themis Tally Setup ${shellVersion()}.exe`);
 const UNPACKED_EXE = path.join(DIST, "win-unpacked", "Themis Tally.exe");
@@ -160,36 +166,53 @@ function ensureWorkspace(bun) {
 function compileService() {
   const bun = findBun();
   if (bun === "") {
-    fail("ERROR: 找不到 bun：片 B 需要 Bun 1.4.2");
+    fail("ERROR: 找不到 bun：本机服务程序需要 Bun 1.4.2");
   }
   ensureWorkspace(bun);
   fs.rmSync(SERVICE_DIR, { recursive: true, force: true });
   fs.mkdirSync(SERVICE_DIR, { recursive: true });
-  const argv = [
-    "build",
-    "--compile",
-    path.resolve(REPO_ROOT, "ts/packages/cli/src/main.ts"),
-    "--outfile",
-    SERVICE_EXE,
-    "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig",
-  ];
-  const result = spawnSync(bun, argv, { cwd: REPO_ROOT, stdio: "inherit" });
-  if (result.error) {
-    fail(`ERROR: 找不到 bun：片 B 需要 Bun 1.4.2（${String(result.error.message || result.error)}）`);
+
+  const nativeBuild = spawnSync(bun, [path.resolve(REPO_ROOT, "ts/tools/build-native.mjs")], {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+  });
+  if (nativeBuild.error) {
+    fail(`ERROR: build-native.mjs 执行失败（${String(nativeBuild.error.message || nativeBuild.error)}）`);
   }
-  if (result.status !== 0) {
-    process.exit(result.status === null ? 1 : result.status);
+  if (nativeBuild.status !== 0) {
+    process.exit(nativeBuild.status === null ? 1 : nativeBuild.status);
   }
-  if (!fs.existsSync(SERVICE_EXE)) {
-    fail(`ERROR: 产物缺失：编译服务程序后没有 ${path.relative(INSTALLER, SERVICE_EXE)}`);
+  for (const name of ["worktree-runner.exe", "worktree-fs.exe", "broker-pipe.exe"]) {
+    const src = path.join(REPO_ROOT, "dist", "native", name);
+    if (!fs.existsSync(src)) {
+      fail(`ERROR: 产物缺失：编译原生辅助程序后没有 ${path.relative(REPO_ROOT, src)}`);
+    }
+    fs.copyFileSync(src, path.join(SERVICE_DIR, name));
   }
-  // 记下这次编译用的完整 argv：verify 断两个 --no-compile-autoload-* 开关确实在
-  fs.writeFileSync(
-    path.join(SERVICE_DIR, "build-meta.json"),
-    `${JSON.stringify({ bun, argv, outfile: SERVICE_EXE }, null, 2)}\n`,
-    "utf8",
+
+  const exeBuild = spawnSync(
+    bun,
+    [
+      path.resolve(REPO_ROOT, "ts/tools/build-executables.mjs"),
+      "--out-dir",
+      path.relative(REPO_ROOT, SERVICE_DIR),
+      "--quiet",
+    ],
+    { cwd: REPO_ROOT, stdio: "inherit" },
   );
+  if (exeBuild.error) {
+    fail(`ERROR: build-executables.mjs 执行失败（${String(exeBuild.error.message || exeBuild.error)}）`);
+  }
+  if (exeBuild.status !== 0) {
+    process.exit(exeBuild.status === null ? 1 : exeBuild.status);
+  }
+
+  for (const name of [...SERVICE_BINARIES, "build-meta.json"]) {
+    const dst = path.join(SERVICE_DIR, name);
+    if (!fs.existsSync(dst)) {
+      fail(`ERROR: 产物缺失：编译服务程序后没有 ${path.relative(INSTALLER, dst)}`);
+    }
+  }
 }
 
 function runElectronBuilder() {

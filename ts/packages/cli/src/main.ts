@@ -1,74 +1,84 @@
-// TS 实现的入口（迁移第 ② 步）。参数由 Python 启动器的 argparse 解析（-h 与用法错误都由 Python 回答），解析好之后
-// 经 `--pyargs-b64 <base64>` 交给这里：内容是应用默认值之后的完整参数，加上子命令路径 command（契约见
-// contracts/schemas/pyargs-v1.schema.json）。stdin、stdout、stderr 由启动器原样交给本进程继承，退出码原样交回。
-//
-// command 以 "hub" 开头的是 kit_hub.py 转交来的（⑤j3，见 @themis/hub/cli），参数在 namespace 与 context 里。
-//
-// 报错照两边各自的写法：调度器的命令（status）写 `ERROR: ` 加 redact_tokens 之后的消息；kit_logs 的命令写
-// `ERROR: ` 加原消息，嵌套太深之类写 `ERROR: <类型>: <消息>`。Python 会打堆栈的地方（证据文件的类型不对等），
-// 这里写一行“崩溃”，退出码 1，契约只比较退出码。
-import "@themis/base/parent-env"; // 第一个 import：赶在其他模块的顶层代码读环境之前，还原启动器换过名的变量（D3）
-import "@themis/base/harden"; // 第二个：同样不 import 别的模块，赶在其他模块的顶层代码之前设上，按名字起程序不查当前目录（第 77 轮）
+// ThemisTally 3.0 Native CLI Router (Step ⑥: pure Bun/TS, zero Python, zero --pyargs-b64).
+import "@themis/base/parent-env";
+import "@themis/base/harden";
+import { statSync } from "node:fs";
+import os from "node:os";
+import { resolve } from "node:path";
 import { initFileAttributes } from "@themis/base/native";
 import { PyCrash, PyOut } from "@themis/base/pyfmt";
-import { PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
+import { PyJsonError, type PyValue } from "@themis/base/pyjson";
 import { redactTokens } from "@themis/base/secrets";
-import { LogsError, type ListArgs, type ShowArgs, cmdList, cmdShow } from "@themis/dispatcher/logs";
-import { type CatArgs, cmdCat } from "@themis/dispatcher/logs-cat";
-import { type SyncAdaptersArgs, cmdSyncAdapters } from "@themis/dispatcher/adapters";
-import { type CleanupArgs, type MarkArgs, type WaitArgs, cmdCleanup, cmdMark, cmdWait } from "@themis/dispatcher/attempt-commands";
-import { type BaselineArgs, type CheckArgs, type VerdictArgs, cmdBaseline, cmdCheck, cmdVerdict } from "@themis/dispatcher/check-commands";
-import { type CollectArgs, cmdCollect } from "@themis/dispatcher/collect";
-import { type MetricsArgs, cmdMetrics } from "@themis/dispatcher/metrics";
-import { type ReleaseCheckArgs, cmdReleaseCheck } from "@themis/dispatcher/release-check";
-import { type DeriveJsonArgs, type PlanContext, type ValidateArgs, cmdDeriveJson, cmdValidate } from "@themis/dispatcher/contract-plan";
-import { type SearchArgs, cmdSearch } from "@themis/dispatcher/logs-search";
-import { type UsageArgs, cmdUsage } from "@themis/dispatcher/logs-usage";
-import { DispatchError } from "@themis/dispatcher/repo";
-import { type StatusArgs, cmdStatus } from "@themis/dispatcher/status";
-import { type DecisionsArgs, cmdDecisions } from "@themis/dispatcher/decisions-replay";
-import { type MutateArgs, cmdMutate } from "@themis/dispatcher/mutate";
-import { type PrepareArgs, type PrepareContext, cmdPrepare } from "@themis/dispatcher/prepare";
-import { type RunArgs, type RunContext, cmdRun } from "@themis/dispatcher/run";
-import type { SessionFactory } from "@themis/dispatcher/run-health";
-import { type BranchArgs, cmdBranch } from "@themis/dispatcher/branch";
-import { type ReviewDraftArgs, cmdReviewDraft } from "@themis/dispatcher/review-draft";
-import { type IntegrateArgs, cmdIntegrate } from "@themis/dispatcher/integrate";
-import { type DoctorArgs, type DoctorContext, cmdDoctor } from "@themis/dispatcher/doctor";
-import { type SmokeArgs, cmdSmoke } from "@themis/dispatcher/smoke";
+import { CONFIG_COMMANDS, runConfig } from "@themis/config/cli";
+import { reportScreenBattery } from "@themis/config/decisions";
 import { decisionsSession } from "@themis/config/decisions-client";
 import { doctorDecisions } from "@themis/config/doctor-decisions";
-import { reportScreenBattery } from "@themis/config/decisions";
-import { CONFIG_COMMANDS, runConfig } from "@themis/config/cli";
 import { bindingTuple, resolveRoleExecutor } from "@themis/config/roles-binding";
 import { configErrors } from "@themis/config/roles-check";
-import { commitTrailers, validTrailer } from "@themis/config/validate";
 import { localCommand } from "@themis/config/roles-local";
-import type { UiArgs } from "@themis/ui/main"; // 只有类型，运行时不加载（ui 走下面的动态导入）
-import type { HubContext } from "@themis/hub/cli"; // 同上（hub 走动态导入）
+import { commitTrailers, validTrailer } from "@themis/config/validate";
+import { type SyncAdaptersArgs, cmdSyncAdapters } from "@themis/dispatcher/adapters";
+import { type CleanupArgs, type MarkArgs, type WaitArgs, cmdCleanup, cmdMark, cmdWait } from "@themis/dispatcher/attempt-commands";
+import { type BranchArgs, cmdBranch } from "@themis/dispatcher/branch";
+import { type BaselineArgs, type CheckArgs, type VerdictArgs, cmdBaseline, cmdCheck, cmdVerdict } from "@themis/dispatcher/check-commands";
+import { type CollectArgs, cmdCollect } from "@themis/dispatcher/collect";
+import { type DeriveJsonArgs, type PlanContext, type ValidateArgs, cmdDeriveJson, cmdValidate } from "@themis/dispatcher/contract-plan";
+import { type DecisionsArgs, cmdDecisions } from "@themis/dispatcher/decisions-replay";
+import { type DoctorArgs, type DoctorContext, cmdDoctor } from "@themis/dispatcher/doctor";
+import { type IntegrateArgs, cmdIntegrate } from "@themis/dispatcher/integrate";
+import { LogsError, type ListArgs, type ShowArgs, cmdList, cmdShow } from "@themis/dispatcher/logs";
+import { type CatArgs, cmdCat } from "@themis/dispatcher/logs-cat";
+import { type SearchArgs, cmdSearch } from "@themis/dispatcher/logs-search";
+import { type UsageArgs, cmdUsage } from "@themis/dispatcher/logs-usage";
+import { type MetricsArgs, cmdMetrics } from "@themis/dispatcher/metrics";
+import { type MutateArgs, cmdMutate } from "@themis/dispatcher/mutate";
+import { type PrepareArgs, type PrepareContext, TOOL_VERSION, cmdPrepare } from "@themis/dispatcher/prepare";
+import { type ReleaseCheckArgs, cmdReleaseCheck } from "@themis/dispatcher/release-check";
+import { DispatchError, Repo } from "@themis/dispatcher/repo";
+import { type ReviewDraftArgs, cmdReviewDraft } from "@themis/dispatcher/review-draft";
+import { type RunArgs, type RunContext, cmdRun } from "@themis/dispatcher/run";
+import type { SessionFactory } from "@themis/dispatcher/run-health";
+import { type SmokeArgs, cmdSmoke } from "@themis/dispatcher/smoke";
+import { type StatusArgs, cmdStatus } from "@themis/dispatcher/status";
 import type { CommandArgs } from "@themis/hub/commands";
-
-interface PyArgs {
-  readonly command: readonly string[];
-}
+import type { UiArgs } from "@themis/ui/main";
+import { resolveKitRoot, resolveLocalKitRoot } from "./assets.ts";
+import { runInstallCommand } from "./install.ts";
 
 const EXIT_CRASH = 1;
+const EXIT_USAGE = 2;
+const LOCK_WAIT_SECONDS = 30;
+const ALL_TS_IMPL: Readonly<Record<string, string>> = {
+  readonly: "ts",
+  config: "ts",
+  dispatcher: "ts",
+  hub: "ts",
+};
 
-/** pyjson 的值换成普通对象：dict 成对象，list 成数组，int 保持 bigint。 */
-function plain(value: PyValue): unknown {
-  if (value instanceof Map) return Object.fromEntries([...value].map(([key, item]) => [String(key), plain(item)]));
-  if (Array.isArray(value)) return value.map(plain);
-  return value;
+class CliUsageError extends Error {
+  override readonly name = "CliUsageError";
+}
+
+function runtimeString(): string {
+  const bunVer = (globalThis as { Bun?: { version?: string } }).Bun?.version ?? process.versions["bun"] ?? "1.4.2";
+  return `bun@${bunVer}`;
+}
+
+function platformString(): string {
+  const family = process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "Darwin" : "Linux";
+  return `${family}-${os.release()}-${os.arch()}`;
 }
 
 function crash(out: PyOut, error: unknown): number {
   const kind = error instanceof PyCrash || error instanceof PyJsonError ? error.kind : "Error";
-  out.printErr(`崩溃（Python 在这里会打印堆栈）：${kind}: ${(error as Error).message}`);
+  out.printErr(`崩溃：${kind}: ${(error as Error).message}`);
   return EXIT_CRASH;
 }
 
-/** 调度器命令的报错：DispatchError 写 `ERROR: ` 加遮过令牌的消息，其余按崩溃。 */
 function dispatchFailure(out: PyOut, error: unknown): number {
+  if (error instanceof CliUsageError) {
+    out.printErr(`ERROR: ${error.message}`);
+    return EXIT_USAGE;
+  }
   if (error instanceof DispatchError) {
     out.printErr(`ERROR: ${redactTokens(error.message)}`);
     return error.code;
@@ -84,11 +94,6 @@ function runDispatcher(out: PyOut, body: () => number): number {
   }
 }
 
-/** 决策会话（④b4b，wait --assess、status --assess）：config 包的 decisionsSession，kit 根取启动器的 context。 */
-function sessionsFor(args: Record<string, unknown>, out: PyOut): SessionFactory {
-  return (config, agentDir, recordPath, point) => decisionsSession(config, agentDir, recordPath, point, { kitRoot: planContext(args).kitRoot, out });
-}
-
 async function runDispatcherAsync(out: PyOut, body: () => Promise<number>): Promise<number> {
   try {
     return await body();
@@ -97,11 +102,7 @@ async function runDispatcherAsync(out: PyOut, body: () => Promise<number>): Prom
   }
 }
 
-/**
- * 第 ④b3 片的命令（check、baseline、verdict）：标准输出照 Python 块缓冲，报错与崩溃先写进标准错误，退出前才冲出标准输出
- * （Python 在解释器退出时冲出）。hub 把两路并在一起读，次序要照。
- */
-async function runBuffered(body: (out: PyOut) => Promise<number>): Promise<number> {
+async function runBuffered(body: (out: PyOut) => Promise<number> | number): Promise<number> {
   const out = new PyOut({ bufferStdout: true });
   try {
     return await body(out);
@@ -116,6 +117,10 @@ function runLogs(out: PyOut, body: () => number): number {
   try {
     return body();
   } catch (error) {
+    if (error instanceof CliUsageError) {
+      out.printErr(`ERROR: ${error.message}`);
+      return EXIT_USAGE;
+    }
     if (error instanceof LogsError) {
       out.printErr(`ERROR: ${error.message}`);
       return error.code;
@@ -128,165 +133,1599 @@ function runLogs(out: PyOut, body: () => number): number {
   }
 }
 
-/** 调度器命令的 context：启动器交来 kit 根与选择文件（Python 的 KERNEL_TS_ROOT.parent 与 read_kernel_impl()）；kit_roles 在这里交进去。 */
-function planContext(args: Record<string, unknown>): PlanContext {
-  const context = (args["context"] ?? {}) as { kit_root?: string; kernel_impl?: Record<string, string> };
-  if (typeof context.kit_root !== "string" || typeof context.kernel_impl !== "object") throw new Error("pyargs 缺少 context.kit_root 或 context.kernel_impl");
-  return { kitRoot: context.kit_root, kernelImpl: context.kernel_impl, roles: { resolveRoleExecutor } };
+function tryRepoRoot(repoArg: string | null): string | null {
+  try {
+    return Repo.discover(repoArg).root;
+  } catch {
+    return repoArg ? resolve(repoArg) : null;
+  }
 }
 
-/** prepare 的 context：再加本机的 platform.platform() 与 platform.python_version()，写进 meta.json（迁移计划 D1）。 */
-function prepareContext(args: Record<string, unknown>): PrepareContext {
-  const context = (args["context"] ?? {}) as { python?: unknown };
-  if (typeof context.python !== "string") throw new Error("pyargs 缺少 context.python");
-  return { ...planContext(args), roles: { resolveRoleExecutor, configErrors, bindingTuple }, platform: hostPlatform(args), python: context.python };
+function nativePlanContext(repoArg: string | null): PlanContext {
+  const repoRoot = tryRepoRoot(repoArg);
+  const kitRoot = resolveKitRoot(repoRoot);
+  return { kitRoot, kernelImpl: ALL_TS_IMPL, roles: { resolveRoleExecutor } };
 }
 
-/** 本机的 platform.platform()：attempt_origin_notes 比较系统名用（迁移计划 D1，TS 拿不到 Python 的值）。 */
-function hostPlatform(args: Record<string, unknown>): string {
-  const context = (args["context"] ?? {}) as { platform?: unknown };
-  if (typeof context.platform !== "string") throw new Error("pyargs 缺少 context.platform");
-  return context.platform;
+function nativePrepareContext(repoArg: string | null): PrepareContext {
+  return {
+    ...nativePlanContext(repoArg),
+    roles: { resolveRoleExecutor, configErrors, bindingTuple },
+    platform: platformString(),
+    python: runtimeString(),
+  };
 }
 
-/** doctor 报的本机事实：platform.platform()、platform.machine() 与 platform.python_version()（迁移计划 D1）。 */
-function hostFacts(args: Record<string, unknown>): { platform: string; machine: string; python: string } {
-  const context = (args["context"] ?? {}) as { machine?: unknown; python?: unknown };
-  if (typeof context.machine !== "string" || typeof context.python !== "string") throw new Error("pyargs 缺少 context.machine 或 context.python");
-  return { platform: hostPlatform(args), machine: context.machine, python: context.python };
+function sessionsFor(repoArg: string | null, out: PyOut): SessionFactory {
+  const kitRoot = nativePlanContext(repoArg).kitRoot;
+  return (config, agentDir, recordPath, point) => decisionsSession(config, agentDir, recordPath, point, { kitRoot, out });
+}
+
+function helpText(): string {
+  return [
+    `themis ${TOOL_VERSION} (${runtimeString()}) — ThemisTally 3.0 CLI`,
+    "",
+    "用法: themis [--repo <DIR>] <command> [options]",
+    "",
+    "全局选项:",
+    "  --repo <DIR>       目标 Git 仓库路径（默认从当前目录向上查找）",
+    "  --version          显示版本号并退出",
+    "  -h, --help         显示帮助信息",
+    "",
+    "核心调度器命令:",
+    "  status [TASK] [--assess] [--json]",
+    "  validate <PLAN_KEY>",
+    "  derive-json <PLAN_KEY> [--title T] [--force] [--print-only]",
+    "  baseline <PLAN_KEY> [--only ID] [--keep-workspace]",
+    "  prepare <PLAN_KEY>",
+    "  run <RUN_DIR> [--timeout SEC]",
+    "  collect <RUN_DIR> [--recover]",
+    "  check <RUN_DIR> [--only ID] [--fresh] [--keep-workspace] [--timeout-at-least ID=SEC]",
+    "  mutate [RUN_DIR] --spec FILE [--keep-workspace] [--tree DIR] [--out FILE] [--check-anchors]",
+    "  wait <RUN_DIR> [--timeout SEC] [--interval SEC] [--assess] [--assess-interval SEC]",
+    "  verdict <RUN_DIR> --verdict V --review FILE [--failure-class C] [--waive ID...] [--decided-by W] [--human-minutes M] [--note N]",
+    "  branch <RUN_DIR> [--name B] [--rework] [--trailer K=V...] [--no-config-trailers]",
+    "  review-draft <RUN_DIR> [--out FILE] [--force]",
+    "  integrate <RUN_DIR> [--name B] [--dry-run] [--skip ID] [--reason R] [--recheck] [--while-running] [--json] [--merge-base SHA]",
+    "  mark <RUN_DIR> <INTEGRATED|ABANDONED|SUPERSEDED> [--ref R] [--reason R] [--force]",
+    "  cleanup <RUN_DIR> [--force]",
+    "  decisions [replay] [TASK] [--json] [--out FILE]",
+    "  metrics [--out FILE]",
+    "  release-check [--allow RULE...] [--denylist FILE]",
+    "  sync-adapters [--check]",
+    "  doctor [--provider P] [--model M] [--thinking T] [--out FILE] [--probe-decisions]",
+    "  smoke --provider P --model M [--thinking T] [--timeout SEC] [--out FILE] [--keep] [--json] [--dry-run]",
+    "",
+    "日志 / 配置 / 插件 / Hub / 安装 / 管理台:",
+    "  logs list|show|cat|search|usage ...",
+    "  config show|validate|set|unset|history|rollback|init|decisions|secret|runtime|models|profile|role|preset|doctor|quizs|hub ...",
+    "  plugins list|show|verify|enable|disable ...",
+    "  hub init|task|send|exec-recheck|take|metrics|status|run|exclusive|owner-sweep ...",
+    "  install <TARGET> [--force] | update <TARGET> [--force] | check <TARGET>",
+    "  ui --desktop --assets <DIR> [--transcript DIR...] [--idle-timeout SEC]",
+    "",
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Generic Flag / Positional Parser
+// ---------------------------------------------------------------------------
+
+interface OptionSpec {
+  readonly type: "string" | "boolean";
+  readonly multiple?: boolean;
+  readonly short?: string;
+}
+
+interface ParsedCli {
+  readonly values: Record<string, string | boolean | string[] | undefined>;
+  readonly positionals: string[];
+  readonly restAfterDoubleDash: string[];
+}
+
+function parseFlags(argv: readonly string[], specs: Record<string, OptionSpec>, stopAtDoubleDash = false): ParsedCli {
+  const values: Record<string, string | boolean | string[] | undefined> = {};
+  const positionals: string[] = [];
+  let restAfterDoubleDash: string[] = [];
+
+  const shortMap = new Map<string, string>();
+  for (const [name, spec] of Object.entries(specs)) {
+    if (spec.short) shortMap.set(spec.short, name);
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i] as string;
+    if (token === "--") {
+      const rest = argv.slice(i + 1);
+      if (stopAtDoubleDash) {
+        restAfterDoubleDash = rest;
+      } else {
+        positionals.push(...rest);
+      }
+      break;
+    }
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      const rawName = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+      const spec = specs[rawName];
+      if (!spec) throw new CliUsageError(`未知选项：--${rawName}`);
+      if (spec.type === "boolean") {
+        if (eq >= 0) throw new CliUsageError(`选项 --${rawName} 不接受取值`);
+        values[rawName] = true;
+      } else {
+        let val: string;
+        if (eq >= 0) {
+          val = token.slice(eq + 1);
+        } else {
+          i += 1;
+          if (i >= argv.length) throw new CliUsageError(`选项 --${rawName} 缺少参数值`);
+          val = argv[i] as string;
+        }
+        if (spec.multiple) {
+          const prev = (values[rawName] as string[] | undefined) ?? [];
+          prev.push(val);
+          values[rawName] = prev;
+        } else {
+          values[rawName] = val;
+        }
+      }
+      continue;
+    }
+    if (token.startsWith("-") && token.length > 1) {
+      const shortName = token.slice(1);
+      const mapped = shortMap.get(shortName);
+      if (!mapped) throw new CliUsageError(`未知选项：-${shortName}`);
+      const spec = specs[mapped] as OptionSpec;
+      if (spec.type === "boolean") {
+        values[mapped] = true;
+      } else {
+        i += 1;
+        if (i >= argv.length) throw new CliUsageError(`选项 -${shortName} 缺少参数值`);
+        const val = argv[i] as string;
+        if (spec.multiple) {
+          const prev = (values[mapped] as string[] | undefined) ?? [];
+          prev.push(val);
+          values[mapped] = prev;
+        } else {
+          values[mapped] = val;
+        }
+      }
+      continue;
+    }
+    positionals.push(token);
+  }
+  return { values, positionals, restAfterDoubleDash };
+}
+
+function strOpt(parsed: ParsedCli, name: string, fallback: string | null = null): string | null {
+  const v = parsed.values[name];
+  return typeof v === "string" ? v : fallback;
+}
+
+function boolOpt(parsed: ParsedCli, name: string): boolean {
+  return parsed.values[name] === true;
+}
+
+function listOpt(parsed: ParsedCli, name: string): string[] {
+  const v = parsed.values[name];
+  return Array.isArray(v) ? v : [];
+}
+
+function intOpt(parsed: ParsedCli, name: string, fallback: bigint): bigint;
+function intOpt(parsed: ParsedCli, name: string, fallback: null): bigint | null;
+function intOpt(parsed: ParsedCli, name: string, fallback: bigint | null): bigint | null {
+  const raw = strOpt(parsed, name, null);
+  if (raw === null) return fallback;
+  if (!/^-?\d+$/.test(raw)) throw new CliUsageError(`选项 --${name} 需要整数：${raw}`);
+  return BigInt(raw);
+}
+
+function numOpt(parsed: ParsedCli, name: string, fallback: number): number;
+function numOpt(parsed: ParsedCli, name: string, fallback: null): number | null;
+function numOpt(parsed: ParsedCli, name: string, fallback: number | null): number | null {
+  const raw = strOpt(parsed, name, null);
+  if (raw === null) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) throw new CliUsageError(`选项 --${name} 需要数字：${raw}`);
+  return n;
+}
+
+function reqPos(positionals: readonly string[], index: number, label: string): string {
+  const val = positionals[index];
+  if (val === undefined || val === "") throw new CliUsageError(`缺少必需参数：<${label}>`);
+  return val;
+}
+
+function reqOpt(parsed: ParsedCli, name: string): string {
+  const val = strOpt(parsed, name, null);
+  if (val === null || val === "") throw new CliUsageError(`缺少必需选项：--${name}`);
+  return val;
+}
+
+function noExtraPos(positionals: readonly string[], expectedMax: number): void {
+  if (positionals.length > expectedMax) {
+    throw new CliUsageError(`多余的位置参数：${positionals.slice(expectedMax).join(" ")}`);
+  }
+}
+
+function isDirOnDisk(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Global pre-scan for --repo / --version / --help
+// ---------------------------------------------------------------------------
+
+interface PreScan {
+  readonly globalRepo: string | null;
+  readonly repoExplicit: boolean;
+  readonly rest: string[];
+  readonly versionFlag: boolean;
+  readonly helpFlag: boolean;
+}
+
+function preScanGlobal(argv: readonly string[]): PreScan {
+  let globalRepo: string | null = null;
+  let repoExplicit = false;
+  let versionFlag = false;
+  let helpFlag = false;
+  const rest: string[] = [];
+  let afterCommand = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i] as string;
+    if (tok === "--") {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (!afterCommand) {
+      if (tok === "--version") {
+        versionFlag = true;
+        continue;
+      }
+      if (tok === "-h" || tok === "--help") {
+        helpFlag = true;
+        continue;
+      }
+      if (tok === "--repo") {
+        i += 1;
+        if (i >= argv.length) throw new CliUsageError("选项 --repo 缺少参数值");
+        globalRepo = argv[i] as string;
+        repoExplicit = true;
+        continue;
+      }
+      if (tok.startsWith("--repo=")) {
+        globalRepo = tok.slice("--repo=".length);
+        repoExplicit = true;
+        continue;
+      }
+      if (!tok.startsWith("-")) {
+        afterCommand = true;
+      }
+    }
+    rest.push(tok);
+  }
+  return { globalRepo, repoExplicit, rest, versionFlag, helpFlag };
+}
+
+// ---------------------------------------------------------------------------
+// Subcommand Routers
+// ---------------------------------------------------------------------------
+
+async function routeHub(rest: readonly string[], globalRepo: string | null, out: PyOut): Promise<number> {
+  const kitRoot = resolveKitRoot(tryRepoRoot(globalRepo));
+  if (!resolveLocalKitRoot(tryRepoRoot(globalRepo))) {
+    process.env["THEMIS_KIT_ROOT"] = kitRoot;
+  }
+  const { runHub } = await import("@themis/hub/cli");
+
+  const sub = rest[0];
+  if (!sub || sub === "-h" || sub === "--help") {
+    out.print(helpText());
+    return 0;
+  }
+  const subArgv = rest.slice(1);
+  const hubCtx = { executable: process.execPath, kit_hub: "" };
+
+  if (sub === "task") {
+    const action = subArgv[0];
+    const actionArgv = subArgv.slice(1);
+    const baseOpts: Record<string, OptionSpec> = { repo: { type: "string" } };
+    if (action === "new") {
+      const p = parseFlags(actionArgv, {
+        ...baseOpts,
+        slug: { type: "string" },
+        title: { type: "string" },
+        brief: { type: "string" },
+        after: { type: "string" },
+        "no-jev": { type: "boolean" },
+        "cap-usd": { type: "string" },
+        "cap-tokens": { type: "string" },
+      });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      const ns: CommandArgs = {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        slug: reqOpt(p, "slug"),
+        title: reqOpt(p, "title"),
+        brief: reqOpt(p, "brief"),
+        after: strOpt(p, "after"),
+        no_jev: boolOpt(p, "no-jev"),
+        cap_usd: numOpt(p, "cap-usd", null),
+        cap_tokens: intOpt(p, "cap-tokens", null),
+      };
+      return await runHub(["task", "new"], ns, hubCtx, out);
+    }
+    if (action === "close") {
+      const p = parseFlags(actionArgv, { ...baseOpts, file: { type: "string" }, ref: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "close"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        file: reqOpt(p, "file"),
+        ref: reqOpt(p, "ref"),
+      }, hubCtx, out);
+    }
+    if (action === "rebase") {
+      const p = parseFlags(actionArgv, { ...baseOpts, reason: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "rebase"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        reason: strOpt(p, "reason"),
+      }, hubCtx, out);
+    }
+    if (action === "after") {
+      const p = parseFlags(actionArgv, { ...baseOpts, on: { type: "string" }, reason: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "after"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        on: reqOpt(p, "on"),
+        reason: strOpt(p, "reason"),
+      }, hubCtx, out);
+    }
+    if (action === "unstick") {
+      const p = parseFlags(actionArgv, { ...baseOpts, stage: { type: "string" }, reason: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "unstick"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        stage: reqOpt(p, "stage"),
+        reason: strOpt(p, "reason"),
+      }, hubCtx, out);
+    }
+    if (action === "budget") {
+      const p = parseFlags(actionArgv, { ...baseOpts, attempts: { type: "string" }, reason: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "budget"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        attempts: intOpt(p, "attempts", 1n),
+        reason: strOpt(p, "reason"),
+      }, hubCtx, out);
+    }
+    if (action === "cap") {
+      const p = parseFlags(actionArgv, { ...baseOpts, usd: { type: "string" }, tokens: { type: "string" }, reason: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "cap"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        usd: numOpt(p, "usd", null),
+        tokens: intOpt(p, "tokens", null),
+        reason: strOpt(p, "reason"),
+      }, hubCtx, out);
+    }
+    if (action === "cleanup") {
+      const p = parseFlags(actionArgv, { ...baseOpts, force: { type: "boolean" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["task", "cleanup"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        force: boolOpt(p, "force"),
+      }, hubCtx, out);
+    }
+    throw new CliUsageError(`未知 hub task 子命令：${String(action ?? "")}`);
+  }
+
+  const baseOpts: Record<string, OptionSpec> = { repo: { type: "string" } };
+  switch (sub) {
+    case "init": {
+      const p = parseFlags(subArgv, { ...baseOpts, parallel: { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      return await runHub(["init"], {
+        repo: strOpt(p, "repo", globalRepo),
+        parallel: intOpt(p, "parallel", null),
+      }, hubCtx, out);
+    }
+    case "send": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        task: { type: "string" },
+        type: { type: "string" },
+        file: { type: "string" },
+        "reply-to": { type: "string" },
+        rework: { type: "string" },
+        carry: { type: "string" },
+        "facts-checked": { type: "boolean" },
+        decision: { type: "boolean" },
+        "no-decision": { type: "boolean" },
+      });
+      noExtraPos(p.positionals, 0);
+      return await runHub(["send"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task: reqOpt(p, "task"),
+        type: reqOpt(p, "type"),
+        file: reqOpt(p, "file"),
+        reply_to: strOpt(p, "reply-to"),
+        rework: strOpt(p, "rework"),
+        carry: strOpt(p, "carry"),
+        facts_checked: boolOpt(p, "facts-checked"),
+        decision: boolOpt(p, "decision"),
+        no_decision: boolOpt(p, "no-decision"),
+      }, hubCtx, out);
+    }
+    case "exec-recheck": {
+      const p = parseFlags(subArgv, { ...baseOpts, attempt: { type: "string" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["exec-recheck"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        attempt: strOpt(p, "attempt"),
+      }, hubCtx, out);
+    }
+    case "take": {
+      const p = parseFlags(subArgv, { ...baseOpts, peek: { type: "boolean" } });
+      const task = reqPos(p.positionals, 0, "task");
+      noExtraPos(p.positionals, 1);
+      return await runHub(["take"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task,
+        peek: boolOpt(p, "peek"),
+      }, hubCtx, out);
+    }
+    case "metrics":
+    case "status": {
+      const p = parseFlags(subArgv, { ...baseOpts, json: { type: "boolean" } });
+      noExtraPos(p.positionals, 0);
+      return await runHub([sub], {
+        repo: strOpt(p, "repo", globalRepo),
+        json: boolOpt(p, "json"),
+      }, hubCtx, out);
+    }
+    case "run": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        task: { type: "string" },
+        parallel: { type: "string" },
+        "max-steps": { type: "string" },
+        "idle-exit": { type: "string" },
+        poll: { type: "string" },
+        settle: { type: "string" },
+        "no-restart": { type: "boolean" },
+        "allow-dirty-kernel": { type: "boolean" },
+      });
+      noExtraPos(p.positionals, 0);
+      return await runHub(["run"], {
+        repo: strOpt(p, "repo", globalRepo),
+        task: strOpt(p, "task"),
+        parallel: intOpt(p, "parallel", null),
+        max_steps: intOpt(p, "max-steps", 200n),
+        idle_exit: numOpt(p, "idle-exit", 600),
+        poll: numOpt(p, "poll", 2.0),
+        settle: numOpt(p, "settle", 30.0),
+        no_restart: boolOpt(p, "no-restart"),
+        allow_dirty_kernel: boolOpt(p, "allow-dirty-kernel"),
+      }, hubCtx, out);
+    }
+    case "exclusive": {
+      const p = parseFlags(subArgv, { ...baseOpts, wait: { type: "string" } }, true);
+      const command = p.restAfterDoubleDash.length > 0 ? p.restAfterDoubleDash : p.positionals;
+      return await runHub(["exclusive"], {
+        repo: strOpt(p, "repo", globalRepo),
+        wait: numOpt(p, "wait", 3600),
+        command,
+      }, hubCtx, out);
+    }
+    case "owner-sweep": {
+      const p = parseFlags(subArgv, baseOpts);
+      noExtraPos(p.positionals, 0);
+      return await runHub(["owner-sweep"], {
+        repo: strOpt(p, "repo", globalRepo),
+      }, hubCtx, out);
+    }
+    default:
+      throw new CliUsageError(`未知 hub 子命令：${sub}`);
+  }
+}
+
+async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly string[], globalRepo: string | null, out: PyOut): Promise<number> {
+  const sub = rest[0];
+  if (!sub || sub === "-h" || sub === "--help") {
+    out.print(helpText());
+    return 0;
+  }
+
+  let commandPath: string[];
+  let subArgv: string[];
+  if (cmd === "plugins") {
+    commandPath = ["plugins", sub];
+    subArgv = rest.slice(1);
+  } else if (["runtime", "profile", "role", "preset", "hub", "quizs"].includes(sub)) {
+    const action = rest[1];
+    if (!action) throw new CliUsageError(`config ${sub} 缺少子命令`);
+    commandPath = ["config", sub, action];
+    subArgv = rest.slice(2);
+  } else {
+    commandPath = ["config", sub];
+    subArgv = rest.slice(1);
+  }
+
+  const joined = commandPath.join(" ");
+  if (!CONFIG_COMMANDS.includes(joined)) {
+    throw new CliUsageError(`未知命令：${joined}`);
+  }
+
+  const baseOpts: Record<string, OptionSpec> = {
+    repo: { type: "string" },
+    json: { type: "boolean" },
+    yes: { type: "boolean" },
+    force: { type: "boolean" },
+    "dry-run": { type: "boolean" },
+    "expect-state": { type: "string" },
+  };
+
+  let extra: Record<string, unknown> = {};
+  switch (joined) {
+    case "config show":
+    case "config validate":
+    case "config init":
+    case "config role show":
+    case "config runtime list":
+    case "config preset list":
+    case "config hub show":
+    case "config hub status":
+    case "config hub metrics":
+    case "config quizs providers":
+    case "config quizs live":
+    case "plugins list": {
+      const p = parseFlags(subArgv, baseOpts);
+      noExtraPos(p.positionals, 0);
+      extra = { ...p.values };
+      break;
+    }
+    case "config hub sweep": {
+      const p = parseFlags(subArgv, baseOpts);
+      noExtraPos(p.positionals, 0);
+      extra = { ...p.values, expect_state: strOpt(p, "expect-state"), dry_run: boolOpt(p, "dry-run") };
+      break;
+    }
+    case "config history": {
+      const p = parseFlags(subArgv, baseOpts);
+      let rawNum: string | undefined;
+      if (p.positionals[0] === "show") {
+        rawNum = reqPos(p.positionals, 1, "number");
+        noExtraPos(p.positionals, 2);
+      } else {
+        noExtraPos(p.positionals, 1);
+        rawNum = p.positionals[0];
+      }
+      let numberVal: bigint | null = null;
+      if (rawNum !== undefined) {
+        if (!/^\d+$/.test(rawNum)) throw new CliUsageError(`history 编号必须是整数：${rawNum}`);
+        numberVal = BigInt(rawNum);
+      }
+      extra = { ...p.values, number: numberVal };
+      break;
+    }
+    case "config rollback": {
+      const p = parseFlags(subArgv, baseOpts);
+      const rawNum = reqPos(p.positionals, 0, "number");
+      noExtraPos(p.positionals, 1);
+      if (!/^\d+$/.test(rawNum)) throw new CliUsageError(`rollback 编号必须是整数：${rawNum}`);
+      extra = { ...p.values, number: BigInt(rawNum), dry_run: boolOpt(p, "dry-run"), expect_state: strOpt(p, "expect-state") };
+      break;
+    }
+    case "config set": {
+      const p = parseFlags(subArgv, baseOpts);
+      const key = reqPos(p.positionals, 0, "key");
+      const value = reqPos(p.positionals, 1, "value");
+      noExtraPos(p.positionals, 2);
+      extra = { ...p.values, key, value };
+      break;
+    }
+    case "config unset": {
+      const p = parseFlags(subArgv, baseOpts);
+      const key = reqPos(p.positionals, 0, "key");
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, key };
+      break;
+    }
+    case "config decisions": {
+      const p = parseFlags(subArgv, baseOpts);
+      const what = reqPos(p.positionals, 0, "off|shadow|on|marker");
+      if (what === "marker") {
+        const state = reqPos(p.positionals, 1, "on|off");
+        noExtraPos(p.positionals, 2);
+        if (state !== "on" && state !== "off") {
+          throw new CliUsageError(`decisions marker 状态必须是 on 或 off：${state}`);
+        }
+        extra = { ...p.values, what, state };
+      } else {
+        if (what !== "off" && what !== "shadow" && what !== "on") {
+          throw new CliUsageError(`decisions 参数必须是 off、shadow、on 或 marker：${what}`);
+        }
+        noExtraPos(p.positionals, 1);
+        extra = { ...p.values, what, state: null };
+      }
+      break;
+    }
+    case "config secret": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        tty: { type: "boolean" },
+        "no-browser": { type: "boolean" },
+        timeout: { type: "string" },
+        verify: { type: "boolean" },
+      });
+      const action = reqPos(p.positionals, 0, "set|check|remove");
+      if (!["set", "check", "remove"].includes(action)) throw new CliUsageError(`secret 操作必须是 set、check 或 remove：${action}`);
+      const name = reqPos(p.positionals, 1, "name");
+      noExtraPos(p.positionals, 2);
+      extra = {
+        ...p.values,
+        action,
+        name,
+        tty: boolOpt(p, "tty"),
+        no_browser: boolOpt(p, "no-browser"),
+        timeout: intOpt(p, "timeout", null),
+        verify: boolOpt(p, "verify"),
+      };
+      break;
+    }
+    case "config runtime scan": {
+      const p = parseFlags(subArgv, { ...baseOpts, add: { type: "boolean" } });
+      noExtraPos(p.positionals, 0);
+      extra = { ...p.values, add: boolOpt(p, "add") };
+      break;
+    }
+    case "config runtime add": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        adapter: { type: "string" },
+        command: { type: "string" },
+        force: { type: "boolean" },
+      });
+      const runtimeId = reqPos(p.positionals, 0, "runtime_id");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        runtime_id: runtimeId,
+        adapter: reqOpt(p, "adapter"),
+        command_option: strOpt(p, "command"),
+        force: boolOpt(p, "force"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config runtime remove": {
+      const p = parseFlags(subArgv, baseOpts);
+      const runtimeId = reqPos(p.positionals, 0, "runtime_id");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        runtime_id: runtimeId,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config runtime probe": {
+      const p = parseFlags(subArgv, baseOpts);
+      const runtimeId = reqPos(p.positionals, 0, "runtime_id");
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, runtime_id: runtimeId };
+      break;
+    }
+    case "config models": {
+      const p = parseFlags(subArgv, baseOpts);
+      const runtime = reqPos(p.positionals, 0, "runtime");
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, runtime };
+      break;
+    }
+    case "config profile show": {
+      const p = parseFlags(subArgv, baseOpts);
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, profile_id: p.positionals[0] ?? null };
+      break;
+    }
+    case "config profile add": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        runtime: { type: "string" },
+        model: { type: "string" },
+        thinking: { type: "string" },
+        "credential-env": { type: "string", multiple: true },
+      });
+      const profileId = reqPos(p.positionals, 0, "profile_id");
+      noExtraPos(p.positionals, 1);
+      const creds = listOpt(p, "credential-env");
+      extra = {
+        ...p.values,
+        profile_id: profileId,
+        runtime: reqOpt(p, "runtime"),
+        model: reqOpt(p, "model"),
+        thinking: strOpt(p, "thinking"),
+        credential_env: creds.length > 0 ? creds : null,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config profile edit": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        runtime: { type: "string" },
+        model: { type: "string" },
+        thinking: { type: "string" },
+        "credential-env": { type: "string", multiple: true },
+      });
+      const profileId = reqPos(p.positionals, 0, "profile_id");
+      noExtraPos(p.positionals, 1);
+      const hasCreds = p.values["credential-env"] !== undefined;
+      extra = {
+        ...p.values,
+        profile_id: profileId,
+        runtime: strOpt(p, "runtime"),
+        model: strOpt(p, "model"),
+        thinking: strOpt(p, "thinking"),
+        credential_env: hasCreds ? listOpt(p, "credential-env") : null,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config profile remove": {
+      const p = parseFlags(subArgv, baseOpts);
+      const profileId = reqPos(p.positionals, 0, "profile_id");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        profile_id: profileId,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config role set": {
+      const p = parseFlags(subArgv, { ...baseOpts, host: { type: "string" }, "cadence-seconds": { type: "string" } });
+      const role = reqPos(p.positionals, 0, "role");
+      const target = reqPos(p.positionals, 1, "target");
+      noExtraPos(p.positionals, 2);
+      extra = {
+        ...p.values,
+        role,
+        target,
+        host: strOpt(p, "host"),
+        cadence_seconds: intOpt(p, "cadence-seconds", null),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config preset show": {
+      const p = parseFlags(subArgv, baseOpts);
+      const name = reqPos(p.positionals, 0, "name");
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, name };
+      break;
+    }
+    case "config preset use":
+    case "config preset remove": {
+      const p = parseFlags(subArgv, baseOpts);
+      const name = reqPos(p.positionals, 0, "name");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        name,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config preset save": {
+      const p = parseFlags(subArgv, { ...baseOpts, description: { type: "string" }, roles: { type: "string" } });
+      const name = reqPos(p.positionals, 0, "name");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        name,
+        description: strOpt(p, "description"),
+        roles: strOpt(p, "roles"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config preset diff": {
+      const p = parseFlags(subArgv, baseOpts);
+      const a = reqPos(p.positionals, 0, "a");
+      const b = reqPos(p.positionals, 1, "b");
+      noExtraPos(p.positionals, 2);
+      extra = { ...p.values, a, b };
+      break;
+    }
+    case "config doctor": {
+      const p = parseFlags(subArgv, { ...baseOpts, record: { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      extra = { ...p.values, record: strOpt(p, "record") };
+      break;
+    }
+    case "config hub letters": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, to: { type: "string" }, unread: { type: "boolean" }, last: { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      extra = { ...p.values, task: strOpt(p, "task"), to: strOpt(p, "to"), unread: boolOpt(p, "unread"), last: strOpt(p, "last") };
+      break;
+    }
+    case "config hub turns": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, last: { type: "string" } });
+      const task = strOpt(p, "task") ?? p.positionals[0] ?? "";
+      noExtraPos(p.positionals, strOpt(p, "task") ? 0 : 1);
+      extra = { ...p.values, task, last: strOpt(p, "last") };
+      break;
+    }
+    case "config hub reports": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, stage: { type: "string" } });
+      const task = strOpt(p, "task") ?? p.positionals[0] ?? "";
+      noExtraPos(p.positionals, strOpt(p, "task") ? 0 : 1);
+      extra = { ...p.values, task, stage: strOpt(p, "stage") };
+      break;
+    }
+    case "config hub reply": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        task: { type: "string" },
+        "reply-to": { type: "string" },
+        "body-b64": { type: "string" },
+        decision: { type: "boolean" },
+        "no-decision": { type: "boolean" },
+        rework: { type: "string" },
+        carry: { type: "string" },
+        "facts-checked": { type: "boolean" },
+      });
+      noExtraPos(p.positionals, 0);
+      extra = {
+        ...p.values,
+        task: reqOpt(p, "task"),
+        reply_to: reqOpt(p, "reply-to"),
+        body_b64: reqOpt(p, "body-b64"),
+        decision: boolOpt(p, "decision"),
+        no_decision: boolOpt(p, "no-decision"),
+        rework: strOpt(p, "rework"),
+        carry: strOpt(p, "carry"),
+        facts_checked: boolOpt(p, "facts-checked"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config hub stop": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, "body-b64": { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      extra = {
+        ...p.values,
+        task: reqOpt(p, "task"),
+        body_b64: reqOpt(p, "body-b64"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config hub budget": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, attempts: { type: "string" }, "reason-b64": { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      extra = {
+        ...p.values,
+        task: reqOpt(p, "task"),
+        attempts: intOpt(p, "attempts", 1n),
+        reason_b64: reqOpt(p, "reason-b64"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config hub recheck": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, attempt: { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      extra = {
+        ...p.values,
+        task: reqOpt(p, "task"),
+        attempt: strOpt(p, "attempt"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config hub set": {
+      const p = parseFlags(subArgv, { ...baseOpts, fallback: { type: "string" } });
+      const post = reqPos(p.positionals, 0, "post");
+      const profile = reqPos(p.positionals, 1, "profile");
+      noExtraPos(p.positionals, 2);
+      extra = {
+        ...p.values,
+        post,
+        profile,
+        fallback: strOpt(p, "fallback"),
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config hub unset": {
+      const p = parseFlags(subArgv, baseOpts);
+      const post = reqPos(p.positionals, 0, "post");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        post,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "plugins show": {
+      const p = parseFlags(subArgv, baseOpts);
+      const pluginId = reqPos(p.positionals, 0, "plugin_id");
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, plugin_id: pluginId };
+      break;
+    }
+    case "plugins disable": {
+      const p = parseFlags(subArgv, baseOpts);
+      const pluginId = reqPos(p.positionals, 0, "plugin_id");
+      noExtraPos(p.positionals, 1);
+      extra = {
+        ...p.values,
+        plugin_id: pluginId,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "plugins verify": {
+      const p = parseFlags(subArgv, baseOpts);
+      noExtraPos(p.positionals, 1);
+      extra = { ...p.values, plugin_id: p.positionals[0] ?? null };
+      break;
+    }
+    case "plugins enable": {
+      const p = parseFlags(subArgv, { ...baseOpts, "allow-permission": { type: "string", multiple: true } });
+      const pluginId = reqPos(p.positionals, 0, "plugin_id");
+      noExtraPos(p.positionals, 1);
+      const perms = listOpt(p, "allow-permission");
+      extra = {
+        ...p.values,
+        plugin_id: pluginId,
+        allow_permission: perms.length > 0 ? perms : null,
+        dry_run: boolOpt(p, "dry-run"),
+        expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    default:
+      throw new CliUsageError(`未实现的配置命令：${joined}`);
+  }
+
+  const repoVal = typeof extra["repo"] === "string" ? (extra["repo"] as string) : globalRepo;
+  const kitRoot = resolveKitRoot(tryRepoRoot(repoVal));
+  if (!resolveLocalKitRoot(tryRepoRoot(repoVal))) {
+    process.env["THEMIS_KIT_ROOT"] = kitRoot;
+  }
+
+  const needHub = joined.startsWith("config hub ");
+  const turns = joined === "config hub turns";
+  const hubMod = needHub ? await import("@themis/hub/commands") : null;
+  const hubMetrics = turns || joined === "config hub metrics" ? hubMod?.HUB_METRICS_SOURCE ?? null : null;
+  const hubReply = joined === "config hub reply" ? hubMod?.hubReply ?? null : null;
+  const hubStop = joined === "config hub stop" ? hubMod?.hubStop ?? null : null;
+  const hubBudget = joined === "config hub budget" ? hubMod?.hubBudget ?? null : null;
+  const hubRecheck = joined === "config hub recheck" ? hubMod?.hubRecheck ?? null : null;
+  const hubSweep = joined === "config hub sweep" ? hubMod?.hubSweep ?? null : null;
+
+  const configArgs = {
+    ...extra,
+    command: commandPath,
+    repo: repoVal,
+    context: { kit_root: kitRoot, lock_wait_seconds: LOCK_WAIT_SECONDS, executable: process.execPath },
+  } as unknown as Parameters<typeof runConfig>[0];
+
+  return await runConfig(configArgs, out, hubMetrics, hubReply, hubStop, hubBudget, hubRecheck, hubSweep);
+}
+
+function routeLogs(rest: readonly string[], globalRepo: string | null, out: PyOut): number {
+  const sub = rest[0];
+  if (!sub || sub === "-h" || sub === "--help") {
+    out.print(helpText());
+    return 0;
+  }
+  const subArgv = rest.slice(1);
+  const baseOpts: Record<string, OptionSpec> = { repo: { type: "string" }, json: { type: "boolean" } };
+  switch (sub) {
+    case "list": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, state: { type: "string" } });
+      noExtraPos(p.positionals, 0);
+      const args: ListArgs = {
+        repo: strOpt(p, "repo", globalRepo),
+        task: strOpt(p, "task"),
+        state: strOpt(p, "state"),
+        json: boolOpt(p, "json"),
+      };
+      return runLogs(out, () => cmdList(args, out));
+    }
+    case "show": {
+      const p = parseFlags(subArgv, baseOpts);
+      const target = reqPos(p.positionals, 0, "target");
+      noExtraPos(p.positionals, 1);
+      const args: ShowArgs = {
+        repo: strOpt(p, "repo", globalRepo),
+        target,
+        json: boolOpt(p, "json"),
+      };
+      return runLogs(out, () => cmdShow(args, out));
+    }
+    case "cat": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        cursor: { type: "string" },
+        limit: { type: "string" },
+        "complete-lines": { type: "boolean" },
+      });
+      const target = reqPos(p.positionals, 0, "target");
+      const filePath = reqPos(p.positionals, 1, "path");
+      noExtraPos(p.positionals, 2);
+      const args: CatArgs = {
+        repo: strOpt(p, "repo", globalRepo),
+        target,
+        path: filePath,
+        cursor: strOpt(p, "cursor"),
+        limit: intOpt(p, "limit", 262144n),
+        complete_lines: boolOpt(p, "complete-lines"),
+        json: boolOpt(p, "json"),
+      };
+      return runLogs(out, () => cmdCat(args, out));
+    }
+    case "search": {
+      const p = parseFlags(subArgv, { ...baseOpts, task: { type: "string" }, max: { type: "string" } });
+      const pattern = reqPos(p.positionals, 0, "pattern");
+      noExtraPos(p.positionals, 1);
+      const args: SearchArgs = {
+        repo: strOpt(p, "repo", globalRepo),
+        pattern,
+        task: strOpt(p, "task"),
+        max: intOpt(p, "max", 200n),
+        json: boolOpt(p, "json"),
+      };
+      return runLogs(out, () => cmdSearch(args, out));
+    }
+    case "usage": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        task: { type: "string" },
+        transcript: { type: "string", multiple: true },
+        since: { type: "string" },
+        until: { type: "string" },
+      });
+      noExtraPos(p.positionals, 0);
+      const transcripts = listOpt(p, "transcript");
+      const args: UsageArgs = {
+        repo: strOpt(p, "repo", globalRepo),
+        task: strOpt(p, "task"),
+        transcript: transcripts.length > 0 ? transcripts : null,
+        since: strOpt(p, "since"),
+        until: strOpt(p, "until"),
+        json: boolOpt(p, "json"),
+      };
+      return runLogs(out, () => cmdUsage(args, out));
+    }
+    default:
+      throw new CliUsageError(`未知 logs 子命令：${sub}`);
+  }
 }
 
 export async function main(argv: readonly string[]): Promise<number> {
   const out = new PyOut();
-  const at = argv.indexOf("--pyargs-b64");
-  const encoded = at >= 0 ? argv[at + 1] : undefined;
-  if (encoded === undefined) {
-    out.printErr("ERROR: TS 入口只接受 --pyargs-b64 <base64>（由 Python 启动器给出）");
-    return 2;
+  let scanned: PreScan;
+  try {
+    scanned = preScanGlobal(argv);
+  } catch (error) {
+    return dispatchFailure(out, error);
   }
-  // 用 pyjson 解析：Python 的 int 可能超出 JS 数字的精度（例如 --limit 给了一个很大的数，报错里要原样写出）
-  const args = plain(loads(Buffer.from(encoded, "base64").toString("utf8"))) as PyArgs & Record<string, unknown>;
+
+  if (scanned.versionFlag && scanned.rest.length === 0) {
+    out.print(`themis ${TOOL_VERSION}`);
+    return 0;
+  }
+  if (scanned.rest.length === 0 || (scanned.helpFlag && scanned.rest.length === 0)) {
+    out.print(helpText());
+    return 0;
+  }
+
   await initFileAttributes();
-  if (args.command[0] === "hub") {
-    // kit_hub.py 的命令（⑤j3）：动态导入，调度器的命令不白白加载 hub 的模块
-    try {
-      const { runHub } = await import("@themis/hub/cli");
-      return await runHub(args.command.slice(1), args["namespace"] as CommandArgs, args["context"] as HubContext, out);
-    } catch (error) {
-      return crash(out, error);
-    }
+  const [cmd, ...rest] = scanned.rest;
+  if (!cmd) {
+    out.print(helpText());
+    return 0;
   }
-  if (CONFIG_COMMANDS.includes(args.command.join(" "))) {
-    try {
-      // config hub metrics（r3 第 228 轮）与 config hub turns（第 236 轮）用 hub 包的回合统计、config hub reply（第 231 轮）用 hub 包的落信、config hub stop
-      // 与 budget（第 234 轮）用 hub 包的停止与追加预算：hub 依赖 config，只能由这里动态导入后交过去；别的 config 命令不加载 hub 的模块
-      const turns = args.command.join(" ") === "config hub turns";
-      const hubMetrics = turns || args.command.join(" ") === "config hub metrics" ? (await import("@themis/hub/commands")).HUB_METRICS_SOURCE : null;
-      const hubReply = args.command.join(" ") === "config hub reply" ? (await import("@themis/hub/commands")).hubReply : null;
-      const hubStop = args.command.join(" ") === "config hub stop" ? (await import("@themis/hub/commands")).hubStop : null;
-      const hubBudget = args.command.join(" ") === "config hub budget" ? (await import("@themis/hub/commands")).hubBudget : null;
-      // config hub recheck 与 sweep（第 239 轮）用 hub 包的重新核验与站主回归的标记
-      const hubRecheck = args.command.join(" ") === "config hub recheck" ? (await import("@themis/hub/commands")).hubRecheck : null;
-      const hubSweep = args.command.join(" ") === "config hub sweep" ? (await import("@themis/hub/commands")).hubSweep : null;
-      return await runConfig(args as unknown as Parameters<typeof runConfig>[0], out, hubMetrics, hubReply, hubStop, hubBudget, hubRecheck, hubSweep);
-    } catch (error) {
-      return crash(out, error);
-    }
+  if (scanned.helpFlag || rest.includes("-h") || rest.includes("--help")) {
+    out.print(helpText());
+    return 0;
   }
-  switch (args.command.join(" ")) {
-    case "status":
-      return runDispatcherAsync(out, () => cmdStatus(args as unknown as StatusArgs, out, sessionsFor(args, out)));
-    case "validate":
-      return runDispatcher(out, () => cmdValidate(args as unknown as ValidateArgs, out, planContext(args)));
-    case "derive-json":
-      return runDispatcher(out, () => cmdDeriveJson(args as unknown as DeriveJsonArgs, out, planContext(args)));
-    case "mark":
-      return runDispatcher(out, () => cmdMark(args as unknown as MarkArgs, out));
-    case "cleanup":
-      return runDispatcher(out, () => cmdCleanup(args as unknown as CleanupArgs, out));
-    case "wait":
-      return runDispatcherAsync(out, () => cmdWait(args as unknown as WaitArgs, out, sessionsFor(args, out)));
-    case "decisions":
-    case "decisions replay":
-      return runDispatcher(out, () => cmdDecisions(args as unknown as DecisionsArgs, out));
-    case "check":
-      return runBuffered((buffered) => cmdCheck(args as unknown as CheckArgs, buffered, hostPlatform(args)));
-    case "baseline":
-      return runBuffered((buffered) => cmdBaseline(args as unknown as BaselineArgs, buffered, planContext(args)));
-    case "mutate":
-      return runBuffered((buffered) => cmdMutate(args as unknown as MutateArgs, buffered, sessionsFor(args, buffered)));
-    case "prepare":
-      return runBuffered((buffered) => {
-        const ctx = prepareContext(args);
-        const strict = (config: PyValue, agentDir: string): void => void decisionsSession(config, agentDir, null, null, { kitRoot: ctx.kitRoot, out: buffered }, true);
-        return cmdPrepare(args as unknown as PrepareArgs, buffered, ctx, strict);
-      });
-    case "collect":
-      return runBuffered((buffered) => {
-        const kitRoot = planContext(args).kitRoot;
-        return cmdCollect(args as unknown as CollectArgs, buffered, sessionsFor(args, buffered), { reportScreen: () => reportScreenBattery(kitRoot) });
-      });
-    case "run":
-      return runBuffered((buffered) => {
-        const kitRoot = planContext(args).kitRoot;
-        // kit_roles.local_command 的提示行打到标准错误（Python 的 resolve_pi_command 照样打）
-        const context: RunContext = {
-          localCommand: (repo, config, runtime) => {
-            const local = localCommand({ root: repo.root, agentDir: repo.agentDir }, config, runtime as string);
-            for (const line of local.lines) buffered.printErr(line);
-            return local.command;
-          },
-        };
-        return cmdRun(args as unknown as RunArgs, buffered, context, sessionsFor(args, buffered), { reportScreen: () => reportScreenBattery(kitRoot) });
-      });
-    case "doctor":
-      return runBuffered((buffered) => {
-        const doctorArgs = args as unknown as DoctorArgs;
-        const kitRoot = planContext(args).kitRoot;
-        // _doctor_decisions 在 config 包里（dispatcher 不依赖 config）
-        const decisions: DoctorContext["decisions"] = (facts, problems, notes) =>
-          doctorDecisions(kitRoot, doctorArgs.repo, doctorArgs.probe_decisions, facts, problems, notes);
-        return cmdDoctor(doctorArgs, buffered, { kitRoot, ...hostFacts(args), decisions });
-      });
-    case "smoke":
-      return runBuffered((buffered) => cmdSmoke(args as unknown as SmokeArgs, buffered));
-    case "branch":
-      // 尾注的规则在 config 包（validate），dispatcher 不依赖 config
-      return runBuffered(async (buffered) => cmdBranch(args as unknown as BranchArgs, buffered, { commitTrailers, validTrailer }));
-    case "integrate":
-      return runBuffered((buffered) => cmdIntegrate(args as unknown as IntegrateArgs, buffered, { commitTrailers, validTrailer }));
-    case "review-draft":
-      return runBuffered(async (buffered) => cmdReviewDraft(args as unknown as ReviewDraftArgs, buffered, hostPlatform(args)));
-    case "verdict":
-      return runBuffered((buffered) => cmdVerdict(args as unknown as VerdictArgs, buffered, hostPlatform(args)));
-    case "metrics":
-      return runDispatcher(out, () => cmdMetrics(args as unknown as MetricsArgs, out));
-    case "release-check":
-      return runDispatcher(out, () => cmdReleaseCheck(args as unknown as ReleaseCheckArgs, out, planContext(args).kitRoot));
-    case "sync-adapters":
-      return runDispatcher(out, () => cmdSyncAdapters(args as unknown as SyncAdaptersArgs, out));
-    case "logs list":
-      return runLogs(out, () => cmdList(args as unknown as ListArgs, out));
-    case "logs show":
-      return runLogs(out, () => cmdShow(args as unknown as ShowArgs, out));
-    case "logs cat":
-      return runLogs(out, () => cmdCat(args as unknown as CatArgs, out));
-    case "logs search":
-      return runLogs(out, () => cmdSearch(args as unknown as SearchArgs, out));
-    case "logs usage":
-      return runLogs(out, () => cmdUsage(args as unknown as UsageArgs, out));
-    case "ui":
-      // 只有 TS 实现的命令（桌面端第 7 版 T6，调度器第 73 轮无条件转交）。动态导入：@themis/ui 不在内核禁区里、经 hub
-      // 派给执行器，静态导入的话它一坏，status、logs 也跟着起不来
-      try {
-        const { runUi } = await import("@themis/ui/main");
-        return await runUi(args as unknown as UiArgs);
-      } catch (error) {
-        return crash(out, error);
+
+  try {
+    if (cmd === "install") {
+      if (rest[0] === "check") {
+        const p = parseFlags(rest.slice(1), {});
+        const target = reqPos(p.positionals, 0, "target");
+        noExtraPos(p.positionals, 1);
+        return runInstallCommand("check", target, false, out);
       }
-    default:
-      out.printErr(`ERROR: TS 实现还没有这条命令：${args.command.join(" ")}`);
-      return 2;
+      const p = parseFlags(rest, { force: { type: "boolean" } });
+      const target = reqPos(p.positionals, 0, "target");
+      noExtraPos(p.positionals, 1);
+      return runInstallCommand("install", target, boolOpt(p, "force"), out);
+    }
+    if (cmd === "update") {
+      const p = parseFlags(rest, { force: { type: "boolean" } });
+      const target = reqPos(p.positionals, 0, "target");
+      noExtraPos(p.positionals, 1);
+      return runInstallCommand("update", target, boolOpt(p, "force"), out);
+    }
+
+    if (cmd === "hub") {
+      try {
+        return await routeHub(rest, scanned.globalRepo, out);
+      } catch (error) {
+        return dispatchFailure(out, error);
+      }
+    }
+
+    if (cmd === "config" || cmd === "plugins") {
+      try {
+        return await routeConfigOrPlugins(cmd, rest, scanned.globalRepo, out);
+      } catch (error) {
+        return dispatchFailure(out, error);
+      }
+    }
+
+    if (cmd === "logs") {
+      return runLogs(out, () => routeLogs(rest, scanned.globalRepo, out));
+    }
+
+    if (cmd === "ui") {
+      const p = parseFlags(rest, {
+        repo: { type: "string" },
+        desktop: { type: "boolean" },
+        assets: { type: "string" },
+        transcript: { type: "string", multiple: true },
+        "idle-timeout": { type: "string" },
+      });
+      noExtraPos(p.positionals, 0);
+      const repoArg = strOpt(p, "repo", scanned.globalRepo);
+      const discovered = Repo.discover(repoArg).root;
+      const uiArgs: UiArgs = {
+        command: ["ui"],
+        repo: discovered,
+        desktop: boolOpt(p, "desktop"),
+        assets: strOpt(p, "assets"),
+        transcript: listOpt(p, "transcript"),
+        idle_timeout: intOpt(p, "idle-timeout", null),
+      };
+      const { runUi } = await import("@themis/ui/main");
+      return await runUi(uiArgs);
+    }
+
+    switch (cmd) {
+      case "status": {
+        const p = parseFlags(rest, { repo: { type: "string" }, json: { type: "boolean" }, assess: { type: "boolean" } });
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: StatusArgs = {
+          repo: repoArg,
+          task_id: p.positionals[0] ?? null,
+          json: boolOpt(p, "json"),
+          assess: boolOpt(p, "assess"),
+        };
+        return await runDispatcherAsync(out, () => cmdStatus(args, out, sessionsFor(repoArg, out)));
+      }
+      case "validate": {
+        const p = parseFlags(rest, { repo: { type: "string" } });
+        const planKey = reqPos(p.positionals, 0, "plan_key");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: ValidateArgs = { repo: repoArg, plan_key: planKey };
+        return runDispatcher(out, () => cmdValidate(args, out, nativePlanContext(repoArg)));
+      }
+      case "derive-json": {
+        const p = parseFlags(rest, { repo: { type: "string" }, title: { type: "string" }, force: { type: "boolean" }, "print-only": { type: "boolean" } });
+        const planKey = reqPos(p.positionals, 0, "plan_key");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: DeriveJsonArgs = {
+          repo: repoArg,
+          plan_key: planKey,
+          title: strOpt(p, "title"),
+          force: boolOpt(p, "force"),
+          print_only: boolOpt(p, "print-only"),
+        };
+        return runDispatcher(out, () => cmdDeriveJson(args, out, nativePlanContext(repoArg)));
+      }
+      case "mark": {
+        const p = parseFlags(rest, { repo: { type: "string" }, ref: { type: "string" }, reason: { type: "string" }, force: { type: "boolean" } });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        const state = reqPos(p.positionals, 1, "state");
+        noExtraPos(p.positionals, 2);
+        if (!["INTEGRATED", "ABANDONED", "SUPERSEDED"].includes(state)) {
+          throw new CliUsageError(`mark 状态必须是 INTEGRATED、ABANDONED 或 SUPERSEDED：${state}`);
+        }
+        const args: MarkArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          run_dir: runDir,
+          state: state as MarkArgs["state"],
+          ref: strOpt(p, "ref"),
+          reason: strOpt(p, "reason"),
+          force: boolOpt(p, "force"),
+        };
+        return runDispatcher(out, () => cmdMark(args, out));
+      }
+      case "cleanup": {
+        const p = parseFlags(rest, { repo: { type: "string" }, force: { type: "boolean" } });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const args: CleanupArgs = { repo: strOpt(p, "repo", scanned.globalRepo), run_dir: runDir, force: boolOpt(p, "force") };
+        return runDispatcher(out, () => cmdCleanup(args, out));
+      }
+      case "wait": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          timeout: { type: "string" },
+          interval: { type: "string" },
+          assess: { type: "boolean" },
+          "assess-interval": { type: "string" },
+        });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: WaitArgs = {
+          repo: repoArg,
+          run_dir: runDir,
+          timeout: intOpt(p, "timeout", 300n),
+          interval: numOpt(p, "interval", 5),
+          assess: boolOpt(p, "assess"),
+          assess_interval: numOpt(p, "assess-interval", 60),
+        };
+        return await runDispatcherAsync(out, () => cmdWait(args, out, sessionsFor(repoArg, out)));
+      }
+      case "decisions": {
+        const hasReplay = rest[0] === "replay";
+        const subRest = hasReplay ? rest.slice(1) : rest;
+        const p = parseFlags(subRest, { repo: { type: "string" }, json: { type: "boolean" }, out: { type: "string" } });
+        noExtraPos(p.positionals, 1);
+        const args: DecisionsArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          decisions_cmd: hasReplay ? "replay" : null,
+          task_id: p.positionals[0] ?? null,
+          json: boolOpt(p, "json"),
+          out: strOpt(p, "out"),
+        };
+        return runDispatcher(out, () => cmdDecisions(args, out));
+      }
+      case "check": {
+        // Disambiguate `themis check <target_repo>` (kit_install check) vs `themis check <run_dir>` (dispatcher check)
+        const hasDispatcherFlag = rest.some((t) =>
+          ["--only", "--fresh", "--keep-workspace", "--timeout-at-least", "--repo"].some((f) => t === f || t.startsWith(`${f}=`)),
+        );
+        if (!scanned.repoExplicit && !hasDispatcherFlag && rest.length === 1 && !rest[0]!.startsWith("-") && isDirOnDisk(rest[0]!)) {
+          return runInstallCommand("check", rest[0]!, false, out);
+        }
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          only: { type: "string" },
+          fresh: { type: "boolean" },
+          "keep-workspace": { type: "boolean" },
+          "timeout-at-least": { type: "string", multiple: true },
+        });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const timeoutAtLeast = listOpt(p, "timeout-at-least");
+        const args: CheckArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          run_dir: runDir,
+          only: strOpt(p, "only"),
+          fresh: boolOpt(p, "fresh"),
+          keep_workspace: boolOpt(p, "keep-workspace"),
+          timeout_at_least: timeoutAtLeast.length > 0 ? timeoutAtLeast : null,
+        };
+        return await runBuffered((buffered) => cmdCheck(args, buffered, platformString()));
+      }
+      case "baseline": {
+        const p = parseFlags(rest, { repo: { type: "string" }, only: { type: "string" }, "keep-workspace": { type: "boolean" } });
+        const planKey = reqPos(p.positionals, 0, "plan_key");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: BaselineArgs = {
+          repo: repoArg,
+          plan_key: planKey,
+          only: strOpt(p, "only"),
+          keep_workspace: boolOpt(p, "keep-workspace"),
+        };
+        return await runBuffered((buffered) => cmdBaseline(args, buffered, nativePlanContext(repoArg)));
+      }
+      case "mutate": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          spec: { type: "string" },
+          "keep-workspace": { type: "boolean" },
+          tree: { type: "string" },
+          out: { type: "string" },
+          "check-anchors": { type: "boolean" },
+        });
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: MutateArgs = {
+          repo: repoArg,
+          run_dir: p.positionals[0] ?? null,
+          spec: reqOpt(p, "spec"),
+          keep_workspace: boolOpt(p, "keep-workspace"),
+          tree: strOpt(p, "tree"),
+          out: strOpt(p, "out"),
+          check_anchors: boolOpt(p, "check-anchors"),
+        };
+        return await runBuffered((buffered) => cmdMutate(args, buffered, sessionsFor(repoArg, buffered)));
+      }
+      case "prepare": {
+        const p = parseFlags(rest, { repo: { type: "string" } });
+        const planKey = reqPos(p.positionals, 0, "plan_key");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const args: PrepareArgs = { repo: repoArg, plan_key: planKey };
+        return await runBuffered((buffered) => {
+          const ctx = nativePrepareContext(repoArg);
+          const strict = (config: PyValue, agentDir: string): void =>
+            void decisionsSession(config, agentDir, null, null, { kitRoot: ctx.kitRoot, out: buffered }, true);
+          return cmdPrepare(args, buffered, ctx, strict);
+        });
+      }
+      case "collect": {
+        const p = parseFlags(rest, { repo: { type: "string" }, recover: { type: "boolean" } });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const kitRoot = nativePlanContext(repoArg).kitRoot;
+        const args: CollectArgs = { repo: repoArg, run_dir: runDir, recover: boolOpt(p, "recover") };
+        return await runBuffered((buffered) =>
+          cmdCollect(args, buffered, sessionsFor(repoArg, buffered), { reportScreen: () => reportScreenBattery(kitRoot) }),
+        );
+      }
+      case "run": {
+        const p = parseFlags(rest, { repo: { type: "string" }, timeout: { type: "string" } });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const kitRoot = nativePlanContext(repoArg).kitRoot;
+        const args: RunArgs = { repo: repoArg, run_dir: runDir, timeout: numOpt(p, "timeout", null) };
+        return await runBuffered((buffered) => {
+          const context: RunContext = {
+            localCommand: (repo, config, runtime) => {
+              const local = localCommand({ root: repo.root, agentDir: repo.agentDir }, config, runtime as string);
+              for (const line of local.lines) buffered.printErr(line);
+              return local.command;
+            },
+          };
+          return cmdRun(args, buffered, context, sessionsFor(repoArg, buffered), { reportScreen: () => reportScreenBattery(kitRoot) });
+        });
+      }
+      case "doctor": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          provider: { type: "string" },
+          model: { type: "string" },
+          thinking: { type: "string" },
+          out: { type: "string" },
+          "probe-decisions": { type: "boolean" },
+        });
+        noExtraPos(p.positionals, 0);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const kitRoot = nativePlanContext(repoArg).kitRoot;
+        const args: DoctorArgs = {
+          repo: repoArg,
+          provider: strOpt(p, "provider"),
+          model: strOpt(p, "model"),
+          thinking: strOpt(p, "thinking"),
+          out: strOpt(p, "out"),
+          probe_decisions: boolOpt(p, "probe-decisions"),
+        };
+        return await runBuffered((buffered) => {
+          const decisions: DoctorContext["decisions"] = (facts, problems, notes) =>
+            doctorDecisions(kitRoot, args.repo, args.probe_decisions, facts, problems, notes);
+          return cmdDoctor(args, buffered, {
+            kitRoot,
+            platform: platformString(),
+            machine: os.arch(),
+            python: runtimeString(),
+            decisions,
+          });
+        });
+      }
+      case "smoke": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          provider: { type: "string" },
+          model: { type: "string" },
+          thinking: { type: "string" },
+          timeout: { type: "string" },
+          out: { type: "string" },
+          keep: { type: "boolean" },
+          json: { type: "boolean" },
+          "dry-run": { type: "boolean" },
+        });
+        noExtraPos(p.positionals, 0);
+        const args: SmokeArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          provider: reqOpt(p, "provider"),
+          model: reqOpt(p, "model"),
+          thinking: strOpt(p, "thinking") ?? "high",
+          timeout: intOpt(p, "timeout", 120n),
+          out: strOpt(p, "out"),
+          keep: boolOpt(p, "keep"),
+          json: boolOpt(p, "json"),
+          dry_run: boolOpt(p, "dry-run"),
+        };
+        return await runBuffered((buffered) => cmdSmoke(args, buffered));
+      }
+      case "branch": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          name: { type: "string" },
+          rework: { type: "boolean" },
+          trailer: { type: "string", multiple: true },
+          "no-config-trailers": { type: "boolean" },
+        });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const args: BranchArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          run_dir: runDir,
+          name: strOpt(p, "name"),
+          rework: boolOpt(p, "rework"),
+          trailer: listOpt(p, "trailer"),
+          no_config_trailers: boolOpt(p, "no-config-trailers"),
+        };
+        return await runBuffered(async (buffered) => cmdBranch(args, buffered, { commitTrailers, validTrailer }));
+      }
+      case "integrate": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          name: { type: "string" },
+          trailer: { type: "string", multiple: true },
+          "no-config-trailers": { type: "boolean" },
+          "dry-run": { type: "boolean" },
+          skip: { type: "string" },
+          reason: { type: "string" },
+          "skip-if-tree": { type: "string" },
+          recheck: { type: "boolean" },
+          "keep-worktree": { type: "boolean" },
+          "keep-workspace": { type: "boolean" },
+          "while-running": { type: "boolean" },
+          "timeout-at-least": { type: "string", multiple: true },
+          json: { type: "boolean" },
+          "merge-base": { type: "string" },
+        });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const timeoutAtLeast = listOpt(p, "timeout-at-least");
+        const args: IntegrateArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          run_dir: runDir,
+          name: strOpt(p, "name"),
+          trailer: listOpt(p, "trailer"),
+          no_config_trailers: boolOpt(p, "no-config-trailers"),
+          dry_run: boolOpt(p, "dry-run"),
+          skip: strOpt(p, "skip"),
+          reason: strOpt(p, "reason"),
+          skip_if_tree: strOpt(p, "skip-if-tree"),
+          recheck: boolOpt(p, "recheck"),
+          keep_worktree: boolOpt(p, "keep-worktree"),
+          keep_workspace: boolOpt(p, "keep-workspace"),
+          while_running: boolOpt(p, "while-running"),
+          timeout_at_least: timeoutAtLeast.length > 0 ? timeoutAtLeast : null,
+          json: boolOpt(p, "json"),
+          merge_base: strOpt(p, "merge-base"),
+        };
+        return await runBuffered((buffered) => cmdIntegrate(args, buffered, { commitTrailers, validTrailer }));
+      }
+      case "review-draft": {
+        const p = parseFlags(rest, { repo: { type: "string" }, out: { type: "string" }, force: { type: "boolean" } });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const args: ReviewDraftArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          run_dir: runDir,
+          out: strOpt(p, "out"),
+          force: boolOpt(p, "force"),
+        };
+        return await runBuffered(async (buffered) => cmdReviewDraft(args, buffered, platformString()));
+      }
+      case "verdict": {
+        const p = parseFlags(rest, {
+          repo: { type: "string" },
+          verdict: { type: "string" },
+          review: { type: "string" },
+          "failure-class": { type: "string" },
+          waive: { type: "string", multiple: true },
+          "decided-by": { type: "string" },
+          "human-minutes": { type: "string" },
+          note: { type: "string" },
+        });
+        const runDir = reqPos(p.positionals, 0, "run_dir");
+        noExtraPos(p.positionals, 1);
+        const waive = listOpt(p, "waive");
+        const args: VerdictArgs = {
+          repo: strOpt(p, "repo", scanned.globalRepo),
+          run_dir: runDir,
+          verdict: reqOpt(p, "verdict"),
+          review: reqOpt(p, "review"),
+          failure_class: strOpt(p, "failure-class"),
+          waive: waive.length > 0 ? waive : null,
+          decided_by: strOpt(p, "decided-by"),
+          human_minutes: numOpt(p, "human-minutes", null),
+          note: strOpt(p, "note"),
+        };
+        return await runBuffered((buffered) => cmdVerdict(args, buffered, platformString()));
+      }
+      case "metrics": {
+        const p = parseFlags(rest, { repo: { type: "string" }, out: { type: "string" } });
+        noExtraPos(p.positionals, 0);
+        const args: MetricsArgs = { repo: strOpt(p, "repo", scanned.globalRepo), out: strOpt(p, "out") };
+        return runDispatcher(out, () => cmdMetrics(args, out));
+      }
+      case "release-check": {
+        const p = parseFlags(rest, { repo: { type: "string" }, allow: { type: "string", multiple: true }, denylist: { type: "string" } });
+        noExtraPos(p.positionals, 0);
+        const repoArg = strOpt(p, "repo", scanned.globalRepo);
+        const allow = listOpt(p, "allow");
+        const args: ReleaseCheckArgs = {
+          repo: repoArg,
+          allow: allow.length > 0 ? allow : null,
+          denylist: strOpt(p, "denylist"),
+        };
+        return runDispatcher(out, () => cmdReleaseCheck(args, out, nativePlanContext(repoArg).kitRoot));
+      }
+      case "sync-adapters": {
+        const p = parseFlags(rest, { repo: { type: "string" }, check: { type: "boolean" } });
+        noExtraPos(p.positionals, 0);
+        const args: SyncAdaptersArgs = { repo: strOpt(p, "repo", scanned.globalRepo), check: boolOpt(p, "check") };
+        return runDispatcher(out, () => cmdSyncAdapters(args, out));
+      }
+      default:
+        throw new CliUsageError(`未知命令：${cmd}`);
+    }
+  } catch (error) {
+    return dispatchFailure(out, error);
   }
 }
 

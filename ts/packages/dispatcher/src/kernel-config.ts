@@ -70,12 +70,12 @@ export const plannerPaths = (config: PyDict): string[] => patternList(config, "p
 export const sameDir = (a: string, b: string): boolean => normCase(pyResolve(a)) === normCase(pyResolve(b));
 
 /**
- * kernel_protected_paths：被检查的仓库就是内核自己所在的仓库、选择文件至少有一项是 ts 时，加上内核 TS 的禁区。
- * kit 根与选择文件由启动器经 context 交来（Python 的 KERNEL_TS_ROOT.parent 与 read_kernel_impl()）。
+ * kernel_protected_paths：被检查的仓库就是内核自己所在的仓库时，无条件加上内核 TS 的禁区。
  */
-export function kernelProtectedPaths(root: string, kitRoot: string, kernelImpl: Readonly<Record<string, string>>): string[] {
-  if (!sameDir(root, kitRoot)) return [];
-  return Object.values(kernelImpl).includes("ts") ? [...KERNEL_TS_PROTECTED] : [];
+export function kernelProtectedPaths(root: string, kitRoot?: string, _kernelImpl?: Readonly<Record<string, string>>): string[] {
+  const effectiveKitRoot = kitRoot || path.resolve(import.meta.dirname, "../../../..");
+  if (!sameDir(root, effectiveKitRoot)) return [];
+  return [...KERNEL_TS_PROTECTED];
 }
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;

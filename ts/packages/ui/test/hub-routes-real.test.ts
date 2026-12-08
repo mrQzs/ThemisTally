@@ -7,10 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
-
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
 let dir = "";
 let repo = "";
@@ -20,7 +17,7 @@ let cookie = "";
 
 /** 经 CLI 直接跑内核（夹具仓库的预备与审计读取用）。 */
 function cli(...args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(PYTHON, [KERNEL, "--repo", repo, ...args], { encoding: "utf8", timeout: 120_000 });
+  return runCliSync(repo, args);
 }
 
 beforeEach(() => {
@@ -37,11 +34,15 @@ beforeEach(() => {
   writeFileSync(join(repo, ".gitignore"), ".agent/\n");
   spawnSync("git", ["-C", repo, "add", "-A"], { encoding: "utf8" });
   spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"], { encoding: "utf8" });
-  // 预备：登记一个 pi 的 runtime 与 profile（hub set 引用它；pi 允许用在 contract/gate/audit/exec/coordinator）
-  const runtime = cli("config", "runtime", "add", "demo-runtime", "--adapter", "pi");
+  // 预备：登记一个 quizs 的 runtime 与 profile（hub set 引用它；quizs 允许用在六个岗位），另登记一个 claude-code 的 runtime/profile 测禁止绑定
+  const runtime = cli("config", "runtime", "add", "demo-runtime", "--adapter", "quizs");
   if (runtime.status !== 0) throw new Error(`runtime add 失败：${runtime.stderr}`);
-  const profile = cli("config", "profile", "add", "ui-profile", "--runtime", "demo-runtime", "--model", "anthropic/claude-x");
+  const profile = cli("config", "profile", "add", "ui-profile", "--runtime", "demo-runtime", "--model", "deepseek/deepseek-flash");
   if (profile.status !== 0) throw new Error(`profile add 失败：${profile.stderr}`);
+  const badRuntime = cli("config", "runtime", "add", "bad-runtime", "--adapter", "claude-code");
+  if (badRuntime.status !== 0) throw new Error(`bad runtime add 失败：${badRuntime.stderr}`);
+  const badProfile = cli("config", "profile", "add", "bad-profile", "--runtime", "bad-runtime", "--model", "anthropic/claude-x");
+  if (badProfile.status !== 0) throw new Error(`bad profile add 失败：${badProfile.stderr}`);
 });
 
 afterEach(() => {
@@ -52,7 +53,7 @@ afterEach(() => {
 });
 
 async function open(): Promise<void> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   expect(booted.status).toBe(302);
@@ -119,23 +120,23 @@ describe("U9：GET /api/v1/hub/roles 与 config hub show --json 逐字段相等"
     // 逐字段相等（整份 data 与内核输出一致，白名单对合法值不作改动）
     expect(data(shown)).toEqual(JSON.parse(direct.stdout) as Record<string, unknown>);
     expect(posts).toHaveLength(6);
-    // 配置行 exec：source=config、profile 是新值、adapter 由 runtime 解析出 pi
+    // 配置行 exec：source=config、profile 是新值、adapter 由 runtime 解析出 quizs
     const exec = posts.find((row) => row["post"] === "exec");
     expect(exec?.["source"]).toBe("config");
     expect(exec?.["profile"]).toBe("ui-profile");
     expect(exec?.["runtime"]).toBe("demo-runtime");
-    expect(exec?.["adapter"]).toBe("pi");
-    expect(exec?.["provider"]).toBe("anthropic");
-    expect(exec?.["model"]).toBe("claude-x");
-    // 缺省行 coordinator：profile/runtime 为 null、provider 非空、fallback 是四键对象；planner 的 provider 是 null
+    expect(exec?.["adapter"]).toBe("quizs");
+    expect(exec?.["provider"]).toBe("deepseek");
+    expect(exec?.["model"]).toBe("deepseek-flash");
+    // 缺省行 coordinator / planner：profile/runtime 为 null、provider 非空、fallback 是 null（全 quizs 口径）
     const coordinator = posts.find((row) => row["post"] === "coordinator");
     expect(coordinator?.["source"]).toBe("default");
     expect(coordinator?.["profile"]).toBeNull();
     expect(coordinator?.["runtime"]).toBeNull();
     expect(coordinator?.["provider"]).toBe("deepseek");
-    expect((coordinator?.["fallback"] as Record<string, unknown>)["model"]).toBe("deepseek-flash");
+    expect(coordinator?.["fallback"]).toBeNull();
     const planner = posts.find((row) => row["post"] === "planner");
-    expect(planner?.["provider"]).toBeNull();
+    expect(planner?.["provider"]).toBe("deepseek");
     expect(planner?.["fallback"]).toBeNull();
     expect(directPosts).toHaveLength(6);
   });
@@ -179,10 +180,10 @@ describe("U6b：预览之后配置被别的进程改过 → 执行 409、exit_co
 });
 
 describe("不许的绑定：内核整份校验拒掉，信封 ok=false、配置不变", () => {
-  it("适配器不能用在这个岗位（planner 只许 claude-code，绑 pi）→ 预览 ok=false、messages 是内核原文、配置不变", async () => {
+  it("适配器不能用在这个岗位（planner 只许 quizs，绑 claude-code）→ 预览 ok=false、messages 是内核原文、配置不变", async () => {
     await open();
     const before = snapshotAgent();
-    const previewed = await preview("hub.set", { post: "planner", profile: "ui-profile" });
+    const previewed = await preview("hub.set", { post: "planner", profile: "bad-profile" });
     expect(previewed.status, "内核退出非 0 也回 200").toBe(200);
     expect(previewed.body["ok"]).toBe(false);
     const messages = (previewed.body["messages"] as unknown[]) ?? [];

@@ -13,13 +13,10 @@
 //   - 超时或中断：先给子进程组发 CTRL_BREAK。发出去了（"sent"）就最多等 grace 秒；发送失败（"failed"，记错误码）
 //     或者进程已经回收、什么都没发（null），就不等，直接结束 Job；
 //   - 启动失败的报错照 CPython 的 OSError：类名由错误码映射（PC/errmap.h），文字是 FormatMessageW 去掉末尾空白与句点。
-// Node 后备：Node 调不了 Win32，经 Bun 辅助进程（native-helper.ts 的 supervise）运行；调用方死掉时辅助进程读到 stdin 的
-// EOF 就退出，Job 句柄随之关闭。
 // POSIX：新会话（进程组），超时先给进程组 SIGTERM、宽限后 SIGKILL；没有 PR_SET_PDEATHSIG。未实机验证。
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { createInterface } from "node:readline";
-import { type OpenHow, type WinProcessApi, Win32Error, nativeHelperCommand, win32ErrorMessage, winProcessApi } from "./native.ts";
+import { type OpenHow, type WinProcessApi, Win32Error, win32ErrorMessage, winProcessApi } from "./native.ts";
 import { PyCrash, pyRepr } from "./pyfmt.ts";
 
 /** 标准输出、标准错误写到哪个文件、怎么开（"create-new" 同 Python 的 "xb"）。 */
@@ -322,52 +319,6 @@ async function superviseWindows(
 }
 
 // ---------------------------------------------------------------------------
-// Node 后备（Windows）：经 Bun 辅助进程
-// ---------------------------------------------------------------------------
-
-async function superviseThroughHelper(cmd: readonly string[], options: SuperviseOptions): Promise<SuperviseResult> {
-  const [command, ...args] = nativeHelperCommand();
-  // DETACHED_PROCESS：辅助进程先不带控制台，再自己挂到调用方的控制台上（helperSupervise）。不这样的话，调用方没有控制台
-  // 时 Windows 会给辅助进程另配一个，CTRL_BREAK 就发得出去了，与进程内调用（发不出去）不一致
-  const helper = spawn(command ?? "bun", [...args, "__native"], { stdio: ["pipe", "pipe", "inherit"], detached: true });
-  // 辅助进程起不来（找不到 Bun 等）：spawn 的 error 事件没人接会让调用方整个崩掉（themistally-15 复核 ④a），记下来报清楚
-  let spawnError: Error | null = null;
-  helper.on("error", (error) => {
-    spawnError ??= error;
-  });
-  // 起不来时 stdout 可能先于 error 事件关闭；close 在 error 之后：读完 stdout 先等它，再看是不是起不来
-  const closed = new Promise<void>((done) => helper.once("close", () => done()));
-  helper.stdin.on("error", () => undefined); // 起不来时写 stdin 会 EPIPE，原因由上面的 error 交代
-  const { onSpawn, signal, handleSignals, ...request } = options;
-  // 开始之前就取消了：随请求一起交代，辅助进程不起子进程（另发一行 interrupt 会与起子进程赛跑）
-  const aborted = signal?.aborted === true;
-  helper.stdin.write(`${JSON.stringify({ op: "supervise", cmd, options: request, interrupted: aborted })}\n`);
-  const interrupt = (): void => {
-    if (spawnError === null && !helper.stdin.destroyed) helper.stdin.write(`${JSON.stringify({ op: "interrupt" })}\n`);
-  };
-  const listens = handleSignals ?? true;
-  if (listens) for (const name of INTERRUPTS) process.on(name, interrupt);
-  signal?.addEventListener("abort", interrupt);
-  try {
-    const lines = createInterface({ input: helper.stdout });
-    for await (const line of lines) {
-      const message = JSON.parse(line) as { spawned?: number; result?: SuperviseResult; error?: { kind: string; message: string } };
-      if (message.spawned !== undefined) onSpawn?.(message.spawned);
-      if (message.error !== undefined) throw new PyCrash(message.error.kind, message.error.message);
-      if (message.result !== undefined) return message.result;
-    }
-    // 兜底的 5 秒不拖住事件循环（unref）：close 迟迟不来也不让命令行晚退出
-    await Promise.race([closed, new Promise<void>((done) => setTimeout(done, 5000).unref())]);
-    if (spawnError !== null) throw new Error(`起不了进程监督的辅助进程（${command}）：${(spawnError as Error).message}`);
-    throw new Error("进程监督的辅助进程没有交回结果就退出了");
-  } finally {
-    if (listens) for (const name of INTERRUPTS) process.off(name, interrupt);
-    signal?.removeEventListener("abort", interrupt);
-    helper.stdin.end();
-  }
-}
-
-// ---------------------------------------------------------------------------
 // POSIX（未实机验证）
 // ---------------------------------------------------------------------------
 
@@ -463,16 +414,8 @@ async function supervisePosix(cmd: readonly string[], options: SuperviseOptions)
 /** pi_dispatch.run_supervised：stdin 固定接空设备；返回的字段与 Python 的字典同名、同序。 */
 export async function runSupervised(cmd: readonly string[], options: SuperviseOptions): Promise<SuperviseResult> {
   if (process.platform !== "win32") return supervisePosix(cmd, options);
-  if (!isBun) return superviseThroughHelper(cmd, options);
+  if (!isBun) throw new Error("runSupervised 在 Windows 上只在 Bun 下可用");
   return superviseWindows(cmd, options, await winProcessApi());
-}
-
-/** 辅助进程一侧：只在 Bun 下运行（native-helper.ts 调用）；flag 由辅助进程收到 interrupt 请求时置位。辅助进程以
- * DETACHED_PROCESS 起，先挂到调用方（父进程）的控制台上：调用方有控制台就共用它，没有就照样没有。 */
-export async function helperSupervise(cmd: readonly string[], options: SuperviseOptions, flag: InterruptFlag): Promise<SuperviseResult> {
-  const api = await winProcessApi();
-  api.attachConsole(process.ppid);
-  return superviseWindows(cmd, options, api, flag);
 }
 
 /** 测试用：换一套 Win32 调用（注入失败）。 */

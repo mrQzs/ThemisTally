@@ -7,135 +7,109 @@ const os = require("node:os");
 const path = require("node:path");
 const { parseShellArgs } = require("../src/args.js");
 
-function scaffold(t) {
+function makeDirs(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "t025-args-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const dirs = {
-    base,
-    repo: path.join(base, "repo"),
-    kit: path.join(base, "kit"),
-    assets: path.join(base, "assets"),
-  };
-  fs.mkdirSync(dirs.repo);
-  fs.mkdirSync(dirs.kit);
-  fs.mkdirSync(dirs.assets);
-  fs.mkdirSync(path.join(dirs.kit, "scripts"));
-  fs.writeFileSync(path.join(dirs.kit, "scripts", "pi_dispatch.py"), "");
-  fs.writeFileSync(path.join(dirs.assets, "index.html"), "");
-  return dirs;
+  const repo = path.join(base, "repo");
+  const assets = path.join(base, "assets");
+  const exe = path.join(base, "themis.exe");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(assets);
+  fs.writeFileSync(path.join(assets, "index.html"), "");
+  fs.writeFileSync(exe, "");
+  return { base, repo, assets, exe };
 }
 
-test("缺三个必需项：按 repo、kit、assets 次序用「、」连接", (t) => {
+test("缺两个必需项：按 repo、assets 次序用「、」连接", () => {
   const r = parseShellArgs([]);
   assert.equal(r.ok, false);
-  assert.equal(r.error, "缺少必需参数：--repo、--kit、--assets");
+  assert.equal(r.error, "缺少必需参数：--repo、--assets");
 });
 
-test("缺两个必需项", (t) => {
-  const d = scaffold(t);
-  const r = parseShellArgs(["--repo", d.repo]);
+test("缺一个必需项", () => {
+  const r = parseShellArgs(["--repo", "r"]);
   assert.equal(r.ok, false);
-  assert.equal(r.error, "缺少必需参数：--kit、--assets");
+  assert.equal(r.error, "缺少必需参数：--assets");
 });
 
-test("未知选项", (t) => {
-  const d = scaffold(t);
-  const r = parseShellArgs(["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "--foo", "1"]);
-  assert.equal(r.ok, false);
-  assert.equal(r.error, "未知参数：--foo");
+test("未知选项（含已移除的 --kit / --python）", () => {
+  for (const flag of ["--foo", "--kit", "--python"]) {
+    const r = parseShellArgs([flag, "x"]);
+    assert.equal(r.ok, false);
+    assert.equal(r.error, `未知参数：${flag}`);
+  }
 });
 
-test("多余的位置参数", (t) => {
-  const d = scaffold(t);
-  const r = parseShellArgs(["--repo", d.repo, "--kit", d.kit, "--assets", d.assets, "extra-arg"]);
+test("多余的位置参数", () => {
+  const r = parseShellArgs(["--repo", "r", "--assets", "a", "extra-arg"]);
   assert.equal(r.ok, false);
   assert.equal(r.error, "不接受位置参数：extra-arg");
 });
 
 test("--repo 不是目录（不存在的路径）", (t) => {
-  const d = scaffold(t);
-  const nope = path.join(d.base, "nope");
-  const r = parseShellArgs(["--repo", nope, "--kit", d.kit, "--assets", d.assets]);
+  const d = makeDirs(t);
+  const bad = path.join(d.base, "no-such-repo");
+  const r = parseShellArgs(["--repo", bad, "--assets", d.assets]);
   assert.equal(r.ok, false);
-  assert.equal(r.error, "--repo 不是目录：" + nope);
+  assert.equal(r.error, `--repo 不是目录：${path.resolve(bad)}`);
 });
 
 test("--repo 指向文件也算不是目录", (t) => {
-  const d = scaffold(t);
-  const file = path.join(d.base, "afile");
-  fs.writeFileSync(file, "x");
-  const r = parseShellArgs(["--repo", file, "--kit", d.kit, "--assets", d.assets]);
+  const d = makeDirs(t);
+  const fileRepo = path.join(d.base, "file-repo");
+  fs.writeFileSync(fileRepo, "x");
+  const r = parseShellArgs(["--repo", fileRepo, "--assets", d.assets]);
   assert.equal(r.ok, false);
-  assert.equal(r.error, "--repo 不是目录：" + file);
+  assert.equal(r.error, `--repo 不是目录：${path.resolve(fileRepo)}`);
 });
 
-test("--kit 不是目录", (t) => {
-  const d = scaffold(t);
-  const nope = path.join(d.base, "nok");
-  const r = parseShellArgs(["--repo", d.repo, "--kit", nope, "--assets", d.assets]);
+test("--assets 缺 index.html", (t) => {
+  const d = makeDirs(t);
+  const emptyAssets = path.join(d.base, "empty-assets");
+  fs.mkdirSync(emptyAssets);
+  const r = parseShellArgs(["--repo", d.repo, "--assets", emptyAssets]);
   assert.equal(r.ok, false);
-  assert.equal(r.error, "--kit 不是目录：" + nope);
+  assert.equal(r.error, `--assets 下没有 index.html：${path.resolve(emptyAssets)}`);
 });
 
-test("--kit 下没有 scripts/pi_dispatch.py", (t) => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t025-args-"));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const repo = path.join(base, "repo");
-  const kit = path.join(base, "kit");
-  const assets = path.join(base, "assets");
-  fs.mkdirSync(repo);
-  fs.mkdirSync(kit);
-  fs.mkdirSync(assets);
-  fs.writeFileSync(path.join(assets, "index.html"), "");
-  const r = parseShellArgs(["--repo", repo, "--kit", kit, "--assets", assets]);
+test("--themis-exe 不是文件", (t) => {
+  const d = makeDirs(t);
+  const missing = path.join(d.base, "missing-themis.exe");
+  const r = parseShellArgs(["--repo", d.repo, "--assets", d.assets, "--themis-exe", missing]);
   assert.equal(r.ok, false);
-  assert.equal(r.error, "--kit 下没有 scripts/pi_dispatch.py：" + kit);
+  assert.equal(r.error, `--themis-exe 不是文件：${path.resolve(missing)}`);
 });
 
-test("--assets 不是目录", (t) => {
-  const d = scaffold(t);
-  const nope = path.join(d.base, "noa");
-  const r = parseShellArgs(["--repo", d.repo, "--kit", d.kit, "--assets", nope]);
-  assert.equal(r.ok, false);
-  assert.equal(r.error, "--assets 不是目录：" + nope);
+test("齐备最小项：默认 themisExe 为 null、transcripts 为 []", (t) => {
+  const d = makeDirs(t);
+  const r = parseShellArgs(["--repo", d.repo, "--assets", d.assets]);
+  assert.deepEqual(r, {
+    ok: true,
+    value: {
+      repo: path.resolve(d.repo),
+      assets: path.resolve(d.assets),
+      themisExe: null,
+      transcripts: [],
+    },
+  });
 });
 
-test("--assets 下没有 index.html", (t) => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "t025-args-"));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const repo = path.join(base, "repo");
-  const kit = path.join(base, "kit");
-  const assets = path.join(base, "assets");
-  fs.mkdirSync(repo);
-  fs.mkdirSync(kit);
-  fs.mkdirSync(assets);
-  fs.mkdirSync(path.join(kit, "scripts"));
-  fs.writeFileSync(path.join(kit, "scripts", "pi_dispatch.py"), "");
-  const r = parseShellArgs(["--repo", repo, "--kit", kit, "--assets", assets]);
-  assert.equal(r.ok, false);
-  assert.equal(r.error, "--assets 下没有 index.html：" + assets);
-});
-
-test("成功：绝对路径、--python 原样、transcripts 保序", (t) => {
-  const d = scaffold(t);
+test("完整参数：--themis-exe 与多条 --transcript 原样保留顺序", (t) => {
+  const d = makeDirs(t);
   const r = parseShellArgs([
-    "--repo", d.repo, "--kit", d.kit, "--assets", d.assets,
-    "--python", "C:/Tools/py 3.exe",
-    "--transcript", "t one", "--transcript", "t&two", "--transcript", "q\"uote%",
+    "--repo", d.repo,
+    "--assets", d.assets,
+    "--themis-exe", d.exe,
+    "--transcript", "C:\\logs\\a",
+    "--transcript", "C:\\logs\\b",
   ]);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.value.repo, path.resolve(d.repo));
-  assert.equal(r.value.kit, path.resolve(d.kit));
-  assert.equal(r.value.assets, path.resolve(d.assets));
-  assert.equal(r.value.python, "C:/Tools/py 3.exe");
-  assert.deepEqual(r.value.transcripts, ["t one", "t&two", "q\"uote%"]);
-});
-
-test("相对路径转绝对；--python 没给是 null；transcripts 没给是空", (t) => {
-  const d = scaffold(t);
-  const r = parseShellArgs(["--repo", ".", "--kit", d.kit, "--assets", d.assets]);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.value.repo, path.resolve("."));
-  assert.equal(r.value.python, null);
-  assert.deepEqual(r.value.transcripts ?? [], []);
+  assert.deepEqual(r, {
+    ok: true,
+    value: {
+      repo: path.resolve(d.repo),
+      assets: path.resolve(d.assets),
+      themisExe: path.resolve(d.exe),
+      transcripts: ["C:\\logs\\a", "C:\\logs\\b"],
+    },
+  });
 });

@@ -2,8 +2,8 @@
 // describe。只报有无与来源，不读值：系统凭据库只取字节数（native.credentialBlobSize），文件只看去掉空白之后是不是空的。
 // 写入（secret set）留在 Python（迁移计划第 ③ 步的不转交名单）。macOS Keychain 与 Linux secret-tool 的后端没有移植：
 // 第 ⑥ 步之前 TS 只在 Windows 上跑真实数据，POSIX 一侧未实机验证。
-import { lstatSync, statSync, unlinkSync } from "node:fs";
-import { credentialBlobSize, credentialDelete, credentialRead } from "@themis/base/native";
+import { chmodSync, lstatSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { credentialBlobSize, credentialDelete, credentialRead, credentialWrite } from "@themis/base/native";
 import { PyCrash } from "@themis/base/pyfmt";
 import { PyOSError, PyUnicodeDecodeError, pyReadText } from "@themis/base/pyio";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
@@ -189,6 +189,33 @@ export async function removeSecret(name: string): Promise<string[]> {
     }
   }
   return removed;
+}
+
+/** 写入凭据到系统凭据库（优先，Windows CredWriteW UTF-16LE）或 0600 文件，返回实际写入的后端名称。 */
+export async function storeSecret(name: string, value: string): Promise<string> {
+  checkName(name);
+  const mode = storeMode();
+  if (mode === "off") throw new SecretError("off", "credential store is disabled (CODEKIT_SECRET_STORE=off)");
+  if (mode === "system" && systemBackend() !== null) {
+    const ok = await credentialWrite(TARGET_PREFIX + name, Buffer.from(value, "utf16le"));
+    if (ok) return WINDOWS_BACKEND;
+    throw new SecretError("store", `failed to store ${name} in Windows Credential Manager`);
+  }
+  const dir = secretsDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = purePathStr(dir, name);
+  try {
+    if (lstatSync(file).isSymbolicLink()) throw new SecretError("link", `refusing to overwrite symlink ${file}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  writeFileSync(file, value.trimEnd() + "\n", { encoding: "utf8", mode: 0o600 });
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // Windows chmod is advisory
+  }
+  return "file";
 }
 
 /** secrets.describe：名字、来源、凭据库模式、系统后端名与文件目录。 */

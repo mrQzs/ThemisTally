@@ -76,20 +76,18 @@ export function frozenExecutorClass(runDir: string): string {
 }
 
 /**
- * attempt_adapter（第 212 轮，执行端迁 Quizs 阶段 D4）：attempt 的执行载体。冻结合同按角色写、meta 里版本记录的副本写 adapter quizs 才是
- * "quizs"，别的（写死与旧式合同、pi 的绑定）都是 "pi"。collect 按它选事件流的摘要；status、run-health、gates 与摘要的字样（第 D5 轮）
- * 共用这一个标记。
+ * attempt_adapter：attempt 的执行载体。现代 attempt 统一返回 "quizs"（仅保留对历史上显式绑定 pi 的旧记录兼容）。
  */
 export function attemptAdapter(runDir: string): string {
   const meta = readJsonOr(path.join(runDir, "meta.json"), new Map());
   const binding = isDict(meta) ? (meta.get("executor_binding") ?? null) : null;
-  const role = frozenExecutorClass(runDir) === "role";
-  return role && isDict(binding) && binding.get("adapter") === "quizs" ? "quizs" : "pi";
+  if (isDict(binding) && binding.get("adapter") === "pi") return "pi";
+  return "quizs";
 }
 
-/** carrier_label（第 213 轮）：G1、摘要与恢复收集里怎么称呼执行端的进程：pi 照旧写 Pi，Quizs 写 quizs。 */
+/** carrier_label：G1、摘要与恢复收集里怎么称呼执行端的进程。 */
 export function carrierLabel(runDir: string): string {
-  return attemptAdapter(runDir) === "quizs" ? "quizs" : "Pi";
+  return attemptAdapter(runDir) === "pi" ? "Pi" : "quizs";
 }
 
 /** attempt_executor：executor.json；没有时用 meta 里版本记录的副本补 provider、model、thinking，其余取自合同；再没有用后备值。 */

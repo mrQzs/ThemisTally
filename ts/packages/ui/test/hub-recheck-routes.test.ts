@@ -33,7 +33,7 @@ async function start(timeouts: Readonly<Record<string, number>> = {}, maxConcurr
   const dir = mkdtempSync(join(tmpdir(), "themis-ui-hub-recheck-"));
   const report = join(dir, "report.jsonl");
   process.env["FAKE_KERNEL_REPORT"] = report;
-  const runner = new KernelRunner({ repo: TS_ROOT, python: process.execPath, kernel: FAKE, maxConcurrent, maxQueue });
+  const runner = new KernelRunner({ repo: TS_ROOT, commandPrefix: [process.execPath, FAKE], maxConcurrent, maxQueue });
   let now = 1000;
   const confirmations = new ConfirmationTable({ now: () => now });
   const jobs = new JobTable();
@@ -159,6 +159,7 @@ describe("hub.recheck 预览与作业", () => {
   it("超时 → timed_out", async () => {
     started = await start({ "job.hub-recheck": 0.05 });
     process.env["FAKE_WRITE_PLAN"] = "pause";
+    process.env["FAKE_WRITE_GATE"] = join(tmpdir(), `never-created-timeout-${Date.now()}`);
     const job = await terminal(started, String((await createJob(started))["id"]));
     expect(job["state"]).toBe("timed_out");
   });

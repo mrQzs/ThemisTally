@@ -33,7 +33,7 @@ async function startApp(): Promise<WriteApp> {
   const dir = mkdtempSync(join(tmpdir(), "themis-ui-write-config-"));
   const report = join(dir, "report.jsonl");
   process.env["FAKE_KERNEL_REPORT"] = report;
-  const runner = new KernelRunner({ repo: TS_ROOT, python: process.execPath, kernel: FAKE_WRITE_KERNEL });
+  const runner = new KernelRunner({ repo: TS_ROOT, commandPrefix: [process.execPath, FAKE_WRITE_KERNEL] });
   const confirmations = new ConfirmationTable();
   const operations = new OperationTable();
   const app = createApp({ port: 1, assets: dir, controlToken: "t".repeat(43), extraRoutes: writeRoutes({ runner, confirmations, operations }) });
@@ -99,7 +99,7 @@ const NEW_ROWS: readonly { action: string; args: Record<string, unknown>; path: 
   { action: "profile.add", args: { profile: "demo-profile", runtime: "demo-runtime", model: "demo-provider/demo-model" }, path: "/api/v1/profiles/demo-profile/add", body: { runtime: "demo-runtime", model: "demo-provider/demo-model" } },
   { action: "profile.edit", args: { profile: "demo-profile", model: "demo-provider/demo-model" }, path: "/api/v1/profiles/demo-profile/edit", body: { model: "demo-provider/demo-model" } },
   { action: "profile.remove", args: { profile: "demo-profile" }, path: "/api/v1/profiles/demo-profile/remove", body: {} },
-  { action: "runtime.add", args: { runtime: "demo-runtime", adapter: "pi", command: ["C:/tools/pi.exe", "--flag"] }, path: "/api/v1/runtimes/demo-runtime/add", body: { adapter: "pi", command: ["C:/tools/pi.exe", "--flag"] } },
+  { action: "runtime.add", args: { runtime: "demo-runtime", adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"] }, path: "/api/v1/runtimes/demo-runtime/add", body: { adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"] } },
   { action: "runtime.remove", args: { runtime: "demo-runtime" }, path: "/api/v1/runtimes/demo-runtime/remove", body: {} },
 ];
 
@@ -169,9 +169,9 @@ describe("credential_env 的三种写法与空数组", () => {
 describe("command 的 JSON 序列化", () => {
   it("argv 恰为 --command= 加 JSON.stringify(command)，JSON.parse 逐项相等（含空格、反斜杠、以 - 开头的项）", async () => {
     started = await startApp();
-    const command = ["C:/a b/pi.exe", "--flag", "-x"];
-    const confirmation = await previewConfirmation(started, "runtime.add", { runtime: "demo-runtime", adapter: "pi", command });
-    await started.post("/api/v1/runtimes/demo-runtime/add", { adapter: "pi", command, confirmation });
+    const command = ["C:/a b/quizs.exe", "--flag", "-x"];
+    const confirmation = await previewConfirmation(started, "runtime.add", { runtime: "demo-runtime", adapter: "quizs", command });
+    await started.post("/api/v1/runtimes/demo-runtime/add", { adapter: "quizs", command, confirmation });
     const argv = executionArgvs(started.report)[0] ?? [];
     const element = argv.find((part) => part.startsWith("--command="));
     expect(element, "argv 里应有 --command=").toBe(`--command=${JSON.stringify(command)}`);
@@ -210,7 +210,7 @@ describe("令牌不外泄：14 行 × 4 查法", () => {
     { action: "profile.add", args: { profile: "demo-profile", runtime: "demo-runtime", model: "demo-provider/demo-model" }, path: "/api/v1/profiles/demo-profile/add", body: { runtime: "demo-runtime", model: "demo-provider/demo-model" } },
     { action: "profile.edit", args: { profile: "demo-profile", model: "demo-provider/demo-model" }, path: "/api/v1/profiles/demo-profile/edit", body: { model: "demo-provider/demo-model" } },
     { action: "profile.remove", args: { profile: "demo-profile" }, path: "/api/v1/profiles/demo-profile/remove", body: {} },
-    { action: "runtime.add", args: { runtime: "demo-runtime", adapter: "pi", command: ["C:/tools/pi.exe", "--flag"] }, path: "/api/v1/runtimes/demo-runtime/add", body: { adapter: "pi", command: ["C:/tools/pi.exe", "--flag"] } },
+    { action: "runtime.add", args: { runtime: "demo-runtime", adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"] }, path: "/api/v1/runtimes/demo-runtime/add", body: { adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"] } },
     { action: "runtime.remove", args: { runtime: "demo-runtime" }, path: "/api/v1/runtimes/demo-runtime/remove", body: {} },
     { action: "hub.set", args: { post: "coordinator", profile: "demo-profile" }, path: "/api/v1/hub/roles/coordinator", body: { profile: "demo-profile" } },
     { action: "hub.unset", args: { post: "coordinator" }, path: "/api/v1/hub/roles/coordinator/unset", body: {} },

@@ -1,0 +1,461 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quizs.local/schemas/provider-profile.v3",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2048
+        },
+        "test_only": {
+          "const": true
+        },
+        "transport": {
+          "enum": [
+            "in_process_fixture",
+            "http_sse"
+          ]
+        },
+        "protocol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "policy_status": {
+          "const": "test_only"
+        },
+        "thinking": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        },
+        "counting": {
+          "enum": [
+            "exact_fixture_utf8_bytes",
+            "exact_http_body_utf8_bytes"
+          ]
+        },
+        "cache": {
+          "const": "not_supported"
+        },
+        "pricing": {
+          "const": "no_external_calls"
+        },
+        "concurrency_scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "concurrency_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "usage_scope": {
+          "enum": [
+            "attempt_with_zero_baseline",
+            "unknown"
+          ]
+        },
+        "registry_version": {
+          "const": "quizs.local-registry.v2"
+        },
+        "verified_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "valid_until": {
+          "type": "null"
+        },
+        "context_limit_tokens": {
+          "type": "null"
+        },
+        "output_limit_tokens": {
+          "type": "null"
+        },
+        "image_input": {
+          "const": false
+        },
+        "thinking_confirmation": {
+          "const": "synthetic_report"
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "const": true
+            },
+            "tool_calls": {
+              "const": true
+            },
+            "streaming": {
+              "const": "complete_response_only"
+            },
+            "host_filesystem": {
+              "const": false
+            },
+            "shell": {
+              "const": false
+            },
+            "remote_cache": {
+              "const": false
+            },
+            "compaction": {
+              "const": false
+            }
+          },
+          "required": [
+            "text",
+            "tool_calls",
+            "streaming",
+            "host_filesystem",
+            "shell",
+            "remote_cache",
+            "compaction"
+          ],
+          "additionalProperties": false
+        },
+        "usage_mapping": {
+          "type": "object",
+          "properties": {
+            "total_input": {
+              "const": "includes_cache"
+            },
+            "cache_read": {
+              "const": "input_subset"
+            },
+            "cache_write": {
+              "const": "input_subset"
+            },
+            "reasoning": {
+              "const": "output_subset"
+            },
+            "source": {
+              "const": "synthetic"
+            }
+          },
+          "required": [
+            "total_input",
+            "cache_read",
+            "cache_write",
+            "reasoning",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        "billing": {
+          "const": "none_test_only"
+        },
+        "risk_acceptance": {
+          "type": "object",
+          "properties": {
+            "accepted": {
+              "const": false
+            },
+            "source": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "accepted",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "model",
+        "endpoint",
+        "test_only",
+        "transport",
+        "protocol",
+        "policy_status",
+        "thinking",
+        "counting",
+        "cache",
+        "pricing",
+        "concurrency_scope",
+        "concurrency_limit",
+        "usage_scope",
+        "registry_version",
+        "verified_at",
+        "valid_until",
+        "context_limit_tokens",
+        "output_limit_tokens",
+        "image_input",
+        "thinking_confirmation",
+        "capabilities",
+        "usage_mapping",
+        "billing",
+        "risk_acceptance",
+        "evidence_refs"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "const": "stepfun-cn-step-plan"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model": {
+          "const": "step-5-preview"
+        },
+        "endpoint": {
+          "const": "https://api.stepfun.com/step_plan/v1/chat/completions"
+        },
+        "test_only": {
+          "const": false
+        },
+        "transport": {
+          "const": "https_sse"
+        },
+        "protocol": {
+          "const": "stepfun.chat.v1"
+        },
+        "policy_status": {
+          "const": "official_api"
+        },
+        "thinking": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        },
+        "counting": {
+          "const": "exact_http_body_bytes_tokens_unverified"
+        },
+        "cache": {
+          "const": "automatic_prefix_lru"
+        },
+        "pricing": {
+          "const": "step_plan_credits_unknown"
+        },
+        "concurrency_scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "concurrency_limit": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "usage_scope": {
+          "const": "attempt_with_zero_baseline"
+        },
+        "registry_version": {
+          "const": "quizs.provider-registry.v3"
+        },
+        "verified_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "valid_until": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "context_limit_tokens": {
+          "const": 1000000
+        },
+        "output_limit_tokens": {
+          "const": 64000
+        },
+        "image_input": {
+          "const": false
+        },
+        "thinking_confirmation": {
+          "const": "unreported"
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "const": true
+            },
+            "tool_calls": {
+              "const": true
+            },
+            "streaming": {
+              "const": "complete_response_only"
+            },
+            "host_filesystem": {
+              "const": false
+            },
+            "shell": {
+              "const": false
+            },
+            "remote_cache": {
+              "const": true
+            },
+            "compaction": {
+              "const": false
+            },
+            "strict_window": {
+              "const": false
+            }
+          },
+          "required": [
+            "text",
+            "tool_calls",
+            "streaming",
+            "host_filesystem",
+            "shell",
+            "remote_cache",
+            "compaction",
+            "strict_window"
+          ],
+          "additionalProperties": false
+        },
+        "usage_mapping": {
+          "type": "object",
+          "properties": {
+            "total_input": {
+              "const": "includes_cache"
+            },
+            "cache_read": {
+              "const": "input_subset"
+            },
+            "cache_write": {
+              "const": "input_subset"
+            },
+            "reasoning": {
+              "const": "output_subset"
+            },
+            "source": {
+              "const": "provider_reported"
+            }
+          },
+          "required": [
+            "total_input",
+            "cache_read",
+            "cache_write",
+            "reasoning",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        "billing": {
+          "const": "step_plan_credits"
+        },
+        "risk_acceptance": {
+          "type": "object",
+          "properties": {
+            "accepted": {
+              "const": false
+            },
+            "source": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "accepted",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "model",
+        "endpoint",
+        "test_only",
+        "transport",
+        "protocol",
+        "policy_status",
+        "thinking",
+        "counting",
+        "cache",
+        "pricing",
+        "concurrency_scope",
+        "concurrency_limit",
+        "usage_scope",
+        "registry_version",
+        "verified_at",
+        "valid_until",
+        "context_limit_tokens",
+        "output_limit_tokens",
+        "image_input",
+        "thinking_confirmation",
+        "capabilities",
+        "usage_mapping",
+        "billing",
+        "risk_acceptance",
+        "evidence_refs"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

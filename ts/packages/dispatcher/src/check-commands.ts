@@ -23,7 +23,7 @@ import {
 import { FAILURE_CLASSES, GATES, attemptOriginNotes, evaluateGates, plannerAttemptPublicationErrors } from "./gates.ts";
 import { snapshotTree, treeDrift } from "./gitops.ts";
 import { repoConfig } from "./kernel-config.ts";
-import { childEnv } from "./pi-cli.ts";
+import { childEnv } from "./process-env.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, Repo, gitChecked, readJsonOr } from "./repo.ts";
 import { getState, resolveRunDir } from "./status.ts";
 

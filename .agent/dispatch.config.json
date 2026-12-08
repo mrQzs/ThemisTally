@@ -46,24 +46,21 @@
   "runtimes": {
     "quizs": {
       "adapter": "quizs"
-    },
-    "pi": {
-      "adapter": "pi"
     }
   },
   "profiles": {
-    "quizs-minimax-max": {
+    "quizs-deepseek-high": {
       "runtime": "quizs",
       "model": {
-        "provider": "minimax",
-        "id": "MiniMax-M3.1-Flash"
+        "provider": "deepseek",
+        "id": "deepseek-flash"
       },
       "options": {
-        "thinking": "max"
+        "thinking": "high"
       }
     },
-    "pi-minimax-max": {
-      "runtime": "pi",
+    "quizs-minimax-max": {
+      "runtime": "quizs",
       "model": {
         "provider": "minimax",
         "id": "MiniMax-M3.1-Flash"
@@ -82,38 +79,8 @@
         "thinking": "high"
       }
     },
-    "pi-glm": {
-      "runtime": "pi",
-      "model": {
-        "provider": "cc-switch-zhipu-glm",
-        "id": "glm-5.3"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "pi-deepseek-flash": {
-      "runtime": "pi",
-      "model": {
-        "provider": "deepseek",
-        "id": "deepseek-flash"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
     "quizs-minimax-high": {
       "runtime": "quizs",
-      "model": {
-        "provider": "minimax",
-        "id": "MiniMax-M3.1-Flash"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "pi-minimax-high": {
-      "runtime": "pi",
       "model": {
         "provider": "minimax",
         "id": "MiniMax-M3.1-Flash"
@@ -134,17 +101,20 @@
     }
   },
   "hub_roles": {
-    "audit": {
-      "profile": "quizs-minimax-max",
-      "fallback": "pi-glm"
+    "coordinator": {
+      "profile": "quizs-deepseek-high"
     },
-    "gate": {
-      "profile": "quizs-glm",
-      "fallback": "pi-glm"
+    "planner": {
+      "profile": "quizs-deepseek-high"
     },
     "contract": {
-      "profile": "quizs-minimax-high",
-      "fallback": "pi-minimax-high"
+      "profile": "quizs-minimax-high"
+    },
+    "gate": {
+      "profile": "quizs-step-high"
+    },
+    "audit": {
+      "profile": "quizs-minimax-max"
     },
     "exec": {
       "profile": "quizs-step-high"

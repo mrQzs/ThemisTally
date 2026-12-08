@@ -2,8 +2,8 @@
 
 本仓库用 Code-Kit 协作。三方分工如下：
 - **规划端**：Claude Code 或 Codex 会话，负责调查、写任务合同、验收；
-- **执行器**：Pi；
-- **调度器**：`scripts/pi_dispatch.py`，负责启动、限时、取证与门禁。
+- **执行器**：Quizs（无头执行适配器）；
+- **调度器**：`themis.exe`（或开发态 `scripts/dispatch-pi.sh`），负责启动、限时、取证与门禁。
 
 本文件是各方共用的**唯一规则文件**：
 - Codex 与 Pi 原生读取；
@@ -13,8 +13,8 @@
 
 ## 角色判定
 
-- 收到以 `TASK:` 开头的任务合同与“执行说明”：你是 **Pi 执行器**。适用“通用工程要求”与“Pi 执行器”两节，“规划端”与“.agent/ 目录”两节不适用于你。
-- 其他情况（用户在 Claude Code 或 Codex 中与你对话）：你是**规划端**。适用除“Pi 执行器”以外的各节。“Pi 执行器”一节描述的是执行器的限制，不约束你的规划、复审与已授权的集成工作。
+- 收到以 `TASK:` 开头的任务合同与“执行说明”：你是 **执行器**。适用“通用工程要求”与“执行器”两节，“规划端”与“.agent/ 目录”两节不适用于你。
+- 其他情况（用户在 Claude Code 或 Codex 中与你对话）：你是**规划端**。适用除“执行器”以外的各节。“执行器”一节描述的是执行器的限制，不约束你的规划、复审与已授权的集成工作。
 
 ## 通用工程要求（所有代理）
 
@@ -23,7 +23,7 @@
 - 不读取、输出、复制或上传凭据；不扩大任务授权。
 - 用第一性原理思考：先确认真实目标、约束和成功标准，不套用惯例。
 - 按仓库现有的流程走，不引入仓库没在用的工具或流程。
-- 不为猜测出来、几乎不会发生的竞态或安全边界情况加复杂度。确实觉得要加，先说清楚具体会怎么出错、概率多大、要多写多少代码，用户同意了再做（Pi 执行器不自行加，写进执行报告）。不悄悄扩大改动范围。
+- 不为猜测出来、几乎不会发生的竞态或安全边界情况加复杂度。确实觉得要加，先说清楚具体会怎么出错、概率多大、要多写多少代码，用户同意了再做（执行器不自行加，写进执行报告）。不悄悄扩大改动范围。
 - 代码：
   - 不提前抽只用一次的函数。只有会复用、包住了确实复杂的逻辑，或者代表一个能起清楚名字的概念时才抽。
   - 主函数只写正常流程，校验和细节放到它下面的小函数里。
@@ -85,14 +85,14 @@
     - `runtime scan`、`runtime probe`、`models`、`doctor`、`quizs providers`、`quizs live` 只运行本机 CLI 的只读探测（`--version`、`--help`、`--list-models`、`auth check --no-refresh`、`quizs providers list`、`quizs live status`），不调用模型；沙箱内列不出模型时改在沙箱外运行；
     - 写入子命令（`set`、`unset`、`rollback`、`runtime add`、`runtime remove`、`runtime scan --add`、`profile add`、`profile edit`、`profile remove`、`role set`、`hub set`、`hub unset`、`hub reply`、`hub stop`、`hub budget`、`hub sweep`、`preset save`、`preset use`、`preset remove`）只写 `.agent/` 下的配置、本机文件、历史与审计（`hub reply`、`hub stop` 写的是 `.agent/mailbox/` 里的信、状态与账本；`hub budget` 写 `.agent/plans/` 里合同的下一版与信箱的状态、账本；`hub sweep` 只把 `.agent/mailbox/ledger/owner-sweep.json` 标成待跑，回归由 supervisor 起；这四条都另记 `.agent/audit/hub.jsonl`）。
     - 都可以在沙箱内运行。
-    - `hub recheck` 不在此列：它同 `kit_hub.py exec-recheck`，在候选快照上重跑检查，会写 Git 对象与仓库之外的 worktree，要在沙箱外运行。
+    - `hub recheck` 不在此列：它同 `hub exec-recheck`，在候选快照上重跑检查，会写 Git 对象与仓库之外的 worktree，要在沙箱外运行。
     - 例外：沙箱内的 `doctor` 可能列不出执行模型；这时它会报“list-models 执行失败”或“pi 没有任何可用模型”，改在沙箱外运行再判断。
   - 在沙箱内运行测试，遇到系统临时目录的权限错误（例如 pytest 的 WinError 5）时，把测试的临时目录放进工作区，或在沙箱外运行：
     - 先 `mkdir -p .agent/runs/_tmp`，再加 pytest 的 `--basetemp=.agent/runs/_tmp/pytest`：pytest 不会创建上级目录；
     - 放在 `.agent/runs/` 下，是因为它被 Git 忽略，不会改变主工作区的指纹；
     - pytest 每次运行前会清空 basetemp，只能指向专门的目录；同时运行几组测试时，各用一个子目录。
     - 有的测试断言自己的临时目录不在任何 Git 仓库里（KitExperiment 的 `test_baseline_rejects_non_repository`）：basetemp 放进工作区它就失败。遇到这种项目，改用仓库之外的目录（规划端会话的 scratchpad，或 `%TEMP%` 下的专用子目录）。
-  - PowerShell 中找不到 `bash` 时，用 `python scripts/pi_dispatch.py <子命令>`，与 `bash scripts/dispatch-pi.sh <子命令>` 等价。
+  - PowerShell 中找不到 `bash` 时，直接运行 `dist/themis.exe <子命令>`（或 `bun run ts/packages/cli/src/main.ts <子命令>`），与 `bash scripts/dispatch-pi.sh <子命令>` 等价。
 - **独立复审**：复审要求见 `review-pi` 技能的 `independent-review.md`。
   - Claude Code：交给 `pi-reviewer` 子代理；
   - Codex：用 `codex exec --sandbox read-only` 另开会话。
@@ -117,7 +117,7 @@
   - 合同的 executor 有两种写法：
     - 写死：`provider/model · thinking <级别>`，以合同为准；
     - 按角色：`role:execution`，模型来自 `config role` 的绑定。prepare 时按合同版本记在 `.agent/runs/<task>/binding-v<N>.json`，同一版本之后的 attempt 都沿用它。
-  - provider 与 model 必须与 `.agent/environment.md` 和 `pi --list-models` 中的精确 ID 一致；按角色写时，用 `config doctor` 核对绑定；重试已有版本记录的版本时，用 `config doctor --record <task>.vN` 核对记录。
+  - provider 与 model 必须与 `.agent/environment.md` 和 `quizs` / `config models` 中的精确 ID 一致；按角色写时，用 `config doctor` 核对绑定；重试已有版本记录的版本时，用 `config doctor --record <task>.vN` 核对记录。
   - 更换模型或思考级别需要用户同意。改角色绑定也算，包括 `config role set`、`config hub set`（七端的岗位）、`preset use`、`profile edit`：
     - 写死的合同，写进新合同；
     - 按角色写的合同，出新版本才会用新绑定。
@@ -142,7 +142,7 @@
 - `.agent/dispatch.local.json`：本机 CLI 的命令路径（`config runtime add --command`），不提交、被忽略，不写凭据。
 - `.agent/config-history/`、`.agent/audit/`：配置写入的快照与审计记录，不提交、不编辑。
 
-## Pi 执行器（收到 `TASK:` 合同与“执行说明”时）
+## 执行器（收到 `TASK:` 合同与“执行说明”时）
 
 - 按合同实施已经确定的设计，不自行选择新的架构方向。
 - 只修改合同 Scope 允许的文件。必须越界才能继续时，停止并说明原因。
@@ -150,7 +150,7 @@
   - 合同；
   - AGENTS.md，以及 CLAUDE.md（如有）；
   - `.agent/`、`.agents/`、`.claude/`、`.codex/`、`.pi/`；
-  - `scripts/pi_dispatch.py`、`scripts/dispatch-pi.sh`；
+  - `scripts/themis.exe`、`scripts/dispatch-pi.sh`；
   - 权限与 CI 配置（除非合同明确允许）。
 - 不启动、不驱动桌面管理台（`ui` 子命令）。
 - 【按需补充本仓库额外的禁区：例如不访问某个生产站点、不读取某个凭据目录、不运行会写外部系统的脚本。执行器只读本节，写在别处它看不到】

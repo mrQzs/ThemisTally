@@ -1,0 +1,12 @@
+data: {"id":"0c90cd1a0cb597a3c1c865bb2eec7d26.aea312714d9cbd61a9482b30fc95252d","object":"chat.completion.chunk","created":1792898228,"model":"step-5-preview","choices":[{"index":0,"delta":{"role":"assistant","content":""}}],"usage":{"prompt_tokens":42,"completion_tokens":0,"total_tokens":42,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"agent":""}
+
+data: {"id":"0c90cd1a0cb597a3c1c865bb2eec7d26.aea312714d9cbd61a9482b30fc95252d","object":"chat.completion.chunk","created":1792898228,"model":"step-5-preview","choices":[{"index":0,"delta":{"role":"assistant","content":"QUIZS"}}],"usage":{"prompt_tokens":42,"completion_tokens":4,"total_tokens":46,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"agent":""}
+
+data: {"id":"0c90cd1a0cb597a3c1c865bb2eec7d26.aea312714d9cbd61a9482b30fc95252d","object":"chat.completion.chunk","created":1792898228,"model":"step-5-preview","choices":[{"index":0,"delta":{"role":"assistant","content":"_OK"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"agent":""}
+
+data: {"id":"0c90cd1a0cb597a3c1c865bb2eec7d26.aea312714d9cbd61a9482b30fc95252d","object":"chat.completion.chunk","created":1792898228,"model":"step-5-preview","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":6,"total_tokens":48,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"agent":""}
+
+data: {"id":"0c90cd1a0cb597a3c1c865bb2eec7d26.aea312714d9cbd61a9482b30fc95252d","object":"chat.completion.chunk","created":1792898228,"model":"step-5-preview","choices":[],"usage":{"prompt_tokens":42,"completion_tokens":6,"total_tokens":48,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"agent":""}
+
+data: [DONE]
+

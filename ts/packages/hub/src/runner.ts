@@ -33,7 +33,7 @@ import { landingBlockers } from "./land.ts";
 import { parseLetter, stageOf } from "./letters.ts";
 import { DirLock, Hub, ledgerEvents, letterMain } from "./mailbox.ts";
 import { requeueInterrupted, runnerLock, runnerMayIdleExit, supervisorBusy, tasksWithWork } from "./requeue.ts";
-import { KERNEL_IMPL_PATH, kernelPython } from "./runpd.ts";
+import { isCompiledThemis, themisCommand } from "./runpd.ts";
 import { markOwnerMoved, markOwnerSweep, ownerSweep, readOwnerSweep, rehearsalSuperseded } from "./sweep.ts";
 import { dropLaneTicket, heavyHolder, laneLabel, laneTickets, ticketAlive } from "./heavy.ts";
 import { relativeTo } from "./taskstate.ts";
@@ -113,22 +113,18 @@ export const REAL_RUNNER_DEPS: RunnerDeps = {
 const fold = (name: string): string => (process.platform === "win32" ? name.toLowerCase() : name);
 
 /**
- * 内核文件：代码、调度器、提示词模板与选择文件，加交差工具的文件（同 kit_hub.py）。选择文件的 hub 是 ts 时另加 TS 的源码与依赖清单（E3）：
- * 那时跑的是这些代码，它们变了，runner 也要在两步之间换新代码。code_fingerprint、kernel_dirty、kernel_changes 没给 files 时都用这一份。
+ * 内核文件：提示词模板与交差目录，加 TS 源码与依赖清单（Step ⑥：已移除 Python 内核与 kernel-impl.json）。
+ * 编译态下跟踪可执行文件本身（process.execPath）。
  */
-export function kernelFiles(impl: PyDict | null = null): string[] {
-  // glob("*.md")：Windows 上不分大小写，目录也算（同 Python）
+export function kernelFiles(_impl: PyDict | null = null): string[] {
+  if (isCompiledThemis()) return [process.execPath];
   const templates = listDir(TEMPLATE_DIR).filter((name) => fold(name).endsWith(".md")).sort((a, b) => cmpCodePoints(fold(a), fold(b)));
-  const files = [join(SCRIPTS_DIR, "kit_hub.py"), join(SCRIPTS_DIR, "pi_dispatch.py"), ...templates.map((name) => join(TEMPLATE_DIR, name)),
-    join(SCRIPTS_DIR, "kernel-impl.json"), ...deliveryFiles()];
-  return pyGet(impl ?? kernelSelection(), "hub") === "ts" ? [...files, ...tsKernelFiles()] : files;
+  return [...templates.map((name) => join(TEMPLATE_DIR, name)), ...deliveryFiles(), ...tsKernelFiles()];
 }
 
-/**
- * 选择文件；读不了、不合法时交回 {}，当 hub 是 python。runner 每一轮都算指纹，选择文件坏了不能让 supervisor 崩：它本身就是内核文件，内容
- * 一变指纹就变，runner 照常在两步之间退出，重起的进程读到坏文件会拒绝运行。path 只给契约换。
- */
-export function kernelSelection(path: string = KERNEL_IMPL_PATH): PyDict {
+/** Step ⑥ 已移除 kernel-impl.json；未显式传入 path 时返回全 ts，传 path 时按原规则解析（供测试使用）。 */
+export function kernelSelection(path?: string): PyDict {
+  if (!path) return new Map([["readonly", "ts"], ["config", "ts"], ["dispatcher", "ts"], ["hub", "ts"]]);
   try {
     return readKernelImpl(path);
   } catch (error) {
@@ -256,14 +252,13 @@ export function pauseRequested(hub: Hub, task: string, deps: RunnerDeps = REAL_R
 
 /** Python 的 str(float)：argparse 的 type=float 参数原样写回命令行。 */
 const num = (value: PyValue | undefined): string => pyStrValue(value ?? null);
-let kitHubPath = join(SCRIPTS_DIR, "kit_hub.py");
 
-/** 换代、主任务 runner、owner-sweep 起的 kit_hub.py：经启动器转交时用启动器给的路径（Python 的 str(Path(__file__))，不 resolve）。 */
-export function setKitHub(path: string): void {
-  kitHubPath = path;
+/** 保留导出兼容入口；Step ⑥ 下 hub 子进程直接调用 themis / process.execPath。 */
+export function setKitHub(_path: string): void {
+  // no-op in Step ⑥ native TS CLI mode
 }
 
-const hubArgv = (hub: Hub): string[] => [kernelPython(), kitHubPath, "--repo", hub.repo];
+const hubArgv = (hub: Hub): string[] => themisCommand(hub.repo, ["hub"]);
 
 /** 调度循环（串行，或 --task 时只办这个主任务的信）；并行时转给 supervise。 */
 export async function cmdRun(args: CommandArgs, out: CommandOut = new PyOut(), deps: RunnerDeps = REAL_RUNNER_DEPS): Promise<number> {
@@ -439,7 +434,7 @@ export async function diskWatch(hub: Hub, total: number, free: number): Promise<
   await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", "none"], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
     ["摘要", `仓库所在的盘只剩 ${pyFixed(free / DISK_GB, 1)} GB 可用（低于 ${tier} GB）：检查、依赖安装与派遣随时会红在磁盘写满（ENOSPC）`], ["提交", "无"],
     ["验证", `supervisor 每轮看一次仓库所在盘的可用空间：可用 ${free} 字节，共 ${total} 字节；低于 ${DISK_LOW_BYTES / DISK_GB} GB 写信`], ["偏离", "无"],
-    ["需协调人决定", "请站主清理磁盘（系统临时目录里测试漏删的临时目录、派遣根目录下已结项主任务的目录，后者用 kit_hub.py task cleanup）。"
+    ["需协调人决定", "请站主清理磁盘（系统临时目录里测试漏删的临时目录、派遣根目录下已结项主任务的目录，后者用 themis hub task cleanup）。"
       + `调度照常进行；同一档 ${DISK_LETTER_SECONDS / 3600} 小时之内不再写，掉到更低一档马上再写`],
     ["证据", `.agent/mailbox/ledger/${DISK_LOW_FILE}`],
   ]));
@@ -565,7 +560,7 @@ export async function superviseTick(hub: Hub, args: CommandArgs | null, parallel
     if (failures.get(task) === BigInt(RUNNER_CRASH_LIMIT)) { // 接连崩的 runner 一直重起，只会把同一个错误刷满日志
       await hub.deliver(new Map([["from", KERNEL], ["to", OWNER], ["task-id", task], ["in-reply-to", "none"], ["type", "阻塞"]]), new Map<string, PyValue>([
         ["摘要", `${task} 的 runner 接连 ${RUNNER_CRASH_LIMIT} 次异常退出，supervisor 不再起它`], ["提交", "无"], ["验证", `最后一次退出码 ${code}`],
-        ["偏离", "无"], ["需协调人决定", "请站主看日志、修好之后重启 hub（kit_hub.py run）"], ["证据", `.agent/mailbox/runners/${task}.log${crash ? `、${crash}` : ""}`],
+        ["偏离", "无"], ["需协调人决定", "请站主看日志、修好之后重启 hub（themis hub run）"], ["证据", `.agent/mailbox/runners/${task}.log${crash ? `、${crash}` : ""}`],
       ]));
     }
   }
@@ -878,7 +873,7 @@ export async function cmdExclusive(args: CommandArgs, out: CommandOut = new PyOu
   hub.ensure();
   let command = ((args["command"] ?? []) as PyValue[]).map(pyStrValue);
   if (command[0] === "--") command = command.slice(1);
-  if (command.length === 0) throw new HubError("要跑的命令写在 -- 之后，例如 kit_hub.py exclusive -- git merge --ff-only <提交>", EXIT_USAGE);
+  if (command.length === 0) throw new HubError("要跑的命令写在 -- 之后，例如 themis hub exclusive -- git merge --ff-only <提交>", EXIT_USAGE);
   const wait = Number(args["wait"]);
   const deadline = deps.monotonic() + wait;
   let before: string;

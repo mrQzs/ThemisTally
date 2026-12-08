@@ -53,7 +53,7 @@
 9. **终审**：开工 audit-sonnet（-7-audit-post）。brief 列出这几样的路径：候选补丁、执行概述、门禁记录、JEV 判断。
    - 终审“返工”：按“退回”发 返工（退回战后门禁时给 gate-sonnet 发 返工，task_id 写 `<主任务>-6-gate-post`）。brief 照抄审核端列的“阻塞项”。
    - 退回执行端时，内核先把上一轮的候选建成返工提交，再出下一版合同：base_sha 指向返工提交，末尾附终审的阻塞项。执行端在上一轮的改动上接着改，不用你另外转述。
-   - 合同预算的 attempt 用完了，内核拒收给执行端的返工：给站主发 提问。站主可以出新版本合同追加预算，或者接手（`kit_hub.py task close`）。
+   - 合同预算的 attempt 用完了，内核拒收给执行端的返工：给站主发 提问。站主可以出新版本合同追加预算，或者接手（`themis hub task close`）。
    - 终审“通过”：给 exec-step 发 通过，task_id 写 `<主任务>-5-exec`，内核随后 verdict PASS 并合入本地分支（顺利时由内核代办）。不用另给站主发汇报：结项、阻塞内核都会写信给站主。
    - 这个候选的落地预演没过时（内核写过信给站主），内核拒收这封 通过：等站主处理，末端变了内核会重新预演，过了再发。
    - 终审报告不用你落盘：退回执行端时内核把它写成 `.agent/reviews/<合同任务>/attempt-NNN-hub.md`（Verdict: REVISE），结项时写 PASS 记录。不用为此问站主（T004 的协调人以为要请站主代为落盘）。
@@ -79,7 +79,7 @@
 
 ## 3. 输出
 
-怎么交、交什么格式，见本回合输入末尾的“交差”一节（pi 上调用 `deliver` 工具，quizs 上最后的回答只写一个 json 代码块）。
+怎么交、交什么格式，见本回合输入末尾的“交差”一节：使用 `fs_write` 将本轮下发的信件数组写入 `draft/coordinator-letters.json`（格式符合岗位 schema），将进度断点写入 `draft/state.md`，可选用 `state_record` 记进度，最后调用 `mail_send`（`to="womovie-c8"`、`kind="DELIVERY"`、`disposition="DELIVERED"`、`in_reply_to=null`、`summary="..."`、`verification="..."`、`deviation="无"`、`decision_needed="无"`、`evidence_ids=[]`、`candidate_manifest_sha256=null`、`commit_oid=null`）结束本回合（不要在正文输出孤立 json 代码块）。
 - letters 可以有多封，也可以一封没有（[]）：站主的回复只是确认、这一回合没有要推进的事时就给 []，不用回信说收到；
 - 给站主只能发 汇报 或 提问，等待、停止、通过只发给工人（T041、T043 的协调人都先给站主发了 等待，被拒收，多用一个回合）；
 - 开工、返工必须附 brief；

@@ -28,7 +28,7 @@ import { plannerAttemptPublicationErrors, requireAuthorizedAction, verifyInputs 
 import { snapshotTree, treeDrift } from "./gitops.ts";
 import { plannerPaths, repoConfig } from "./kernel-config.ts";
 import { compilePatterns, matches } from "./patterns.ts";
-import { childEnv } from "./pi-cli.ts";
+import { childEnv } from "./process-env.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, Repo, git, gitChecked, gitText, readJsonOr } from "./repo.ts";
 import { getState, latestVerdict, resolveRunDir, taskAttempts } from "./status.ts";
 

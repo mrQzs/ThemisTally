@@ -30,48 +30,38 @@ export const QUIZS_EXEC_FORMAT_RECOVERIES = 16;
  * 原来那一行。占位符同 pi 的模板，另加 {reserve_minutes}：只剩这么多分钟时 Quizs 收回工具（live plan 的 final_response_reserve_ms）。
  */
 export const QUIZS_INSTRUCTION_EDITS: ReadonlyMap<string, readonly (string | null)[]> = new Map<string, readonly (string | null)[]>([
-  ["你是本任务的 Pi 执行器。", ["你是本任务的执行器，在 Quizs 的工作区模式下运行。这条消息的前一部分是 plan.md，是已经审阅的任务合同；本说明只补充运行事实与报告格式；二者冲突时停止并报告。"]],
+  ["你是本任务的 Pi 执行器。", ["你是本任务的执行器，通过 Quizs v2（`worker run`）与 Broker IPC 在独立工作区中运行。前面附带的 `inputs/plan.md` 是已经审阅的任务合同；本说明只补充运行事实与交差要求；二者冲突时停止并报告。"]],
   [
     "- 单轮时限：",
     [
-      '- 单轮时限：{timeout} 秒，到时整个回合被终止，未完成的自检与报告都会丢失；只剩 {reserve_minutes} 分钟时 Quizs 收回工具，只收最后回答。你看不到已用时间：开始时用 bash 跑 `["python","-c","import time;print(int(time.time()))"]` 记下当时的秒数；之后每次开跑一条合同检查之前、每次动手修一个新发现的问题之前，都先这样取一次，算出已用时间。用时过半前应开始修改文件，不要在动手前长时间推演；剩余不到五分之一时停止扩展，转入收尾：不再开新的修改，来不及修的问题，相关 DoD 标 not_done、在 note 里写明，executor_status 写 partial；最后一次改动之后已经通过的检查不要重跑，与改动无关的检查也不必为求稳再跑（attempt 结束后调度器会在固定候选上重跑合同的全部检查）；一条检查跑多久以这一轮实测的用时为准；这一轮还没跑过的，看机器合同摘要里的实测用时；剩下的时间跑不完就不开跑、在报告里写明，不要把自检包装里的 timeout 改得比实测用时短来截着跑；工具被收回之前把要跑的都跑完，收回之后只能交执行报告。',
+      '- 单轮时限：{timeout} 秒，到时整个回合被终止；只剩 {reserve_minutes} 分钟时进入收尾并交差。用时过半前应开始修改文件；剩余不到五分之一时停止扩展，将已完成修改与自检写入草稿并调用 `mail_send` 交差。',
       "",
-      "## 这一轮的工具（Quizs 的工作区模式）",
-      "- bash 收的是 argv 数组（至多 64 项，每项至多 4096 字节），参数只有 argv 这一个，没有 command 这类字符串参数；只在工作目录的根上运行，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令。看文件用 read、grep、find、ls；改文件用 edit、write。",
-      "- bash 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、`node 文件.mjs …`（文件都在工作目录里），与只读的 git（status、log、diff、show、rev-parse、ls-files）。要在别的目录跑，或者跑 npm、bun、npx，只能照抄“机器合同摘要”里的自检包装：它是一个 `python -c` 的 argv，在里面切到检查的目录、起检查的程序。",
-      "- 删除、改名用 `python -c` 调 os.remove、os.replace，只动 Scope 允许的文件（改名等于删掉旧名、新增新名）；`python -c` 的代码超过 4096 字节就先写成工作目录里的 .py 文件再跑，这类临时文件交付前也这样删掉。write、edit 一次的参数最多 64 KiB（按 UTF-8 字节算），更大的文件先 write 一部分，再用 edit 接着补。",
-      "- git 只读：提交、暂存、stash、checkout、reset 都会被拒。",
-      "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。一轮里被拒到第 " +
-        (QUIZS_EXEC_COMMAND_DENIALS + 1) +
-        " 次，回合就结束。参数写错形状（例如把 argv 写成 command）的那一批调用整批退回，同样什么也没跑，一轮里到第 " +
-        (QUIZS_EXEC_FORMAT_RECOVERIES + 1) +
-        " 次也结束回合。一条命令的输出超过 " +
-        Math.floor(QUIZS_EXEC_RAW_OUTPUT_BYTES / 1048576) +
-        " MiB 也会结束整个回合：输出多的检查照抄自检包装，它只印最后 " +
-        SELF_CHECK_TAIL_LINES +
-        " 行。",
-      '- plan.md 与本说明在只读的 inputs 目录里另有一份：read、grep、find、ls 带上 root "inputs" 就能重读，路径是 plan.md、instruction.md。',
-      "- 不带工具调用的回复都算最后回答，Quizs 收到就结束回合：中途不要只写进度文字，要么调用工具，要么交执行报告。",
-      "- 执行域（低完整性令牌）里符号链接与目录链接（junction）的行为和验收端不同：建不了符号链接，测链接越界的用例（例如静态资源目录的 junction 指到根外）在这里可能失败、在验收端照常通过。只有这类用例失败、又与你的改动无关时，不要为它改代码，在 limitations 里写明是哪几条，由验收端在执行域之外复跑。",
-      "- AGENTS.md 里给 shell 的写法（临时目录、接管道截短输出这类）在这里不适用，以本节为准。",
+      "## 这一轮的工具（Broker v2 七个标准工具）",
+      "- `fs_read`：按逻辑根（`src/...`、`inputs/...`、`draft/...`、`deps/...`）读取文件内容或行区间。",
+      "- `fs_list`：按逻辑根列目录或查找文件。",
+      "- `fs_write` / `fs_patch`：修改 `src/...`（仅 Scope 允许路径）或写草稿 `draft/...`。",
+      "- `bash_exec`：通过授权 `runner_profile` 传入参数数组运行检查命令（禁止拼接 shell，禁止逃逸逻辑根）。",
+      "- `state_record`：记录当前断点（`did`、`result`、`next`、`uncertainties`）。",
+      "- `mail_send`：发送终端交差信件并结束本回合（`disposition`: `DELIVERED` | `BLOCKED` | `QUESTION` | `HANDOFF`）。",
+      "- `inputs/plan.md` 与 `inputs/instruction.md` 位于只读 `inputs` 根下，可用 `fs_read` 重读。",
+      "- 被策略拒绝次数上限：" + (QUIZS_EXEC_COMMAND_DENIALS + 1) + " 次；格式错误上限：" + (QUIZS_EXEC_FORMAT_RECOVERIES + 1) + " 次；单条输出上限：" + Math.floor(QUIZS_EXEC_RAW_OUTPUT_BYTES / 1048576) + " MiB。",
     ],
   ],
-  ["4. {commit_rule}", ["4. 不提交、推送、合并或部署，保持 HEAD 为基线提交：这里的 git 只读，即使合同授权了 local_commit 也不提交。确实需要对比基线行为时，在报告中说明，由验收端在基线副本上运行。"]],
+  ["4. {commit_rule}", ["4. 不提交、推送、合并或部署，保持 HEAD 为基线提交：git 只读，即使合同授权了 local_commit 也不提交。"]],
   [
     "5. ",
-    ['5. 不访问工作目录之外的路径，包括主仓库、其他 worktree、家目录与系统目录（直接用 PATH 上的命令，不要去找解释器）。读写工作目录中的文件一律使用相对路径（工具的当前目录就是工作目录的根），不要手写绝对路径——手写的长路径容易拼错而落到工作目录之外。唯一的例外是临时文件，只用来存放测试或命令的中间产物：用 pytest 的 tmp_path，或者在 `python -c` 里用 tempfile.TemporaryDirectory()（离开 with 块就删掉）；不要写到固定的临时路径。需要截短输出时，照抄“机器合同摘要”里每条检查的“自检照抄（bash 的 argv）”。不读取、打印或写入任何凭据。plan.md 与本说明已随消息附上，要重读时用 root "inputs"，不要去找它们的原始文件。'],
+    ['5. 不访问工作目录之外的路径，包括主仓库、其他 worktree、家目录与系统目录。读写工作目录文件一律使用逻辑根路径（如 `src/...`、`draft/...`）。不读取、打印或写入任何凭据。'],
   ],
-  ["8. ", ["8. 验收端会在固定候选上做变异检查（mutate），你不需要自己做突变反测；确要临时改坏文件验证测试时，备份放在工作目录内（例如 `x.ts.orig`），在同一个 `python -c` 里改坏、跑测试、改回并删除备份，不要用系统临时目录。"]],
-  ["## 最后一条消息必须是执行报告", ["## 最后回答就是执行报告"]],
-  ["只输出一份报告：", ["最后回答恰好是一个 JSON 代码块：第一行是 ```json，最后一行是 ```，前后不写任何文字；不带工具调用的回复都算最后回答，格式不对时 Quizs 只退回让你修一次。"]],
+  ["8. ", ["8. 验收端会在固定候选上做变异检查，你不需要自己做突变反测；确要临时验证时请在工作区内完成并清理临时文件。"]],
+  ["## 最后一条消息必须是执行报告", ["## 交差（写入 draft 产物并调用 mail_send）"]],
+  ["只输出一份报告：", ["本回合完成时：1) 使用 `fs_write` 将执行报告写入 `draft/report.md`，进度断点写入 `draft/state.md`；2) 调用 `mail_send`（`disposition=\"DELIVERED\"` 或 `BLOCKED`/`QUESTION`，填写 `summary`、`verification`、`deviation`、`decision_needed`、`evidence_ids`）终结本回合。不要在正文中输出孤立 JSON 代码块。"]],
   [
     "然后给出一个 JSON 代码块",
-    ["DoD（{dod_ids}）的完成情况、运行过的自检命令与结果、合同中的矛盾与你的处理、遗留问题与阻塞原因，都用中文写进这个 JSON：总的叙述写在 `summary`，每条 DoD 的说明写在 `dod[].note`（自检结果属于自述，最终验收由验收端独立完成）。Quizs 收回工具时还没做完的，executor_status 写 partial，summary 里写清做到了哪一步、还剩什么。字段如下。"],
+    ["DoD（{dod_ids}）的完成情况、运行过的自检命令与结果、合同矛盾与处理、`contract_conflicts` 与 `interpretations` 都写入 `draft/report.md`，并在 `mail_send` 参数中汇总。"],
   ],
-  // Quizs 不记思考，只记回复的文字；对照用的匹配跑在中途回复上（不含最后回答）
   [
     "`interpretations` 列出",
-    ['`interpretations` 列出合同没有写死、由你自己定下的做法，每一项写成 `{"quote": "合同原文或条目号", "adopted": "你采用的做法", "reason": "理由"}`；命名、函数拆分这类实现细节不算，没有就保留空列表。验收端会把它和你在中途回复里写过的取舍逐条对照：'],
+    ['`interpretations` 在 `draft/report.md` 中列出合同没有写死、由你自己定下的做法（`{"quote": "...", "adopted": "...", "reason": "..."}`）。'],
   ],
   ['  "executor_status": ', [null, '  "summary": "中文叙述：DoD 的完成情况、自检与结果、矛盾的处理、遗留问题",']],
 ]);
@@ -116,7 +106,7 @@ function selfCheckCode(argv: string, cwd: string, env: string, timeout: string):
 export const QUIZS_SYSTEM_PREAMBLE = [
   "# 执行端的系统说明（调度器生成）",
   "",
-  "你是调度器派出的执行器，在 Quizs 的工作区模式下照已经审阅的任务合同修改代码。用户消息的前一部分是 plan.md（任务合同），后一部分是执行说明。Quizs 工作区模式的工具是 read、grep、find、ls、edit、write 与收 argv 的 bash（没有 shell），这一轮能用哪几个、怎么用，以执行说明为准。最后回答恰好是一个 JSON 代码块，就是执行报告。",
+  "你是调度器派出的执行器，通过 Quizs v2（worker run）与 Broker IPC 照已经审阅的任务合同修改代码。只使用授权的标准工具（fs_read、fs_list、fs_write、fs_patch、bash_exec、state_record、mail_send）。完成时将报告与进度写入 draft/report.md、draft/state.md，再调用 mail_send 结束回合。",
   "",
 ].join(LF);
 const systemRules = (name: string): string =>
@@ -146,7 +136,7 @@ export function renderQuizsInstruction(
 
 /** quizs_self_check_line：Quizs 版机器合同摘要里每条检查下面那一行（缘由见 Python 的同名函数）。 */
 export function quizsSelfCheckLine(check: PyValue, tools: readonly string[], measured: ReadonlyMap<string, bigint> | null): string | null {
-  if (!tools.includes("bash")) return null;
+  if (!tools.includes("bash") && !tools.includes("bash_exec")) return null;
   if (quizsInstallCheck(check)) return QUIZS_INSTALL_NOTE;
   if (longCheck(check, measured)) return LONG_CHECK_NOTE.replace("{seconds}", () => String(measuredSeconds(check, measured)));
   return `    自检照抄（bash 的 argv）：${code(quizsSelfCheck(check))}`;

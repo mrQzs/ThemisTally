@@ -146,7 +146,7 @@ export function interruptedAttempt(hub: Hub, ts: PyDict): string {
   }
   const state = getState(latest);
   if (ATTEMPT_IN_FLIGHT.includes(state)) {
-    throw new HubError(`${purePathName(latest)} 还是 ${state}：调度器若已退出，先跑 pi_dispatch.py collect --recover ${latest}，再重新核验`, EXIT_BLOCKED);
+    throw new HubError(`${purePathName(latest)} 还是 ${state}：调度器若已退出，先跑 themis collect --recover ${latest}，再重新核验`, EXIT_BLOCKED);
   }
   if (ATTEMPT_CONCLUDED.includes(state)) throw new HubError(`${purePathName(latest)} 已经有结论（${state}），不是被打断的 attempt`, EXIT_BLOCKED);
   return latest;

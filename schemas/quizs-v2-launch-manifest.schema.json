@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:themis:quizs:launch-manifest:2.0",
+  "title": "Themis quizs v2 LaunchManifest & LaunchEnvelope",
+  "oneOf": [
+    { "$ref": "#/$defs/LaunchEnvelope" },
+    { "$ref": "#/$defs/LaunchManifest" }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "positiveInt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "nonnegativeInt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "role": {
+      "enum": [
+        "dispatcher",
+        "planner",
+        "contractor",
+        "gate-pre",
+        "gate-post",
+        "auditor",
+        "executor",
+        "jev"
+      ]
+    },
+    "workerName": {
+      "enum": [
+        "womovie-c8",
+        "planner-opus",
+        "contract-glm",
+        "gate-sonnet",
+        "audit-sonnet",
+        "exec-step",
+        "jev-judge"
+      ]
+    },
+    "phase": {
+      "enum": [
+        "PLAN",
+        "CONTRACT",
+        "GATE_PRE",
+        "JEV_CONTRACT",
+        "AUDIT_PRE",
+        "EXECUTE",
+        "GATE_POST",
+        "VERIFY",
+        "JEV_EXEC",
+        "AUDIT_POST"
+      ]
+    },
+    "toolName": {
+      "enum": [
+        "fs_read",
+        "fs_list",
+        "fs_write",
+        "fs_patch",
+        "bash_exec",
+        "state_record",
+        "mail_send"
+      ]
+    },
+    "writeRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root", "pattern", "actions"],
+      "properties": {
+        "root": { "enum": ["src", "build", "tmp", "draft"] },
+        "pattern": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "enum": ["create", "modify", "delete"] }
+        }
+      }
+    },
+    "runnerProfileSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "allow_script", "max_timeout_ms"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "kind": { "enum": ["pytest", "python", "bun", "node", "git-ro", "npm-view", "powershell-clean", "posix-sh"] },
+        "executable": { "type": ["string", "null"], "maxLength": 1024 },
+        "allow_script": { "type": "boolean" },
+        "allowed_subcommands": { "type": "array", "items": { "type": "string" }, "maxItems": 64 },
+        "env_allowlist": { "type": "object", "additionalProperties": { "type": "string" } },
+        "max_timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000 },
+        "command_profile": { "type": "object" },
+        "output_limits": { "type": "object" },
+        "job_limits": { "type": "object" }
+      }
+    },
+    "launchLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timeout_ms",
+        "command_timeout_ms",
+        "memory_limit_bytes",
+        "pids_limit",
+        "max_tool_calls",
+        "max_inference_calls",
+        "log_limit_bytes",
+        "total_log_limit_bytes",
+        "context_budget_tokens",
+        "output_budget_tokens"
+      ],
+      "properties": {
+        "timeout_ms": { "$ref": "#/$defs/positiveInt" },
+        "command_timeout_ms": { "$ref": "#/$defs/positiveInt" },
+        "memory_limit_bytes": { "$ref": "#/$defs/positiveInt" },
+        "pids_limit": { "$ref": "#/$defs/positiveInt" },
+        "max_tool_calls": { "$ref": "#/$defs/nonnegativeInt" },
+        "max_inference_calls": { "$ref": "#/$defs/positiveInt" },
+        "log_limit_bytes": { "$ref": "#/$defs/positiveInt" },
+        "total_log_limit_bytes": { "$ref": "#/$defs/positiveInt" },
+        "context_budget_tokens": { "$ref": "#/$defs/positiveInt" },
+        "output_budget_tokens": { "$ref": "#/$defs/positiveInt" },
+        "max_denials": { "$ref": "#/$defs/nonnegativeInt" }
+      }
+    },
+    "LaunchManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "launch_id",
+        "project_id",
+        "task_id",
+        "attempt_id",
+        "worker_name",
+        "role",
+        "attempt_purpose",
+        "session_id",
+        "phase",
+        "stage_revision",
+        "state_version",
+        "kernel_epoch",
+        "fence",
+        "config_revision",
+        "policy_sha256",
+        "prompt_artifact_id",
+        "context_artifact_ids",
+        "source_manifest_sha256",
+        "role_tools",
+        "read_roots",
+        "write_rules",
+        "deny_rules",
+        "backend_profile",
+        "provider_ref",
+        "model_id",
+        "requested_thinking_level",
+        "degradation_policy",
+        "limits",
+        "inbox_msg_ids",
+        "carry_source"
+      ],
+      "properties": {
+        "schema_version": { "const": "2.0" },
+        "launch_id": { "$ref": "#/$defs/id" },
+        "project_id": { "$ref": "#/$defs/id" },
+        "task_id": { "$ref": "#/$defs/id" },
+        "attempt_id": { "$ref": "#/$defs/id" },
+        "worker_name": { "$ref": "#/$defs/workerName" },
+        "role": { "$ref": "#/$defs/role" },
+        "attempt_purpose": { "enum": ["STAGE", "COORDINATE"] },
+        "session_id": { "$ref": "#/$defs/id" },
+        "phase": { "$ref": "#/$defs/phase" },
+        "stage_revision": { "$ref": "#/$defs/positiveInt" },
+        "state_version": { "$ref": "#/$defs/positiveInt" },
+        "kernel_epoch": { "$ref": "#/$defs/id" },
+        "fence": { "$ref": "#/$defs/positiveInt" },
+        "config_revision": { "$ref": "#/$defs/positiveInt" },
+        "policy_sha256": { "$ref": "#/$defs/sha256" },
+        "prompt_artifact_id": { "$ref": "#/$defs/id" },
+        "context_artifact_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "source_manifest_sha256": { "$ref": "#/$defs/sha256" },
+        "role_tools": {
+          "type": "array",
+          "maxItems": 7,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/toolName" }
+        },
+        "read_roots": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "enum": ["src", "inputs", "deps", "build", "tmp", "draft"] }
+        },
+        "write_rules": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/writeRule" }
+        },
+        "deny_rules": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+        },
+        "backend_profile": {
+          "enum": ["TOOLS_ONLY", "STRICT_CONTAINER", "STRICT_VM", "LEGACY_UNVERIFIED"]
+        },
+        "provider_ref": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "model_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "requested_thinking_level": { "enum": ["off", "low", "medium", "high", "max"] },
+        "degradation_policy": { "enum": ["reject", "allow_explicit"] },
+        "limits": { "$ref": "#/$defs/launchLimits" },
+        "inbox_msg_ids": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "carry_source": { "type": ["string", "null"], "maxLength": 256 },
+        "runner_profiles": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/runnerProfileSpec" }
+        }
+      }
+    },
+    "ProviderBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "provider_state_dir"],
+      "properties": {
+        "mode": { "enum": ["live", "fake", "loopback-sse"] },
+        "provider_state_dir": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "live_plan": { "type": "object" },
+        "provider_profile": { "type": "object" },
+        "qualification": { "type": "object" },
+        "fake_fixture": { "type": "object" },
+        "loopback_endpoint": { "type": "string", "maxLength": 2048 },
+        "test_mode": { "type": "boolean" }
+      }
+    },
+    "LaunchEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "api_version",
+        "pipe_path",
+        "ticket",
+        "attempt_id",
+        "worker_id",
+        "role",
+        "kernel_epoch",
+        "fence",
+        "launch_manifest_sha256",
+        "manifest",
+        "provider_bundle"
+      ],
+      "properties": {
+        "api_version": { "const": "2.0" },
+        "pipe_path": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "ticket": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "attempt_id": { "$ref": "#/$defs/id" },
+        "worker_id": { "$ref": "#/$defs/id" },
+        "role": { "$ref": "#/$defs/role" },
+        "kernel_epoch": { "$ref": "#/$defs/id" },
+        "fence": { "$ref": "#/$defs/positiveInt" },
+        "launch_manifest_sha256": { "$ref": "#/$defs/sha256" },
+        "manifest": { "$ref": "#/$defs/LaunchManifest" },
+        "provider_bundle": { "$ref": "#/$defs/ProviderBundle" }
+      }
+    }
+  }
+}

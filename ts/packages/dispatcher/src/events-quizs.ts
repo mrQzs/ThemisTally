@@ -10,7 +10,7 @@ import { cmpCodePoints, codePoints } from "@themis/base/pyre";
 import { redactSecrets } from "@themis/base/secrets";
 import { EVENT_PATTERNS as P } from "./event-patterns.ts";
 import { USAGE_KEYS, ambiguityDomainWords, ambiguityMentions, blankBytes, interpretationMentions, parseLine, splitBytes } from "./events.ts";
-import { runCapture } from "./pi-cli.ts";
+import { runCapture } from "./process-env.ts";
 import { QUIZS_OUTPUT_CUT, quizsErrorReason } from "./quizs.ts";
 
 const LF = String.fromCharCode(10);

@@ -1,20 +1,19 @@
 // 控制令牌门（桌面端 T7c）：恒定时间比较走 timingSafeEqual 的两份 32 字节摘要（用 vi.mock 包住 node:crypto，断言
 // 调用次数），长度不同与缺头都走同一条路；连续 5 次失败锁 1 秒、翻倍、60 秒封顶；锁定期内对的令牌也 429 且不计数；
 // 成功之后计数清零。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as actualCrypto from "node:crypto";
+import { beforeEach, describe, expect, it, mock } from "bun:test";
 
-const state = vi.hoisted(() => ({ timingSafeEqual: 0 }));
+const state = { timingSafeEqual: 0 };
+const realTimingSafeEqual = actualCrypto.timingSafeEqual;
 
-vi.mock("node:crypto", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:crypto")>();
-  return {
-    ...actual,
-    timingSafeEqual: (a: Uint8Array, b: Uint8Array): boolean => {
-      state.timingSafeEqual += 1;
-      return actual.timingSafeEqual(a as never, b as never);
-    },
-  };
-});
+mock.module("node:crypto", () => ({
+  ...actualCrypto,
+  timingSafeEqual: (a: Uint8Array, b: Uint8Array): boolean => {
+    state.timingSafeEqual += 1;
+    return realTimingSafeEqual(a as never, b as never);
+  },
+}));
 
 const { ControlGate, CONTROL_LOCK_BASE_MS, CONTROL_LOCK_MAX_MS, CONTROL_MAX_FAILURES } = await import(
   "../src/localhttp/control.ts"

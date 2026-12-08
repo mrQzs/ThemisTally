@@ -54,7 +54,7 @@ async function startApp(): Promise<WriteApp> {
   const dir = mkdtempSync(join(tmpdir(), "themis-ui-hub-reply-"));
   const report = join(dir, "report.jsonl");
   process.env["FAKE_KERNEL_REPORT"] = report;
-  const runner = new KernelRunner({ repo: TS_ROOT, python: process.execPath, kernel: FAKE_WRITE_KERNEL });
+  const runner = new KernelRunner({ repo: TS_ROOT, commandPrefix: [process.execPath, FAKE_WRITE_KERNEL] });
   let clock = 1000;
   const confirmations = new ConfirmationTable({ now: () => clock });
   const operations = new OperationTable();

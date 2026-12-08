@@ -716,14 +716,14 @@ export async function takeBudgetQueue(hub: Hub, task: string, deps: EngineDeps =
       ["提交", "无"],
       ["验证", `runner 在两步之间取走 ${pyStrValue(pyGet(record, "at"))} 排的待办，照原规则重核通过：新上限大于现在的 ${pyStrValue(Array.isArray(old) ? old[0] ?? null : null)}、`
         + `至少已用加 2、不超过 20${pyEq(facts, pyGet(record, "facts")) ? "" : "；预览之后变的只有执行端的进度，照新状态重核"}`],
-      ["偏离", "无"], ["需协调人决定", `请站主接着用 kit_hub.py send ${task} --type 回复 告诉协调人，让它给执行端重发返工`],
+      ["偏离", "无"], ["需协调人决定", `请站主接着用 themis hub send ${task} --type 回复 告诉协调人，让它给执行端重发返工`],
       ["证据", ".agent/mailbox/ledger/events.jsonl（budget.raised）"],
     ]));
   } else {
     await hub.deliver(meta(KERNEL, OWNER, task, "阻塞"), new Map<string, PyValue>([
       ["摘要", `排队的预算追加没办：${task} 的 attempt 预算没有追加（${pyStrValue(pyGet(record, "at"))} 排的，到 ${pyStrValue(attempts)} 次）`],
       ["提交", "无"], ["验证", head(why, 1500)], ["偏离", "无"],
-      ["需协调人决定", `还要追加就重新预览、确认（config hub budget），或用 kit_hub.py task budget ${task}`],
+      ["需协调人决定", `还要追加就重新预览、确认（config hub budget），或用 themis hub task budget ${task}`],
       ["证据", ".agent/mailbox/ledger/events.jsonl（budget.queue_taken）"],
     ]));
   }
@@ -1414,7 +1414,7 @@ export async function hubSweep(env: RolesEnv): Promise<number> {
     const marker = readOwnerSweep(hub);
     check(marker); // 确认时也先不拿锁核一遍：过期、拒收的什么也不碰（标记的锁文件也不建）
     if (args.dry_run === true) {
-      if (!supervisorAlive(hub)) notes.push("现在没有在跑的 supervisor：标记会留到下一次 kit_hub.py run 才起回归");
+      if (!supervisorAlive(hub)) notes.push("现在没有在跑的 supervisor：标记会留到下一次 themis hub run 才起回归");
     } else {
       const last = pyGet(marker, "last");
       const before = last instanceof Map ? pyGet(last, "head") : null;

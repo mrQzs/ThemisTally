@@ -7,10 +7,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
+import { type RunningService, header, request, startService } from "./harness.ts";
 
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
 const OWNER = "站主";
 const MSG = "20261127T120000000000Z-planner-opus-abcdef";
 const BODY = "可以开工，范围别越界，细节写进仓库文件。";
@@ -103,7 +101,7 @@ afterEach(() => {
 });
 
 async function open(): Promise<void> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   expect(booted.status).toBe(302);

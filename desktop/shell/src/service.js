@@ -5,12 +5,16 @@ const path = require("node:path");
 const { parseHandshake } = require("./handshake.js");
 
 function serviceCommand(options) {
-  const { python, kit, repo, assets, transcripts } = options;
+  const { exe, cliMain, repo, assets, transcripts } = options;
+  const prefix = Array.isArray(exe)
+    ? [...exe]
+    : cliMain
+      ? [exe || "bun", cliMain]
+      : [exe];
   const argv = [
-    ...python,
-    path.join(kit, "scripts", "pi_dispatch.py"),
-    "--repo", repo,
+    ...prefix,
     "ui",
+    "--repo", repo,
     "--desktop",
     "--assets", assets,
   ];
@@ -20,24 +24,24 @@ function serviceCommand(options) {
   return argv;
 }
 
-// 片 B：打包态外壳直接起 resources/service/themis-ui.exe，参数只有 --pyargs-b64 一个；
-// pyargs 的形状照 scripts/pi_dispatch.py 的 cmd_ui（ts/packages/contracts/schemas/pyargs-v1.schema.json 的 ui 一支）。
+// 打包态外壳直接起 resources/service/themis.exe：
+// themis.exe ui --repo <repo> --desktop --assets <assets> [--transcript ...]
 function packagedServiceCommand(options) {
-  const { exe, python, kernel, repo, assets, transcripts } = options;
-  const pyargs = {
-    command: ["ui"],
-    repo,
-    desktop: true,
-    assets,
-    transcript: transcripts || [],
-    idle_timeout: null,
-    python,
-    kernel,
-  };
-  return [exe, "--pyargs-b64", Buffer.from(JSON.stringify(pyargs), "utf8").toString("base64")];
+  const { exe, repo, assets, transcripts } = options;
+  const argv = [
+    exe,
+    "ui",
+    "--repo", repo,
+    "--desktop",
+    "--assets", assets,
+  ];
+  for (const transcript of transcripts || []) {
+    argv.push("--transcript", transcript);
+  }
+  return argv;
 }
 
-// 片 B：起本机服务程序前加工环境，照 scripts/pi_dispatch.py 的 handoff_env——六个运行时注入变量
+// 起本机服务程序前加工环境：六个运行时注入变量
 // （不区分大小写）换名成 THEMIS_PARENT_ 前缀，原名清单放进 THEMIS_PARENT_NAMES；Windows 上另设
 // NoDefaultCurrentDirectoryInExePath。最后删掉 BUN_BE_BUN：带着它，Bun 编出的程序会表现成 bun CLI。
 const RUNTIME_ENV_DROP = ["BUN_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "BUN_INSPECT", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_NOTIFY"];

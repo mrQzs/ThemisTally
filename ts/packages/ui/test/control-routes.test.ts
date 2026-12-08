@@ -54,7 +54,7 @@ async function startApp(): Promise<ControlApp> {
   const report = join(dir, "report.jsonl");
   process.env["FAKE_KERNEL_REPORT"] = report;
   let clock = 1_000_000;
-  const runner = new KernelRunner({ repo: TS_ROOT, python: process.execPath, kernel: FAKE_SECRET_KERNEL });
+  const runner = new KernelRunner({ repo: TS_ROOT, commandPrefix: [process.execPath, FAKE_SECRET_KERNEL] });
   const hub = new EventHub({ repo: TS_ROOT, runner });
   const jobs = new JobTable();
   const probeRan = { value: false };

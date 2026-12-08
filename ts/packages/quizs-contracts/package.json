@@ -1,0 +1,23 @@
+{
+  "name": "@themis/quizs-contracts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./index": "./src/index.ts",
+    "./authorization": "./src/authorization.ts",
+    "./continuation-schema": "./src/continuation-schema.ts",
+    "./events-schema": "./src/events-schema.ts",
+    "./profile-schema": "./src/profile-schema.ts",
+    "./provider": "./src/provider.ts",
+    "./response-schema": "./src/response-schema.ts",
+    "./schema": "./src/schema.ts",
+    "./snapshot-schema": "./src/snapshot-schema.ts",
+    "./usage-schema": "./src/usage-schema.ts",
+    "./v2-tools": "./src/v2-tools.ts",
+    "./v2-launch-manifest": "./src/v2-launch-manifest.ts"
+  },
+  "dependencies": {
+    "@themis/contracts": "workspace:*"
+  }
+}

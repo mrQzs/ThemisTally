@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { initFileAttributes } from "@themis/base/native";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { BindingRecordError, bindingRecordRel } from "../src/executor.ts";
 import { type BindingRoles, publishBindingRecord } from "../src/executor-resolve.ts";
@@ -21,6 +22,10 @@ const binding = (model: string): PyDict => new Map<string, PyValue>([
   ["role", "execution"], ["profile", "exec"], ["runtime", "pi"], ["adapter", "pi"], ["active_preset", null],
   ["provider", "step"], ["model", model], ["thinking", "high"],
 ]);
+
+beforeAll(async () => {
+  await initFileAttributes();
+});
 
 let root = "";
 let saved: string | undefined;

@@ -6,10 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
-
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
 let dir = "";
 let repo = "";
@@ -19,7 +16,7 @@ let cookie = "";
 
 /** 经 CLI 直接跑内核（夹具仓库的预备与审计读取用）。 */
 function cli(...args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(PYTHON, [KERNEL, "--repo", repo, ...args], { encoding: "utf8", timeout: 120_000 });
+  return runCliSync(repo, args);
 }
 
 beforeEach(() => {
@@ -37,7 +34,7 @@ beforeEach(() => {
   spawnSync("git", ["-C", repo, "add", "-A"], { encoding: "utf8" });
   spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"], { encoding: "utf8" });
   // 预备：登记一个 runtime（profile add/edit 引用它）；不带 command，只写配置
-  const runtime = cli("config", "runtime", "add", "demo-runtime", "--adapter", "pi");
+  const runtime = cli("config", "runtime", "add", "demo-runtime", "--adapter", "quizs");
   if (runtime.status !== 0) throw new Error(`runtime add 失败：${runtime.stderr}`);
 });
 
@@ -49,7 +46,7 @@ afterEach(() => {
 });
 
 async function open(): Promise<void> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   expect(booted.status).toBe(302);
@@ -122,14 +119,14 @@ describe("C1（a）：profile add 经界面预览加执行，审计 actor 是 us
 describe("C2（b）：runtime add --command 的 U6b——改本机文件后执行回 409、操作 stale、文件逐字节不变", () => {
   it("预览后用 CLI 改 .agent/dispatch.local.json → 执行 409、exit_code 4、snapshot 不变、操作 stale", async () => {
     await open();
-    const previewed = await preview("runtime.add", { runtime: "cmd-runtime", adapter: "pi", command: ["C:/tools/pi.exe"] });
+    const previewed = await preview("runtime.add", { runtime: "cmd-runtime", adapter: "claude-code", command: ["C:/tools/claude.exe"] });
     expect(previewed.status).toBe(200);
     const confirmation = data(previewed.body)["confirmation"] as string;
     // 用 CLI 改 .agent/dispatch.local.json（连带改配置）：state 令牌随之失效
-    const other = cli("config", "runtime", "add", "other-rt", "--adapter", "pi", "--command", '["C:/other.exe"]');
+    const other = cli("config", "runtime", "add", "other-rt", "--adapter", "claude-code", "--command", '["C:/other.exe"]');
     expect(other.status, other.stderr).toBe(0);
     const before = snapshotAgent();
-    const executed = await execute("/api/v1/runtimes/cmd-runtime/add", { adapter: "pi", command: ["C:/tools/pi.exe"], confirmation });
+    const executed = await execute("/api/v1/runtimes/cmd-runtime/add", { adapter: "claude-code", command: ["C:/tools/claude.exe"], confirmation });
     expect(executed.status, "退出 4 转 409").toBe(409);
     expect(executed.body["exit_code"]).toBe(4);
     expect(executed.body["ok"]).toBe(false);
@@ -142,11 +139,11 @@ describe("C2（b）：runtime add --command 的 U6b——改本机文件后执�
 describe("C3（c）：runtime add --command 成功，本机文件里的 command 与请求逐项相同（路径含反斜杠与空格）", () => {
   it("执行成功，dispatch.local.json 里 cmd-rt.command 逐项等于请求（MSVCRT 引号 round-trip）", async () => {
     await open();
-    const command = ["C:\\a b\\pi.exe"];
-    const previewed = await preview("runtime.add", { runtime: "cmd-rt", adapter: "pi", command });
+    const command = ["C:\\a b\\claude.exe"];
+    const previewed = await preview("runtime.add", { runtime: "cmd-rt", adapter: "claude-code", command });
     expect(previewed.status).toBe(200);
     const confirmation = data(previewed.body)["confirmation"] as string;
-    const executed = await execute("/api/v1/runtimes/cmd-rt/add", { adapter: "pi", command, confirmation });
+    const executed = await execute("/api/v1/runtimes/cmd-rt/add", { adapter: "claude-code", command, confirmation });
     expect(executed.status).toBe(200);
     expect(executed.body["ok"]).toBe(true);
     const local = JSON.parse(readFileSync(join(repo, ".agent", "dispatch.local.json"), "utf8")) as {

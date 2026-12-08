@@ -3,13 +3,9 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-// 候选顺序以 python.js 为唯一出处（冻结），这里只读引用
-const { DEFAULT_PYTHON_CANDIDATES } = require("./python.js");
 
-// 打印版本与解释器路径，再按版本门槛决定退出码：一次进程同时回答「能不能跑」与「是什么」
-const PYTHON_INFO_CODE =
-  "import sys; print(sys.version.split()[0]); print(sys.executable); sys.exit(0 if sys.version_info >= (3, 10) else 1)";
 const KIT_VERSION_RE = /\d+\.\d+\.\d+/;
+const VERSION_RE = KIT_VERSION_RE;
 const DEFAULT_TIMEOUT_MS = 10000;
 
 function timeoutOf(options) {
@@ -17,11 +13,20 @@ function timeoutOf(options) {
   return typeof opts.timeoutMs === "number" ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
 }
 
-// 末尾的空行不算一行：探测输出靠「至少两行」判断有没有拿到解释器路径
-function splitLines(text) {
-  const lines = String(text).split(/\r?\n/);
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines;
+function isFile(target) {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectory(target) {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 // 子进程一律不经 shell：参数原样到达，metacharacter 不会被解释
@@ -62,7 +67,7 @@ function runProcess(command, args, options) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: null, stdout: "", stderr: "", timedOut: false, error: errorCodeOf(err) });
+      resolve({ code: null, stdout, stderr: "", timedOut: false, error: errorCodeOf(err) });
     });
     // 在 close（管道关闭）里取输出：孙进程若继承了 stdout 并晚于本进程退出，
     // exit 到时 stdout 还没读完，close 才保证输出收全。
@@ -100,83 +105,162 @@ function checkRepo(repoPath) {
   return "ok";
 }
 
-async function probePython(commandArgs, options) {
+async function probeVersion(commandArgs, options, failReason) {
   if (!Array.isArray(commandArgs) || commandArgs.length === 0) {
     return { ok: false, reason: "no-command" };
   }
-  const opts = options || {};
-  const code = typeof opts.code === "string" ? opts.code : PYTHON_INFO_CODE;
-  const full = [...commandArgs, "-c", code];
-  const result = await runProcess(full[0], full.slice(1), { timeoutMs: timeoutOf(options) });
+  const result = await runProcess(commandArgs[0], [...commandArgs.slice(1), "--version"], {
+    timeoutMs: timeoutOf(options),
+  });
   if (result.error !== undefined) return { ok: false, reason: "no-command" };
   if (result.timedOut) return { ok: false, reason: "timeout" };
-  if (result.code !== 0) return { ok: false, reason: "version-too-old" };
-  const lines = splitLines(result.stdout);
-  if (lines.length < 2) return { ok: false, reason: "bad-output" };
-  return { ok: true, version: lines[0], path: lines[1] };
-}
-
-// kit 的判据：<kit>/scripts/pi_dispatch.py --version 跑得通，并从输出里取到 x.y.z
-async function probeKit(pythonPath, kitDir, options) {
-  if (typeof pythonPath !== "string" || pythonPath.length === 0) {
-    return { ok: false, reason: "python-unusable" };
-  }
-  const script = path.join(kitDir, "scripts", "pi_dispatch.py");
-  const result = await runProcess(pythonPath, [script, "--version"], { timeoutMs: timeoutOf(options) });
-  if (result.error !== undefined) return { ok: false, reason: "no-command" };
-  if (result.timedOut) return { ok: false, reason: "timeout" };
-  if (result.code !== 0) return { ok: false, reason: "kit-unusable" };
+  if (result.code !== 0) return { ok: false, reason: failReason };
   const match = KIT_VERSION_RE.exec(`${result.stdout}\n${result.stderr}`);
-  if (match === null) return { ok: false, reason: "kit-unusable" };
-  return { ok: true, version: match[0] };
+  if (match === null) return { ok: false, reason: "bad-output" };
+  return { ok: true, version: match[0], path: commandArgs[0], command: [...commandArgs] };
 }
 
-async function detectPython(options) {
-  const timeoutMs = timeoutOf(options);
-  for (const candidate of DEFAULT_PYTHON_CANDIDATES) {
-    const result = await probePython(candidate, { timeoutMs });
-    if (result.ok) {
-      return { status: "ok", source: "auto", path: result.path, version: result.version };
+async function probeThemis(commandArgs, options) {
+  return probeVersion(commandArgs, options, "kit-unusable");
+}
+
+async function probeQuizs(commandArgs, options) {
+  return probeVersion(commandArgs, options, "runtime-unusable");
+}
+
+function themisCandidatesForTarget(target, bunExe) {
+  if (typeof target !== "string" || target.length === 0) return [];
+  if (isFile(target)) return [[path.resolve(target)]];
+  if (!isDirectory(target)) return [];
+  const root = path.resolve(target);
+  const out = [];
+  const exeNames = process.platform === "win32" ? ["themis.exe", "themis"] : ["themis", "themis.exe"];
+  for (const dir of [root, path.join(root, "scripts"), path.join(root, "dist")]) {
+    for (const name of exeNames) {
+      const candidate = path.join(dir, name);
+      if (isFile(candidate)) out.push([candidate]);
     }
   }
-  return { status: "missing", source: "auto", path: "", version: "" };
+  const mainTs = path.join(root, "ts", "packages", "cli", "src", "main.ts");
+  if (isFile(mainTs)) {
+    out.push([bunExe || "bun", mainTs]);
+  }
+  return out;
 }
 
-async function detectKit(options) {
+function quizsCandidatesForTarget(target, bunExe) {
+  if (typeof target !== "string" || target.length === 0) return [];
+  if (isFile(target)) return [[path.resolve(target)]];
+  if (!isDirectory(target)) return [];
+  const root = path.resolve(target);
+  const out = [];
+  const exeNames = process.platform === "win32" ? ["quizs.exe", "quizs"] : ["quizs", "quizs.exe"];
+  for (const dir of [root, path.join(root, "scripts"), path.join(root, "dist")]) {
+    for (const name of exeNames) {
+      const candidate = path.join(dir, name);
+      if (isFile(candidate)) out.push([candidate]);
+    }
+  }
+  const mainTs = path.join(root, "ts", "packages", "quizs-cli", "src", "main.ts");
+  if (isFile(mainTs)) {
+    out.push([bunExe || "bun", mainTs]);
+  }
+  return out;
+}
+
+async function detectThemisRuntime(options) {
   const opts = options || {};
   const timeoutMs = timeoutOf(opts);
-  const kitPath = typeof opts.kitPath === "string" ? opts.kitPath : "";
-  const repoPath = typeof opts.repoPath === "string" ? opts.repoPath : "";
-  let kitDir;
-  let source;
-  if (kitPath.length > 0) {
-    kitDir = kitPath;
-    source = "external";
-  } else if (repoPath.length > 0) {
-    kitDir = repoPath;
-    source = "repo";
-  } else {
-    // 两处都没有：没有可探测的目标，按仓库口径回 missing（不起子进程）
-    return { status: "missing", source: "repo", path: "", version: "" };
+  const probeThemisFn = typeof opts.probeThemis === "function" ? opts.probeThemis : probeThemis;
+  const probeQuizsFn = typeof opts.probeQuizs === "function" ? opts.probeQuizs : probeQuizs;
+  const bunExe = typeof opts.runtimePath === "string" && opts.runtimePath.length > 0
+    ? opts.runtimePath
+    : (process.env.THEMIS_BUN_EXE || "bun");
+
+  const searchSpecs = [];
+  if (typeof opts.serviceExe === "string" && opts.serviceExe.length > 0) {
+    searchSpecs.push({ source: "repo", commands: [[path.resolve(opts.serviceExe)]], dir: path.dirname(path.resolve(opts.serviceExe)) });
   }
-  const result = await probeKit(opts.pythonPath, kitDir, { timeoutMs });
-  if (!result.ok) return { status: "missing", source, path: "", version: "" };
-  return {
-    status: "ok",
-    source,
-    // kitDir 可能是相对路径：这里 resolve 成绝对路径，交给界面/后续直接可用
-    path: path.resolve(kitDir, "scripts", "pi_dispatch.py"),
-    version: result.version,
-  };
+  if (typeof opts.themisExe === "string" && opts.themisExe.length > 0) {
+    searchSpecs.push({ source: "external", commands: [[path.resolve(opts.themisExe)]], dir: path.dirname(path.resolve(opts.themisExe)) });
+  }
+  if (typeof opts.kitPath === "string" && opts.kitPath.length > 0) {
+    searchSpecs.push({
+      source: "external",
+      commands: themisCandidatesForTarget(opts.kitPath, bunExe),
+      dir: isFile(opts.kitPath) ? path.dirname(path.resolve(opts.kitPath)) : path.resolve(opts.kitPath),
+    });
+  }
+  if (typeof opts.repoPath === "string" && opts.repoPath.length > 0) {
+    searchSpecs.push({
+      source: "repo",
+      commands: themisCandidatesForTarget(opts.repoPath, bunExe),
+      dir: path.resolve(opts.repoPath),
+    });
+  }
+  if (!opts.kitPath && !opts.serviceExe && !opts.themisExe) {
+    const pathNames = process.platform === "win32" ? [["themis.exe"], ["themis"]] : [["themis"], ["themis.exe"]];
+    searchSpecs.push({ source: "repo", commands: pathNames, dir: "" });
+  }
+
+  let themis = { status: "missing", source: opts.kitPath ? "external" : "repo", path: "", version: "", command: [] };
+  let resolvedDir = "";
+  for (const spec of searchSpecs) {
+    for (const cmd of spec.commands) {
+      const res = await probeThemisFn(cmd, { timeoutMs });
+      if (res && res.ok) {
+        const displayPath = cmd.length > 1 ? cmd[1] : (res.path || cmd[0]);
+        themis = {
+          status: "ok",
+          source: spec.source,
+          path: displayPath,
+          version: res.version,
+          command: res.command || cmd,
+        };
+        resolvedDir = spec.dir || path.dirname(displayPath);
+        break;
+      }
+    }
+    if (themis.status === "ok") break;
+  }
+
+  let runtime = { status: "missing", source: opts.runtimePath ? "custom" : "auto", path: "", version: "", command: [] };
+  const quizsCommands = [];
+  if (typeof opts.runtimePath === "string" && opts.runtimePath.length > 0) {
+    quizsCommands.push({ source: "custom", cmd: [opts.runtimePath] });
+  }
+  if (resolvedDir) {
+    for (const cmd of quizsCandidatesForTarget(resolvedDir, bunExe)) {
+      quizsCommands.push({ source: "auto", cmd });
+    }
+  }
+  for (const name of process.platform === "win32" ? ["quizs.exe", "quizs"] : ["quizs", "quizs.exe"]) {
+    quizsCommands.push({ source: "auto", cmd: [name] });
+  }
+  for (const item of quizsCommands) {
+    const res = await probeQuizsFn(item.cmd, { timeoutMs });
+    if (res && res.ok) {
+      const displayPath = item.cmd.length > 1 ? item.cmd[1] : (res.path || item.cmd[0]);
+      runtime = {
+        status: "ok",
+        source: item.source,
+        path: displayPath,
+        version: res.version,
+        command: res.command || item.cmd,
+      };
+      break;
+    }
+  }
+
+  return { themis, runtime };
 }
 
 module.exports = {
-  PYTHON_INFO_CODE,
   KIT_VERSION_RE,
+  VERSION_RE,
   runProcess,
   checkRepo,
-  probePython,
-  probeKit,
-  detectPython,
-  detectKit,
+  probeThemis,
+  probeQuizs,
+  detectThemisRuntime,
 };

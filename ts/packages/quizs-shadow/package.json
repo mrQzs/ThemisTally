@@ -1,0 +1,17 @@
+{
+  "name": "@themis/quizs-shadow",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./boundary": "./src/boundary.ts",
+    "./carrier-comparison": "./src/carrier-comparison.ts",
+    "./evaluation": "./src/evaluation.ts",
+    "./experiment": "./src/experiment.ts",
+    "./npm-view-channel": "./src/npm-view-channel.ts"
+  },
+  "dependencies": {
+    "@themis/quizs-base": "workspace:*",
+    "@themis/quizs-contracts": "workspace:*",
+    "@themis/quizs-tools": "workspace:*"
+  }
+}

@@ -159,7 +159,7 @@ describe("第 3 片新路由都要会话（T17）", () => {
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "themis-ui-auth3-"));
     // 真执行器（本用例不起作业也不订阅，run() 不会被调用；jobRoutes 要的是 KernelRunner，eventRoutes 收 RunKernel）
-    runner = new KernelRunner({ repo: dir, python: process.execPath, kernel: join(dir, "no-such-kernel") });
+    runner = new KernelRunner({ repo: dir, commandPrefix: [process.execPath, join(dir, "no-such-kernel")] });
     const hub = new EventHub({ repo: dir, runner });
     const jobs = new JobTable();
     hubApp = createApp({
@@ -210,7 +210,7 @@ describe("第 7 片录入路由也要会话（T17）", () => {
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "themis-ui-auth7-"));
     // 真执行器（本用例不起作业，run() 不会被调用；jobRoutes 要的是 KernelRunner）
-    runner = new KernelRunner({ repo: dir, python: process.execPath, kernel: join(dir, "no-such-kernel") });
+    runner = new KernelRunner({ repo: dir, commandPrefix: [process.execPath, join(dir, "no-such-kernel")] });
     const jobs = new JobTable();
     entryApp = createApp({
       port: PORT,

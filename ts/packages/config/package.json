@@ -24,6 +24,8 @@
   },
   "dependencies": {
     "@themis/base": "workspace:*",
-    "@themis/dispatcher": "workspace:*"
+    "@themis/contracts": "workspace:*",
+    "@themis/dispatcher": "workspace:*",
+    "@themis/quizs-providers": "workspace:*"
   }
 }

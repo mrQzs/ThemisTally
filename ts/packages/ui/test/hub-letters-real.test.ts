@@ -7,12 +7,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunningService, REPO_ROOT, header, request, startService } from "./harness.ts";
+import { type RunningService, header, request, runCliSync, startService } from "./harness.ts";
 
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
-
-/** 八个收件人照 scripts/kit_roles.py 的 HUB_RECIPIENTS：new/ 在前的是协调人。 */
+/** 八个收件人照 HUB_RECIPIENTS：new/ 在前的是协调人。 */
 const OWNER = "站主";
 
 let dir = "";
@@ -23,7 +20,7 @@ let cookie = "";
 
 /** 经 CLI 直接跑内核（夹具的预备与逐字段比对用）。 */
 function cli(...args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(PYTHON, [KERNEL, "--repo", repo, ...args], { encoding: "utf8", timeout: 120_000 });
+  return runCliSync(repo, args);
 }
 
 /** 建一个 git 夹具仓库（.agent/ 忽略，信箱由各用例自己摆）。 */
@@ -93,7 +90,7 @@ afterEach(() => {
 });
 
 async function open(): Promise<void> {
-  service = await startService({ repo, assets, python: PYTHON, kernel: KERNEL, entry: "overrides", overrides: {} });
+  service = await startService({ repo, assets, entry: "overrides", overrides: {} });
   const nonce = service.handshake.bootstrap.split("/").pop() ?? "";
   const booted = await request(service.port, "GET", `/bootstrap/${nonce}`);
   expect(booted.status).toBe(302);

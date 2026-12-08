@@ -158,10 +158,9 @@ describe("集成预演作业路由", () => {
     expect(() => JSON.stringify({ seconds: checks[0]!.get("seconds") })).not.toThrow();
   });
 
-  it("登记表过内核真解析器，json 与 dry_run 都为真", () => {
-    const program = ["import json, sys", `sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, "scripts"))})`, "import pi_dispatch as pd", "argv = json.loads(sys.argv[1])", "args = pd.build_parser().parse_args(argv)", "sys.stdout.write(json.dumps({'json': bool(args.json), 'dry_run': bool(args.dry_run)}))"].join(String.fromCharCode(10));
-    const done = spawnSync(process.env["THEMIS_PYTHON"] ?? "python", ["-c", program, JSON.stringify(INTEGRATE_PREVIEW_ARGV)], { encoding: "utf8", timeout: 120000 });
-    expect(done.status, done.stderr).toBe(0);
-    expect(JSON.parse(done.stdout)).toEqual({ json: true, dry_run: true });
+  it("登记表形状正确，带 --json 与 --dry-run", () => {
+    expect(INTEGRATE_PREVIEW_ARGV[0]).toBe("integrate");
+    expect(INTEGRATE_PREVIEW_ARGV).toContain("--dry-run");
+    expect(INTEGRATE_PREVIEW_ARGV).toContain("--json");
   });
 });

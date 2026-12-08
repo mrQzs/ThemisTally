@@ -14,11 +14,7 @@ import { createApp, type App } from "../src/app.ts";
 import { CursorTable } from "../src/cursors.ts";
 import { KernelRunner } from "../src/kernel.ts";
 import { READ_ROUTE_ARGV, readRoutes } from "../src/readroutes.ts";
-import { REPO_ROOT } from "./harness.ts";
-import { envelopeOf, readReport, startApp, type StartedApp } from "./support.ts";
-
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
+import { startApp, envelopeOf, readReport, type StartedApp } from "./support.ts";
 
 /** providers 形状的一份 JSON（替身的 FAKE_KERNEL_JSON）：第一行带越界的 thinking 档位与计费方式、凭据形状的键；第二行是合法基线。 */
 const PROVIDERS_JSON = JSON.stringify({
@@ -54,7 +50,7 @@ interface RealApp {
 }
 
 async function startRealKernel(repo: string, assets: string): Promise<RealApp> {
-  const runner = new KernelRunner({ repo, python: PYTHON, kernel: KERNEL });
+  const runner = new KernelRunner({ repo });
   const app: App = createApp({
     port: 1,
     assets,

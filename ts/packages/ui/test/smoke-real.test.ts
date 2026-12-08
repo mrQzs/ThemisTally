@@ -8,10 +8,8 @@ import { createApp } from "../src/app.ts";
 import { KernelRunner } from "../src/kernel.ts";
 import { JobTable } from "../src/jobs.ts";
 import { smokeRoutes } from "../src/smokeroutes.ts";
-import { REPO_ROOT, TS_ROOT } from "./harness.ts";
+import { TS_ROOT } from "./harness.ts";
 
-const PYTHON = process.env["THEMIS_PYTHON"] ?? "python";
-const KERNEL = join(REPO_ROOT, "scripts", "pi_dispatch.py");
 let dir = "";
 let runner: KernelRunner | null = null;
 afterEach(async () => {
@@ -24,7 +22,7 @@ afterEach(async () => {
 describe("真内核 smoke 预览（只 dry-run）", () => {
   it("两步、max_seconds=2×timeout、notice 含会联网会花钱", async () => {
     dir = mkdtempSync(join(tmpdir(), "themis-smoke-real-"));
-    runner = new KernelRunner({ repo: TS_ROOT, python: PYTHON, kernel: KERNEL });
+    runner = new KernelRunner({ repo: TS_ROOT });
     const app = createApp({ port: 1, assets: dir, controlToken: "t".repeat(43), extraRoutes: smokeRoutes(runner, new JobTable()) });
     const boot = await app.fetch(new Request(`http://127.0.0.1:1/bootstrap/${app.issueBootstrap()}`, { headers: { host: "127.0.0.1:1" } }));
     const cookie = boot.headers.get("set-cookie")?.split(";")[0] ?? "";

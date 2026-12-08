@@ -28,7 +28,7 @@ async function start(overrides: { timeouts?: Readonly<Record<string, number>>; m
   const report = join(dir, "report.jsonl");
   writeFileSync(report, "");
   process.env["FAKE_KERNEL_REPORT"] = report;
-  const runner = new KernelRunner({ repo: TS_ROOT, python: process.execPath, kernel: FAKE, ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }), ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }) });
+  const runner = new KernelRunner({ repo: TS_ROOT, commandPrefix: [process.execPath, FAKE], ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }), ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }) });
   const hub = new EventHub({ repo: TS_ROOT, runner });
   const jobs = new JobTable();
   const timeouts = overrides.timeouts ?? {};
