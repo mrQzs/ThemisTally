@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { utcNow } from '@themis/base/clock';
 import { canonicalJson, decodeUtf8, parseJson } from '@themis/base/jcs';
 import { publishObject, readObject } from '@themis/base/objects';
@@ -413,6 +414,36 @@ export interface ControlDbOptions {
   readonly maxObjectBytes?: number;
 }
 
+export const LEGACY_UNATTRIBUTED_TASK_ID = '__legacy_unattributed__';
+
+export interface LegacyImportCorruptLine {
+  readonly lineNumber: number;
+  readonly rawLine: string;
+  readonly error: string;
+}
+
+export interface LegacyMailboxImportOptions {
+  readonly failOnCorrupt?: boolean;
+}
+
+export interface LegacyMailboxImportReport {
+  readonly importedTasks: number;
+  readonly importedEvents: number;
+  readonly importedMessages: number;
+  readonly corruptLines: number;
+  readonly warnings: readonly LegacyImportCorruptLine[];
+  readonly errors: readonly string[];
+}
+
+export interface ExpireAttemptLeaseResult {
+  readonly expired: boolean;
+  readonly taskId?: string;
+  readonly previousFence?: number;
+  readonly newFence?: number;
+  readonly stateVersionBefore?: number;
+  readonly stateVersionAfter?: number;
+}
+
 export class ControlDb {
   readonly db: Database;
   readonly dbPath: string;
@@ -566,17 +597,118 @@ export class ControlDb {
   }
 
   /**
+   * Atomically fence and abort an active attempt whose lease has expired without renewal (§8.5).
+   * Releases LEASED inbox rows BEFORE incrementing attempts.fence to satisfy FK(claim_attempt_id, task_id, claim_fence).
+   */
+  expireAttemptLease(params: {
+    attemptId: string;
+    nowMonoMs?: number;
+    actorPrincipal?: string;
+  }): ExpireAttemptLeaseResult {
+    const tx = this.db.transaction((): ExpireAttemptLeaseResult => {
+      const att = this.db
+        .prepare(`SELECT attempt_id, task_id, fence, status, lease_deadline_mono_ms FROM attempts WHERE attempt_id = ?`)
+        .get(params.attemptId) as
+        | Pick<AttemptRow, 'attempt_id' | 'task_id' | 'fence' | 'status' | 'lease_deadline_mono_ms'>
+        | undefined;
+      if (!att || (att.status !== 'ALLOCATED' && att.status !== 'STARTING' && att.status !== 'RUNNING')) {
+        return { expired: false };
+      }
+
+      const nowMono = params.nowMonoMs ?? Math.floor(performance.now());
+      if (nowMono < att.lease_deadline_mono_ms) {
+        return { expired: false };
+      }
+
+      this.db
+        .prepare(
+          `UPDATE inbox
+           SET status = 'READY', claim_attempt_id = NULL, claim_fence = NULL
+           WHERE claim_attempt_id = ? AND status = 'LEASED'`,
+        )
+        .run(att.attempt_id);
+
+      const attRes = this.db
+        .prepare(
+          `UPDATE attempts
+           SET fence = fence + 1, status = 'ABORTED'
+           WHERE attempt_id = ? AND status IN ('ALLOCATED', 'STARTING', 'RUNNING')`,
+        )
+        .run(att.attempt_id);
+      if (attRes.changes !== 1) {
+        return { expired: false };
+      }
+
+      const task = this.getTask(att.task_id);
+      if (!task) {
+        throw new Error(`Task not found for attempt ${att.attempt_id}: ${att.task_id}`);
+      }
+      const nowIso = utcNow();
+      const nextStateVersion = task.state_version + 1;
+      const taskRes = this.db
+        .prepare(
+          `UPDATE tasks
+           SET fence = fence + 1, state_version = state_version + 1, updated_at = ?
+           WHERE task_id = ? AND state_version = ?`,
+        )
+        .run(nowIso, task.task_id, task.state_version);
+      if (taskRes.changes !== 1) {
+        throw new Error(`Task state_version conflict during lease expiry for ${task.task_id}`);
+      }
+
+      this.db
+        .prepare(
+          `UPDATE launch_tickets
+           SET status = 'REVOKED'
+           WHERE attempt_id = ? AND status = 'ISSUED'`,
+        )
+        .run(att.attempt_id);
+
+      this.appendEvent({
+        taskId: task.task_id,
+        attemptId: att.attempt_id,
+        kind: 'attempt.lease_expired',
+        actorPrincipal: params.actorPrincipal ?? 'broker_kernel',
+        stateVersionBefore: task.state_version,
+        stateVersionAfter: nextStateVersion,
+        payload: {
+          attempt_id: att.attempt_id,
+          previous_fence: att.fence,
+          new_fence: att.fence + 1,
+          lease_deadline_mono_ms: att.lease_deadline_mono_ms,
+          observed_mono_ms: nowMono,
+        },
+        createdAt: nowIso,
+      });
+
+      return {
+        expired: true,
+        taskId: task.task_id,
+        previousFence: att.fence,
+        newFence: att.fence + 1,
+        stateVersionBefore: task.state_version,
+        stateVersionAfter: nextStateVersion,
+      };
+    });
+    return tx.immediate();
+  }
+
+  /**
    * Read-only import from legacy `.agent/mailbox` (`ledger/state.json`, `ledger/events.jsonl`, `inbox/<worker>/{new,cur}`)
    * per §17.3 when initializing a fresh control.db.
    */
-  importLegacyMailbox(mailboxDir: string, projectId: string): { importedTasks: number; importedEvents: number; importedMessages: number } {
+  importLegacyMailbox(
+    mailboxDir: string,
+    projectId: string,
+    options: LegacyMailboxImportOptions = {},
+  ): LegacyMailboxImportReport {
     const existing = this.db.prepare('SELECT COUNT(*) AS cnt FROM tasks').get() as { cnt: number };
     if (existing.cnt > 0) {
-      return { importedTasks: 0, importedEvents: 0, importedMessages: 0 };
+      return { importedTasks: 0, importedEvents: 0, importedMessages: 0, corruptLines: 0, warnings: [], errors: [] };
     }
     const statePath = join(mailboxDir, 'ledger', 'state.json');
     if (!existsSync(statePath)) {
-      return { importedTasks: 0, importedEvents: 0, importedMessages: 0 };
+      return { importedTasks: 0, importedEvents: 0, importedMessages: 0, corruptLines: 0, warnings: [], errors: [] };
     }
     const stateRaw = readFileSync(statePath, 'utf8');
     const parsedState = parseJson(stateRaw) as Record<string, unknown>;
@@ -589,6 +721,9 @@ export class ControlDb {
     let importedTasks = 0;
     let importedEvents = 0;
     let importedMessages = 0;
+    let corruptLines = 0;
+    const warnings: LegacyImportCorruptLine[] = [];
+    const errors: string[] = [];
 
     const tx = this.db.transaction(() => {
       const now = utcNow();
@@ -607,7 +742,7 @@ export class ControlDb {
       const knownTaskIds = new Set<string>();
       for (const [taskId, entry] of Object.entries(tasksNode)) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-        if (taskId === 'schema_version' || taskId === 'updated_at') continue;
+        if (taskId === 'schema_version' || taskId === 'updated_at' || taskId === LEGACY_UNATTRIBUTED_TASK_ID) continue;
         const legacyStatus = typeof entry['status'] === 'string' ? entry['status'] : 'active';
         const closedByOwner = entry['closed_by_owner'] === true;
         let status: TaskRow['status'] = 'READY';
@@ -657,18 +792,46 @@ export class ControlDb {
         importedTasks++;
       }
 
+      let unattributedEnsured = false;
+      const ensureUnattributedTask = (): string => {
+        if (!unattributedEnsured) {
+          const sentinelBinding = JSON.stringify({ source: 'legacy_import', sentinel: true });
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO tasks(task_id, project_id, phase, status, stage_revision, state_version, fence, rework_count, policy_sha256, current_binding_json, created_at, updated_at)
+               VALUES(?, ?, 'PLAN', 'CANCELLED', 1, 1, 0, 0, ?, ?, ?, ?)`,
+            )
+            .run(LEGACY_UNATTRIBUTED_TASK_ID, projectId, zeroSha, sentinelBinding, now, now);
+          unattributedEnsured = true;
+        }
+        return LEGACY_UNATTRIBUTED_TASK_ID;
+      };
+
       const eventsPath = join(mailboxDir, 'ledger', 'events.jsonl');
-      if (existsSync(eventsPath) && knownTaskIds.size > 0) {
-        const fallbackTaskId = knownTaskIds.values().next().value as string;
-        const lines = decodeUtf8(readFileSync(eventsPath)).split(/\r?\n/).filter((l) => l.trim().length > 0);
-        for (const line of lines) {
+      if (existsSync(eventsPath)) {
+        const rawLines = decodeUtf8(readFileSync(eventsPath)).split(/\r?\n/);
+        for (let idx = 0; idx < rawLines.length; idx++) {
+          const line = rawLines[idx]!;
+          if (line.trim().length === 0) continue;
+          const lineNumber = idx + 1;
           let ev: Record<string, unknown>;
           try {
-            ev = parseJson(line) as Record<string, unknown>;
-          } catch {
+            const parsed = parseJson(line);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              throw new Error('Expected JSON object');
+            }
+            ev = parsed as Record<string, unknown>;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            corruptLines++;
+            warnings.push({ lineNumber, rawLine: line.slice(0, 500), error: message });
+            errors.push(`events.jsonl:${lineNumber}: ${message}`);
             continue;
           }
-          const rawTask = typeof ev['task_id'] === 'string' && knownTaskIds.has(ev['task_id']) ? ev['task_id'] : fallbackTaskId;
+          const rawTask =
+            typeof ev['task_id'] === 'string' && knownTaskIds.has(ev['task_id'])
+              ? ev['task_id']
+              : ensureUnattributedTask();
           const kind = typeof ev['event'] === 'string' ? ev['event'] : 'legacy.event';
           const createdAt = typeof ev['at'] === 'string' ? ev['at'] : now;
           this.appendEvent({
@@ -680,11 +843,13 @@ export class ControlDb {
           });
           importedEvents++;
         }
+        if (options.failOnCorrupt && corruptLines > 0) {
+          throw new Error(`Legacy events.jsonl contains ${corruptLines} corrupt line(s): ${errors.join('; ')}`);
+        }
       }
 
       const inboxRoot = join(mailboxDir, 'inbox');
-      if (existsSync(inboxRoot) && knownTaskIds.size > 0) {
-        const fallbackTaskId = knownTaskIds.values().next().value as string;
+      if (existsSync(inboxRoot)) {
         for (const consumerEntry of readdirSync(inboxRoot, { withFileTypes: true })) {
           if (!consumerEntry.isDirectory()) continue;
           const consumerId = consumerEntry.name;
@@ -698,6 +863,7 @@ export class ControlDb {
               const body = { source: 'legacy_import', bucket, raw_markdown: content };
               const bodyJson = JSON.stringify(body);
               const bodySha = sha256Prefixed(bodyJson);
+              const targetTaskId = ensureUnattributedTask();
               const existsMsg = this.db.prepare('SELECT 1 FROM outbox WHERE msg_id = ?').get(msgId);
               if (!existsMsg) {
                 this.db
@@ -705,7 +871,7 @@ export class ControlDb {
                     `INSERT INTO outbox(msg_id, task_id, attempt_id, sender_id, consumer_id, source_kind, message_type, is_terminal, disposition, body_json, body_sha256, delivery_status, created_at)
                      VALUES(?, ?, NULL, 'legacy_import', ?, 'kernel', 'LEGACY_IMPORT', 0, NULL, ?, ?, 'DELIVERED', ?)`,
                   )
-                  .run(msgId, fallbackTaskId, consumerId, bodyJson, bodySha, now);
+                  .run(msgId, targetTaskId, consumerId, bodyJson, bodySha, now);
               }
               const inboxStatus = bucket === 'new' ? 'READY' : 'DEAD';
               this.db
@@ -713,7 +879,7 @@ export class ControlDb {
                   `INSERT OR IGNORE INTO inbox(consumer_id, msg_id, task_id, status, claim_attempt_id, claim_fence, acked_at)
                    VALUES(?, ?, ?, ?, NULL, NULL, NULL)`,
                 )
-                .run(consumerId, msgId, fallbackTaskId, inboxStatus);
+                .run(consumerId, msgId, targetTaskId, inboxStatus);
               importedMessages++;
             }
           }
@@ -722,6 +888,6 @@ export class ControlDb {
     });
 
     tx.immediate();
-    return { importedTasks, importedEvents, importedMessages };
+    return { importedTasks, importedEvents, importedMessages, corruptLines, warnings, errors };
   }
 }

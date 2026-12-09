@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   EXIT_BLOCKED, QUIZS_CANCELLED, QUIZS_DOWN_FILE, QUIZS_OUTPUT_STOP, QUIZS_STATE_DIR,
-  QUIZS_PREPARE_TIMEOUT, QUIZS_STATUS_TIMEOUT, QUIZS_DRAFT_TOOLS, QUIZS_WORKTREE_ROLES, ROSTER,
+  QUIZS_PREPARE_TIMEOUT, QUIZS_STATUS_TIMEOUT, ROSTER,
   type RosterSpec,
 } from "./constants.ts";
 import { type HubBindings, boundSpec } from "./bindings.ts";
@@ -42,11 +42,6 @@ const CR = String.fromCharCode(13);
 export function effectiveSpec(agent: string, _now: number, _hubRoot: string | null = null, bindings: HubBindings | null = null): [RosterSpec, string | null] {
   const listed = boundSpec(agent, bindings?.get(String((ROSTER[agent] as RosterSpec).role)));
   return [listed, null];
-}
-
-/** kit_hub.quizs_live_tree（第 241 轮）：这个岗位在 quizs 上走不走工作区模式：门禁一律走，合同端在原生组件与命令档案的程序都在时走。 */
-export function quizsLiveTree(role: string): boolean {
-  return QUIZS_WORKTREE_ROLES.includes(role) || (Object.hasOwn(QUIZS_DRAFT_TOOLS, role) && quizsWorktreeUnready() === null);
 }
 
 function isFile(path: string): boolean {

@@ -93,11 +93,6 @@ export const QUIZS_STATUS_TIMEOUT = 30;
 /** 第 148 轮：Quizs 的交差策略只认没用过的 plan（一份 plan 只给一个回合，用过再用按 USAGE 退出）：内核照环境给的那份每回合
  *  另写一份放进回合目录，plan_id 接上回合号。P2b 重放时同一份 plan 的第二个回合就起不来，才发现 */
 export const QUIZS_TURN_PLAN = "live-plan.json";
-/** 第 175 轮：交差策略是代码块那一种的 plan，内核把这个岗位给模型看的 schema（toolSchema，letter 是英文键）写进回合目录、用
- *  --final-schema 交给 Quizs：代码块的 JSON 不合 schema，Quizs 在回合里退回修一次（逐条写明哪里不合），修过仍不合或来不及修就原样交回，
- *  内核照旧复核（候选 #47）。审核端在 Quizs 上的头一个真回合（T045 一审）交差缺了三个键，内核整回合重交又花了 706 秒 */
-export const QUIZS_FINAL_SCHEMA = "final-schema.json";
-export const QUIZS_FENCED_POLICY = "fenced_json_final_once_v1";
 
 function isFile(path: string): boolean {
   try {

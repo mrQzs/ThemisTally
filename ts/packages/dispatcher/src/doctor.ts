@@ -11,7 +11,6 @@ import { type PyDict, type PyValue, dumps, loads } from "@themis/base/pyjson";
 import { isWithin, normCase, normcase, purePathStr, pyExists, pyResolve } from "@themis/base/pypath";
 import { cmpCodePoints, pyStrip } from "@themis/base/pyre";
 import { redactObj } from "@themis/base/secrets";
-import { pyWhich } from "@themis/base/pyshutil";
 import { KIT_SKILLS, SKILL_SOURCE_DIR, adapterDrift, claudeSkillTarget } from "./adapters.ts";
 import { sha256File } from "./evidence.ts";
 import { effectiveAutocrlf } from "./gitops.ts";
@@ -73,7 +72,6 @@ export async function cmdDoctor(args: DoctorArgs, out: PyOut, context: DoctorCon
   const [gitCode, gitOut, gitErr] = await runCapture(["git", "--version"]);
   facts.set("git", pyStrip(gitOut) || pyStrip(gitErr));
   if (gitCode !== 0) problems.push("git 不可用");
-  await plannerVersions(facts, notes);
   await quizsFacts(args, discoveredRepo, facts, problems, notes);
   repositoryFacts(args.repo, facts, problems, notes);
   doctorKit(discoveredRepo, effectiveKitRoot, facts, notes);
@@ -85,18 +83,6 @@ export async function cmdDoctor(args: DoctorArgs, out: PyOut, context: DoctorCon
   if (outPath !== null) writeTextMode(outPath, text + LF);
   out.print(text);
   return problems.length ? EXIT_FAIL : EXIT_OK;
-}
-
-/** PATH 上的 claude、codex 的版本（起不来时是空串）。 */
-async function plannerVersions(facts: PyDict, notes: string[]): Promise<void> {
-  let found = false;
-  for (const [tool, key] of [["claude", "claude_code"], ["codex", "codex"]] as const) {
-    const toolPath = pyWhich(tool);
-    if (!toolPath) continue;
-    facts.set(key, pyStrip((await runCapture([toolPath, "--version"], { timeout: 30 }))[1]));
-    found = true;
-  }
-  if (!found) notes.push("PATH 中没有 claude 或 codex（在规划端会话内运行时可忽略）");
 }
 
 /** quizs 二进制、原生组件（worktree-runner / worktree-fs / broker-pipe）、提供方路由与凭据检查。 */

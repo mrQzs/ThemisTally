@@ -36,10 +36,16 @@ const node=(script:string)=>()=>({file:process.execPath,args:['-e',script]});
 const respond=(...calls:ReturnType<typeof call>[]):FakeFixture=>({schema_version:'quizs.fake.v1',
   responses:[{model:'fake-v1',text:'',tool_calls:calls},{model:'fake-v1',text:'done'}]});
 
+const withWritableRoot=(runner:CommandRunner,writableRoot:string):CommandRunner=>({
+  ...runner,
+  run(command,options){return runner.run(command,{...options,writableRoot:options.writableRoot??writableRoot});},
+});
+
 async function run(fixture:FakeFixture,runner:CommandRunner,extra:{signal?:AbortSignal;onEvent?:(event:QuizsEvent,store:SessionStore)=>void;budgets?:Record<string,number>;
   limits?:OutputLimits;resume?:{fixture:FakeFixture;limits:OutputLimits};profile?:CommandProfile;tools?:string[];fs?:WorktreeFsBackend;formatRecoveryLimit?:number;
   commandDenialLimit?:number;inputs?:Record<string,string>;guard?:SecretGuard;files?:Record<string,string>;prepare?:(worktree:string)=>void}={}) {
-  const dir=mkdtempSync(join(tmpdir(),'quizs-worktree-')),worktree=join(dir,'worktree');
+  const dir=mkdtempSync(join(tmpdir(),'quizs-worktree-')),worktree=join(dir,'worktree'),writable=join(dir,'writable');
+  mkdirSync(writable,{recursive:true});
   execFileSync(gitExecutable,['init','-q',worktree],{env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'NUL'}});
   writeFileSync(join(worktree,'a.txt'),'a\n');
   for(const [name,text] of Object.entries(extra.files??{}))writeFileSync(join(worktree,name),text);
@@ -53,7 +59,7 @@ async function run(fixture:FakeFixture,runner:CommandRunner,extra:{signal?:Abort
   const turn=(fixture:FakeFixture,turnLimits:OutputLimits,resume:boolean)=>runTurn({store,permits,sessionId:'s',prompt:'task',system:'gate role',cwd:worktree,
     readonlyRoot:join(dir,'base'),provider:new FakeProvider(fixture),tools:extra.tools??['bash'],model:'fake-v1',thinking:'high',deadline:Date.now()+20000,testMode:true,resume,
     budgets:{tool_preview_bytes:16384,...extra.budgets},
-    worktree:{profile:extra.profile??profile,limits:turnLimits,runner,fs:extra.fs??nativeWorktreeFs(),formatRecoveryLimit:extra.formatRecoveryLimit??2,
+    worktree:{profile:extra.profile??profile,limits:turnLimits,runner:withWritableRoot(runner,writable),fs:extra.fs??nativeWorktreeFs(),formatRecoveryLimit:extra.formatRecoveryLimit??2,
       ...(extra.commandDenialLimit!==undefined?{commandDenialLimit:extra.commandDenialLimit}:{})},
     ...(extra.signal?{signal:extra.signal}:{}),
     onEvent:async(event:QuizsEvent)=>{assertQuizsEvent(event);events.push(event);extra.onEvent?.(event,store);}});
@@ -170,11 +176,12 @@ test('the output limits are bound into the stable context: a resume under other 
 
 test('an unknown worktree tool, and a preview too small for the envelope, are refused at entry',async()=>{
   for(const [tools,budgets,errorClass] of [[['mystery'],{tool_preview_bytes:16384},'UNSUPPORTED_TOOL'],[['bash'],{tool_preview_bytes:4096},'USAGE']] as const){
-    const dir=mkdtempSync(join(tmpdir(),'quizs-worktree-')),store=new SessionStore(join(dir,'session')),permits=new ProviderPermitStore(join(dir,'providers'));
+    const dir=mkdtempSync(join(tmpdir(),'quizs-worktree-')),writable=join(dir,'writable'),store=new SessionStore(join(dir,'session')),permits=new ProviderPermitStore(join(dir,'providers'));
+    mkdirSync(writable,{recursive:true});
     try{
       await assert.rejects(runTurn({store,permits,sessionId:'s',prompt:'task',system:'gate role',cwd:dir,readonlyRoot:join(dir,'base'),
         provider:new FakeProvider(respond()),tools:[...tools],model:'fake-v1',thinking:'high',deadline:Date.now()+20000,testMode:true,budgets,
-        worktree:{profile,limits,runner:nativeSpawnRunner(),fs:nativeWorktreeFs(),formatRecoveryLimit:2}}),{errorClass});
+        worktree:{profile,limits,runner:withWritableRoot(nativeSpawnRunner(),writable),fs:nativeWorktreeFs(),formatRecoveryLimit:2}}),{errorClass});
     }finally{permits.close();store.close();rmSync(dir,{recursive:true,force:true});}
   }
 });
@@ -345,16 +352,17 @@ test.skipIf(process.platform!=='win32'||!existsSync(join(nativeDirectory,'worktr
 });
 
 test('the format recovery bound is part of the stable context, so a resume under another bound is a new session',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'quizs-worktree-')),worktree=join(dir,'worktree');
+  const dir=mkdtempSync(join(tmpdir(),'quizs-worktree-')),worktree=join(dir,'worktree'),writable=join(dir,'writable');
+  mkdirSync(writable,{recursive:true});
   execFileSync(gitExecutable,['init','-q',worktree],{env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'NUL'}});
   const store=new SessionStore(join(dir,'session')),permits=new ProviderPermitStore(join(dir,'providers'));
   const base={store,permits,sessionId:'s',prompt:'task',system:'gate role',cwd:worktree,readonlyRoot:join(dir,'base'),
     provider:new FakeProvider(respond()),tools:['bash'],model:'fake-v1',thinking:'high' as const,deadline:Date.now()+20000,testMode:true,
     budgets:{tool_preview_bytes:16384}};
   try{
-    await runTurn({...base,worktree:{profile,limits,runner:nativeSpawnRunner(),fs:nativeWorktreeFs(),formatRecoveryLimit:2}});
+    await runTurn({...base,worktree:{profile,limits,runner:withWritableRoot(nativeSpawnRunner(),writable),fs:nativeWorktreeFs(),formatRecoveryLimit:2}});
     await assert.rejects(runTurn({...base,resume:true,
-      worktree:{profile,limits,runner:nativeSpawnRunner(),fs:nativeWorktreeFs(),formatRecoveryLimit:1}}),{errorClass:'SESSION_INCOMPATIBLE'});
+      worktree:{profile,limits,runner:withWritableRoot(nativeSpawnRunner(),writable),fs:nativeWorktreeFs(),formatRecoveryLimit:1}}),{errorClass:'SESSION_INCOMPATIBLE'});
   }finally{permits.close();store.close();rmSync(dir,{recursive:true,force:true});}
 });
 

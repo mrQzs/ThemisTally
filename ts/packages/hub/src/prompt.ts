@@ -17,7 +17,7 @@ import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths, stripChars } from "./audit.ts";
 import {
   BUDGET_STOP_ADVICE, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_COMPAT_NOTE, GATE_PITFALLS, HANDOFF_FIELD,
-  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_CONTRACT_NOTE, QUIZS_REPO_VIEW_ROLES, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT,
+  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_CONTRACT_NOTE, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT,
   TEMPLATE_READ_TRIES, VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, VITEST_WORKERS_NOTE,
 } from "./constants.ts";
 
@@ -27,7 +27,7 @@ import { KERNEL_ROOT, TEMPLATE_DIR, git, workspaceChanges } from "./kernel.ts";
 import { stageOf } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
-import { effectiveSpec, quizsLiveTree } from "./quizs.ts";
+import { effectiveSpec } from "./quizs.ts";
 import { gateFile, gatePattern, stageStatusTable, upstreamNotes } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
@@ -300,16 +300,11 @@ export function turnPrompt(
   error: PyValue = null, inputs: string | null = null, resume: PyValue = null, routingNote: PyValue = null, limit: number | null = null,
 ): string {
   rosterSpec(agent);
-  // 第 145 轮：按这一回合实际用的配置写（quizs 起不了退回 pi 时，交差段落也换成 deliver）
   const [listed] = effectiveSpec(agent, Math.floor(Date.now() / 1000), hub.root, hubBindings(hub.repo));
   // 第 241 轮：limit 是这一回合比名册短的时限（秒，当场重交的回合），“本回合时限”一行照它写
   const spec = limit === null ? listed : { ...listed, timeout: Math.min(listed.timeout ?? 1800, limit) };
-  // 第 198 轮：门禁在 quizs 上读写活的 worktree，输入用 root "inputs" 读（路径与快照里的写法相同：相对仓库）
-  const liveTree = spec.adapter === "quizs" && inputs !== null && quizsLiveTree(spec.role); // 第 241 轮：合同端有原生组件时也走
-  const snapshot = spec.adapter === "quizs" && inputs !== null && !liveTree; // 第 137 轮：quizs 读的是输入目录冻成的快照
-  const view = snapshot && QUIZS_REPO_VIEW_ROLES.includes(spec.role); // 第 156 轮：读仓库的岗位读的是整棵仓库，输入叠在上面
-  // 主工作区的路径一律换成输入里的那一份
-  const shown = (path: PyValue): string => (snapshot || liveTree ? snapshotPath(hub, path) : inputPath(hub, inputs, path));
+  // 全部岗位统一运行在 Quizs Broker v2 上，主工作区的路径统一写成相对仓库的 POSIX 路径
+  const shown = (path: PyValue): string => (inputs !== null ? snapshotPath(hub, path) : inputPath(hub, inputs, path));
   const role = spec.role;
   const taskDir = hub.taskDir(taskId);
   const parts: PyValue[] = ["# 本回合输入（内核）", "",
@@ -317,15 +312,9 @@ export function turnPrompt(
     `- 主任务：${pyStrValue(pyItem(ts, "task"))} ${pyStrValue(pyItem(ts, "title"))}`,
     `- 本回合的任务：${taskId}`,
     `- 工作目录：${purePathStr(workspace)}`, // 照 str(Path)：调用方传的路径没规整也一样
-    liveTree
-      ? "- 只读输入目录：内核这一回合复制的信箱、合同与执行证据，照相对仓库的原样摆放。用 `fs_read` / `fs_list` 读 `inputs/<相对仓库路径>`（例如 `inputs/.agent/...`），不能改；读写工作目录用 `src/<相对路径>`，写草稿产物用 `draft/<文件名>`"
-      : snapshot
-      ? (view
-        ? "- 只读视图：工作区文件用 `fs_read` / `fs_list` 读 `src/<相对仓库路径>`，内核复制的输入（信箱、合同与执行证据）用 `inputs/<相对仓库路径>` 读（例如 `inputs/.agent/...`），草稿产物用 `fs_write` / `fs_patch` 写进 `draft/<文件名>`"
-        : "- 只读输入目录：内核这一回合复制的输入（信箱、合同与执行证据）放在 `inputs/` 下，用 `fs_read` / `fs_list` 读 `inputs/<相对路径>`，草稿产物用 `fs_write` / `fs_patch` 写进 `draft/<文件名>`")
-      : inputs !== null
-        ? `- 只读输入目录：${purePathStr(inputs)}（内核这一回合复制的信箱、合同与执行证据，放在 inputs/ 下，用 fs_read / fs_list 读 inputs/.agent/… 路径；主工作区不改，依赖目录 ${DEPENDENCY_DIRS.map((dep) => purePathStr(hub.repo, dep)).join("、")} 只读）`
-        : `- 仓库主工作区（只读参考）：${hub.repo}`,
+    inputs !== null
+      ? `- 只读输入目录：内核这一回合复制的信箱、合同与执行证据，照相对仓库的原样摆放在 \`inputs/\` 下。用 \`fs_read\` / \`fs_list\` 读 \`inputs/<相对仓库路径>\`（例如 \`inputs/.agent/...\`），不能修改；工作区文件用 \`fs_read\` / \`fs_list\` 读 \`src/<相对路径>\`（依赖目录 ${DEPENDENCY_DIRS.map((dep) => purePathStr(hub.repo, dep)).join("、")} 只读），草稿产物写入 \`draft/<文件名>\``
+      : `- 仓库主工作区（只读参考）：${hub.repo}（工作区文件用 \`fs_read\` / \`fs_list\` 读 \`src/<相对路径>\`，草稿产物写入 \`draft/<文件名>\`）`,
     `- 你的 state.md：${shown(purePathStr(taskDir, "state.md"))}`,
     `- 你的 report.md：${shown(purePathStr(taskDir, "report.md"))}（内核按你的输出写）`];
   if (spec.timeout) {
@@ -369,9 +358,11 @@ export function turnPrompt(
   parts.push("", "## 新信", "", ...(letters.length ? letters : ["（没有新信）"]));
   if (role === "coordinator") coordinatorParts(hub, ts, letters, routingNote, parts, shown, taskDir);
   else workerParts(hub, ts, agent, taskId, workspace, parts, shown);
-  if ((snapshot || liveTree) && inputs !== null) parts.push(...snapshotManifest(inputs, view, liveTree, role));
+  if (inputs !== null) parts.push(...snapshotManifest(inputs, false, true, role));
+  else parts.push(...roleToolNote(role, spec));
+  const draftTools = (spec.tools ?? []).includes("fs_patch") ? "`fs_write` / `fs_patch`" : "`fs_write`";
   parts.push("", "## 交差（写入 draft 产物并调用 mail_send）", "",
-    "- 这一回合做完，先把本岗位的草稿产物通过 `fs_write` / `fs_patch` 写入 `draft/` 根目录：",
+    `- 这一回合做完，先把本岗位的草稿产物通过 ${draftTools} 写入 \`draft/\` 根目录：`,
     role === "coordinator"
       ? "  - `draft/coordinator-letters.json`（JSON 数组，含下发的信件）与 `draft/state.md`（进度断点）"
       : role === "planner"
@@ -394,42 +385,31 @@ export function outputSpec(role: string): string {
   return OUTPUT_SPECS[role === "coordinator" ? "coordinator" : role === "audit" ? "audit" : "worker"] as string;
 }
 
-/** 第 151 轮：quizs 回合的提示里列出快照里的文件，照输入目录的清单（INPUTS.json）；没有清单就不列。
- *  第 156 轮：仓库视图（view）里输入只是叠在仓库上的那一层，仓库自己的文件不列，照仓库路径直接读。
- *  第 198 轮：工作区模式（live）没有快照，列的是只读输入目录里的文件，读时加 root "inputs"；第 241 轮：后面接的工具说明照岗位（role）。 */
-export function snapshotManifest(inputs: string, view = false, live = false, role = "gate"): string[] {
+/** Quizs Broker v2 回合的只读输入清单与角色工具说明。 */
+export function snapshotManifest(inputs: string, _view = false, _live = true, role = "gate"): string[] {
   const index = readText(join(inputs, INPUTS_INDEX));
   if (!index) return [];
   const listing = loads(index);
   const files = pyIter(pyItem(listing, "files"));
-  if (live) return liveManifest(listing, files, role);
-  const lines = ["", "## 快照里的文件（内核）", ""];
-  const together = "- 互不依赖的读取放在同一条回复里一起发，不要一条回复只读一个文件。";
-  if (view) {
-    lines.splice(0, lines.length, "", "## 叠在仓库上的输入（内核）", "", `- 仓库自己的文件用 \`fs_read\` / \`fs_list\` 读 \`src/<路径>\`，不列在这里；下面是内核复制进 \`inputs/\` 的 ${files.length} 个文件（读 \`inputs/<路径>\`）。`,
-      together, ...files.slice(0, SNAPSHOT_MANIFEST_LIMIT).map((item) => `- inputs/${pyStrValue(pyItem(item, "path"))}（${pyPercentD(pyItem(item, "bytes"))} 字节）`));
-    if (files.length > SNAPSHOT_MANIFEST_LIMIT) lines.push(`- 另有 ${files.length - SNAPSHOT_MANIFEST_LIMIT} 个，用 fs_list 看 \`inputs/\`。`);
-  } else if (files.length <= SNAPSHOT_MANIFEST_LIMIT) {
-    lines.push(`- 一共 ${files.length} 个文件，都列在下面：\`fs_read\` 直接用 \`inputs/<路径>\` 读；清单之外的文件输入里没有，不用 \`fs_list\` 去找。`, together,
-      ...files.map((item) => `- inputs/${pyStrValue(pyItem(item, "path"))}（${pyPercentD(pyItem(item, "bytes"))} 字节）`));
-  } else {
-    const folders = new Map<string, [number, bigint]>();
-    for (const item of files) {
-      const path = pyStrValue(pyItem(item, "path"));
-      const folder = path.slice(0, Math.max(path.lastIndexOf("/"), 0)) || ".";
-      const [count, size] = folders.get(folder) ?? [0, 0n];
-      folders.set(folder, [count + 1, size + (pyItem(item, "bytes") as bigint)]);
-    }
-    lines.push(`- 一共 ${files.length} 个文件，下面按目录合计（目录里的文件名用 \`fs_list\` 看 \`inputs/<目录>\`）；清单之外的目录输入里没有。`, together,
-      ...[...folders].sort((a, b) => cmpCodePoints(a[0], b[0])).map(([folder, [count, size]]) => `- inputs/${folder}/（${count} 个文件，${size} 字节）`));
-  }
-  const skipped = pyItem(listing, "skipped");
-  if (pyTruthy(skipped)) lines.push(`- 另有 ${pyLenValue(skipped)} 个文件太大、没有复制进来，名单在 SKIPPED.md。`);
-  return lines;
+  return liveManifest(listing, files, role);
 }
 
-/** 第 198 轮：kit_hub.live_manifest：工作区模式的输入清单（门禁在 quizs 上）：只读输入目录里的文件，read、grep 加 root "inputs"、照清单的路径读。
- *  第 241 轮：合同端也走工作区模式，后面接它自己的工具说明（QUIZS_CONTRACT_NOTE：没有 bash，只写合同草稿）。 */
+function roleToolNote(role: string, spec?: RosterSpec): string[] {
+  if (role === "gate") return [...QUIZS_WORKTREE_NOTE];
+  if (role === "contract") return [...QUIZS_CONTRACT_NOTE];
+  const resolved = spec ?? Object.values(ROSTER).find((entry) => entry.role === role);
+  const tools = (resolved?.tools ?? ["fs_read", "fs_list", "fs_write", "state_record", "mail_send"]).map((tool) => `\`${tool}\``).join("、");
+  return [
+    "",
+    "## 这一回合的工具（Quizs Broker v2）",
+    "",
+    `- 可用工具：${tools}（无 \`fs_patch\`，无 \`bash_exec\`）。`,
+    "- 看文件用 `fs_read`、`fs_list`（工作区用 `src/<路径>`，只读输入用 `inputs/<路径>`，依赖目录用 `deps/<路径>`）；写产物用 `fs_write` 写入 `draft/<文件名>`，`src/` 一律只读不改。",
+    "- 可用 `state_record` 记录进度断点；交差时写入 `draft/` 产物并调用 `mail_send`。",
+  ];
+}
+
+/** 工作区的只读输入目录清单（Quizs Broker v2），后接本角色的工具说明。 */
 function liveManifest(listing: PyValue, files: PyValue[], role = "gate"): string[] {
   const lines = ["", "## 只读输入目录里的文件（内核）", "",
     `- 一共 ${files.length} 个文件${files.length <= SNAPSHOT_MANIFEST_LIMIT ? "，都列在下面" : `，下面列前 ${SNAPSHOT_MANIFEST_LIMIT} 个，别的用 fs_list 看 \`inputs/\``}：`
@@ -438,7 +418,7 @@ function liveManifest(listing: PyValue, files: PyValue[], role = "gate"): string
     ...files.slice(0, SNAPSHOT_MANIFEST_LIMIT).map((item) => `- inputs/${pyStrValue(pyItem(item, "path"))}（${pyPercentD(pyItem(item, "bytes"))} 字节）`)];
   const skipped = pyItem(listing, "skipped");
   if (pyTruthy(skipped)) lines.push(`- 另有 ${pyLenValue(skipped)} 个文件太大、没有复制进来，名单在 SKIPPED.md（也在只读输入目录里）。`);
-  return [...lines, ...(role === "contract" ? QUIZS_CONTRACT_NOTE : QUIZS_WORKTREE_NOTE)];
+  return [...lines, ...roleToolNote(role)];
 }
 
 function coordinatorParts(

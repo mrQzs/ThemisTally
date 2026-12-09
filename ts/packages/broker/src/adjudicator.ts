@@ -13,7 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { utcNow } from '@themis/base/clock';
 import { canonicalJson, decodeUtf8, parseJson } from '@themis/base/jcs';
@@ -41,6 +41,7 @@ import {
   type V2ToolResultEnvelope,
 } from '@themis/contracts/quizs/v2-tools';
 import { windowsCommandLine, type ResolvedCommand } from '@themis/quizs-tools/command-policy';
+import type { CommandRunOptions } from '@themis/quizs-tools/worktree-tools';
 import { createNativeCommandRunner } from '@themis/quizs-tools/native-command-runner';
 import type { NativeJobLimits } from '@themis/quizs-tools/native-job-limits';
 import { createNativeWorktreeFs, type WorktreeFsBackend } from '@themis/quizs-tools/native-worktree-fs';
@@ -76,10 +77,19 @@ const BUILTIN_PROTECTED_PATTERNS = [
   '**/AGENTS.override.md',
   '**/CLAUDE.md',
   '**/CLAUDE.local.md',
-  'scripts/pi_dispatch.py',
-  'scripts/dispatch-pi.sh',
   'scripts/kernel-impl.json',
 ];
+
+const PROTECTED_SEGMENTS = new Set(['.git', '.agent', '.claude', '.codex', '.pi', '.agents']);
+
+const GIT_CONFIG_KEYS = new Set([
+  'core.autocrlf',
+  'core.eol',
+  'core.safecrlf',
+  'core.symlinks',
+  'core.ignorecase',
+  'core.precomposeunicode',
+]);
 
 const KERNEL_TS_PROTECTED_PATTERNS = [
   'ts/package.json',
@@ -121,6 +131,36 @@ const SECRET_ENV_NAMES = new Set([
   'QUIZ_WORKER_TOKEN',
   'QUIZS_WORKER_TOKEN',
 ]);
+
+const STRIPPED_CHILD_ENV_NAMES = new Set([
+  ...SECRET_ENV_NAMES,
+  'NODE_OPTIONS',
+  'BUN_OPTIONS',
+  'PYTHONHOME',
+  'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'PYTHONUSERBASE',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+]);
+
+function isForbiddenChildEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return STRIPPED_CHILD_ENV_NAMES.has(upper) || upper.endsWith('_API_KEY');
+}
+
+const MAIL_SEND_ALLOWED_RECIPIENTS: Readonly<Record<V2Role, readonly string[]>> = {
+  dispatcher: ['planner-opus', 'contract-glm', 'gate-sonnet', 'audit-sonnet', 'exec-step', 'jev-judge'],
+  planner: ['womovie-c8'],
+  contractor: ['womovie-c8'],
+  'gate-pre': ['womovie-c8', 'exec-step'],
+  'gate-post': ['womovie-c8', 'exec-step'],
+  auditor: ['womovie-c8', 'exec-step'],
+  executor: ['womovie-c8', 'gate-sonnet', 'audit-sonnet'],
+  jev: ['womovie-c8'],
+};
 
 const RESERVED_WINDOWS_NAMES = new Set([
   'CON',
@@ -183,11 +223,14 @@ export interface AttemptContext {
   readonly launchManifestSha256: string;
   readonly roots: AttemptRoots;
   readonly turnDeadlineMonoMs: number;
+  readonly abortController?: AbortController;
   readonly protectKernelTs?: boolean;
   readonly requireRoleSchemaValidation?: boolean;
   readonly knownSecrets?: readonly string[];
   readonly providerStateDir?: string;
 }
+
+type RegisteredAttemptContext = AttemptContext & { readonly abortController: AbortController };
 
 class WorkspaceCasConflictError extends Error {
   constructor() {
@@ -371,6 +414,21 @@ function clipUtf8Prefix(buf: Buffer, maxBytes: number): Buffer {
   return buf.subarray(0, cut);
 }
 
+function containsSecret(text: string, knownSecrets: readonly string[]): boolean {
+  for (const name of SECRET_ENV_NAMES) {
+    const envVal = process.env[name];
+    if (envVal && envVal.length >= 6 && text.includes(envVal)) {
+      return true;
+    }
+  }
+  for (const sec of knownSecrets) {
+    if (sec && sec.length >= 6 && text.includes(sec)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function stripSecrets(text: string, knownSecrets: readonly string[]): string {
   let out = text;
   for (const name of SECRET_ENV_NAMES) {
@@ -418,7 +476,8 @@ export class BrokerAdjudicator {
   readonly #worktreeFs: WorktreeFsBackend | null;
   readonly #worktreeFsExe: string | undefined;
   readonly #worktreeRunnerExe: string | undefined;
-  readonly #attempts = new Map<string, AttemptContext>();
+  readonly #attempts = new Map<string, RegisteredAttemptContext>();
+  readonly #abortedAttempts = new Map<string, 'lease_expired' | 'cancelled' | 'shutdown'>();
   readonly #authenticatedAttempts = new Map<string, { boundPeerId: string; peer: PeerIdentity }>();
   readonly #attemptToolLocks = new Map<string, Promise<void>>();
   readonly #readCursors = new Map<string, FsReadCursorState>();
@@ -439,11 +498,25 @@ export class BrokerAdjudicator {
   }
 
   registerAttempt(ctx: AttemptContext): void {
-    this.#attempts.set(ctx.manifest.attempt_id, ctx);
+    const attemptId = ctx.manifest.attempt_id;
+    this.#abortedAttempts.delete(attemptId);
+    this.#attempts.set(attemptId, {
+      ...ctx,
+      abortController: ctx.abortController ?? new AbortController(),
+    });
+  }
+
+  abortAttempt(attemptId: string, reason: 'lease_expired' | 'cancelled' | 'shutdown'): void {
+    this.#abortedAttempts.set(attemptId, reason);
+    const ctx = this.#attempts.get(attemptId);
+    if (ctx && !ctx.abortController.signal.aborted) {
+      ctx.abortController.abort(new Error(`Attempt aborted: ${reason}`));
+    }
   }
 
   unregisterAttempt(attemptId: string): void {
     this.#attempts.delete(attemptId);
+    this.#abortedAttempts.delete(attemptId);
     this.#authenticatedAttempts.delete(attemptId);
     this.#attemptToolLocks.delete(attemptId);
     const readIds = this.#attemptReadCursors.get(attemptId);
@@ -526,11 +599,19 @@ export class BrokerAdjudicator {
       throw new RpcHandlerError(-32001, 'Invalid bootstrap parameters', { code: 'AUTH_REQUIRED' }, true);
     }
 
-    const peerPid = peer.clientPid ?? (typeof pid === 'number' ? pid : 0);
-    const peerStart = peer.processStartId ?? (typeof processStartId === 'string' ? processStartId : 'unknown');
-    if (peer.clientPid !== null && typeof pid === 'number' && pid !== peer.clientPid) {
+    if (peer.clientPid === null || !Number.isInteger(peer.clientPid) || peer.clientPid <= 0) {
+      throw new RpcHandlerError(
+        -32001,
+        'OS peer identity is unverified',
+        { code: 'AUTH_REQUIRED', reason: 'IPC_PEER_UNVERIFIED' },
+        true,
+      );
+    }
+    if (typeof pid === 'number' && pid !== peer.clientPid) {
       throw new RpcHandlerError(-32001, 'Bootstrap PID does not match OS peer identity', { code: 'AUTH_REQUIRED' }, true);
     }
+    const peerPid = peer.clientPid;
+    const peerStart = peer.processStartId ?? (typeof processStartId === 'string' ? processStartId : 'unknown');
     const boundPeerId = `${peerPid}:${peerStart}`;
 
     const consumed = consumeLaunchTicket(this.#controlDb, {
@@ -547,6 +628,9 @@ export class BrokerAdjudicator {
     const ctx = this.#attempts.get(attemptId);
     if (!ctx) {
       throw new RpcHandlerError(-32001, 'Attempt context not registered', { code: 'AUTH_REQUIRED' }, true);
+    }
+    if (this.#abortedAttempts.has(attemptId) || ctx.abortController.signal.aborted) {
+      throw new RpcHandlerError(-32001, 'Attempt has been aborted', { code: 'STATE_CONFLICT' }, true);
     }
 
     const nowMono = Math.floor(performance.now());
@@ -600,12 +684,12 @@ export class BrokerAdjudicator {
     if (!bound) {
       throw new RpcHandlerError(-32001, 'Connection not bootstrapped', { code: 'AUTH_REQUIRED' }, true);
     }
-    if (peer.clientPid !== bound.peer.clientPid || peer.processStartId !== bound.peer.processStartId) {
+    if (peer.clientPid === null || peer.clientPid !== bound.peer.clientPid || peer.processStartId !== bound.peer.processStartId) {
       throw new RpcHandlerError(-32001, 'Peer identity does not match attempt binding', { code: 'AUTH_REQUIRED' }, true);
     }
   }
 
-  private assertActiveAttempt(params: Record<string, unknown>, peer: PeerIdentity): { ctx: AttemptContext; attempt: AttemptRow } {
+  private assertActiveAttempt(params: Record<string, unknown>, peer: PeerIdentity): { ctx: RegisteredAttemptContext; attempt: AttemptRow } {
     const attemptId = params['attempt_id'];
     const epoch = params['kernel_epoch'];
     const fence = params['fence'];
@@ -620,6 +704,12 @@ export class BrokerAdjudicator {
     const attempt = this.#controlDb.getAttempt(attemptId);
     if (!ctx || !attempt) {
       throw new RpcHandlerError(-32002, 'Attempt not found', { code: 'STATE_CONFLICT' });
+    }
+    const abortReason = this.#abortedAttempts.get(attemptId);
+    if (abortReason !== undefined || ctx.abortController.signal.aborted) {
+      const code = abortReason === 'lease_expired' ? 'LEASE_EXPIRED' : 'CANCELLED';
+      const rpcCode = abortReason === 'lease_expired' ? -32003 : -32002;
+      throw new RpcHandlerError(rpcCode, `Attempt aborted (${abortReason ?? 'cancelled'})`, { code });
     }
     if (attempt.fence !== fence) {
       throw new RpcHandlerError(-32002, 'Stale fence', { code: 'STALE_FENCE' });
@@ -960,6 +1050,13 @@ export class BrokerAdjudicator {
         return `Access to protected path "${normalizedLogicalPath}" is denied`;
       }
     }
+    const relSegs = relPath === '' ? [] : relPath.split('/');
+    for (const seg of relSegs) {
+      const lowerSeg = seg.toLowerCase();
+      if (PROTECTED_SEGMENTS.has(lowerSeg) || lowerSeg.startsWith('.env')) {
+        return `Access to protected path "${normalizedLogicalPath}" is denied`;
+      }
+    }
     for (const rule of ctx.manifest.deny_rules) {
       const matched =
         matchPosixGlob(rule, normalizedLogicalPath) ||
@@ -1006,12 +1103,17 @@ export class BrokerAdjudicator {
     return null;
   }
 
-  private async readBytesSafe(rootDir: string, relPath: string, useWorktreeFs: boolean): Promise<{ bytes: Buffer; sha256: string } | { errorCode: V2ToolResultCode; message: string }> {
+  private async readBytesSafe(
+    rootDir: string,
+    relPath: string,
+    useWorktreeFs: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ bytes: Buffer; sha256: string } | { errorCode: V2ToolResultCode; message: string }> {
     if (useWorktreeFs && this.#worktreeFs) {
       try {
         const res = await this.#worktreeFs.run(
           { operation: 'read', root: rootDir, path: relPath },
-          { signal: new AbortController().signal, deadlineMonotonicMs: performance.now() + 30_000 },
+          { signal: signal ?? new AbortController().signal, deadlineMonotonicMs: performance.now() + 30_000 },
         );
         const b64 = res['content_base64'];
         if (typeof b64 !== 'string') {
@@ -1045,7 +1147,7 @@ export class BrokerAdjudicator {
   }
 
   private async executeFsRead(
-    ctx: AttemptContext,
+    ctx: RegisteredAttemptContext,
     attempt: AttemptRow,
     callId: string,
     args: FsReadArgs,
@@ -1098,7 +1200,7 @@ export class BrokerAdjudicator {
     }
 
     const useWorktreeFs = this.#worktreeFs !== null && parsed.root !== 'draft';
-    const readRes = await this.readBytesSafe(rootDir, parsed.relPath, useWorktreeFs);
+    const readRes = await this.readBytesSafe(rootDir, parsed.relPath, useWorktreeFs, ctx.abortController.signal);
     if ('errorCode' in readRes) {
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,
@@ -1126,6 +1228,23 @@ export class BrokerAdjudicator {
 
     const eol = detectEol(bytes);
     const fullText = bytes.toString('utf8');
+    if (containsSecret(fullText, ctx.knownSecrets ?? [])) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.fs_read.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, path: parsed.normalized, reason: 'SECRET_DETECTED' },
+      });
+      return this.makeErrorEnvelope(
+        callId,
+        'POLICY_DENIED',
+        false,
+        'SECRET_DETECTED: File content contains a protected secret',
+        seq,
+        { reason: 'SECRET_DETECTED' },
+      );
+    }
     // §10.2: empty file -> total_lines=0, start_line=0, end_line=0, content=""
     if (bytes.byteLength === 0) {
       const seq = this.#controlDb.appendEvent({
@@ -2127,7 +2246,7 @@ export class BrokerAdjudicator {
   }
 
   private async executeBashExec(
-    ctx: AttemptContext,
+    ctx: RegisteredAttemptContext,
     attempt: AttemptRow,
     meta: {
       callId: string;
@@ -2150,7 +2269,7 @@ export class BrokerAdjudicator {
         payload: { call_id: callId, runner_profile: args.runner_profile },
       });
       const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `Unknown runner_profile "${args.runner_profile}"`, seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }
 
@@ -2163,21 +2282,35 @@ export class BrokerAdjudicator {
         payload: { call_id: callId, runner_profile: args.runner_profile, reason: 'script_forbidden' },
       });
       const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `runner_profile "${args.runner_profile}" does not allow script execution`, seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }
 
     const cwdParsed = parseLogicalPath(args.cwd ?? 'build/', true);
-    if (!cwdParsed.ok || !['src', 'build', 'tmp'].includes(cwdParsed.root)) {
+    if (!cwdParsed.ok || !['build', 'tmp'].includes(cwdParsed.root)) {
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,
         attemptId: attempt.attempt_id,
         kind: 'tool.bash_exec.denied',
         actorPrincipal: `worker:${attempt.worker_id}`,
-        payload: { call_id: callId, cwd: args.cwd },
+        payload: { call_id: callId, cwd: args.cwd, reason: cwdParsed.ok ? 'cwd root forbidden' : cwdParsed.reason },
       });
-      const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, 'bash_exec cwd must be within src/, build/, or tmp/', seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, 'bash_exec cwd must be within build/ or tmp/', seq);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
+      return env;
+    }
+
+    const cwdDenied = this.isDenied(ctx, cwdParsed.normalized, cwdParsed.relPath);
+    if (cwdDenied !== null) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.bash_exec.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, cwd: cwdParsed.normalized, reason: cwdDenied },
+      });
+      const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, cwdDenied, seq);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }
 
@@ -2191,7 +2324,7 @@ export class BrokerAdjudicator {
         payload: { call_id: callId, cwd: args.cwd },
       });
       const env = this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, `Logical root "${cwdParsed.root}" is unconfigured`, seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }
     mkdirSync(cwdRootDir, { recursive: true });
@@ -2205,10 +2338,11 @@ export class BrokerAdjudicator {
         payload: { call_id: callId, reason: safeCwd.reason },
       });
       const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, safeCwd.reason, seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }
     mkdirSync(safeCwd.fullPath, { recursive: true });
+    const writableRoot = realpathSync(cwdRootDir);
 
     const remainingMs = Math.floor(ctx.turnDeadlineMonoMs - performance.now() - 5000);
     const effectiveTimeout = Math.min(
@@ -2226,12 +2360,26 @@ export class BrokerAdjudicator {
         payload: { call_id: callId, remaining_ms: remainingMs },
       });
       const env = this.makeErrorEnvelope(callId, 'BUDGET_EXCEEDED', false, 'Insufficient remaining turn budget for bash_exec', seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
+      return env;
+    }
+
+    const parsedProfile = this.parseCommandProfile(profile);
+    if (!parsedProfile.ok) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.bash_exec.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, reason: parsedProfile.reason },
+      });
+      const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, parsedProfile.reason, seq);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }
 
     // Resolve command + clean environment
-    const resolvedCmd = this.resolveRunnerInvocation(profile, args);
+    const resolvedCmd = this.resolveRunnerInvocation(profile, args, parsedProfile.gitConfig);
     if (!resolvedCmd.ok) {
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,
@@ -2241,8 +2389,15 @@ export class BrokerAdjudicator {
         payload: { call_id: callId, reason: resolvedCmd.reason },
       });
       const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, resolvedCmd.reason, seq);
-      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env);
+      this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
+    }
+
+    if (this.#abortedAttempts.has(attempt.attempt_id) || ctx.abortController.signal.aborted) {
+      const abortReason = this.#abortedAttempts.get(attempt.attempt_id);
+      const code = abortReason === 'lease_expired' ? 'LEASE_EXPIRED' : 'CANCELLED';
+      const rpcCode = abortReason === 'lease_expired' ? -32003 : -32002;
+      throw new RpcHandlerError(rpcCode, `Attempt aborted (${abortReason ?? 'cancelled'})`, { code });
     }
 
     // Record RUNNING row BEFORE spawn per §9.5
@@ -2253,15 +2408,42 @@ export class BrokerAdjudicator {
       )
       .run(attempt.attempt_id, meta.acceptedResponseId, meta.callIndex, meta.operationKey, meta.argsSha, utcNow());
 
+    const profileEnv: Record<string, string> = {};
+    if (parsedProfile.pathEntries.length > 0) {
+      profileEnv['PATH'] = parsedProfile.pathEntries.join(delimiter);
+    }
+    if (parsedProfile.cacheRoot !== null) {
+      profileEnv['npm_config_cache'] = join(parsedProfile.cacheRoot, 'npm');
+      profileEnv['BUN_INSTALL_CACHE_DIR'] = join(parsedProfile.cacheRoot, 'bun');
+      profileEnv['npm_config_update_notifier'] = 'false';
+      profileEnv['npm_config_fund'] = 'false';
+      profileEnv['npm_config_audit'] = 'false';
+    }
+    if (resolvedCmd.isGit) {
+      profileEnv['GIT_CONFIG_NOSYSTEM'] = '1';
+      profileEnv['GIT_CONFIG_GLOBAL'] = process.platform === 'win32' ? 'NUL' : '/dev/null';
+      profileEnv['GIT_TERMINAL_PROMPT'] = '0';
+      profileEnv['GIT_ATTR_NOSYSTEM'] = '1';
+    }
+
     const cleanEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       if (v === undefined) continue;
-      if (SECRET_ENV_NAMES.has(k.toUpperCase()) || k.toUpperCase().endsWith('_API_KEY')) continue;
+      if (isForbiddenChildEnvName(k)) continue;
       cleanEnv[k] = v;
+    }
+    for (const [pk, pv] of Object.entries(profileEnv)) {
+      const upperPk = pk.toUpperCase();
+      for (const existingKey of Object.keys(cleanEnv)) {
+        if (existingKey.toUpperCase() === upperPk) {
+          delete cleanEnv[existingKey];
+        }
+      }
+      cleanEnv[pk] = pv;
     }
     if (profile.env_allowlist) {
       for (const [k, v] of Object.entries(profile.env_allowlist)) {
-        if (!SECRET_ENV_NAMES.has(k.toUpperCase())) cleanEnv[k] = v;
+        if (!isForbiddenChildEnvName(k)) cleanEnv[k] = v;
       }
     }
     cleanEnv['PYTHONDONTWRITEBYTECODE'] = '1';
@@ -2280,147 +2462,182 @@ export class BrokerAdjudicator {
     const stderrChunks: Buffer[] = [];
     let totalBytes = 0;
 
+    const cmdAbort = new AbortController();
+    const onAttemptAbort = () => {
+      cmdAbort.abort(ctx.abortController.signal.reason);
+    };
+    if (ctx.abortController.signal.aborted) {
+      cmdAbort.abort(ctx.abortController.signal.reason);
+    } else {
+      ctx.abortController.signal.addEventListener('abort', onAttemptAbort, { once: true });
+    }
+
     const useNativeRunner =
       process.platform === 'win32' && this.#worktreeRunnerExe !== undefined && existsSync(this.#worktreeRunnerExe);
 
-    if (useNativeRunner && this.#worktreeRunnerExe) {
-      const absExe = this.resolveAbsoluteWindowsExe(resolvedCmd.executable);
-      if (!absExe) {
-        const seq = this.#controlDb.appendEvent({
-          taskId: attempt.task_id,
-          attemptId: attempt.attempt_id,
-          kind: 'tool.bash_exec.error',
-          actorPrincipal: `worker:${attempt.worker_id}`,
-          payload: { call_id: callId, reason: `Cannot resolve absolute executable for ${resolvedCmd.executable}` },
-        });
-        const env = this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, `Executable "${resolvedCmd.executable}" not found`, seq);
-        this.#controlDb.db
-          .prepare(`UPDATE tool_calls SET status = 'FAILED', result_json = ? WHERE attempt_id = ? AND operation_key = ?`)
-          .run(JSON.stringify(env), attempt.attempt_id, meta.operationKey);
-        return env;
-      }
+    try {
+      if (useNativeRunner && this.#worktreeRunnerExe) {
+        const absExe = this.resolveAbsoluteWindowsExe(resolvedCmd.executable);
+        if (!absExe) {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.bash_exec.error',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, reason: `Cannot resolve absolute executable for ${resolvedCmd.executable}` },
+          });
+          const env = this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, `Executable "${resolvedCmd.executable}" not found`, seq);
+          this.#controlDb.db
+            .prepare(`UPDATE tool_calls SET status = 'FAILED', result_json = ? WHERE attempt_id = ? AND operation_key = ?`)
+            .run(JSON.stringify(env), attempt.attempt_id, meta.operationKey);
+          return env;
+        }
 
-      const runnerEnv: Record<string, string> = {
-        PYTHONDONTWRITEBYTECODE: '1',
-        NoDefaultCurrentDirectoryInExePath: '1',
-      };
-      if (profile.env_allowlist) {
-        for (const [k, v] of Object.entries(profile.env_allowlist)) {
-          if (!SECRET_ENV_NAMES.has(k.toUpperCase()) && !k.toUpperCase().endsWith('_API_KEY')) {
-            runnerEnv[k] = v;
+        const runnerEnv: Record<string, string> = {
+          ...profileEnv,
+          PYTHONDONTWRITEBYTECODE: '1',
+          NoDefaultCurrentDirectoryInExePath: '1',
+        };
+        if (profile.env_allowlist) {
+          for (const [k, v] of Object.entries(profile.env_allowlist)) {
+            if (!isForbiddenChildEnvName(k)) {
+              runnerEnv[k] = v;
+            }
           }
         }
-      }
-      const rawLimits = (profile.job_limits ?? {}) as Record<string, unknown>;
-      const jobLimits: NativeJobLimits = {
-        activeProcessLimit:
-          typeof rawLimits['activeProcessLimit'] === 'number' && rawLimits['activeProcessLimit'] > 0
-            ? rawLimits['activeProcessLimit']
-            : Math.max(1, ctx.manifest.limits.pids_limit),
-        memoryLimitBytes:
-          typeof rawLimits['memoryLimitBytes'] === 'number' && rawLimits['memoryLimitBytes'] > 0
-            ? rawLimits['memoryLimitBytes']
-            : Math.max(1024 * 1024, ctx.manifest.limits.memory_limit_bytes),
-        basis:
-          typeof rawLimits['basis'] === 'string' && /^[A-Za-z0-9._:/,=+-]{1,128}$/.test(rawLimits['basis'])
-            ? rawLimits['basis']
-            : 'tt-v2-broker',
-        ...(typeof rawLimits['diskSoftLimitBytes'] === 'number' &&
-        typeof rawLimits['diskReserveBytes'] === 'number'
-          ? {
-              diskSoftLimitBytes: rawLimits['diskSoftLimitBytes'],
-              diskReserveBytes: rawLimits['diskReserveBytes'],
-            }
-          : {}),
-      };
+        const rawLimits = (profile.job_limits ?? {}) as Record<string, unknown>;
+        const jobLimits: NativeJobLimits = {
+          activeProcessLimit:
+            typeof rawLimits['activeProcessLimit'] === 'number' && rawLimits['activeProcessLimit'] > 0
+              ? rawLimits['activeProcessLimit']
+              : Math.max(1, ctx.manifest.limits.pids_limit),
+          memoryLimitBytes:
+            typeof rawLimits['memoryLimitBytes'] === 'number' && rawLimits['memoryLimitBytes'] > 0
+              ? rawLimits['memoryLimitBytes']
+              : Math.max(1024 * 1024, ctx.manifest.limits.memory_limit_bytes),
+          basis:
+            typeof rawLimits['basis'] === 'string' && /^[A-Za-z0-9._:/,=+-]{1,128}$/.test(rawLimits['basis'])
+              ? rawLimits['basis']
+              : 'tt-v2-broker',
+          ...(typeof rawLimits['diskSoftLimitBytes'] === 'number' &&
+          typeof rawLimits['diskReserveBytes'] === 'number'
+            ? {
+                diskSoftLimitBytes: rawLimits['diskSoftLimitBytes'],
+                diskReserveBytes: rawLimits['diskReserveBytes'],
+              }
+            : {}),
+        };
 
-      const command: ResolvedCommand = {
-        program: 'node',
-        application: absExe,
-        argv: [absExe, ...resolvedCmd.argv],
-        commandLine: windowsCommandLine([absExe, ...resolvedCmd.argv]),
-        environment: runnerEnv,
-      };
-      const runner = createNativeCommandRunner(this.#worktreeRunnerExe, jobLimits);
-      const outcome = await runner.run(command, {
-        cwd: safeCwd.fullPath,
-        signal: new AbortController().signal,
-        deadlineMonotonicMs: performance.now() + effectiveTimeout,
-        onOutput: (stream, chunk) => {
-          if (totalBytes + chunk.byteLength > maxLogBytes) {
-            logComplete = false;
-            const room = Math.max(0, maxLogBytes - totalBytes);
-            if (room > 0) {
-              (stream === 'stdout' ? stdoutChunks : stderrChunks).push(Buffer.from(chunk.subarray(0, room)));
-            }
-            totalBytes = maxLogBytes;
-            return 'stop';
-          }
-          totalBytes += chunk.byteLength;
-          (stream === 'stdout' ? stdoutChunks : stderrChunks).push(Buffer.from(chunk));
-          return 'continue';
-        },
-      });
-      rawExitCode = outcome.exit_code;
-      timedOut = outcome.ended === 'deadline';
-      if (outcome.ended === 'output_limit') logComplete = false;
-      if (outcome.isolation_state === 'isolation_unrestored') {
-        isolationUnrestored = true;
-        if (outcome.started) unknownOutcome = true;
-      }
-    } else {
-      await new Promise<void>((resolveDone) => {
-        const child = spawn(resolvedCmd.executable, resolvedCmd.argv, {
+        const command: ResolvedCommand = {
+          program: 'node',
+          application: absExe,
+          argv: [absExe, ...resolvedCmd.argv],
+          commandLine: windowsCommandLine([absExe, ...resolvedCmd.argv]),
+          environment: runnerEnv,
+        };
+        const runner = createNativeCommandRunner(this.#worktreeRunnerExe, jobLimits);
+        const runOptions: CommandRunOptions & { writableRoot?: string } = {
           cwd: safeCwd.fullPath,
-          env: cleanEnv,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true,
-        });
-        let settled = false;
-        const timer = setTimeout(() => {
-          timedOut = true;
-          try {
-            child.kill();
-          } catch {
-            // ignore
-          }
-        }, effectiveTimeout);
-
-        const onChunk = (target: Buffer[], chunk: Buffer) => {
-          if (totalBytes + chunk.byteLength > maxLogBytes) {
-            logComplete = false;
-            const room = Math.max(0, maxLogBytes - totalBytes);
-            if (room > 0) target.push(Buffer.from(chunk.subarray(0, room)));
-            totalBytes = maxLogBytes;
+          writableRoot,
+          signal: cmdAbort.signal,
+          deadlineMonotonicMs: performance.now() + effectiveTimeout,
+          onOutput: (stream, chunk) => {
+            if (totalBytes + chunk.byteLength > maxLogBytes) {
+              logComplete = false;
+              const room = Math.max(0, maxLogBytes - totalBytes);
+              if (room > 0) {
+                (stream === 'stdout' ? stdoutChunks : stderrChunks).push(Buffer.from(chunk.subarray(0, room)));
+              }
+              totalBytes = maxLogBytes;
+              return 'stop';
+            }
+            totalBytes += chunk.byteLength;
+            (stream === 'stdout' ? stdoutChunks : stderrChunks).push(Buffer.from(chunk));
+            return 'continue';
+          },
+        };
+        const outcome = await runner.run(command, runOptions);
+        rawExitCode = outcome.exit_code;
+        timedOut = outcome.ended === 'deadline';
+        if (outcome.ended === 'cancelled' && signalName === null) signalName = 'SIGKILL';
+        if (outcome.ended === 'output_limit') logComplete = false;
+        if (outcome.isolation_state === 'isolation_unrestored') {
+          isolationUnrestored = true;
+          if (outcome.started) unknownOutcome = true;
+        }
+      } else {
+        await new Promise<void>((resolveDone) => {
+          const child = spawn(resolvedCmd.executable, resolvedCmd.argv, {
+            cwd: safeCwd.fullPath,
+            env: cleanEnv,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          let settled = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
             try {
-              child.kill();
+              child.kill('SIGKILL');
             } catch {
               // ignore
             }
-            return;
-          }
-          totalBytes += chunk.byteLength;
-          target.push(Buffer.from(chunk));
-        };
+          }, effectiveTimeout);
 
-        child.stdout.on('data', (c: Buffer) => onChunk(stdoutChunks, c));
-        child.stderr.on('data', (c: Buffer) => onChunk(stderrChunks, c));
-        child.on('error', () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          rawExitCode = null;
-          resolveDone();
+          const onCmdAbort = () => {
+            if (settled) return;
+            signalName = 'SIGKILL';
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          };
+          if (cmdAbort.signal.aborted) {
+            onCmdAbort();
+          } else {
+            cmdAbort.signal.addEventListener('abort', onCmdAbort, { once: true });
+          }
+
+          const onChunk = (target: Buffer[], chunk: Buffer) => {
+            if (totalBytes + chunk.byteLength > maxLogBytes) {
+              logComplete = false;
+              const room = Math.max(0, maxLogBytes - totalBytes);
+              if (room > 0) target.push(Buffer.from(chunk.subarray(0, room)));
+              totalBytes = maxLogBytes;
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            totalBytes += chunk.byteLength;
+            target.push(Buffer.from(chunk));
+          };
+
+          child.stdout.on('data', (c: Buffer) => onChunk(stdoutChunks, c));
+          child.stderr.on('data', (c: Buffer) => onChunk(stderrChunks, c));
+          child.on('error', () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            cmdAbort.signal.removeEventListener('abort', onCmdAbort);
+            rawExitCode = null;
+            resolveDone();
+          });
+          child.on('close', (code, sig) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            cmdAbort.signal.removeEventListener('abort', onCmdAbort);
+            rawExitCode = code;
+            signalName = sig ?? signalName;
+            resolveDone();
+          });
         });
-        child.on('close', (code, sig) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          rawExitCode = code;
-          signalName = sig;
-          resolveDone();
-        });
-      });
+      }
+    } finally {
+      ctx.abortController.signal.removeEventListener('abort', onAttemptAbort);
     }
 
     if (isolationUnrestored) {
@@ -2528,10 +2745,59 @@ export class BrokerAdjudicator {
     return null;
   }
 
+  private parseCommandProfile(
+    profile: V2RunnerProfileSpec,
+  ): { ok: true; pathEntries: string[]; cacheRoot: string | null; gitConfig: Array<[string, string]> } | { ok: false; reason: string } {
+    const cp = profile.command_profile;
+    if (!cp) {
+      return { ok: true, pathEntries: [], cacheRoot: null, gitConfig: [] };
+    }
+    const pathEntries: string[] = [];
+    if (cp['pathEntries'] !== undefined) {
+      if (!Array.isArray(cp['pathEntries'])) {
+        return { ok: false, reason: 'command_profile.pathEntries must be an array' };
+      }
+      for (const entry of cp['pathEntries']) {
+        if (typeof entry !== 'string') {
+          return { ok: false, reason: 'command_profile.pathEntries must contain only strings' };
+        }
+        if (entry.trim().length > 0) {
+          pathEntries.push(entry);
+        }
+      }
+    }
+    let cacheRoot: string | null = null;
+    if (cp['cacheRoot'] !== undefined && cp['cacheRoot'] !== null) {
+      if (typeof cp['cacheRoot'] !== 'string') {
+        return { ok: false, reason: 'command_profile.cacheRoot must be a string' };
+      }
+      if (cp['cacheRoot'].trim().length > 0) {
+        cacheRoot = cp['cacheRoot'];
+      }
+    }
+    const gitConfig: Array<[string, string]> = [];
+    if (cp['gitConfig'] !== undefined && cp['gitConfig'] !== null) {
+      if (typeof cp['gitConfig'] !== 'object' || Array.isArray(cp['gitConfig'])) {
+        return { ok: false, reason: 'command_profile.gitConfig must be an object' };
+      }
+      for (const [key, value] of Object.entries(cp['gitConfig'] as Record<string, unknown>)) {
+        if (!GIT_CONFIG_KEYS.has(key)) {
+          return { ok: false, reason: `Disallowed command_profile.gitConfig key "${key}"` };
+        }
+        if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/u.test(value)) {
+          return { ok: false, reason: `Invalid command_profile.gitConfig value for "${key}"` };
+        }
+        gitConfig.push([key, value]);
+      }
+    }
+    return { ok: true, pathEntries, cacheRoot, gitConfig };
+  }
+
   private resolveRunnerInvocation(
     profile: V2RunnerProfileSpec,
     args: BashExecArgs,
-  ): { ok: true; executable: string; argv: string[] } | { ok: false; reason: string } {
+    gitConfig: ReadonlyArray<readonly [string, string]>,
+  ): { ok: true; executable: string; argv: string[]; isGit: boolean } | { ok: false; reason: string } {
     const exe = profile.executable ?? (
       profile.kind === 'bun'
         ? process.execPath
@@ -2545,16 +2811,19 @@ export class BrokerAdjudicator {
                 ? 'powershell.exe'
                 : 'sh'
     );
+    const exeBase = basename(exe).toLowerCase();
+    const isGit = profile.kind === 'git-ro' || exeBase === 'git' || exeBase === 'git.exe';
+    const gitConfigArgv = isGit ? gitConfig.flatMap(([k, v]) => ['-c', `${k}=${v}`]) : [];
 
     if (args.script !== undefined) {
       if (profile.kind === 'powershell-clean') {
-        return { ok: true, executable: exe, argv: ['-NoProfile', '-NonInteractive', '-Command', args.script] };
+        return { ok: true, executable: exe, argv: ['-NoProfile', '-NonInteractive', '-Command', args.script], isGit };
       }
       if (profile.kind === 'posix-sh') {
-        return { ok: true, executable: exe, argv: ['-c', args.script] };
+        return { ok: true, executable: exe, argv: ['-c', args.script], isGit };
       }
       if (profile.kind === 'python') {
-        return { ok: true, executable: exe, argv: ['-I', '-B', '-X', 'utf8', '-c', args.script] };
+        return { ok: true, executable: exe, argv: ['-I', '-B', '-X', 'utf8', '-c', args.script], isGit };
       }
       return { ok: false, reason: `runner_profile kind "${profile.kind}" does not support script` };
     }
@@ -2576,7 +2845,8 @@ export class BrokerAdjudicator {
       return {
         ok: true,
         executable: exe,
-        argv: ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', ...argv],
+        argv: ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', ...gitConfigArgv, ...argv],
+        isGit: true,
       };
     }
 
@@ -2585,6 +2855,7 @@ export class BrokerAdjudicator {
         ok: true,
         executable: exe,
         argv: ['-I', '-B', '-X', 'utf8', '-m', 'pytest', '-p', 'no:cacheprovider', ...argv],
+        isGit: false,
       };
     }
 
@@ -2593,10 +2864,11 @@ export class BrokerAdjudicator {
         ok: true,
         executable: exe,
         argv: ['-I', '-B', '-X', 'utf8', ...argv],
+        isGit: false,
       };
     }
 
-    return { ok: true, executable: exe, argv: [...argv] };
+    return { ok: true, executable: exe, argv: [...gitConfigArgv, ...argv], isGit };
   }
 
   private executeStateRecord(
@@ -2660,6 +2932,43 @@ export class BrokerAdjudicator {
     const { callId, args } = meta;
     const now = utcNow();
 
+    if (args.to === attempt.worker_id || args.to === ctx.manifest.worker_name) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.mail_send.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, to: args.to, reason: 'self_send_forbidden' },
+      });
+      return {
+        result: this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `Self-send to "${args.to}" is not permitted`, seq),
+        state_version: this.#controlDb.latestTaskStateVersion(attempt.task_id),
+        event_seq: seq,
+      };
+    }
+
+    const allowedRecipients = MAIL_SEND_ALLOWED_RECIPIENTS[ctx.manifest.role] ?? [];
+    if (!allowedRecipients.includes(args.to)) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.mail_send.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, role: ctx.manifest.role, to: args.to, reason: 'recipient_route_forbidden' },
+      });
+      return {
+        result: this.makeErrorEnvelope(
+          callId,
+          'POLICY_DENIED',
+          false,
+          `Role "${ctx.manifest.role}" is not permitted to send mail to "${args.to}"`,
+          seq,
+        ),
+        state_version: this.#controlDb.latestTaskStateVersion(attempt.task_id),
+        event_seq: seq,
+      };
+    }
+
     // Verify evidence_ids exist and belong to task/attempt
     for (const evId of args.evidence_ids) {
       const ev = this.#controlDb.db
@@ -2698,9 +3007,15 @@ export class BrokerAdjudicator {
         this.#controlDb.db
           .prepare(
             `INSERT INTO outbox(msg_id, task_id, attempt_id, sender_id, consumer_id, source_kind, message_type, is_terminal, disposition, body_json, body_sha256, delivery_status, created_at)
-             VALUES(?, ?, ?, ?, ?, 'worker', ?, 0, NULL, ?, ?, 'DELIVERED', ?)`,
+             VALUES(?, ?, ?, ?, ?, 'worker', ?, 0, NULL, ?, ?, 'PENDING', ?)`,
           )
           .run(msgId, attempt.task_id, attempt.attempt_id, ctx.manifest.worker_name, args.to, args.kind, bodyJson, sha256Prefixed(bodyJson), now);
+        this.#controlDb.db
+          .prepare(
+            `INSERT INTO inbox(consumer_id, msg_id, task_id, status, claim_attempt_id, claim_fence, acked_at)
+             VALUES(?, ?, ?, 'READY', NULL, NULL, NULL)`,
+          )
+          .run(args.to, msgId, attempt.task_id);
         seq = this.#controlDb.appendEvent({
           taskId: attempt.task_id,
           attemptId: attempt.attempt_id,
@@ -2713,7 +3028,7 @@ export class BrokerAdjudicator {
           { accepted: true, terminal: false, msg_id: msgId, receipt_id: null, event_seq: seq },
           seq,
         );
-        this.recordToolCallRow(attempt.attempt_id, meta, 'TRANSACTIONAL', 'SUCCEEDED', env);
+        this.recordToolCallRow(attempt.attempt_id, meta, 'TRANSACTIONAL', 'SUCCEEDED', env, 'mail_send');
       });
       tx.immediate();
       return {
@@ -2957,6 +3272,28 @@ export class BrokerAdjudicator {
       if (ctx.manifest.role === 'executor' && args.candidate_manifest_sha256 === null) {
         return 'executor DELIVERED mail_send requires candidate_manifest_sha256';
       }
+      let auditorReviewObj: Record<string, unknown> | null = null;
+      if (ctx.manifest.role === 'auditor' && ctx.requireRoleSchemaValidation !== false) {
+        const reviewRaw = readDraft('review.json');
+        if (reviewRaw === null) {
+          return 'Missing required draft/review.json for auditor terminal mail_send';
+        }
+        let parsedReview: unknown;
+        try {
+          parsedReview = parseJson(reviewRaw);
+        } catch {
+          return 'review.json is invalid JSON';
+        }
+        if (parsedReview === null || typeof parsedReview !== 'object' || Array.isArray(parsedReview)) {
+          return 'review.json must be a JSON object';
+        }
+        const reviewRec = parsedReview as Record<string, unknown>;
+        const conclusion = reviewRec['conclusion'];
+        if (conclusion !== '通过' && conclusion !== '返工') {
+          return 'review.json must contain an explicit conclusion ("通过" or "返工")';
+        }
+        auditorReviewObj = reviewRec;
+      }
       const schemaFile = ROLE_TO_HUB_SCHEMA[ctx.manifest.role];
       if (schemaFile && ctx.requireRoleSchemaValidation !== false) {
         const schemaPath = join(this.#hubSchemasDir, schemaFile);
@@ -3022,18 +3359,10 @@ export class BrokerAdjudicator {
               const contractMd = readDraft('contract.md');
               if (contractMd !== null) extra['contract_md'] = contractMd;
             } else if (ctx.manifest.role === 'auditor') {
-              const reviewRaw = readDraft('review.json');
-              let reviewObj: Record<string, unknown> = {};
-              if (reviewRaw !== null) {
-                try {
-                  reviewObj = parseJson(reviewRaw) as Record<string, unknown>;
-                } catch {
-                  return 'review.json is invalid JSON';
-                }
-              }
-              letter['结论'] = typeof reviewObj['conclusion'] === 'string' ? reviewObj['conclusion'] : '通过';
-              letter['退回'] = typeof reviewObj['return_to'] === 'string' ? reviewObj['return_to'] : '无';
-              letter['阻塞项'] = typeof reviewObj['blockers'] === 'string' ? reviewObj['blockers'] : '无';
+              const reviewObj = auditorReviewObj!;
+              letter['结论'] = reviewObj['conclusion'];
+              letter['退回'] = typeof reviewObj['return_to'] === 'string' && reviewObj['return_to'].trim().length > 0 ? reviewObj['return_to'].trim() : '无';
+              letter['阻塞项'] = typeof reviewObj['blockers'] === 'string' && reviewObj['blockers'].trim().length > 0 ? reviewObj['blockers'].trim() : '无';
             }
             const payload = {
               letter,
@@ -3075,17 +3404,19 @@ export class BrokerAdjudicator {
     effectClass: 'READ_ONLY' | 'CONTENT_CAS' | 'TRANSACTIONAL' | 'EXTERNAL',
     status: 'SUCCEEDED' | 'FAILED' | 'UNKNOWN',
     envelope: V2ToolResultEnvelope,
+    toolName: V2ToolName = 'mail_send',
   ): void {
     this.#controlDb.db
       .prepare(
         `INSERT INTO tool_calls(attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at)
-         VALUES(?, ?, ?, ?, 'mail_send', ?, ?, ?, ?, ?)`,
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         attemptId,
         meta.acceptedResponseId,
         meta.callIndex,
         meta.operationKey,
+        toolName,
         meta.argsSha,
         effectClass,
         status,

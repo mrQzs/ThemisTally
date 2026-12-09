@@ -9,6 +9,7 @@ import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { writeText } from "../src/evidence.ts";
 import { collect } from "../src/collect.ts";
 import { Repo } from "../src/repo.ts";
+import { quizsReadiness } from "../src/run-quizs.ts";
 import { cmdStatus } from "../src/status.ts";
 import { writeSummary } from "../src/summary.ts";
 
@@ -263,5 +264,28 @@ describe("run-quizs brokerSummary -> collect / writeSummary / status regression"
     writeFileSync(join(runDir, "observations.json"), JSON.stringify({}), "utf8");
 
     expect(() => writeSummary(runDir, new Repo(repoDir), { reportScreen: () => null })).toThrow(PyCrash);
+  });
+
+  it("P2-13: quizsReadiness rejects QUIZS_FENCED_POLICY (fenced_json) and only accepts broker_v2 / v2_mail_send", async () => {
+    const mailbox = join(repoDir, ".agent", "mailbox");
+    const liveDir = join(mailbox, "quizs-live", "stepfun");
+    mkdirSync(liveDir, { recursive: true });
+    writeFileSync(join(liveDir, "plan.json"), JSON.stringify({ plan_id: "p1", turn_timeout_ms: 120_000, final_response_reserve_ms: 10_000 }), "utf8");
+    writeFileSync(join(liveDir, "profile.json"), JSON.stringify({ id: "stepfun-cn-step-plan" }), "utf8");
+    writeFileSync(join(liveDir, "qualification.json"), JSON.stringify({}), "utf8");
+
+    const fakeQuizs = join(root, "fake-quizs-status.mjs");
+    writeFileSync(
+      fakeQuizs,
+      `console.log(JSON.stringify({ state: "ready", profile: { model: "step-5", thinking: ["high"], valid_until: "2100-01-01T00:00:00Z" }, plan: { final_response_policy: "fenced_json", expires_at_ms: 4102444800000 }, certificate: { expires_at_ms: 4102444800000 } }));\n`,
+      "utf8",
+    );
+    const executor = new Map<string, PyValue>([
+      ["provider", "stepfun"],
+      ["model", "step-5"],
+      ["thinking", "high"],
+    ]);
+    const [problems] = await quizsReadiness([process.execPath, fakeQuizs], executor, mailbox, repoDir, new Map());
+    expect(problems.some((p) => p.includes("fenced_json") && p.includes("broker_v2"))).toBe(true);
   });
 });

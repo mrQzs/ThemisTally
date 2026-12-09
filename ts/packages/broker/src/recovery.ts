@@ -118,6 +118,7 @@ export interface RecoveryReport {
   readonly recoveredAttempts: number;
   readonly lostAttempts: number;
   readonly unknownAttempts: number;
+  readonly reconciledToolCalls: number;
 }
 
 export async function runStartupRecovery(
@@ -148,6 +149,40 @@ export async function runStartupRecovery(
     let recoveredAttempts = 0;
     let lostAttempts = 0;
     let unknownAttempts = 0;
+    let reconciledToolCalls = 0;
+
+    const reconcileAttemptToolCalls = (attemptId: string, taskId: string, now: string): void => {
+      const unknownResultJson = JSON.stringify({
+        code: 'RESULT_UNKNOWN',
+        reason: 'KERNEL_RECOVERY_INTERRUPTED',
+        recovered_at: now,
+        kernel_epoch: kernelEpoch,
+      });
+      const res = controlDb.db
+        .prepare(
+          `UPDATE tool_calls
+           SET status = 'UNKNOWN', result_json = ?
+           WHERE attempt_id = ? AND status = 'RUNNING'`,
+        )
+        .run(unknownResultJson, attemptId);
+      const count = Number(res.changes);
+      if (count > 0) {
+        reconciledToolCalls += count;
+        controlDb.appendEvent({
+          taskId,
+          attemptId,
+          kind: 'recovery.tool_calls_unknown',
+          actorPrincipal: 'kernel_recovery',
+          payload: {
+            kernel_epoch: kernelEpoch,
+            attempt_id: attemptId,
+            count,
+            reason: 'KERNEL_RECOVERY_INTERRUPTED',
+          },
+          createdAt: now,
+        });
+      }
+    };
 
     for (const attempt of openAttempts) {
       const startedObs = controlDb.db
@@ -166,6 +201,7 @@ export async function runStartupRecovery(
       const cleanupStatus: 'COMPLETE' | 'UNKNOWN' = cleanupComplete ? 'COMPLETE' : 'UNKNOWN';
 
       const tx = controlDb.db.transaction(() => {
+        reconcileAttemptToolCalls(attempt.attempt_id, attempt.task_id, now);
         const existingExit = controlDb.db
           .prepare(`SELECT 1 FROM process_observations WHERE attempt_id = ? AND kind = 'EXITED'`)
           .get(attempt.attempt_id);
@@ -333,6 +369,24 @@ export async function runStartupRecovery(
       tx.immediate();
     }
 
+    const strayToolAttempts = controlDb.db
+      .prepare(
+        `SELECT DISTINCT tc.attempt_id, a.task_id
+         FROM tool_calls tc
+         JOIN attempts a ON a.attempt_id = tc.attempt_id
+         WHERE tc.status = 'RUNNING' AND a.status IN ('FINALIZED', 'LOST', 'ABORTED')`,
+      )
+      .all() as Array<{ attempt_id: string; task_id: string }>;
+    if (strayToolAttempts.length > 0) {
+      const nowStray = utcNow();
+      const strayTx = controlDb.db.transaction(() => {
+        for (const row of strayToolAttempts) {
+          reconcileAttemptToolCalls(row.attempt_id, row.task_id, nowStray);
+        }
+      });
+      strayTx.immediate();
+    }
+
     if (options.rebuildFiles !== false) {
       rebuildProjections(controlDb, repoRoot);
     }
@@ -344,6 +398,7 @@ export async function runStartupRecovery(
       recoveredAttempts,
       lostAttempts,
       unknownAttempts,
+      reconciledToolCalls,
     };
   } catch (error) {
     await lock.release();

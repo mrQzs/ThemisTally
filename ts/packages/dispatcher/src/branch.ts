@@ -108,7 +108,7 @@ export function candidateCommit(repo: Repo, runDir: string, meta: PyValue, verdi
     const rebuilt = treeFromPatch(repo.root, baseSha(), path.join(runDir, "candidate.patch"), runDir, pyGet(meta, "git_autocrlf"));
     if (rebuilt !== tree) throw new DispatchError("候选树对象已丢失，且补丁重建结果不一致");
   }
-  const prefix = options.rework ? "pi-rework" : "pi";
+  const prefix = options.rework ? "themis-rework" : "themis";
   const name = options.name || defaultBranchName(prefix, meta);
   if (git(["check-ref-format", "--branch", name], repo.root).status !== 0) throw new DispatchError(`分支名不合法：${name}`, EXIT_USAGE);
   const existing = git(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], repo.root);
@@ -129,8 +129,8 @@ export function candidateCommit(repo: Repo, runDir: string, meta: PyValue, verdi
   const lines = [
     subjectOf(meta, title),
     "",
-    `Pi-Dispatch-Attempt: ${pyStrValue(pyItem(meta, "attempt_id"))}`,
-    `Pi-Executor: ${pyStrValue(pyGet(executor, "provider"))}/${pyStrValue(pyGet(executor, "model"))} (thinking ${pyStrValue(pyGet(executor, "thinking"))})`,
+    `Themis-Dispatch-Attempt: ${pyStrValue(pyItem(meta, "attempt_id"))}`,
+    `Themis-Executor: ${pyStrValue(pyGet(executor, "provider"))}/${pyStrValue(pyGet(executor, "model"))} (thinking ${pyStrValue(pyGet(executor, "thinking"))})`,
     `Candidate-Tree: ${pyStrValue(tree)}`,
     `Verdict: ${pyStrValue(verdict)}`,
   ];

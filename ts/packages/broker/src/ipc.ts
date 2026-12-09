@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { parseJson } from '@themis/base/jcs';
@@ -332,11 +332,144 @@ export class WindowsPipeBrokerServer implements BrokerIpcEndpoint {
   }
 }
 
+interface PosixPeerVerifier {
+  verify(fd: number): PeerIdentity | null;
+  close(): void;
+}
+
+const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+function readLinuxProcStartId(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rparen = stat.lastIndexOf(')');
+    if (rparen === -1) return null;
+    const fields = stat.slice(rparen + 2).trim().split(/\s+/);
+    // Field 1-2 are pid & comm; field 3 is state (fields[0]); field 22 is starttime (fields[19]).
+    const startTicks = fields[19];
+    return startTicks && /^[0-9]+$/.test(startTicks) ? `linux-proc:${pid}:${startTicks}` : null;
+  } catch {
+    return null;
+  }
+}
+
+async function createPosixPeerVerifier(): Promise<PosixPeerVerifier | null> {
+  if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
+    return null;
+  }
+  try {
+    const ffi = await import('bun:ffi');
+    const T = ffi.FFIType;
+
+    if (process.platform === 'linux') {
+      const libs = ['libc.so.6', 'libc.so'];
+      let libc: ReturnType<typeof ffi.dlopen> | null = null;
+      for (const lib of libs) {
+        try {
+          libc = ffi.dlopen(lib, {
+            getsockopt: { args: [T.i32, T.i32, T.i32, T.ptr, T.ptr], returns: T.i32 },
+          });
+          break;
+        } catch {
+          // try next libc name
+        }
+      }
+      if (!libc) return null;
+      const sym = libc.symbols as unknown as {
+        getsockopt(fd: number, level: number, optname: number, optval: Uint8Array, optlen: Uint32Array): number;
+      };
+      const solSocket = process.arch === 'mips' || process.arch === 'mipsel' ? 0xffff : 1;
+      const soPeercred =
+        process.arch === 'mips' || process.arch === 'mipsel'
+          ? 0x1011
+          : process.arch === 'ppc64'
+            ? 21
+            : 17;
+
+      return {
+        verify(fd: number): PeerIdentity | null {
+          const credBuf = new Uint8Array(12);
+          const lenBuf = new Uint32Array([12]);
+          const rc = sym.getsockopt(fd, solSocket, soPeercred, credBuf, lenBuf);
+          if (rc !== 0 || lenBuf[0]! < 8) return null;
+          const view = new DataView(credBuf.buffer, credBuf.byteOffset, credBuf.byteLength);
+          const pid = view.getInt32(0, HOST_LITTLE_ENDIAN);
+          const uid = view.getUint32(4, HOST_LITTLE_ENDIAN);
+          const expectedUid = process.getuid?.();
+          if (pid <= 0 || typeof expectedUid !== 'number' || uid !== expectedUid) {
+            return null;
+          }
+          return {
+            clientPid: pid,
+            processStartId: readLinuxProcStartId(pid),
+          };
+        },
+        close() {
+          libc?.close();
+        },
+      };
+    }
+
+    if (process.platform === 'darwin') {
+      const libs = ['libc.dylib', 'libSystem.B.dylib'];
+      let libc: ReturnType<typeof ffi.dlopen> | null = null;
+      for (const lib of libs) {
+        try {
+          libc = ffi.dlopen(lib, {
+            getsockopt: { args: [T.i32, T.i32, T.i32, T.ptr, T.ptr], returns: T.i32 },
+            getpeereid: { args: [T.i32, T.ptr, T.ptr], returns: T.i32 },
+          });
+          break;
+        } catch {
+          // try next dylib name
+        }
+      }
+      if (!libc) return null;
+      const sym = libc.symbols as unknown as {
+        getsockopt(fd: number, level: number, optname: number, optval: Int32Array, optlen: Uint32Array): number;
+        getpeereid(fd: number, euid: Uint32Array, egid: Uint32Array): number;
+      };
+      const SOL_LOCAL = 0;
+      const LOCAL_PEERPID = 0x002;
+
+      return {
+        verify(fd: number): PeerIdentity | null {
+          const pidBuf = new Int32Array(1);
+          const pidLen = new Uint32Array([4]);
+          const rcPid = sym.getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, pidBuf, pidLen);
+          const euidBuf = new Uint32Array(1);
+          const egidBuf = new Uint32Array(1);
+          const rcUid = sym.getpeereid(fd, euidBuf, egidBuf);
+          if (rcPid !== 0 || pidLen[0] !== 4 || rcUid !== 0) return null;
+          const pid = pidBuf[0]!;
+          const uid = euidBuf[0]!;
+          const expectedUid = process.getuid?.();
+          if (pid <= 0 || typeof expectedUid !== 'number' || uid !== expectedUid) {
+            return null;
+          }
+          return {
+            clientPid: pid,
+            processStartId: null,
+          };
+        },
+        close() {
+          libc?.close();
+        },
+      };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
   readonly pipePath: string;
   readonly #handler: RpcMethodHandler;
   #server: Server | null = null;
   #activeSocket: Socket | null = null;
+  #verifier: PosixPeerVerifier | null = null;
   #peer: PeerIdentity = { clientPid: null, processStartId: null };
   #peerBound = false;
   #closed = false;
@@ -353,13 +486,36 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
     return this.#peer;
   }
 
-  start(): Promise<void> {
-    if (this.#server) return Promise.resolve();
+  async start(): Promise<void> {
+    if (this.#server) return;
+    const verifier = await createPosixPeerVerifier();
+    this.#verifier = verifier;
     return new Promise((resolve, reject) => {
       const server = createServer((socket) => {
         if (this.#activeSocket) {
           socket.destroy();
           return;
+        }
+        const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+        const verified =
+          this.#verifier && typeof fd === 'number' && Number.isInteger(fd) && fd >= 0
+            ? this.#verifier.verify(fd)
+            : null;
+        if (!verified || verified.clientPid === null) {
+          socket.destroy();
+          return;
+        }
+        if (this.#peerBound && this.#peer.clientPid !== verified.clientPid) {
+          socket.destroy();
+          return;
+        }
+        const connectionPeer: PeerIdentity = {
+          clientPid: verified.clientPid,
+          processStartId: verified.processStartId,
+        };
+        if (!this.#peerBound) {
+          this.#peer = connectionPeer;
+          this.#peerBound = true;
         }
         this.#activeSocket = socket;
         const decoder = new FrameDecoder();
@@ -375,7 +531,7 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
           for (const frame of frames) {
             queue = queue.then(async () => {
               if (this.#closed || socket.destroyed) return;
-              const { response, closeAfter } = await handleJsonRpcPayload(frame, this.#peer, this.#handler);
+              const { response, closeAfter } = await handleJsonRpcPayload(frame, connectionPeer, this.#handler);
               if (this.#closed || socket.destroyed) return;
               socket.write(encodeRpcFrame(response));
               if (closeAfter) {
@@ -389,7 +545,11 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
         });
       });
       server.maxConnections = 1;
-      server.on('error', (err) => reject(err));
+      server.on('error', (err) => {
+        this.#verifier?.close();
+        this.#verifier = null;
+        reject(err);
+      });
       server.listen(this.pipePath, () => {
         try {
           chmodSync(this.pipePath, 0o600);
@@ -414,6 +574,8 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+    this.#verifier?.close();
+    this.#verifier = null;
     try {
       unlinkSync(this.pipePath);
     } catch {

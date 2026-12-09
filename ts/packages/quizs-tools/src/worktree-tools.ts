@@ -17,7 +17,7 @@ import type {WorktreeFsBackend,WorktreeFsRequest,WorktreeFsResponse,WorktreeFsRu
 // to a plain spawn (E-18), end the whole tree on cancel, deadline or an output stop (TQ-37), and report started=false only
 // when no process was ever created: everything after creation is treated as possibly having had effects.
 export interface CommandRunOptions {
-  cwd:string;deadlineMonotonicMs:number;signal:AbortSignal;
+  cwd:string;readonly writableRoot?:string;deadlineMonotonicMs:number;signal:AbortSignal;
   onOutput:(stream:'stdout'|'stderr',chunk:Buffer)=>'continue'|'stop';
 }
 export interface CommandOutcome {started:boolean;exit_code:number|null;ended:'exited'|'cancelled'|'deadline'|'output_limit';isolation_state?:'restored'|'isolation_unrestored'|'not_entered'}

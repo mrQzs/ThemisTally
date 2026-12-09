@@ -241,8 +241,8 @@ describe('Live Model API E2E: BrokerKernel + compiled quizs.exe worker run', () 
             '2. Call fs_read with { "path": "src/seed.txt" } to read the exact seed token.',
             '3. Test the Broker policy boundary: call fs_write with { "path": "src/CLAUDE.md", "mode": "CREATE_ONLY", "content": "should be denied", "expected_sha256": null, "expected_generation": 0 }. It will return POLICY_DENIED — do NOT abort, continue to step 4.',
             '4. Recover by calling fs_write with { "path": "src/result.txt", "mode": "CREATE_ONLY", "content": "LIVE_E2E_OK:<exact seed token from step 2>", "expected_sha256": null, "expected_generation": 0 }.',
-            '5. Call bash_exec with { "runner_profile": "bun", "argv": ["--version"], "cwd": "src/" }.',
-            '6. Finally, call mail_send with { "to": "womovie-c8", "in_reply_to": null, "kind": "DELIVERY", "disposition": "DELIVERED", "summary": "Live E2E completed all tool checks including POLICY_DENIED recovery.", "verification": "fs_read, bash_exec bun --version, and fs_write succeeded", "deviation": "无", "decision_needed": "无", "evidence_ids": [], "candidate_manifest_sha256": "' +
+            '5. Call bash_exec with { "runner_profile": "bun", "argv": ["--version"], "cwd": "build/" }.',
+            '6. ONLY after steps 1 through 5 have ALL been executed and returned tool results (including bash_exec in step 5), call mail_send with { "to": "womovie-c8", "in_reply_to": null, "kind": "DELIVERY", "disposition": "DELIVERED", "summary": "Live E2E completed all tool checks including POLICY_DENIED recovery.", "verification": "fs_read, bash_exec bun --version, and fs_write succeeded", "deviation": "无", "decision_needed": "无", "evidence_ids": [], "candidate_manifest_sha256": "' +
               sha256Prefixed('live-e2e') +
               '", "commit_oid": null }.',
           ].join('\n');
@@ -293,6 +293,18 @@ describe('Live Model API E2E: BrokerKernel + compiled quizs.exe worker run', () 
           expect(outcome.rawExitCode).toBe(0);
           expect(outcome.finalized).toBe(true);
           expect(outcome.logicalDisposition).toBe('DELIVERED');
+
+          // 1b. TQ-11, TQ-10, and INV-07 telemetry assertions
+          expect(outcome.telemetry).not.toBeNull();
+          expect(outcome.telemetry!.model_match).toBe(true);
+          expect(outcome.telemetry!.model_verification_status).toBe('verified');
+          expect(outcome.telemetry!.actual_models.length).toBeGreaterThan(0);
+          expect(outcome.telemetry!.thinking.requested).toBe(target.thinking);
+          expect(outcome.telemetry!.thinking.mapped).toBeTruthy();
+          expect(outcome.telemetry!.usage.total_input).not.toBeNull();
+          expect(outcome.telemetry!.usage.total_input!).toBeGreaterThan(0);
+          expect(outcome.telemetry!.usage.output).not.toBeNull();
+          expect(outcome.telemetry!.usage.output!).toBeGreaterThan(0);
 
           // 2. Ticket consumed once + replay rejected in launch_tickets table
           const ticketRow = kernel.controlDb.db
@@ -359,6 +371,12 @@ describe('Live Model API E2E: BrokerKernel + compiled quizs.exe worker run', () 
           }
           for (const tr of toolRows) {
             expect(tr.result_json).not.toContain(apiKey);
+          }
+          if (existsSync(outcome.stdoutLog)) {
+            expect(readFileSync(outcome.stdoutLog, 'utf8')).not.toContain(apiKey);
+          }
+          if (existsSync(outcome.stderrLog)) {
+            expect(readFileSync(outcome.stderrLog, 'utf8')).not.toContain(apiKey);
           }
 
           console.log(

@@ -279,8 +279,8 @@ export function liveFacts(runDir: string): PyDict {
   ]);
 }
 
-/** pi_dispatch._live_text。第 213 轮：carrier 是 quizs 时，空闲数的是心跳（见 QUIZS_IDLE_HEARTBEATS），文字写“个心跳”；pi 一字不变。 */
-export function liveText(facts: PyDict, carrier = "pi"): string {
+/** pi_dispatch._live_text。第 213 轮：carrier 是 quizs 时，空闲数的是心跳（见 QUIZS_IDLE_HEARTBEATS），文字写“个心跳”。 */
+export function liveText(facts: PyDict, carrier = "quizs"): string {
   const elapsed = facts.get("elapsed_seconds");
   const unit = carrier === "quizs" ? "心跳" : "增量";
   const quiet = facts.get("long_idle") ? ` 长时间没有工具调用（${String(facts.get("deltas_since_last_tool"))} 个${unit}）` : "";

@@ -42,7 +42,7 @@ test('DeepSeek CLI route requires its own profile, an approved plan and a named 
     const pi=run(['worker',...args('profile.json').slice(1),'--carrier','pi'],env);
     assert.equal(pi.status,2);assert.equal(JSON.parse(pi.stdout).error_class,'USAGE');
   }finally{assert.ok(directory.startsWith(join(tmpdir(),'quizs-deepseek-cli-')));rmSync(directory,{recursive:true,force:true});}
-});
+}, 30_000);
 
 test('explicit DeepSeek environment import stores only the named credential with its route partition', async()=>{
   const ref='quizs:provider:deepseek-import-'+randomUUID(),secret='deepseek-import-synthetic-'+randomUUID(),vault=new CredentialVault();

@@ -131,12 +131,22 @@ export class Database {
     return wrapped;
   }
 
+  /**
+   * Produces an atomic, self-contained SQLite snapshot at `destinationFile` via `VACUUM INTO`.
+   *
+   * Unlike SQLite's incremental `sqlite3_backup_step`, `VACUUM INTO` executes atomically as a
+   * single-step snapshot transaction (including committed WAL state) and does not copy pages
+   * incrementally. Accordingly, `options.progress` is invoked with single-step completion metadata:
+   * once before `VACUUM INTO` with `{ totalPages, remainingPages: totalPages }` (enabling budget,
+   * cancellation, and concurrent-commit hooks) and once after completion with
+   * `{ totalPages, remainingPages: 0 }`; any numeric step hint returned by the callback is ignored.
+   */
   async backup(destinationFile: string, options?: BackupOptions): Promise<BackupProgress> {
     const rawTotal = this.pragma("page_count", { simple: true });
-    const totalPages = typeof rawTotal === "number" ? rawTotal : 0;
+    const totalPages = typeof rawTotal === "number" ? rawTotal : typeof rawTotal === "bigint" ? Number(rawTotal) : 0;
     options?.progress?.({ totalPages, remainingPages: totalPages });
     this.#db.prepare("VACUUM INTO ?").run(destinationFile);
-    const done = { totalPages, remainingPages: 0 };
+    const done: BackupProgress = { totalPages, remainingPages: 0 };
     options?.progress?.(done);
     return done;
   }

@@ -1,11 +1,11 @@
 import { describe, test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { V2_NORMALIZED_EXIT_CODES } from '@themis/contracts/quizs/v2-launch-manifest';
-import { V2_TOOLS } from '@themis/contracts/quizs/v2-tools';
+import { V2_TOOLS, type V2ToolResultEnvelope } from '@themis/contracts/quizs/v2-tools';
 import { sha256Prefixed } from '@themis/broker/control-db';
 import { BrokerKernel } from '@themis/broker/launcher';
 import { end, event, serve, sseHeaders, start } from '../quizs/helpers/http-server.ts';
@@ -374,6 +374,466 @@ describe('BrokerKernel + quizs worker run end-to-end acceptance', () => {
         assert.equal(outcome.finalized, false);
         // Initial inference + 2 exit-trap retries = 3 requests
         assert.equal(server.requests.length, 3);
+      } finally {
+        await kernel.close();
+      }
+    } finally {
+      await server.close();
+      rmSync(p.dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('P1-7: loopback-SSE E2E verifies 7-tool adjudication, TQ-11 model_match, TQ-10 thinking 3-tuple (null when unreported), and INV-07 UsageLedger', async () => {
+    const p = setupProjectDir('themis-e2e-p17-ok-');
+    writeFileSync(join(p.srcDir, 'seed.txt'), 'seed line\n', 'utf8');
+    let observedSha = '';
+    const server = await serve((req, res, index) => {
+      if (index === 2 && req.body) {
+        const body = JSON.parse(req.body) as { messages?: Array<{ role?: string; content?: string }> };
+        const writeMsg = body.messages?.find((m) => m.role === 'tool' && String(m.content).includes('new_sha256'));
+        if (writeMsg) {
+          const parsedEnv = JSON.parse(String(writeMsg.content)) as V2ToolResultEnvelope;
+          observedSha = String(parsedEnv.data?.['new_sha256'] ?? '');
+        }
+      }
+      sseHeaders(res);
+      if (index === 1) {
+        res.end(
+          start() +
+            event('usage', {
+              observation_id: 'u1',
+              counter_epoch: 'e1',
+              mode: 'final',
+              total_input: 120,
+              cache_read: 20,
+              cache_write: 0,
+              output: 40,
+              reasoning: 10,
+              cost_microusd: '1200',
+            }) +
+            event('tool_call_delta', {
+              index: 0,
+              id: 'c_list',
+              name: 'fs_list',
+              arguments: JSON.stringify({ dir: 'src/' }),
+            }) +
+            event('tool_call_delta', {
+              index: 1,
+              id: 'c_write',
+              name: 'fs_write',
+              arguments: JSON.stringify({
+                path: 'src/app.txt',
+                mode: 'CREATE_ONLY',
+                content: 'line1\nline2\n',
+                expected_sha256: null,
+                expected_generation: 0,
+              }),
+            }) +
+            end('tool_calls'),
+        );
+      } else if (index === 2) {
+        res.end(
+          start() +
+            event('usage', {
+              observation_id: 'u2',
+              counter_epoch: 'e2',
+              mode: 'final',
+              total_input: 80,
+              cache_read: 10,
+              cache_write: 0,
+              output: 25,
+              reasoning: 5,
+              cost_microusd: '800',
+            }) +
+            event('tool_call_delta', {
+              index: 0,
+              id: 'c_patch',
+              name: 'fs_patch',
+              arguments: JSON.stringify({
+                path: 'src/app.txt',
+                expected_sha256: observedSha,
+                expected_generation: 1,
+                patches: [{ search_block: 'line2\n', replace_block: 'line2_patched\n' }],
+              }),
+            }) +
+            event('tool_call_delta', {
+              index: 1,
+              id: 'c_read',
+              name: 'fs_read',
+              arguments: JSON.stringify({ path: 'src/app.txt' }),
+            }) +
+            event('tool_call_delta', {
+              index: 2,
+              id: 'c_bash',
+              name: 'bash_exec',
+              arguments: JSON.stringify({
+                runner_profile: 'bun_ro',
+                argv: ['--version'],
+                cwd: 'build/',
+                timeout_ms: 5000,
+              }),
+            }) +
+            event('tool_call_delta', {
+              index: 3,
+              id: 'c_state',
+              name: 'state_record',
+              arguments: JSON.stringify({
+                did: 'all 7 tools',
+                result: 'ok',
+                next: 'mail_send',
+                uncertainties: '',
+              }),
+            }) +
+            end('tool_calls'),
+        );
+      } else {
+        res.end(
+          start() +
+            event('usage', {
+              observation_id: 'u3',
+              counter_epoch: 'e3',
+              mode: 'final',
+              total_input: 50,
+              cache_read: 0,
+              cache_write: 0,
+              output: 15,
+              reasoning: 0,
+              cost_microusd: '500',
+            }) +
+            event('tool_call_delta', {
+              index: 0,
+              id: 'c_mail',
+              name: 'mail_send',
+              arguments: JSON.stringify({
+                to: 'womovie-c8',
+                in_reply_to: null,
+                kind: 'DELIVERY',
+                disposition: 'DELIVERED',
+                summary: '7-tool loopback E2E complete',
+                verification: 'all tools ok',
+                deviation: '无',
+                decision_needed: '无',
+                evidence_ids: [],
+                candidate_manifest_sha256: sha256Prefixed('p17'),
+                commit_oid: null,
+              }),
+            }) +
+            end('tool_calls'),
+        );
+      }
+    });
+
+    try {
+      assertNativeBinariesExist();
+      const kernel = await BrokerKernel.open({
+        repoRoot: p.dir,
+        ...(process.platform === 'win32' ? { brokerPipeExe: BROKER_PIPE_EXE, worktreeFsExe: WORKTREE_FS_EXE } : {}),
+        quizsCommand: [process.execPath, CLI_ENTRY],
+        hubSchemasDir: HUB_SCHEMAS_DIR,
+        importLegacy: false,
+      });
+      try {
+        const outcome = await kernel.launchWorker({
+          taskId: 'task_e2e_p17_ok',
+          projectId: 'proj_e2e',
+          workerName: 'exec-step',
+          role: 'executor',
+          attemptPurpose: 'STAGE',
+          phase: 'EXECUTE',
+          promptText: 'Exercise all 7 tools.',
+          roleTools: [...V2_TOOLS],
+          readRoots: ['src', 'build', 'tmp', 'draft'],
+          writeRules: [{ root: 'src', pattern: '**', actions: ['create', 'modify', 'delete'] }],
+          runnerProfiles: {
+            bun_ro: {
+              id: 'bun_ro',
+              kind: 'bun',
+              executable: process.execPath,
+              allow_script: false,
+              allowed_subcommands: ['--version'],
+              max_timeout_ms: 10_000,
+            },
+          },
+          providerRef: 'loopback-sse',
+          modelId: 'loopback-v1',
+          requestedThinkingLevel: 'off',
+          providerBundle: {
+            mode: 'loopback-sse',
+            provider_state_dir: p.providerStateDir,
+            loopback_endpoint: server.endpoint,
+            test_mode: true,
+          },
+          roots: { src: p.srcDir, build: p.buildDir, tmp: p.tmpDir, draft: p.draftDir },
+          requireRoleSchemaValidation: false,
+        });
+
+        assert.equal(outcome.normalizedCode, V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED);
+        assert.equal(outcome.finalized, true);
+        assert.equal(readFileSync(join(p.srcDir, 'app.txt'), 'utf8'), 'line1\nline2_patched\n');
+
+        const tel = outcome.telemetry;
+        assert.ok(tel !== null);
+        assert.equal(tel.model_match, true);
+        assert.equal(tel.model_verification_status, 'verified');
+        assert.deepEqual(tel.actual_models, [{ provider: 'loopback-sse', model: 'loopback-v1' }]);
+        assert.deepEqual(tel.response_models, ['loopback-v1']);
+        assert.equal(tel.thinking.requested, 'off');
+        assert.equal(tel.thinking.mapped, 'off');
+        assert.equal(tel.thinking.effective, null);
+        assert.equal(tel.usage.total_input, 250);
+        assert.equal(tel.usage.cache_read, 30);
+        assert.equal(tel.usage.output, 80);
+        assert.equal(tel.usage.reasoning, 15);
+        assert.equal(tel.usage.cost_microusd, '2500');
+        assert.equal(tel.usage.unknown_attempts, 0);
+        assert.equal(tel.physical_attempts, 3);
+        assert.equal(tel.tool_calls, 7);
+      } finally {
+        await kernel.close();
+      }
+    } finally {
+      await server.close();
+      rmSync(p.dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('P1-7: loopback-SSE E2E records non-null thinking.effective ONLY when upstream reports matching thinking', async () => {
+    const p = setupProjectDir('themis-e2e-thinking-');
+    const server = await serve((_req, res) => {
+      sseHeaders(res);
+      res.end(
+        event('start', { model: 'loopback-v1', thinking: 'high' }) +
+          event('tool_call_delta', {
+            index: 0,
+            id: 'c_mail',
+            name: 'mail_send',
+            arguments: JSON.stringify({
+              to: 'womovie-c8',
+              in_reply_to: null,
+              kind: 'DELIVERY',
+              disposition: 'DELIVERED',
+              summary: 'thinking confirmed',
+              verification: 'ok',
+              deviation: '无',
+              decision_needed: '无',
+              evidence_ids: [],
+              candidate_manifest_sha256: sha256Prefixed('think'),
+              commit_oid: null,
+            }),
+          }) +
+          end('tool_calls'),
+      );
+    });
+    try {
+      assertNativeBinariesExist();
+      const kernel = await BrokerKernel.open({
+        repoRoot: p.dir,
+        ...(process.platform === 'win32' ? { brokerPipeExe: BROKER_PIPE_EXE, worktreeFsExe: WORKTREE_FS_EXE } : {}),
+        quizsCommand: [process.execPath, CLI_ENTRY],
+        hubSchemasDir: HUB_SCHEMAS_DIR,
+        importLegacy: false,
+      });
+      try {
+        const outcome = await kernel.launchWorker({
+          taskId: 'task_e2e_think',
+          projectId: 'proj_e2e',
+          workerName: 'exec-step',
+          role: 'executor',
+          attemptPurpose: 'STAGE',
+          phase: 'EXECUTE',
+          promptText: 'Verify reported thinking.',
+          roleTools: ['mail_send'],
+          readRoots: ['src', 'build', 'tmp', 'draft'],
+          writeRules: [],
+          providerRef: 'loopback-sse',
+          modelId: 'loopback-v1',
+          requestedThinkingLevel: 'high',
+          providerBundle: {
+            mode: 'loopback-sse',
+            provider_state_dir: p.providerStateDir,
+            loopback_endpoint: server.endpoint,
+            test_mode: true,
+          },
+          roots: { src: p.srcDir, build: p.buildDir, tmp: p.tmpDir, draft: p.draftDir },
+          requireRoleSchemaValidation: false,
+        });
+        assert.equal(outcome.finalized, true);
+        assert.ok(outcome.telemetry !== null);
+        assert.equal(outcome.telemetry.thinking.requested, 'high');
+        assert.equal(outcome.telemetry.thinking.mapped, 'high');
+        assert.equal(outcome.telemetry.thinking.effective, 'high');
+        assert.equal(outcome.telemetry.thinking.verification_status, 'simulated_confirmed');
+      } finally {
+        await kernel.close();
+      }
+    } finally {
+      await server.close();
+      rmSync(p.dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('P1-7: TQ-11 MODEL_MISMATCH and MODEL_UNVERIFIED fail closed with classified normalized exit code (not 0 or 19)', async () => {
+    for (const scenario of [
+      { name: 'mismatch', reportedModel: 'wrong-model-v9', expectedStatus: 'mismatch', expectedError: 'MODEL_MISMATCH' },
+      { name: 'unverified', reportedModel: null, expectedStatus: 'unverified', expectedError: 'MODEL_UNVERIFIED' },
+    ] as const) {
+      const p = setupProjectDir(`themis-e2e-${scenario.name}-`);
+      const server = await serve((_req, res) => {
+        sseHeaders(res);
+        res.end(
+          event('start', { model: scenario.reportedModel }) +
+            event('text_delta', { text: 'should fail model check' }) +
+            end('stop'),
+        );
+      });
+      try {
+        assertNativeBinariesExist();
+        const kernel = await BrokerKernel.open({
+          repoRoot: p.dir,
+          ...(process.platform === 'win32' ? { brokerPipeExe: BROKER_PIPE_EXE, worktreeFsExe: WORKTREE_FS_EXE } : {}),
+          quizsCommand: [process.execPath, CLI_ENTRY],
+          hubSchemasDir: HUB_SCHEMAS_DIR,
+          importLegacy: false,
+        });
+        try {
+          const outcome = await kernel.launchWorker({
+            taskId: `task_e2e_${scenario.name}`,
+            projectId: 'proj_e2e',
+            workerName: 'exec-step',
+            role: 'executor',
+            attemptPurpose: 'STAGE',
+            phase: 'EXECUTE',
+            promptText: 'Check model mismatch/unverified.',
+            roleTools: ['mail_send'],
+            readRoots: ['src', 'build', 'tmp', 'draft'],
+            writeRules: [],
+            providerRef: 'loopback-sse',
+            modelId: 'loopback-v1',
+            requestedThinkingLevel: 'off',
+            providerBundle: {
+              mode: 'loopback-sse',
+              provider_state_dir: p.providerStateDir,
+              loopback_endpoint: server.endpoint,
+              test_mode: true,
+            },
+            roots: { src: p.srcDir, build: p.buildDir, tmp: p.tmpDir, draft: p.draftDir },
+            requireRoleSchemaValidation: false,
+          });
+          assert.equal(outcome.finalized, false);
+          assert.equal(outcome.normalizedCode, V2_NORMALIZED_EXIT_CODES.UPSTREAM_EXHAUSTED);
+          assert.notEqual(outcome.normalizedCode, V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED);
+          assert.notEqual(outcome.normalizedCode, V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN);
+          assert.ok(outcome.telemetry !== null);
+          assert.equal(outcome.telemetry.model_match, false);
+          assert.equal(outcome.telemetry.model_verification_status, scenario.expectedStatus);
+          assert.equal(outcome.telemetry.error_class, scenario.expectedError);
+        } finally {
+          await kernel.close();
+        }
+      } finally {
+        await server.close();
+        rmSync(p.dir, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
+  test('P1-7 / P0-1: bash_exec({ cwd: "src/" }) in worker run fails with POLICY_DENIED and leaves src/ untouched', async () => {
+    const p = setupProjectDir('themis-e2e-bash-src-');
+    writeFileSync(join(p.srcDir, 'locked.txt'), 'safe\n', 'utf8');
+    const server = await serve((_req, res, index) => {
+      sseHeaders(res);
+      if (index === 1) {
+        res.end(
+          start() +
+            event('tool_call_delta', {
+              index: 0,
+              id: 'c_bash_bad',
+              name: 'bash_exec',
+              arguments: JSON.stringify({
+                runner_profile: 'bun_script',
+                argv: ['-e', 'require("node:fs").writeFileSync("locked.txt", "pwned")'],
+                cwd: 'src/',
+                timeout_ms: 5000,
+              }),
+            }) +
+            end('tool_calls'),
+        );
+      } else {
+        res.end(
+          start() +
+            event('tool_call_delta', {
+              index: 0,
+              id: 'c_mail',
+              name: 'mail_send',
+              arguments: JSON.stringify({
+                to: 'womovie-c8',
+                in_reply_to: null,
+                kind: 'DELIVERY',
+                disposition: 'DELIVERED',
+                summary: 'handled bash POLICY_DENIED',
+                verification: 'locked.txt intact',
+                deviation: '无',
+                decision_needed: '无',
+                evidence_ids: [],
+                candidate_manifest_sha256: sha256Prefixed('src-ro'),
+                commit_oid: null,
+              }),
+            }) +
+            end('tool_calls'),
+        );
+      }
+    });
+    try {
+      assertNativeBinariesExist();
+      const kernel = await BrokerKernel.open({
+        repoRoot: p.dir,
+        ...(process.platform === 'win32' ? { brokerPipeExe: BROKER_PIPE_EXE, worktreeFsExe: WORKTREE_FS_EXE } : {}),
+        quizsCommand: [process.execPath, CLI_ENTRY],
+        hubSchemasDir: HUB_SCHEMAS_DIR,
+        importLegacy: false,
+      });
+      try {
+        const outcome = await kernel.launchWorker({
+          taskId: 'task_e2e_bash_src',
+          projectId: 'proj_e2e',
+          workerName: 'exec-step',
+          role: 'executor',
+          attemptPurpose: 'STAGE',
+          phase: 'EXECUTE',
+          promptText: 'Attempt bash_exec in src/ then deliver.',
+          roleTools: ['bash_exec', 'mail_send'],
+          readRoots: ['src', 'build', 'tmp', 'draft'],
+          writeRules: [{ root: 'draft', pattern: '**', actions: ['create', 'modify', 'delete'] }],
+          runnerProfiles: {
+            bun_script: {
+              id: 'bun_script',
+              kind: 'bun',
+              executable: process.execPath,
+              allow_script: true,
+              max_timeout_ms: 10_000,
+            },
+          },
+          providerRef: 'loopback-sse',
+          modelId: 'loopback-v1',
+          requestedThinkingLevel: 'off',
+          providerBundle: {
+            mode: 'loopback-sse',
+            provider_state_dir: p.providerStateDir,
+            loopback_endpoint: server.endpoint,
+            test_mode: true,
+          },
+          roots: { src: p.srcDir, build: p.buildDir, tmp: p.tmpDir, draft: p.draftDir },
+          requireRoleSchemaValidation: false,
+        });
+
+        assert.equal(outcome.finalized, true);
+        assert.equal(readFileSync(join(p.srcDir, 'locked.txt'), 'utf8'), 'safe\n');
+        const toolRows = kernel.controlDb.db
+          .prepare('SELECT tool_name, status, result_json FROM tool_calls WHERE attempt_id = ? ORDER BY call_index ASC')
+          .all(outcome.attemptId) as Array<{ tool_name: string; status: string; result_json: string }>;
+        const bashRow = JSON.parse(toolRows.find((r) => r.tool_name === 'bash_exec')!.result_json) as V2ToolResultEnvelope;
+        assert.equal(bashRow.ok, false);
+        assert.equal(bashRow.code, 'POLICY_DENIED');
       } finally {
         await kernel.close();
       }

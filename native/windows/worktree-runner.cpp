@@ -338,6 +338,66 @@ bool hasArgument(int argc, wchar_t** argv, const std::wstring& name) {
     for (int i = 1; i < argc; ++i) if (argv[i] == name) return true;
     return false;
 }
+std::wstring stripTrailingSlash(std::wstring path) {
+    while (path.size() > 1 && path.back() == L'\\') {
+        if (path.size() == 3 && path[1] == L':') break;
+        if (path.size() == 7 && path.rfind(L"\\\\?\\", 0) == 0 && path[5] == L':') break;
+        path.pop_back();
+    }
+    return path;
+}
+bool hasGitComponent(const std::filesystem::path& path) {
+    for (const auto& part : path) {
+        if (_wcsicmp(part.c_str(), L".git") == 0) return true;
+    }
+    return false;
+}
+bool validateWritableRoot(const std::wstring& writableRoot, std::string& reason) {
+    if (writableRoot.empty()) { reason = "ARGUMENTS"; return false; }
+    Handle rootHandle(CreateFileW(writableRoot.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    if (rootHandle.value == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandleEx(rootHandle.value, FileAttributeTagInfo, &info, sizeof(info)) ||
+        !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        reason = "LABEL_OPEN";
+        return false;
+    }
+    const auto resolvedRoot = stripTrailingSlash(quizsIsolation::finalPath(rootHandle.value));
+    if (resolvedRoot.empty()) { reason = "LABEL_OPEN"; return false; }
+    const std::filesystem::path rootPath(resolvedRoot);
+    if (hasGitComponent(rootPath)) { reason = "GIT_ROOT_FORBIDDEN"; return false; }
+    const auto gitEntry = rootPath / L".git";
+    if (GetFileAttributesW(gitEntry.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        reason = "GIT_ROOT_FORBIDDEN";
+        return false;
+    }
+    const DWORD gitErr = GetLastError();
+    if (gitErr != ERROR_FILE_NOT_FOUND && gitErr != ERROR_PATH_NOT_FOUND) {
+        reason = "GIT_ROOT_FORBIDDEN";
+        return false;
+    }
+    return true;
+}
+bool validateCwdDirectory(const std::wstring& cwd, std::string& reason) {
+    if (cwd.empty()) { reason = "ARGUMENTS"; return false; }
+    Handle cwdHandle(CreateFileW(cwd.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    if (cwdHandle.value == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandleEx(cwdHandle.value, FileAttributeTagInfo, &info, sizeof(info)) ||
+        !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        reason = "CWD_INVALID";
+        return false;
+    }
+    const auto resolvedCwd = stripTrailingSlash(quizsIsolation::finalPath(cwdHandle.value));
+    if (resolvedCwd.empty()) { reason = "CWD_INVALID"; return false; }
+    return true;
+}
 // Job-only mode (D9 / Line B): the caller builds the whole whitelisted environment from nothing
 // (the claude carrier does); the runner passes it through verbatim after a shape check and adds
 // nothing. No Low IL, no label or DACL changes to the work root, and stdin is forwarded so the
@@ -358,9 +418,14 @@ std::vector<wchar_t> callerEnvironment(const std::vector<std::wstring>& requeste
 }
 
 int wmain(int argc, wchar_t** argv) {
-    const auto application = argumentValue(argc, argv, L"--application"), cwd = argumentValue(argc, argv, L"--cwd"), commandLine = argumentValue(argc, argv, L"--command-line");
+    const auto application = argumentValue(argc, argv, L"--application"), cwd = argumentValue(argc, argv, L"--cwd"),
+        writableRootArg = argumentValue(argc, argv, L"--writable-root"), commandLine = argumentValue(argc, argv, L"--command-line");
+    const bool hasWritableRootFlag = hasArgument(argc, argv, L"--writable-root");
+    if (hasWritableRootFlag && writableRootArg.empty()) return fail("ARGUMENTS", false);
+    const auto writableRoot = hasWritableRootFlag ? writableRootArg : cwd;
     if (hasArgument(argc, argv, L"--isolation-status")) {
-        Handle root(CreateFileW(cwd.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        if (writableRoot.empty()) return fail("ARGUMENTS", false);
+        Handle root(CreateFileW(writableRoot.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         quizsIsolation::Location location; std::string reason;
         if (root.value == INVALID_HANDLE_VALUE || !quizsIsolation::locate(root.value, location, false)) return fail("ISOLATION_STATE", false);
@@ -372,8 +437,9 @@ int wmain(int argc, wchar_t** argv) {
         return safe ? 0 : 7;
     }
     if (hasArgument(argc, argv, L"--repair-isolation")) {
+        if (writableRoot.empty()) return fail("ARGUMENTS", false);
         LowIntegrityScope recovery; std::string reason;
-        if (!recovery.recover(cwd, reason)) return fail(reason.c_str(), false);
+        if (!recovery.recover(writableRoot, reason)) return fail(reason.c_str(), false);
         return recovery.finish() ? 0 : 7;
     }
     const auto deadlineText = argumentValue(argc, argv, L"--deadline-ms");
@@ -386,13 +452,16 @@ int wmain(int argc, wchar_t** argv) {
     const auto diskReserveText = argumentValue(argc, argv, L"--job-disk-reserve-bytes");
     unsigned long long processLimit = 0, memoryLimit = 0;
     unsigned long long diskSoftLimit = 0, diskReserve = 0;
-    if (application.empty() || cwd.empty() || commandLine.empty() ||
+    if (application.empty() || cwd.empty() || writableRoot.empty() || commandLine.empty() ||
         !decimal(processLimitText, std::numeric_limits<DWORD>::max(), processLimit) ||
         !decimal(memoryLimitText, std::numeric_limits<SIZE_T>::max(), memoryLimit) ||
         (!diskSoftLimitText.empty() && !decimal(diskSoftLimitText, std::numeric_limits<unsigned long long>::max(), diskSoftLimit)) ||
         (!diskReserveText.empty() && !decimal(diskReserveText, std::numeric_limits<unsigned long long>::max(), diskReserve)) ||
         (diskSoftLimitText.empty() != diskReserveText.empty()) ||
         !basisText(limitsBasis)) return fail("ARGUMENTS", false);
+    std::string rootReason;
+    if (!validateWritableRoot(writableRoot, rootReason)) return fail(rootReason.c_str(), false);
+    if (hasWritableRootFlag && !validateCwdDirectory(cwd, rootReason)) return fail(rootReason.c_str(), false);
     std::vector<std::wstring> requested; for (int i = 1; i + 1 < argc; ++i) if (argv[i] == std::wstring(L"--env")) requested.push_back(argv[++i]);
     const bool jobOnly = hasArgument(argc, argv, L"--job-only");
     Job job;
@@ -400,10 +469,10 @@ int wmain(int argc, wchar_t** argv) {
     LowIntegrityScope lowScope; std::string lowReason;
     LowIntegrityToken lowToken;
     if (!jobOnly) {
-        if (!lowScope.begin(cwd, lowReason)) return fail(lowReason.c_str(), false);
+        if (!lowScope.begin(writableRoot, lowReason)) return fail(lowReason.c_str(), false);
         if (!lowToken.create(lowReason)) return fail(lowReason.c_str(), false);
     } else {
-        Handle root(CreateFileW(cwd.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        Handle root(CreateFileW(writableRoot.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (root.value == INVALID_HANDLE_VALUE || !quizsIsolation::available(root.value, lowReason)) {
             line("{\"type\":\"isolation\",\"state\":\"isolation_unrestored\"}");
@@ -433,7 +502,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return fail("JOB_CONFIGURE", false);
     const bool diskConfigured = !diskSoftLimitText.empty();
     ULARGE_INTEGER initialFreeBytes{};
-    if (diskConfigured && !GetDiskFreeSpaceExW(cwd.c_str(), &initialFreeBytes, nullptr, nullptr)) return fail("DISK_SAMPLE", false);
+    if (diskConfigured && !GetDiskFreeSpaceExW(writableRoot.c_str(), &initialFreeBytes, nullptr, nullptr)) return fail("DISK_SAMPLE", false);
     SECURITY_ATTRIBUTES inheritedAttributes{sizeof(inheritedAttributes), nullptr, TRUE};
     HANDLE inputSource = nullptr;
     if (jobOnly) {
@@ -508,7 +577,7 @@ int wmain(int argc, wchar_t** argv) {
         if (timeout && GetTickCount64() >= until) { ended = "deadline"; terminateCode = 5; break; }
         if (diskConfigured) {
             ULARGE_INTEGER freeBytes{};
-            if (!GetDiskFreeSpaceExW(cwd.c_str(), &freeBytes, nullptr, nullptr)) { terminateCode = 7; cleanupOk = false; break; }
+            if (!GetDiskFreeSpaceExW(writableRoot.c_str(), &freeBytes, nullptr, nullptr)) { terminateCode = 7; cleanupOk = false; break; }
             const auto initialFree = initialFreeBytes.QuadPart;
             const auto free = freeBytes.QuadPart;
             const auto consumed = initialFree > free ? initialFree - free : 0;

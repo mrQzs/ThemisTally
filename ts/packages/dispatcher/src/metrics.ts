@@ -284,7 +284,7 @@ export function cmdMetrics(args: MetricsArgs, out: PyOut): number {
     ? `${decisionTotals.calls} 次，有答案 ${decisionTotals.answered} · 输入 token ${decisionTotals.inputTokens} · 估算费用 ${fixed4(decisionTotals.costUsd)} 美元`
     : "无记录";
   const lines = [
-    "# Pi 执行试运行指标", "", `生成时间：${utcNow()} · 任务数：${total}`, "",
+    "# Quizs 执行试运行指标", "", `生成时间：${utcNow()} · 任务数：${total}`, "",
     "PASS 与 ACCEPTED_WITH_EXCEPTION 分开统计：通过率只计 PASS。", "",
     "| 指标 | 数值 |", "|---|---|",
     `| 首次验收通过率（PASS） | ${rate(count((task) => task.firstAttemptPass))} |`,
@@ -295,7 +295,7 @@ export function cmdMetrics(args: MetricsArgs, out: PyOut): number {
     `| 最终去向 | ${FINAL_OUTCOMES.map(([key, label]) => `${label} ${finals.get(key) ?? 0}`).join(" · ")} |`,
     `| 越界率 | ${rate(count((task) => task.violationAny))} |`,
     `| 执行轮次合计 | ${perTask.reduce((sum, task) => sum + task.attempts, 0)} |`,
-    `| 已知执行费用（估算，仅 Pi 执行端） | ${fixed4(knownTotal)}${unknownAttempts ? `（另有 ${unknownAttempts} 轮费用未知或不完整，实际更高）` : ""} |`,
+    `| 已知执行费用（估算，按事件流上报） | ${fixed4(knownTotal)}${unknownAttempts ? `（另有 ${unknownAttempts} 轮费用未知或不完整，实际更高）` : ""} |`,
     `| 执行费用（按配置价格估算，2.8.0） | ${pricedText} |`,
     `| 人工介入分钟 | ${pyStrValue(pySum(perTask.map((task) => task.humanMinutes)))} |`,
     `| 决策调用（Jev，2.6.0） | ${decisionsText} |`, "",

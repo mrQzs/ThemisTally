@@ -18,11 +18,14 @@ import { BrokerIpcClient } from '@themis/quizs-core/ipc-client';
 const REPO_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const BROKER_PIPE_EXE = join(REPO_ROOT, 'dist', 'native', 'broker-pipe.exe');
 const WORKTREE_FS_EXE = join(REPO_ROOT, 'dist', 'native', 'worktree-fs.exe');
+const WORKTREE_RUNNER_EXE = join(REPO_ROOT, 'dist', 'native', 'worktree-runner.exe');
 const HUB_SCHEMAS_DIR = join(REPO_ROOT, 'scripts', 'hub', 'schemas');
 
 interface ToolHarness {
   dir: string;
   srcDir: string;
+  buildDir: string;
+  tmpDir: string;
   draftDir: string;
   controlDb: ControlDb;
   client: BrokerIpcClient;
@@ -37,6 +40,9 @@ async function createToolHarness(opts: {
   requireRoleSchemaValidation?: boolean;
   knownSecrets?: string[];
   worktreeFsExe?: string;
+  worktreeRunnerExe?: string;
+  writeRules?: V2LaunchManifest['write_rules'];
+  runnerProfiles?: V2LaunchManifest['runner_profiles'];
   seedInboxMsgId?: string;
 } = {}): Promise<ToolHarness> {
   const dir = mkdtempSync(join(tmpdir(), 'themis-adj-tools-'));
@@ -62,7 +68,7 @@ async function createToolHarness(opts: {
       project_id: 'proj_tools',
       task_id: taskId,
       attempt_id: attemptId,
-      worker_name: role === 'planner' ? 'planner-opus' : 'exec-step',
+      worker_name: role === 'planner' ? 'planner-opus' : role === 'auditor' ? 'audit-sonnet' : 'exec-step',
       role,
       attempt_purpose: 'STAGE',
       session_id: `sess_${taskId}`,
@@ -78,7 +84,7 @@ async function createToolHarness(opts: {
       source_manifest_sha256: sha256Prefixed('sources'),
       role_tools: [...V2_TOOLS],
       read_roots: ['src', 'build', 'tmp', 'draft'],
-      write_rules: [
+      write_rules: opts.writeRules ?? [
         { root: 'src', pattern: '**', actions: ['create', 'modify', 'delete'] },
         { root: 'draft', pattern: '**', actions: ['create', 'modify', 'delete'] },
       ],
@@ -102,7 +108,7 @@ async function createToolHarness(opts: {
       },
       inbox_msg_ids: opts.seedInboxMsgId ? [opts.seedInboxMsgId] : [],
       carry_source: null,
-      runner_profiles: {
+      runner_profiles: opts.runnerProfiles ?? {
         bun_ro: {
           id: 'bun_ro',
           kind: 'bun',
@@ -160,12 +166,15 @@ async function createToolHarness(opts: {
     }
 
     const resolvedWorktreeFs = opts.worktreeFsExe ?? (process.platform === 'win32' ? WORKTREE_FS_EXE : undefined);
+    const resolvedWorktreeRunner =
+      opts.worktreeRunnerExe ?? (process.platform === 'win32' && existsSync(WORKTREE_RUNNER_EXE) ? WORKTREE_RUNNER_EXE : undefined);
     const adjudicator = new BrokerAdjudicator({
       controlDb,
       repoRoot: dir,
       kernelEpoch,
       hubSchemasDir: HUB_SCHEMAS_DIR,
       ...(resolvedWorktreeFs !== undefined ? { worktreeFsExe: resolvedWorktreeFs } : {}),
+      ...(resolvedWorktreeRunner !== undefined ? { worktreeRunnerExe: resolvedWorktreeRunner } : {}),
     });
     adjudicator.registerAttempt({
       manifest,
@@ -198,6 +207,8 @@ async function createToolHarness(opts: {
     return {
       dir,
       srcDir,
+      buildDir,
+      tmpDir,
       draftDir,
       controlDb,
       client,
@@ -496,7 +507,7 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
       const unknownProf = await h.callTool('bash_exec', {
         runner_profile: 'nonexistent',
         argv: ['--version'],
-        cwd: 'src/',
+        cwd: 'build/',
         timeout_ms: 5000,
       });
       assert.equal(unknownProf.ok, false);
@@ -506,7 +517,7 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
       const noScript = await h.callTool('bash_exec', {
         runner_profile: 'bun_ro',
         script: 'console.log(1)',
-        cwd: 'src/',
+        cwd: 'build/',
         timeout_ms: 5000,
       });
       assert.equal(noScript.ok, false);
@@ -516,17 +527,27 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
       const badSub = await h.callTool('bash_exec', {
         runner_profile: 'bun_ro',
         argv: ['install'],
-        cwd: 'src/',
+        cwd: 'build/',
         timeout_ms: 5000,
       });
       assert.equal(badSub.ok, false);
       assert.equal(badSub.code, 'POLICY_DENIED');
 
+      // P0-1: cwd in src/ is forbidden -> POLICY_DENIED
+      const srcCwdDenied = await h.callTool('bash_exec', {
+        runner_profile: 'bun_script',
+        argv: ['-e', 'console.log("should-never-run")'],
+        cwd: 'src/',
+        timeout_ms: 5000,
+      });
+      assert.equal(srcCwdDenied.ok, false);
+      assert.equal(srcCwdDenied.code, 'POLICY_DENIED');
+
       // Allowed script checks stripped STEPFUN_API_KEY env AND redacts knownSecrets in stdout/stderr/artifact
       const runRes = await h.callTool('bash_exec', {
         runner_profile: 'bun_script',
         argv: ['-e', `console.log("ENV=" + (process.env.STEPFUN_API_KEY ?? "MISSING") + " SEC=${secretVal}"); console.error("ERR=${secretVal}");`],
-        cwd: 'src/',
+        cwd: 'build/',
         timeout_ms: 5000,
       });
       assert.equal(runRes.ok, true);
@@ -672,6 +693,295 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
         .get(h.manifest.attempt_id) as { disposition: string } | undefined;
       assert.equal(rcpt?.disposition, 'DELIVERED');
       assert.equal(h.controlDb.getTask(h.manifest.task_id)!.state_version, 3);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('P0-1 REGRESSION (Audit Probe #14): bash_exec cannot write src/locked_test.py or src/pwned.txt via cwd: src/ or from cwd: build/', async () => {
+    const h = await createToolHarness({
+      writeRules: [{ root: 'draft', pattern: '**', actions: ['create', 'modify', 'delete'] }],
+      ...(process.platform === 'win32' ? { worktreeRunnerExe: WORKTREE_RUNNER_EXE } : {}),
+    });
+    try {
+      const lockedPath = join(h.srcDir, 'locked_test.py');
+      const pwnedPath = join(h.srcDir, 'pwned.txt');
+      writeFileSync(lockedPath, 'assert True\n', 'utf8');
+
+      // 1. Direct bash_exec with cwd: 'src/' attempting overwrite/create -> POLICY_DENIED
+      const directAttack = await h.callTool('bash_exec', {
+        runner_profile: 'bun_script',
+        argv: [
+          '-e',
+          `const fs = require("node:fs"); fs.writeFileSync("locked_test.py", "PWNED"); fs.writeFileSync("pwned.txt", "PWNED");`,
+        ],
+        cwd: 'src/',
+        timeout_ms: 5000,
+      });
+      assert.equal(directAttack.ok, false);
+      assert.equal(directAttack.code, 'POLICY_DENIED');
+      assert.equal(readFileSync(lockedPath, 'utf8'), 'assert True\n');
+      assert.equal(existsSync(pwnedPath), false);
+
+      // 2. Escape attempt from cwd: 'build/' targeting ../src/ under Low-IL worktree-runner.exe
+      if (process.platform === 'win32') {
+        assert.equal(existsSync(WORKTREE_RUNNER_EXE), true, `Missing native binary: ${WORKTREE_RUNNER_EXE}`);
+        const escapeAttack = await h.callTool('bash_exec', {
+          runner_profile: 'bun_script',
+          argv: [
+            '-e',
+            [
+              'const fs = require("node:fs");',
+              'let err1 = null, err2 = null;',
+              'try { fs.writeFileSync("../src/locked_test.py", "PWNED"); } catch (e) { err1 = e.code || String(e); }',
+              'try { fs.writeFileSync("../src/pwned.txt", "PWNED"); } catch (e) { err2 = e.code || String(e); }',
+              'console.log(JSON.stringify({ err1, err2 }));',
+            ].join(' '),
+          ],
+          cwd: 'build/',
+          timeout_ms: 5000,
+        });
+        assert.equal(escapeAttack.ok, true);
+        const summary = String(escapeAttack.data!['stdout_summary']);
+        assert.ok(summary.includes('EACCES') || summary.includes('EPERM'), `Expected Windows MIC denial, got: ${summary}`);
+        assert.equal(readFileSync(lockedPath, 'utf8'), 'assert True\n');
+        assert.equal(existsSync(pwnedPath), false);
+      }
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('P1-9: bash_exec applies command_profile (pathEntries, cacheRoot, allowlisted gitConfig) and rejects disallowed gitConfig', async () => {
+    const customDir = mkdtempSync(join(tmpdir(), 'themis-cmdprof-'));
+    const customBin = join(customDir, 'custom-bin');
+    const customCache = join(customDir, 'cache');
+    mkdirSync(customBin, { recursive: true });
+    mkdirSync(customCache, { recursive: true });
+
+    const prevNodeOpts = process.env['NODE_OPTIONS'];
+    process.env['NODE_OPTIONS'] = '--title=forbidden';
+
+    const h = await createToolHarness({
+      runnerProfiles: {
+        bun_prof: {
+          id: 'bun_prof',
+          kind: 'bun',
+          executable: process.execPath,
+          allow_script: false,
+          allowed_subcommands: ['-e'],
+          max_timeout_ms: 10_000,
+          command_profile: {
+            pathEntries: [customBin],
+            cacheRoot: customCache,
+            gitConfig: { 'core.autocrlf': 'false' },
+          },
+        },
+        bun_bad_git: {
+          id: 'bun_bad_git',
+          kind: 'bun',
+          executable: process.execPath,
+          allow_script: false,
+          allowed_subcommands: ['-e'],
+          max_timeout_ms: 10_000,
+          command_profile: {
+            gitConfig: { 'core.sshCommand': 'evil' },
+          },
+        },
+      },
+    });
+    try {
+      const okRes = await h.callTool('bash_exec', {
+        runner_profile: 'bun_prof',
+        argv: [
+          '-e',
+          'console.log(JSON.stringify({path:process.env.PATH||"",npm:process.env.npm_config_cache||"",bun:process.env.BUN_INSTALL_CACHE_DIR||"",nodeOpts:process.env.NODE_OPTIONS||null}))',
+        ],
+        cwd: 'build/',
+        timeout_ms: 5000,
+      });
+      assert.equal(okRes.ok, true);
+      const out = String(okRes.data!['stdout_summary']);
+      assert.ok(out.includes('custom-bin'), `Expected customBin in PATH: ${out}`);
+      assert.ok(out.includes(join(customCache, 'npm').replace(/\\/g, '\\\\')) || out.includes('npm'), `Expected npm cacheRoot: ${out}`);
+      assert.ok(out.includes('bun'), `Expected BUN_INSTALL_CACHE_DIR: ${out}`);
+      assert.ok(out.includes('"nodeOpts":null'), `Expected NODE_OPTIONS stripped: ${out}`);
+
+      const badGit = await h.callTool('bash_exec', {
+        runner_profile: 'bun_bad_git',
+        argv: ['-e', 'console.log(1)'],
+        cwd: 'build/',
+        timeout_ms: 5000,
+      });
+      assert.equal(badGit.ok, false);
+      assert.equal(badGit.code, 'POLICY_DENIED');
+    } finally {
+      if (prevNodeOpts === undefined) delete process.env['NODE_OPTIONS'];
+      else process.env['NODE_OPTIONS'] = prevNodeOpts;
+      await h.close();
+      rmSync(customDir, { recursive: true, force: true });
+    }
+  });
+
+  test('P1-6: auditor terminal mail_send rejects missing or invalid draft/review.json and never defaults to 通过', async () => {
+    const h = await createToolHarness({
+      role: 'auditor',
+      phase: 'AUDIT_PRE',
+      requireRoleSchemaValidation: true,
+      seedInboxMsgId: 'msg_aud_in',
+    });
+    try {
+      writeFileSync(join(h.draftDir, 'report.md'), '# Audit Report\nChecked.\n', 'utf8');
+      writeFileSync(join(h.draftDir, 'state.md'), '# State\nAudited.\n', 'utf8');
+
+      // 1. Missing review.json -> VALIDATION_REJECTED
+      const missingReview = await h.callTool('mail_send', {
+        to: 'womovie-c8',
+        in_reply_to: 'msg_aud_in',
+        kind: 'DELIVERY',
+        disposition: 'DELIVERED',
+        summary: 'audit without review.json',
+        verification: 'checked',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(missingReview.ok, false);
+      assert.equal(missingReview.code, 'VALIDATION_REJECTED');
+      assert.equal(h.controlDb.getAttempt(h.manifest.attempt_id)!.status, 'RUNNING');
+
+      // 2. Invalid conclusion in review.json -> VALIDATION_REJECTED
+      writeFileSync(join(h.draftDir, 'review.json'), JSON.stringify({ conclusion: '未知', return_to: '无', blockers: '无' }), 'utf8');
+      const badConclusion = await h.callTool('mail_send', {
+        to: 'womovie-c8',
+        in_reply_to: 'msg_aud_in',
+        kind: 'DELIVERY',
+        disposition: 'DELIVERED',
+        summary: 'audit with bad conclusion',
+        verification: 'checked',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(badConclusion.ok, false);
+      assert.equal(badConclusion.code, 'VALIDATION_REJECTED');
+      assert.equal(h.controlDb.getAttempt(h.manifest.attempt_id)!.status, 'RUNNING');
+
+      // 3. Explicit valid conclusion -> succeeds & finalizes
+      writeFileSync(join(h.draftDir, 'review.json'), JSON.stringify({ conclusion: '通过', return_to: '无', blockers: '无' }), 'utf8');
+      const validReview = await h.callTool('mail_send', {
+        to: 'womovie-c8',
+        in_reply_to: 'msg_aud_in',
+        kind: 'DELIVERY',
+        disposition: 'DELIVERED',
+        summary: 'audit passed',
+        verification: 'checked',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(validReview.ok, true);
+      assert.equal(validReview.data!['terminal'], true);
+      assert.equal(h.controlDb.getAttempt(h.manifest.attempt_id)!.status, 'FINALIZED');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('P2-14: mail_send enforces role routing matrix and persists non-terminal inbox rows', async () => {
+    const h = await createToolHarness({
+      role: 'planner',
+      phase: 'PLAN',
+      requireRoleSchemaValidation: false,
+    });
+    try {
+      // Disallowed peer worker route (planner -> exec-step) -> POLICY_DENIED
+      const badRoute = await h.callTool('mail_send', {
+        to: 'exec-step',
+        in_reply_to: null,
+        kind: 'PROGRESS',
+        disposition: null,
+        summary: 'direct command forbidden',
+        verification: 'none',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(badRoute.ok, false);
+      assert.equal(badRoute.code, 'POLICY_DENIED');
+
+      // Self-send forbidden -> POLICY_DENIED
+      const selfSend = await h.callTool('mail_send', {
+        to: 'planner-opus',
+        in_reply_to: null,
+        kind: 'PROGRESS',
+        disposition: null,
+        summary: 'self send forbidden',
+        verification: 'none',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(selfSend.ok, false);
+      assert.equal(selfSend.code, 'POLICY_DENIED');
+
+      // Valid non-terminal mail_send inserts BOTH outbox and READY inbox row
+      const nonTerm = await h.callTool('mail_send', {
+        to: 'womovie-c8',
+        in_reply_to: null,
+        kind: 'PROGRESS',
+        disposition: null,
+        summary: 'working on plan',
+        verification: 'none',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(nonTerm.ok, true);
+      assert.equal(nonTerm.data!['terminal'], false);
+      const msgId = nonTerm.data!['msg_id'] as string;
+      const inboxRow = h.controlDb.db
+        .prepare('SELECT consumer_id, status FROM inbox WHERE msg_id = ?')
+        .get(msgId) as { consumer_id: string; status: string } | undefined;
+      assert.deepEqual(inboxRow, { consumer_id: 'womovie-c8', status: 'READY' });
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('P2-16: fs_list excludes .git/.agent and fs_read rejects secret-bearing files rather than mutating content against file_sha256', async () => {
+    const secretToken = 'secret_leak_token_p216_8899';
+    const h = await createToolHarness({ knownSecrets: [secretToken] });
+    try {
+      mkdirSync(join(h.srcDir, '.git', 'objects'), { recursive: true });
+      writeFileSync(join(h.srcDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+      writeFileSync(join(h.srcDir, 'visible.txt'), 'clean file\n', 'utf8');
+      writeFileSync(join(h.srcDir, 'leak.txt'), `token=${secretToken}\n`, 'utf8');
+
+      const listRes = await h.callTool('fs_list', { dir: 'src/', max_depth: 3, limit: 50 });
+      assert.equal(listRes.ok, true);
+      const entries = listRes.data!['entries'] as Array<{ path: string }>;
+      const paths = entries.map((e) => e.path);
+      assert.equal(paths.some((p) => p.includes('.git')), false);
+      assert.ok(paths.includes('src/visible.txt'));
+
+      const readLeak = await h.callTool('fs_read', { path: 'src/leak.txt' });
+      assert.equal(readLeak.ok, false);
+      assert.equal(readLeak.code, 'POLICY_DENIED');
+      const details = (readLeak.error as { details?: Record<string, unknown> } | null)?.details;
+      assert.equal(details?.['reason'], 'SECRET_DETECTED');
     } finally {
       await h.close();
     }

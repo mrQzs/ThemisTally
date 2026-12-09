@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BrokerKernel } from "@themis/broker";
+import { BrokerKernel, type BrokerWorkerTelemetry } from "@themis/broker";
 import type { V2Phase, V2Role, V2RunnerProfileSpec, V2ThinkingLevel, V2WriteRule } from "@themis/contracts/quizs/v2-launch-manifest";
 import { V2_TOOLS, type V2ToolName, type V2WorkerName } from "@themis/contracts/quizs/v2-tools";
 import { utcCompact, utcNow } from "@themis/base/clock";
@@ -11,6 +11,7 @@ import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjs
 import { purePathName, purePathStr } from "@themis/base/pypath";
 import { pyLen } from "@themis/base/pyre";
 import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
+import { redactSecrets } from "@themis/base/secrets";
 import { pyWinErrorMessage } from "@themis/base/supervise";
 import { pyEq } from "@themis/base/pyvalue";
 import { writeJson } from "@themis/dispatcher/evidence";
@@ -29,6 +30,7 @@ import {
 import { DELIVERY_SHA256, deliveredOutput, deliveryProblem, workerEnv } from "./delivery.ts";
 import { HubError } from "./errors.ts";
 import { HUB_SHA256, SCHEMA_DIR, hubImpl } from "./kernel.ts";
+import { stageOf } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import {
   effectiveSpec, quizsBudgetStop, quizsCacheRoot, quizsGatePrepare, quizsLiveFiles, quizsLivePlan,
@@ -89,13 +91,132 @@ function mapThinkingLevel(level: string | undefined): V2ThinkingLevel {
   return "high";
 }
 
-function roleMapping(agent: string, spec: RosterSpec, sessionKey: string): {
+interface ActiveContractScope {
+  readonly forbiddenPaths: string[];
+  readonly staticTestPaths: string[];
+}
+
+function readContractObject(filePath: string): Record<string, unknown> | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function findLatestTaskPlanJson(plansDir: string, mainTask: string): string | null {
+  if (!existsSync(plansDir)) return null;
+  const prefix = `${mainTask.toLowerCase()}-`;
+  let bestPath: string | null = null;
+  let bestVer = -1;
+  try {
+    for (const name of readdirSync(plansDir)) {
+      if (!name.toLowerCase().startsWith(prefix) || !name.endsWith(".json")) continue;
+      const m = /\.v([0-9]+)\.json$/iu.exec(name);
+      const ver = m ? Number(m[1]) : 0;
+      if (ver >= bestVer) {
+        bestVer = ver;
+        bestPath = join(plansDir, name);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return bestPath;
+}
+
+function loadActiveContractScope(hub: Hub, mainTask: string | null, workspace: string, inputs: string | null): ActiveContractScope {
+  const candidates: string[] = [];
+  if (mainTask !== null) {
+    try {
+      const stateData = hub.readState();
+      const tasks = pyGet(stateData, "tasks");
+      const ts = tasks instanceof Map ? tasks.get(mainTask) : null;
+      if (ts instanceof Map) {
+        const contractKey = pyGet(pyGet(ts, "contract"), "key");
+        if (typeof contractKey === "string" && contractKey.length > 0) {
+          candidates.push(join(hub.repo, ".agent", "plans", `${contractKey}.json`));
+          if (inputs !== null) candidates.push(join(inputs, ".agent", "plans", `${contractKey}.json`));
+        }
+        const runDir = pyGet(pyGet(ts, "exec"), "run_dir");
+        if (typeof runDir === "string" && runDir.length > 0) {
+          candidates.push(join(runDir, "contract.json"));
+        }
+      }
+    } catch {
+      // ignore missing or unreadable state.json when extracting optional contract scope
+    }
+    const repoPlan = findLatestTaskPlanJson(join(hub.repo, ".agent", "plans"), mainTask);
+    if (repoPlan) candidates.push(repoPlan);
+    if (inputs !== null) {
+      const inputsPlan = findLatestTaskPlanJson(join(inputs, ".agent", "plans"), mainTask);
+      if (inputsPlan) candidates.push(inputsPlan);
+    }
+  }
+  if (inputs !== null) candidates.push(join(inputs, "contract.json"));
+  candidates.push(join(workspace, "contract.json"));
+
+  let contractObj: Record<string, unknown> | null = null;
+  for (const candidate of candidates) {
+    contractObj = readContractObject(candidate);
+    if (contractObj !== null) break;
+  }
+  if (contractObj === null) return { forbiddenPaths: [], staticTestPaths: [] };
+
+  const scope =
+    contractObj["scope"] && typeof contractObj["scope"] === "object" && !Array.isArray(contractObj["scope"])
+      ? (contractObj["scope"] as Record<string, unknown>)
+      : {};
+  const forbiddenPaths = Array.isArray(scope["forbidden_paths"])
+    ? scope["forbidden_paths"].filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : [];
+
+  const staticTests = new Set<string>();
+  const addIfTestPath = (val: unknown): void => {
+    if (typeof val !== "string") return;
+    const norm = val.replace(/\\/gu, "/");
+    if (norm.startsWith("tests/test_") && !norm.includes("..")) staticTests.add(norm);
+  };
+  if (Array.isArray(scope["allowed_new_files"])) {
+    for (const item of scope["allowed_new_files"]) addIfTestPath(item);
+  }
+  if (Array.isArray(contractObj["checks"])) {
+    for (const check of contractObj["checks"]) {
+      if (check && typeof check === "object" && !Array.isArray(check)) {
+        const argv = (check as Record<string, unknown>)["argv"];
+        if (Array.isArray(argv)) {
+          for (const arg of argv) addIfTestPath(arg);
+        }
+      }
+    }
+  }
+  return { forbiddenPaths, staticTestPaths: [...staticTests] };
+}
+
+function isOwnTaskGatePattern(rule: string, taskLower: string | null): boolean {
+  if (!taskLower) return false;
+  const norm = rule.replace(/\\/gu, "/").toLowerCase();
+  return norm.startsWith(`tests/test_gate_${taskLower}_`) || norm.startsWith(`src/tests/test_gate_${taskLower}_`);
+}
+
+function roleMapping(
+  agent: string,
+  spec: RosterSpec,
+  sessionKey: string,
+  contractScope: ActiveContractScope = { forbiddenPaths: [], staticTestPaths: [] },
+): {
   workerName: V2WorkerName;
   v2Role: V2Role;
   phase: V2Phase;
   attemptPurpose: "STAGE" | "COORDINATE";
   writeRules: V2WriteRule[];
+  denyRules: string[];
 } {
+  const [mainTask, stageSuffix] = stageOf(sessionKey);
+  const taskLower = mainTask ? mainTask.toLowerCase() : null;
+
   if (spec.role === "coordinator") {
     return {
       workerName: "womovie-c8",
@@ -103,6 +224,7 @@ function roleMapping(agent: string, spec: RosterSpec, sessionKey: string): {
       phase: "PLAN",
       attemptPurpose: "COORDINATE",
       writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
+      denyRules: [...new Set([...contractScope.forbiddenPaths, "tests/test_gate_*_baseline*", "tests/test_gate_*"])],
     };
   }
   if (spec.role === "planner") {
@@ -112,6 +234,7 @@ function roleMapping(agent: string, spec: RosterSpec, sessionKey: string): {
       phase: "PLAN",
       attemptPurpose: "STAGE",
       writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
+      denyRules: [...new Set([...contractScope.forbiddenPaths, "tests/test_gate_*_baseline*", "tests/test_gate_*"])],
     };
   }
   if (spec.role === "contract") {
@@ -121,29 +244,76 @@ function roleMapping(agent: string, spec: RosterSpec, sessionKey: string): {
       phase: "CONTRACT",
       attemptPurpose: "STAGE",
       writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
+      denyRules: [...new Set(contractScope.forbiddenPaths.filter((rule) => !isOwnTaskGatePattern(rule, taskLower)))],
     };
   }
   if (spec.role === "gate") {
-    const isPost = sessionKey.includes("post") || sessionKey.includes("6-gate");
+    const isPost = stageSuffix === "6-gate-post";
+    if (isPost) {
+      const whiteboxRules: V2WriteRule[] = [
+        { root: "src", pattern: "tests/test_*", actions: ["create"] },
+        { root: "src", pattern: "tests/**/test_*", actions: ["create"] },
+        { root: "src", pattern: "mutation-spec.json", actions: ["create", "modify"] },
+        { root: "draft", pattern: "**", actions: ["create", "modify", "delete"] },
+        { root: "tmp", pattern: "**", actions: ["create", "modify", "delete"] },
+      ];
+      const denySet = new Set<string>(["tests/test_gate_*_baseline*"]);
+      for (const rule of contractScope.forbiddenPaths) {
+        if (isOwnTaskGatePattern(rule, taskLower)) {
+          denySet.add(`tests/test_gate_${taskLower}_baseline*`);
+        } else {
+          denySet.add(rule);
+        }
+      }
+      return {
+        workerName: "gate-sonnet",
+        v2Role: "gate-post",
+        phase: "GATE_POST",
+        attemptPurpose: "STAGE",
+        writeRules: whiteboxRules,
+        denyRules: [...denySet],
+      };
+    }
+    const gatePreTestRules: V2WriteRule[] = [];
+    if (taskLower !== null) {
+      gatePreTestRules.push({ root: "src", pattern: `tests/test_gate_${taskLower}_*`, actions: ["create", "modify"] });
+    } else {
+      gatePreTestRules.push(
+        { root: "src", pattern: "tests/test_gate_*", actions: ["create", "modify"] },
+        { root: "src", pattern: "tests/**/test_gate_*", actions: ["create", "modify"] },
+      );
+    }
+    for (const staticPath of contractScope.staticTestPaths) {
+      if (!gatePreTestRules.some((r) => r.pattern === staticPath)) {
+        gatePreTestRules.push({ root: "src", pattern: staticPath, actions: ["create", "modify"] });
+      }
+    }
+    const gatePreDeny = new Set<string>(["tests/test_gate_*_whitebox*"]);
+    for (const rule of contractScope.forbiddenPaths) {
+      if (!isOwnTaskGatePattern(rule, taskLower)) gatePreDeny.add(rule);
+    }
     return {
       workerName: "gate-sonnet",
-      v2Role: isPost ? "gate-post" : "gate-pre",
-      phase: isPost ? "GATE_POST" : "GATE_PRE",
+      v2Role: "gate-pre",
+      phase: "GATE_PRE",
       attemptPurpose: "STAGE",
       writeRules: [
-        { root: "src", pattern: "**", actions: ["create", "modify", "delete"] },
+        ...gatePreTestRules,
+        { root: "src", pattern: "positive.patch", actions: ["create", "modify"] },
         { root: "draft", pattern: "**", actions: ["create", "modify", "delete"] },
         { root: "tmp", pattern: "**", actions: ["create", "modify", "delete"] },
       ],
+      denyRules: [...gatePreDeny],
     };
   }
-  const isAuditPost = sessionKey.includes("post") || sessionKey.includes("7-audit");
+  const isAuditPost = stageSuffix === "7-audit-post";
   return {
     workerName: (agent as V2WorkerName),
     v2Role: "auditor",
     phase: isAuditPost ? "AUDIT_POST" : "AUDIT_PRE",
     attemptPurpose: "STAGE",
     writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
+    denyRules: [...new Set(contractScope.forbiddenPaths.filter((rule) => !isOwnTaskGatePattern(rule, taskLower)))],
   };
 }
 
@@ -292,19 +462,64 @@ function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: 
       letter.set("下游须知", downstreamNotes);
     }
   } else if (v2Role === "auditor") {
-    const reviewObj = readJsonDictOrNull(join(draftDir, "review.json")) ?? new Map();
-    letter.set("结论", nonEmptyText(reviewObj.get("conclusion"), "通过"));
-    letter.set("退回", nonEmptyText(reviewObj.get("return_to"), "无"));
-    letter.set("阻塞项", nonEmptyText(reviewObj.get("blockers"), "无"));
-    if (downstreamNotes === "无") {
-      downstreamNotes = nonEmptyText(reviewObj.get("downstream_notes"), "无");
-      letter.set("下游须知", downstreamNotes);
+    const reviewObj = readJsonDictOrNull(join(draftDir, "review.json"));
+    const isDelivery = chineseType === "交付" || chineseType === "返工完成";
+    if (reviewObj === null) {
+      if (isDelivery) return null;
+      letter.set("结论", "无");
+      letter.set("退回", "无");
+      letter.set("阻塞项", "无");
+    } else {
+      const rawConclusion = reviewObj.get("conclusion");
+      const conclusion = typeof rawConclusion === "string" ? rawConclusion.trim() : "";
+      if (isDelivery) {
+        if (conclusion !== "通过" && conclusion !== "返工") return null;
+        letter.set("结论", conclusion);
+      } else {
+        if (conclusion !== "通过" && conclusion !== "返工" && conclusion !== "无") return null;
+        letter.set("结论", conclusion);
+      }
+      letter.set("退回", nonEmptyText(reviewObj.get("return_to"), "无"));
+      letter.set("阻塞项", nonEmptyText(reviewObj.get("blockers"), "无"));
+      if (downstreamNotes === "无") {
+        downstreamNotes = nonEmptyText(reviewObj.get("downstream_notes"), "无");
+        letter.set("下游须知", downstreamNotes);
+      }
     }
   }
   return out;
 }
 
-function parseBrokerTelemetry(stdoutText: string, stderrText: string, defaultModel: string): {
+function buildUsageFromTelemetry(brokerTel: BrokerWorkerTelemetry | null): {
+  usage: PyDict | null;
+  costUsd: number | null;
+} {
+  if (!brokerTel || brokerTel.usage.total_input === null || brokerTel.usage.total_input === undefined) {
+    const costUsd =
+      brokerTel?.usage.cost_microusd && /^-?[0-9]+$/u.test(brokerTel.usage.cost_microusd)
+        ? Number(brokerTel.usage.cost_microusd) / 1_000_000
+        : null;
+    return { usage: null, costUsd };
+  }
+  const totalInput = BigInt(brokerTel.usage.total_input);
+  const cacheReadVal = brokerTel.usage.cache_read !== null ? BigInt(brokerTel.usage.cache_read) : null;
+  const cacheWriteVal = brokerTel.usage.cache_write !== null ? BigInt(brokerTel.usage.cache_write) : null;
+  const outputVal = brokerTel.usage.output !== null ? BigInt(brokerTel.usage.output) : null;
+  const usage = new Map<string, PyValue>([
+    ["input", totalInput - (cacheReadVal ?? 0n) - (cacheWriteVal ?? 0n)],
+    ["cacheRead", cacheReadVal],
+    ["cacheWrite", cacheWriteVal],
+    ["output", outputVal],
+    ["totalTokens", outputVal !== null ? totalInput + outputVal : totalInput],
+  ]);
+  const costUsd =
+    brokerTel.usage.cost_microusd && /^-?[0-9]+$/u.test(brokerTel.usage.cost_microusd)
+      ? Number(brokerTel.usage.cost_microusd) / 1_000_000
+      : null;
+  return { usage, costUsd };
+}
+
+function parseBrokerTelemetry(stdoutText: string, stderrText: string): {
   usage: PyDict | null;
   costUsd: number | null;
   models: string[];
@@ -329,12 +544,20 @@ function parseBrokerTelemetry(stdoutText: string, stderrText: string, defaultMod
     if (typeof actualModel === "string" && actualModel && !models.includes(actualModel)) models.push(actualModel);
     const u = obj.get("usage");
     if (u instanceof Map && pyGet(u, "total_input") !== null) {
-      const count = (key: string): bigint => (pyTruthy(pyGet(u, key)) ? pyIntOf(pyGet(u, key)) : 0n);
+      const totalInput = pyIntOf(pyGet(u, "total_input"));
+      const optInt = (key: string): bigint | null => {
+        const val = pyGet(u, key);
+        return typeof val === "bigint" || typeof val === "number" ? pyIntOf(val) : null;
+      };
+      const cr = optInt("cache_read");
+      const cw = optInt("cache_write");
+      const outVal = optInt("output");
       usage = new Map<string, PyValue>([
-        ["input", pyIntOf(pyGet(u, "total_input")) - count("cache_read") - count("cache_write")],
-        ["cacheRead", count("cache_read")],
-        ["cacheWrite", count("cache_write")],
-        ["output", count("output")],
+        ["input", totalInput - (cr ?? 0n) - (cw ?? 0n)],
+        ["cacheRead", cr],
+        ["cacheWrite", cw],
+        ["output", outVal],
+        ["totalTokens", outVal !== null ? totalInput + outVal : totalInput],
       ]);
       const microUsd = pyGet(u, "cost_microusd");
       if (typeof microUsd === "bigint") costUsd = Number(microUsd) / 1_000_000;
@@ -348,7 +571,6 @@ function parseBrokerTelemetry(stdoutText: string, stderrText: string, defaultMod
       if (Number.isFinite(parsed)) retryAt = Math.floor(parsed / 1000) + THROTTLE_RESET_MARGIN;
     }
   }
-  if (models.length === 0 && defaultModel) models.push(defaultModel);
   return { usage, costUsd, models, retryAt };
 }
 
@@ -436,7 +658,7 @@ export class TurnRunner {
       result = new Map<string, PyValue>([["exit_code", null], ["timed_out", false], ["wall_seconds", 0]]);
       audit = new Map<string, PyValue>([
         ["violations", []], ["warnings", notes], ["tool_calls", new Map()], ["final_text", ""], ["effective_levels", []],
-        ["stop_reason", null], ["usage", null], ["models", []], ["terminal", false], ["is_error", true],
+        ["stop_reason", null], ["usage", null], ["models", []], ["model_match", false], ["terminal", false], ["is_error", true],
         ["api_error", reason], ["delivered", null], ["thinking_chars", null], ["thinking_tokens", null],
       ]);
     };
@@ -472,17 +694,16 @@ export class TurnRunner {
           mkdirSync(buildDir, { recursive: true });
           mkdirSync(tmpDir, { recursive: true });
 
-          const mapped = roleMapping(agent, spec, sessionKey);
+          const [mainTask] = stageOf(sessionKey);
+          const contractScope = loadActiveContractScope(this.hub, mainTask, where, inputs);
+          const mapped = roleMapping(agent, spec, sessionKey, contractScope);
           let runnerProfiles: Record<string, V2RunnerProfileSpec> | undefined;
-          if (mapped.v2Role === "planner" || mapped.v2Role === "gate-pre" || mapped.v2Role === "gate-post") {
+          if (mapped.v2Role === "gate-pre" || mapped.v2Role === "gate-post") {
             const [gateCacheRoot, cacheErr] = await quizsCacheRoot(this.hub.root, "gate");
             if (cacheErr) notes.push(cacheErr);
-            if (mapped.v2Role === "gate-pre" || mapped.v2Role === "gate-post") {
-              const prepWarn = await quizsGatePrepare(where);
-              if (prepWarn) notes.push(prepWarn);
-            }
-            const allProfiles = await buildQuizsRunnerProfiles(where, gateCacheRoot, Object.fromEntries(env), "gate");
-            runnerProfiles = mapped.v2Role === "planner" ? { "npm-view": allProfiles["npm-view"] as V2RunnerProfileSpec } : allProfiles;
+            const prepWarn = await quizsGatePrepare(where);
+            if (prepWarn) notes.push(prepWarn);
+            runnerProfiles = await buildQuizsRunnerProfiles(where, gateCacheRoot, Object.fromEntries(env), "gate");
           }
 
           const fullPrompt = `${rolePrompt}${LF}${LF}${prompt}`;
@@ -498,12 +719,15 @@ export class TurnRunner {
           let launchErr: string | null = null;
           let deliveredPayload: PyValue = null;
           const toolCalls: PyDict = new Map();
+          const violations: string[] = [];
           let stdoutText = "";
           let stderrText = "";
           try {
             const existingTask = kernel.ensureTask({ taskId: sessionKey, phase: mapped.phase });
             if (existingTask.status === "WAITING_INPUT" || existingTask.status === "BLOCKED") {
-              kernel.controlDb.db.prepare("UPDATE tasks SET status = 'READY' WHERE task_id = ?").run(sessionKey);
+              kernel.controlDb.db
+                .prepare("UPDATE tasks SET status = 'READY', state_version = state_version + 1, updated_at = ? WHERE task_id = ? AND state_version = ?")
+                .run(utcNow(), sessionKey, existingTask.state_version);
             }
             const depsDir = existsSync(join(where, "node_modules"))
               ? join(where, "node_modules")
@@ -524,6 +748,7 @@ export class TurnRunner {
               roleTools: tools as V2ToolName[],
               readRoots,
               writeRules: mapped.writeRules,
+              denyRules: mapped.denyRules,
               backendProfile: "TOOLS_ONLY",
               providerRef: provider,
               modelId: spec.model ?? "",
@@ -558,17 +783,58 @@ export class TurnRunner {
                 .prepare("SELECT body_json FROM outbox WHERE attempt_id = ? AND is_terminal = 1 ORDER BY created_at DESC LIMIT 1")
                 .get(outcome.attemptId) as { body_json: string } | undefined;
               deliveredPayload = readDraftDeliverable(mapped.v2Role, draftDir, outboxRow?.body_json ?? null, where);
+              if (mapped.v2Role === "auditor" && deliveredPayload === null) {
+                let isDeliveryMail = true;
+                if (outboxRow?.body_json) {
+                  try {
+                    const m = JSON.parse(outboxRow.body_json) as Record<string, unknown>;
+                    const k = String(m["kind"] ?? "DELIVERY");
+                    isDeliveryMail = k === "DELIVERY" || k === "REWORK_DONE";
+                  } catch {
+                    isDeliveryMail = true;
+                  }
+                }
+                if (isDeliveryMail) {
+                  violations.push("审核端缺少有效的 draft/review.json 或 conclusion（必须为“通过”或“返工”）");
+                }
+              }
             }
           } catch (error) {
-            launchErr = (error as Error).message;
+            launchErr = redactSecrets((error as Error).message);
           } finally {
             await kernel.close();
           }
           const wall = Number(((Date.now() - startMs) / 1000).toFixed(3));
           const rawCode = outcome?.rawExitCode ?? (launchErr ? null : 1);
           const timedOut = outcome?.normalizedCode === 15;
-          const telemetry = parseBrokerTelemetry(stdoutText, stderrText, `${provider}/${spec.model ?? ""}`);
-          const combinedLogs = `${stderrText}${LF}${stdoutText}`;
+          const brokerTel = outcome?.telemetry ?? null;
+          const logScan = parseBrokerTelemetry(stdoutText, stderrText);
+          const { usage: telUsage, costUsd: telCostUsd } = buildUsageFromTelemetry(brokerTel);
+          const models = brokerTel
+            ? (brokerTel.response_models.length > 0 ? brokerTel.response_models : brokerTel.actual_models.map((m) => m.model))
+            : logScan.models;
+          const modelMatch =
+            brokerTel !== null &&
+            brokerTel.model_verification_status === "verified" &&
+            brokerTel.model_match === true &&
+            brokerTel.actual_models.length > 0 &&
+            brokerTel.actual_models.every((m) => m.provider === provider && m.model === (spec.model ?? ""));
+          const effectiveLevels: string[] = brokerTel?.thinking.effective ? [brokerTel.thinking.effective] : [];
+          const usage = brokerTel ? telUsage : logScan.usage;
+          const costUsd = brokerTel ? (telCostUsd ?? logScan.costUsd) : logScan.costUsd;
+
+          if (outcome?.finalized && !modelMatch) {
+            if (brokerTel === null) {
+              violations.push("缺少 worker 遥测（无法核验实际模型）");
+            } else {
+              const seen = brokerTel.actual_models.map((m) => `${m.provider}/${m.model}`).join("、") || "无";
+              violations.push(
+                `实际模型未通过核验（status=${brokerTel.model_verification_status}，要求=${provider}/${spec.model ?? ""}，实际=${seen}）`,
+              );
+            }
+          }
+
+          const combinedLogs = redactSecrets(`${stderrText}${LF}${stdoutText}`);
           let apiErr: string | null = launchErr;
           if (apiErr === null && outcome && !outcome.finalized) {
             if (outcome.normalizedCode === 14) {
@@ -587,28 +853,30 @@ export class TurnRunner {
               apiErr = `quizs worker run 退出码 ${outcome.normalizedCode}`;
             }
           }
+          const isTerminalOk = (outcome?.finalized ?? false) && violations.length === 0;
           result = new Map<string, PyValue>([
             ["exit_code", rawCode !== null ? BigInt(rawCode) : null],
             ["timed_out", timedOut],
             ["wall_seconds", wall],
           ]);
           audit = new Map<string, PyValue>([
-            ["violations", []],
+            ["violations", violations],
             ["warnings", notes],
             ["tool_calls", toolCalls],
             ["final_text", ""],
-            ["effective_levels", [mapThinkingLevel(spec.thinking)]],
-            ["stop_reason", outcome?.finalized ? "stop" : "error"],
-            ["usage", telemetry.usage],
-            ["cost_usd", telemetry.costUsd],
-            ["models", telemetry.models],
-            ["terminal", outcome?.finalized ?? false],
-            ["is_error", !(outcome?.finalized ?? false)],
+            ["effective_levels", effectiveLevels],
+            ["stop_reason", brokerTel?.stop_reason ?? (isTerminalOk ? "stop" : "error")],
+            ["usage", usage],
+            ["cost_usd", costUsd],
+            ["models", models],
+            ["model_match", modelMatch],
+            ["terminal", isTerminalOk],
+            ["is_error", !isTerminalOk],
             ["api_error", apiErr],
-            ["delivered", deliveredPayload],
+            ["delivered", violations.length === 0 ? deliveredPayload : null],
             ["thinking_chars", null],
             ["thinking_tokens", null],
-            ...(telemetry.retryAt !== null ? [["rate_limited_until", BigInt(telemetry.retryAt)] as [string, PyValue]] : []),
+            ...(logScan.retryAt !== null ? [["rate_limited_until", BigInt(logScan.retryAt)] as [string, PyValue]] : []),
           ]);
         }
       }
@@ -670,8 +938,9 @@ export class TurnRunner {
       ["retry_of", retryOf], ["workspace", where], ["started_at", started], ["ended_at", utcNow()],
       ["wall_seconds", pyGet(result, "wall_seconds")], ["exit_code", pyGet(result, "exit_code")], ["timed_out", pyTruthy(pyGet(result, "timed_out"))],
       ["adapter", spec.adapter], ["provider", spec.provider ?? null], ["model_requested", spec.model ?? null],
+      ["models", pyGet(audit, "models") ?? []], ["model_match", pyGet(audit, "model_match") ?? false],
       ["binding_profile", spec.binding_profile ?? null], ["effort_requested", pyItem(audit, "effort_requested")],
-      ["effort_effective", pyItem(audit, "effort_effective")],
+      ["effort_mapped", mapThinkingLevel(spec.thinking)], ["effort_effective", pyItem(audit, "effort_effective")],
       ["tool_calls", pyItem(audit, "tool_calls")], ["violations", pyItem(audit, "violations")], ["cost_usd", turnCost],
       ["session_cost_usd", sessionCost], ["usage", pyGet(audit, "usage")], ["terminal", pyGet(audit, "terminal")], ["output_error", outputError],
       ["api_error", pyGet(audit, "api_error")], ["warnings", pyTruthy(pyGet(audit, "warnings")) ? pyItem(audit, "warnings") : []],

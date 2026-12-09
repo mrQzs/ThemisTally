@@ -7,7 +7,7 @@ import { CredentialVault } from '@themis/quizs-auth/credentials';
 import { providerPermitScope } from '@themis/quizs-base/permit-scope';
 import { ProviderPermitStore, type Permit } from '@themis/quizs-base/permits';
 import { QuizsError } from '@themis/quizs-contracts';
-import type { FakeFixture, Message, Snapshot, Source, Thinking } from '@themis/quizs-contracts';
+import type { FakeFixture, Message, Snapshot, Source, Thinking, UsageObservation, UsageSummary } from '@themis/quizs-contracts';
 import { ProviderFailure, type ProviderAdapter, type ProviderProfile, type ProviderResponse } from '@themis/quizs-contracts/provider';
 import {
   assertV2LaunchEnvelope,
@@ -26,6 +26,103 @@ import { v2ToolDefinitionsForManifest } from '@themis/quizs-tools/v2-tools';
 import { EXIT_TRAP_PROMPT, mapErrorToNormalizedExitCode, MAX_EXIT_TRAP_RETRIES } from './exit-trap.ts';
 import { BrokerIpcClient, IpcRpcError } from './ipc-client.ts';
 import { mapThinking, prepareRequest } from './prepare.ts';
+import { UsageLedger } from './usage.ts';
+
+export interface BrokerWorkerTelemetry {
+  schema_version: '2.0';
+  provider: string;
+  requested_model: string;
+  actual_models: Array<{ provider: string; model: string }>;
+  response_models: string[];
+  model_match: boolean;
+  model_verification_status: 'verified' | 'unverified' | 'mismatch';
+  thinking: {
+    requested: string;
+    mapped: string;
+    effective: string | null;
+    verification_status: 'mapped_only' | 'unknown' | 'simulated_confirmed' | 'provider_reported';
+    mapping_rule_ref: string;
+    degradation: { reason: string; policy: 'cap' } | null;
+  };
+  usage: {
+    total_input: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+    output: number | null;
+    reasoning: number | null;
+    cost_microusd: string | null;
+    cost_source: 'simulated' | 'unknown';
+    currency: 'USD';
+    unknown_attempts: number;
+  };
+  physical_attempts: number;
+  tool_calls: number;
+  exit_code: number;
+  stop_reason: string;
+  error_class: string | null;
+}
+
+function stopReasonForNormalizedCode(code: V2NormalizedExitCode): string {
+  switch (code) {
+    case V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED:
+      return 'TURN_FINALIZED';
+    case V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID:
+      return 'AUTH_OR_TOKEN_INVALID';
+    case V2_NORMALIZED_EXIT_CODES.SANDBOX_VIOLATION_ABORT:
+      return 'SANDBOX_VIOLATION_ABORT';
+    case V2_NORMALIZED_EXIT_CODES.EXIT_TRAP_EXHAUSTED:
+      return 'EXIT_TRAP_EXHAUSTED';
+    case V2_NORMALIZED_EXIT_CODES.STATE_MACHINE_REJECTED:
+      return 'STATE_MACHINE_REJECTED';
+    case V2_NORMALIZED_EXIT_CODES.UPSTREAM_EXHAUSTED:
+      return 'UPSTREAM_EXHAUSTED';
+    case V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT:
+      return 'TIMEOUT_OR_RESOURCE_LIMIT';
+    case V2_NORMALIZED_EXIT_CODES.CANCELLED:
+      return 'CANCELLED';
+    case V2_NORMALIZED_EXIT_CODES.PERSISTENCE_FAILURE:
+      return 'PERSISTENCE_FAILURE';
+    case V2_NORMALIZED_EXIT_CODES.CONFIG_OR_CAPABILITY_UNSUPPORTED:
+      return 'CONFIG_OR_CAPABILITY_UNSUPPORTED';
+    case V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN:
+    default:
+      return 'INTERNAL_OR_UNKNOWN';
+  }
+}
+
+function extractErrorClass(err: unknown): string | null {
+  if (err instanceof QuizsError) return err.errorClass;
+  if (err instanceof IpcRpcError) {
+    const code = err.data?.['code'];
+    return typeof code === 'string' && code.length > 0 ? code : 'IPC_RPC_ERROR';
+  }
+  if (err instanceof Error) return err.name || 'INTERNAL';
+  return 'INTERNAL';
+}
+
+function writeSafeStderr(msg: string, secrets: SecretGuard): void {
+  try {
+    secrets.assertSafe(msg);
+    process.stderr.write(`${msg}\n`);
+  } catch {
+    process.stderr.write('worker run error (redacted)\n');
+  }
+}
+
+async function writeTelemetryLine(payload: Record<string, unknown>, secrets: SecretGuard): Promise<void> {
+  secrets.assertSafe(payload);
+  const line = `${JSON.stringify(payload)}\n`;
+  secrets.assertSafe(line);
+  await new Promise<void>((resolveWrite, rejectWrite) => {
+    const timer = setTimeout(() => resolveWrite(), 2000);
+    timer.unref?.();
+    process.stdout.write(line, 'utf8', (err) => {
+      clearTimeout(timer);
+      if (err) rejectWrite(err);
+      else resolveWrite();
+    });
+  });
+}
 
 async function querySelfStartId(): Promise<string> {
   if (process.platform === 'win32' && typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
@@ -147,12 +244,32 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
     assertV2LaunchEnvelope(parsed);
     envelope = parsed;
   } catch (err) {
-    process.stderr.write(`worker run failed reading LaunchEnvelope: ${err instanceof Error ? err.message : String(err)}\n`);
+    writeSafeStderr(`worker run failed reading LaunchEnvelope: ${err instanceof Error ? err.message : String(err)}`, secrets);
     return V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID;
   }
 
   const manifest = envelope.manifest;
   const ipc = new BrokerIpcClient(envelope.pipe_path);
+  const ledger = new UsageLedger();
+  const actualModels: Array<{ provider: string; model: string }> = [];
+  const responseModels: string[] = [];
+  let modelVerificationStatus: 'verified' | 'unverified' | 'mismatch' = 'unverified';
+  let modelMatch = false;
+  const initialRequestedThinking = (manifest.requested_thinking_level ?? 'high') as Thinking;
+  let thinkingState: BrokerWorkerTelemetry['thinking'] = {
+    requested: initialRequestedThinking,
+    mapped: initialRequestedThinking,
+    effective: null,
+    verification_status: 'unknown',
+    mapping_rule_ref: 'unmapped',
+    degradation: null,
+  };
+  let inferenceCalls = 0;
+  let totalToolCalls = 0;
+  let exitCode: V2NormalizedExitCode = V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+  let stopReasonStr = stopReasonForNormalizedCode(exitCode);
+  let errorClass: string | null = 'INTERNAL';
+
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   const leaseState: { error: Error | null } = { error: null };
   let permitStore: ProviderPermitStore | undefined;
@@ -165,6 +282,7 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
   const deadlineTimer = setTimeout(() => controller.abort('deadline'), manifest.limits.timeout_ms);
 
   try {
+    let bootstrapped = true;
     try {
       await ipc.connect();
       const startId = await querySelfStartId();
@@ -175,367 +293,534 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
         launch_manifest_sha256: envelope.launch_manifest_sha256,
       });
     } catch (err) {
-      process.stderr.write(`worker.bootstrap rejected: ${err instanceof Error ? err.message : String(err)}\n`);
+      bootstrapped = false;
+      writeSafeStderr(`worker.bootstrap rejected: ${err instanceof Error ? err.message : String(err)}`, secrets);
       const errCode = (err as NodeJS.ErrnoException | null)?.code;
       if (errCode === 'ENOENT' || errCode === 'ECONNREFUSED') {
-        return V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID;
+        exitCode = V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID;
+        errorClass = 'AUTH_REQUIRED';
+      } else {
+        exitCode = mapErrorToNormalizedExitCode(err);
+        errorClass = extractErrorClass(err);
       }
-      return mapErrorToNormalizedExitCode(err);
+      stopReasonStr = stopReasonForNormalizedCode(exitCode);
     }
 
-    // Start independent 5s heartbeat loop (§8.5)
-    let heartbeatBusy = false;
-    heartbeatTimer = setInterval(() => {
-      if (heartbeatBusy || controller.signal.aborted) return;
-      heartbeatBusy = true;
-      void ipc
-        .call('worker.heartbeat', {
-          attempt_id: manifest.attempt_id,
-          kernel_epoch: manifest.kernel_epoch,
-          fence: manifest.fence,
-        })
-        .catch((err) => {
-          leaseState.error = err instanceof Error ? err : new Error(String(err));
-          controller.abort('lease_lost');
-        })
-        .finally(() => {
-          heartbeatBusy = false;
-        });
-    }, V2_HEARTBEAT_INTERVAL_MS);
-    heartbeatTimer.unref?.();
-
-    const opened = await openProviderFromBundle(envelope, secrets);
-    const provider = opened.provider;
-    closeProvider = opened.closeProvider;
-    if (envelope.provider_bundle.provider_state_dir && envelope.provider_bundle.live_plan) {
-      permitStore = new ProviderPermitStore(envelope.provider_bundle.provider_state_dir);
-    }
-
-    const thinkingLevel = (manifest.requested_thinking_level ?? 'high') as Thinking;
-    const onUnsupported = manifest.degradation_policy === 'allow_explicit' ? 'cap' : 'reject';
-    const thinking = mapThinking(thinkingLevel, provider.profile, onUnsupported);
-
-    // Fetch prompt artifact from Broker (loop while has_more === true)
-    const promptArt = await readArtifactFull(ipc, manifest.attempt_id, manifest.prompt_artifact_id);
-
-    const contextBlocks: string[] = [];
-    for (const ctxId of manifest.context_artifact_ids) {
-      const art = await readArtifactFull(ipc, manifest.attempt_id, ctxId);
-      contextBlocks.push(art.content);
-    }
-
-    const definitions = v2ToolDefinitionsForManifest(manifest);
-    const systemPrompt = buildSystemPrompt(manifest, Math.max(0, Math.floor(turnDeadlineMono - performance.now())));
-    const userPromptParts = [
-      ...contextBlocks,
-      manifest.inbox_msg_ids.length > 0 ? `Inbox message IDs: ${manifest.inbox_msg_ids.join(', ')}` : '',
-      promptArt.content,
-    ].filter((s) => s.length > 0);
-
-    const sources: Source[] = [
-      { source_id: manifest.prompt_artifact_id, kind: 'broker_artifact', path: manifest.prompt_artifact_id, digest: promptArt.sha256, layer: 'L4' },
-    ];
-
-    const effectiveModel = provider.profile.test_only ? provider.profile.model : manifest.model_id;
-    const snapshot: Snapshot = {
-      stable: {
-        provider: provider.profile.id,
-        model: effectiveModel,
-        system: systemPrompt,
-        tools: definitions,
-        cwd: 'src/',
-        readonly_root: 'inputs/',
-        sources,
-        profile_revision: provider.profile.revision,
-        provider_binding_digest: '0'.repeat(64),
-        authorization: {
-          schema_version: 'quizs.authorization.v1',
-          policy_revision: 'v2-broker',
-          task_id: manifest.task_id,
-          role_id: manifest.role,
-          tools: definitions.map((d) => d.name),
-          effect_bounds: { read_roots: manifest.read_roots, write_rules: manifest.write_rules.length },
-        } as unknown as Snapshot['stable']['authorization'],
-      },
-      messages: [{ role: 'user', content: userPromptParts.join('\n\n') } satisfies Message],
-      files: {},
-    };
-
-    const baseOutputLimitBytes = provider.profile.test_only
-      ? Math.min(4 * 1024 * 1024, 1024 * 1024)
-      : Math.min(8 * 1024 * 1024, manifest.limits.output_budget_tokens * 512);
-    const outputLimitBytes =
-      provider instanceof LiveProvider
-        ? Math.min(baseOutputLimitBytes, provider.plan.max_response_bytes)
-        : baseOutputLimitBytes;
-
-    let inferenceCalls = 0;
-    let totalToolCalls = 0;
-    let denials = 0;
-    let exitTrapRetries = 0;
-    let finalized = false;
-    const maxDenials = manifest.limits.max_denials ?? 5;
-
-    while (!finalized) {
-      if (leaseState.error) throw leaseState.error;
-      if (controller.signal.aborted) {
-        if (controller.signal.reason === 'deadline' || controller.signal.reason === 'lease_lost') {
-          return V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
-        }
-        return V2_NORMALIZED_EXIT_CODES.CANCELLED;
-      }
-      if (inferenceCalls >= manifest.limits.max_inference_calls) {
-        return V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
-      }
-
-      const prepared = prepareRequest(provider, provider.profile, snapshot, thinking.mapped, outputLimitBytes, false);
-      secrets.assertSafe(prepared);
-
-      inferenceCalls++;
-      const logicalReqId = `req_${randomUUID()}`;
-      const attemptReqId = `preq_${randomUUID()}`;
-      let response: ProviderResponse;
-      if (permitStore) {
-        const permitScope = providerPermitScope(provider.profile);
-        const queueController = new AbortController();
-        const queueTimer =
-          provider instanceof LiveProvider
-            ? setTimeout(() => queueController.abort(), provider.plan.queue_timeout_ms)
-            : null;
-        let permit: Permit | null = null;
-        try {
-          const acquireSignal =
-            queueTimer !== null ? AbortSignal.any([controller.signal, queueController.signal]) : controller.signal;
-          permit = await permitStore.acquire({
-            scope: permitScope,
-            capacity: provider.profile.concurrency_limit,
-            attemptId: attemptReqId,
-            signal: acquireSignal,
+    if (bootstrapped) {
+      // Start independent 5s heartbeat loop (§8.5)
+      let heartbeatBusy = false;
+      heartbeatTimer = setInterval(() => {
+        if (heartbeatBusy || controller.signal.aborted) return;
+        heartbeatBusy = true;
+        void ipc
+          .call('worker.heartbeat', {
+            attempt_id: manifest.attempt_id,
+            kernel_epoch: manifest.kernel_epoch,
+            fence: manifest.fence,
+          })
+          .catch((err) => {
+            leaseState.error = err instanceof Error ? err : new Error(String(err));
+            controller.abort('lease_lost');
+          })
+          .finally(() => {
+            heartbeatBusy = false;
           });
-        } catch (err) {
-          if (queueController.signal.aborted && !controller.signal.aborted) {
-            throw new QuizsError('QUEUE_TIMEOUT', 'Approved provider queue limit reached', 5);
+      }, V2_HEARTBEAT_INTERVAL_MS);
+      heartbeatTimer.unref?.();
+
+      const opened = await openProviderFromBundle(envelope, secrets);
+      const provider = opened.provider;
+      closeProvider = opened.closeProvider;
+      if (envelope.provider_bundle.provider_state_dir && envelope.provider_bundle.live_plan) {
+        permitStore = new ProviderPermitStore(envelope.provider_bundle.provider_state_dir);
+      }
+
+      const thinkingLevel = (manifest.requested_thinking_level ?? 'high') as Thinking;
+      const onUnsupported = manifest.degradation_policy === 'allow_explicit' ? 'cap' : 'reject';
+      const thinking = mapThinking(thinkingLevel, provider.profile, onUnsupported);
+      thinkingState = {
+        requested: thinking.requested,
+        mapped: thinking.mapped,
+        effective: null,
+        verification_status: 'mapped_only',
+        mapping_rule_ref: thinking.mapping_rule_ref,
+        degradation: thinking.degradation as { reason: string; policy: 'cap' } | null,
+      };
+
+      // Fetch prompt artifact from Broker (loop while has_more === true)
+      const promptArt = await readArtifactFull(ipc, manifest.attempt_id, manifest.prompt_artifact_id);
+
+      const contextBlocks: string[] = [];
+      for (const ctxId of manifest.context_artifact_ids) {
+        const art = await readArtifactFull(ipc, manifest.attempt_id, ctxId);
+        contextBlocks.push(art.content);
+      }
+
+      const definitions = v2ToolDefinitionsForManifest(manifest);
+      const systemPrompt = buildSystemPrompt(manifest, Math.max(0, Math.floor(turnDeadlineMono - performance.now())));
+      const userPromptParts = [
+        ...contextBlocks,
+        manifest.inbox_msg_ids.length > 0 ? `Inbox message IDs: ${manifest.inbox_msg_ids.join(', ')}` : '',
+        promptArt.content,
+      ].filter((s) => s.length > 0);
+
+      const sources: Source[] = [
+        { source_id: manifest.prompt_artifact_id, kind: 'broker_artifact', path: manifest.prompt_artifact_id, digest: promptArt.sha256, layer: 'L4' },
+      ];
+
+      const effectiveModel = provider.profile.test_only ? provider.profile.model : manifest.model_id;
+      const snapshot: Snapshot = {
+        stable: {
+          provider: provider.profile.id,
+          model: effectiveModel,
+          system: systemPrompt,
+          tools: definitions,
+          cwd: 'src/',
+          readonly_root: 'inputs/',
+          sources,
+          profile_revision: provider.profile.revision,
+          provider_binding_digest: '0'.repeat(64),
+          authorization: {
+            schema_version: 'quizs.authorization.v1',
+            policy_revision: 'v2-broker',
+            task_id: manifest.task_id,
+            role_id: manifest.role,
+            tools: definitions.map((d) => d.name),
+            effect_bounds: { read_roots: manifest.read_roots, write_rules: manifest.write_rules.length },
+          } as unknown as Snapshot['stable']['authorization'],
+        },
+        messages: [{ role: 'user', content: userPromptParts.join('\n\n') } satisfies Message],
+        files: {},
+      };
+
+      const baseOutputLimitBytes = provider.profile.test_only
+        ? Math.min(4 * 1024 * 1024, 1024 * 1024)
+        : Math.min(8 * 1024 * 1024, manifest.limits.output_budget_tokens * 512);
+      const outputLimitBytes =
+        provider instanceof LiveProvider
+          ? Math.min(baseOutputLimitBytes, provider.plan.max_response_bytes)
+          : baseOutputLimitBytes;
+
+      let denials = 0;
+      let exitTrapRetries = 0;
+      let finalized = false;
+      const maxDenials = manifest.limits.max_denials ?? 5;
+
+      turnLoop: while (!finalized) {
+        if (leaseState.error) throw leaseState.error;
+        if (controller.signal.aborted) {
+          if (controller.signal.reason === 'deadline' || controller.signal.reason === 'lease_lost') {
+            exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+            stopReasonStr = stopReasonForNormalizedCode(exitCode);
+            errorClass = controller.signal.reason === 'lease_lost' ? 'LEASE_EXPIRED' : 'TIMEOUT';
+            break turnLoop;
           }
-          throw err;
-        } finally {
-          if (queueTimer !== null) clearTimeout(queueTimer);
+          exitCode = V2_NORMALIZED_EXIT_CODES.CANCELLED;
+          stopReasonStr = stopReasonForNormalizedCode(exitCode);
+          errorClass = 'CANCELLED';
+          break turnLoop;
+        }
+        if (inferenceCalls >= manifest.limits.max_inference_calls) {
+          exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+          stopReasonStr = stopReasonForNormalizedCode(exitCode);
+          errorClass = 'BUDGET_EXHAUSTED';
+          break turnLoop;
         }
 
-        try {
-          permit.dispatch();
+        const prepared = prepareRequest(provider, provider.profile, snapshot, thinking.mapped, outputLimitBytes, false);
+        secrets.assertSafe(prepared);
+
+        inferenceCalls++;
+        const logicalReqId = `req_${randomUUID()}`;
+        const attemptReqId = `preq_${randomUUID()}`;
+        ledger.startAttempt(
+          attemptReqId,
+          provider.profile.usage_scope === 'attempt_with_zero_baseline' ? 'zero' : undefined,
+        );
+
+        let response: ProviderResponse;
+        if (permitStore) {
+          const permitScope = providerPermitScope(provider.profile);
+          const queueController = new AbortController();
+          const queueTimer =
+            provider instanceof LiveProvider
+              ? setTimeout(() => queueController.abort(), provider.plan.queue_timeout_ms)
+              : null;
+          let permit: Permit | null = null;
+          try {
+            const acquireSignal =
+              queueTimer !== null ? AbortSignal.any([controller.signal, queueController.signal]) : controller.signal;
+            permit = await permitStore.acquire({
+              scope: permitScope,
+              capacity: provider.profile.concurrency_limit,
+              attemptId: attemptReqId,
+              signal: acquireSignal,
+            });
+          } catch (err) {
+            if (queueController.signal.aborted && !controller.signal.aborted) {
+              throw new QuizsError('QUEUE_TIMEOUT', 'Approved provider queue limit reached', 5);
+            }
+            throw err;
+          } finally {
+            if (queueTimer !== null) clearTimeout(queueTimer);
+          }
+
+          try {
+            permit.dispatch();
+            response = await provider.complete(prepared, controller.signal, {
+              logical_request_id: logicalReqId,
+              physical_attempt_id: attemptReqId,
+              deadline_monotonic_ms: Math.floor(turnDeadlineMono),
+            });
+            permit.finish('complete');
+          } catch (err) {
+            if (err instanceof ProviderFailure) {
+              const outcome = err.attemptOutcome === 'unknown' ? 'unknown_remote' : err.attemptOutcome;
+              try {
+                permit.finish(outcome);
+              } catch {
+                // ignore
+              }
+            } else if (err instanceof QuizsError && err.errorClass === 'CANCELLED') {
+              try {
+                permit.finish('not_sent');
+              } catch {
+                // ignore
+              }
+            } else {
+              try {
+                permit.finish('unknown_remote');
+              } catch {
+                // ignore
+              }
+            }
+            throw err;
+          } finally {
+            try {
+              permit.close();
+            } catch {
+              // ignore
+            }
+          }
+        } else {
           response = await provider.complete(prepared, controller.signal, {
             logical_request_id: logicalReqId,
             physical_attempt_id: attemptReqId,
             deadline_monotonic_ms: Math.floor(turnDeadlineMono),
           });
-          permit.finish('complete');
-        } catch (err) {
-          if (err instanceof ProviderFailure) {
-            const outcome = err.attemptOutcome === 'unknown' ? 'unknown_remote' : err.attemptOutcome;
-            try {
-              permit.finish(outcome);
-            } catch {
-              // ignore
-            }
-          } else if (err instanceof QuizsError && err.errorClass === 'CANCELLED') {
-            try {
-              permit.finish('not_sent');
-            } catch {
-              // ignore
-            }
-          } else {
-            try {
-              permit.finish('unknown_remote');
-            } catch {
-              // ignore
-            }
-          }
-          throw err;
-        } finally {
-          try {
-            permit.close();
-          } catch {
-            // ignore
+        }
+
+        secrets.assertSafe(response);
+
+        if (response.complete !== false) {
+          for (const observation of response.usage ?? []) {
+            ledger.observe(attemptReqId, observation);
           }
         }
-      } else {
-        response = await provider.complete(prepared, controller.signal, {
-          logical_request_id: logicalReqId,
-          physical_attempt_id: attemptReqId,
-          deadline_monotonic_ms: Math.floor(turnDeadlineMono),
+
+        const respModel = typeof response.model === 'string' && response.model.length > 0 ? response.model : null;
+        const respThinking = response.thinking ?? null;
+        const lastUsageObs: UsageObservation | null =
+          response.usage && response.usage.length > 0 ? response.usage[response.usage.length - 1]! : null;
+
+        if (response.error) {
+          if (respModel !== null) {
+            if (!responseModels.includes(respModel)) responseModels.push(respModel);
+            if (!actualModels.some((m) => m.provider === manifest.provider_ref && m.model === respModel)) {
+              actualModels.push({ provider: manifest.provider_ref, model: respModel });
+            }
+          }
+          const isModelMatchOnError = respModel !== null && respModel === manifest.model_id;
+          modelVerificationStatus = respModel === null ? 'unverified' : isModelMatchOnError ? 'verified' : 'mismatch';
+          modelMatch = isModelMatchOnError;
+          await writeTelemetryLine(
+            {
+              type: 'provider_response',
+              logical_request_id: logicalReqId,
+              physical_attempt_id: attemptReqId,
+              requested_model: manifest.model_id,
+              actual_model: respModel,
+              model_match: isModelMatchOnError,
+              thinking: {
+                requested: thinkingState.requested,
+                mapped: thinkingState.mapped,
+                effective: respThinking,
+                verification_status:
+                  respThinking !== null && respThinking === thinkingState.mapped
+                    ? provider.profile.test_only
+                      ? 'simulated_confirmed'
+                      : 'provider_reported'
+                    : 'unknown',
+                mapping_rule_ref: thinkingState.mapping_rule_ref,
+              },
+              usage_observation: lastUsageObs,
+            },
+            secrets,
+          );
+          errorClass = response.error.class;
+          if (response.error.class === 'AUTH') {
+            exitCode = V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID;
+          } else if (response.error.class === 'TIMEOUT') {
+            exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+          } else {
+            exitCode = V2_NORMALIZED_EXIT_CODES.UPSTREAM_EXHAUSTED;
+          }
+          stopReasonStr = stopReasonForNormalizedCode(exitCode);
+          break turnLoop;
+        }
+
+        // INV-09 Complete-Response Barrier: never execute incomplete responses or MAX_TOKENS truncated tool calls
+        if (response.complete === false) {
+          if ((response.tool_calls?.length ?? 0) > 0) {
+            snapshot.messages.push({
+              role: 'user',
+              content: '[SYSTEM BARRIER] Previous response was incomplete (MAX_TOKENS/truncated); partial tool calls were rejected and NOT executed. Retry with concise output.',
+            });
+            continue;
+          }
+          exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+          stopReasonStr = stopReasonForNormalizedCode(exitCode);
+          errorClass = 'RESPONSE_INCOMPLETE';
+          break turnLoop;
+        }
+
+        // TQ-11: Verify upstream response.model against manifest.model_id on every provider response
+        const isModelMatch = respModel !== null && respModel === manifest.model_id;
+        if (respModel !== null) {
+          if (!responseModels.includes(respModel)) responseModels.push(respModel);
+          if (!actualModels.some((m) => m.provider === manifest.provider_ref && m.model === respModel)) {
+            actualModels.push({ provider: manifest.provider_ref, model: respModel });
+          }
+        }
+
+        const thinkingMatched = respThinking !== null && respThinking === thinkingState.mapped;
+        const respThinkingVerification: BrokerWorkerTelemetry['thinking']['verification_status'] = thinkingMatched
+          ? provider.profile.test_only
+            ? 'simulated_confirmed'
+            : 'provider_reported'
+          : 'unknown';
+
+        await writeTelemetryLine(
+          {
+            type: 'provider_response',
+            logical_request_id: logicalReqId,
+            physical_attempt_id: attemptReqId,
+            requested_model: manifest.model_id,
+            actual_model: respModel,
+            model_match: isModelMatch,
+            thinking: {
+              requested: thinkingState.requested,
+              mapped: thinkingState.mapped,
+              effective: respThinking,
+              verification_status: respThinkingVerification,
+              mapping_rule_ref: thinkingState.mapping_rule_ref,
+            },
+            usage_observation: lastUsageObs,
+          },
+          secrets,
+        );
+
+        if (respModel === null) {
+          modelVerificationStatus = 'unverified';
+          modelMatch = false;
+          throw new QuizsError('MODEL_UNVERIFIED', 'Provider did not report a model', 4);
+        }
+        if (!isModelMatch) {
+          modelVerificationStatus = 'mismatch';
+          modelMatch = false;
+          throw new QuizsError('MODEL_MISMATCH', 'Reported model does not match requested model', 4);
+        }
+        modelVerificationStatus = 'verified';
+        modelMatch = true;
+
+        // TQ-10: Verify/record thinking 3-tuple; effective ONLY from verified upstream response metadata
+        if (respThinking !== null) {
+          if (respThinking !== thinkingState.mapped) {
+            thinkingState = {
+              ...thinkingState,
+              effective: null,
+              verification_status: 'unknown',
+            };
+            throw new QuizsError('THINKING_MISMATCH', 'Reported thinking does not match mapping', 4);
+          }
+          thinkingState = {
+            ...thinkingState,
+            effective: respThinking,
+            verification_status: provider.profile.test_only ? 'simulated_confirmed' : 'provider_reported',
+          };
+        } else {
+          thinkingState = {
+            ...thinkingState,
+            effective: null,
+            verification_status: 'unknown',
+          };
+        }
+
+        const calls = response.tool_calls ?? [];
+        snapshot.messages.push({
+          role: 'assistant',
+          content: response.text,
+          ...(calls.length > 0 ? { tool_calls: calls } : {}),
+          ...(response.continuation ? { continuation: response.continuation } : {}),
         });
-      }
 
-      secrets.assertSafe(response);
-      if (response.error) {
-        if (response.error.class === 'AUTH') return V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID;
-        if (response.error.class === 'TIMEOUT') return V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
-        return V2_NORMALIZED_EXIT_CODES.UPSTREAM_EXHAUSTED;
-      }
-
-      // INV-09 Complete-Response Barrier: never execute incomplete responses or MAX_TOKENS truncated tool calls
-      if (response.complete === false) {
-        if ((response.tool_calls?.length ?? 0) > 0) {
-          snapshot.messages.push({
-            role: 'user',
-            content: '[SYSTEM BARRIER] Previous response was incomplete (MAX_TOKENS/truncated); partial tool calls were rejected and NOT executed. Retry with concise output.',
-          });
+        if (calls.length === 0) {
+          // END_TURN without terminal mail_send -> Exit Trap (§9.2)
+          if (exitTrapRetries >= MAX_EXIT_TRAP_RETRIES) {
+            exitCode = V2_NORMALIZED_EXIT_CODES.EXIT_TRAP_EXHAUSTED;
+            stopReasonStr = stopReasonForNormalizedCode(exitCode);
+            errorClass = 'EXIT_TRAP_EXHAUSTED';
+            break turnLoop;
+          }
+          exitTrapRetries++;
+          snapshot.messages.push({ role: 'user', content: EXIT_TRAP_PROMPT });
           continue;
         }
-        return V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
-      }
 
-      const calls = response.tool_calls ?? [];
-      snapshot.messages.push({
-        role: 'assistant',
-        content: response.text,
-        ...(calls.length > 0 ? { tool_calls: calls } : {}),
-        ...(response.continuation ? { continuation: response.continuation } : {}),
-      });
-
-      if (calls.length === 0) {
-        // END_TURN without terminal mail_send -> Exit Trap (§9.2)
-        if (exitTrapRetries >= MAX_EXIT_TRAP_RETRIES) {
-          return V2_NORMALIZED_EXIT_CODES.EXIT_TRAP_EXHAUSTED;
+        if (calls.length > 32) {
+          for (const call of calls) {
+            snapshot.messages.push({
+              role: 'tool',
+              call_id: call.id,
+              content: JSON.stringify({ ok: false, code: 'VALIDATION_REJECTED', error: { message: 'Batch exceeds 32 tool calls limit' } }),
+            });
+          }
+          continue;
         }
-        exitTrapRetries++;
-        snapshot.messages.push({ role: 'user', content: EXIT_TRAP_PROMPT });
-        continue;
-      }
 
-      if (calls.length > 32) {
-        for (const call of calls) {
-          snapshot.messages.push({
-            role: 'tool',
-            call_id: call.id,
-            content: JSON.stringify({ ok: false, code: 'VALIDATION_REJECTED', error: { message: 'Batch exceeds 32 tool calls limit' } }),
+        // Pre-execution batch barrier: validate all JSON arguments & terminal mail_send ordering
+        const allowedTools = new Set<string>(manifest.role_tools);
+        const parsedArgsList: Array<{ id: string; name: string; args: Record<string, unknown>; isTerminalMail: boolean }> = [];
+        let barrierError: string | null = null;
+
+        for (let i = 0; i < calls.length; i++) {
+          const call = calls[i]!;
+          if (!allowedTools.has(call.name)) {
+            barrierError = `Tool "${call.name}" is not authorized for role ${manifest.role}`;
+            break;
+          }
+          let decoded: unknown;
+          try {
+            decoded = parseJson(call.arguments);
+            secrets.assertSafe(decoded);
+          } catch {
+            barrierError = `Tool "${call.name}" (call_index=${i}) has malformed or duplicate-key JSON arguments`;
+            break;
+          }
+          const validated = validateV2ToolInput({ tool: call.name, arguments: decoded });
+          if (!validated.ok || !validated.value) {
+            barrierError = `Tool "${call.name}" (call_index=${i}) failed schema validation: ${validated.error}`;
+            break;
+          }
+          const isTerminalMail = validated.value.tool === 'mail_send' && validated.value.arguments.disposition !== null;
+          if (isTerminalMail && i !== calls.length - 1) {
+            barrierError = `Terminal mail_send must be the LAST call_index in the batch (found at ${i} of ${calls.length - 1})`;
+            break;
+          }
+          parsedArgsList.push({
+            id: call.id,
+            name: call.name,
+            args: validated.value.arguments as unknown as Record<string, unknown>,
+            isTerminalMail,
           });
         }
-        continue;
-      }
 
-      // Pre-execution batch barrier: validate all JSON arguments & terminal mail_send ordering
-      const allowedTools = new Set<string>(manifest.role_tools);
-      const parsedArgsList: Array<{ id: string; name: string; args: Record<string, unknown>; isTerminalMail: boolean }> = [];
-      let barrierError: string | null = null;
+        if (barrierError !== null) {
+          for (const call of calls) {
+            snapshot.messages.push({
+              role: 'tool',
+              call_id: call.id,
+              content: JSON.stringify({
+                ok: false,
+                code: 'VALIDATION_REJECTED',
+                retryable: true,
+                error: { message: barrierError },
+              }),
+            });
+          }
+          continue;
+        }
 
-      for (let i = 0; i < calls.length; i++) {
-        const call = calls[i]!;
-        if (!allowedTools.has(call.name)) {
-          barrierError = `Tool "${call.name}" is not authorized for role ${manifest.role}`;
-          break;
-        }
-        let decoded: unknown;
-        try {
-          decoded = parseJson(call.arguments);
-          secrets.assertSafe(decoded);
-        } catch {
-          barrierError = `Tool "${call.name}" (call_index=${i}) has malformed or duplicate-key JSON arguments`;
-          break;
-        }
-        const validated = validateV2ToolInput({ tool: call.name, arguments: decoded });
-        if (!validated.ok || !validated.value) {
-          barrierError = `Tool "${call.name}" (call_index=${i}) failed schema validation: ${validated.error}`;
-          break;
-        }
-        const isTerminalMail = validated.value.tool === 'mail_send' && validated.value.arguments.disposition !== null;
-        if (isTerminalMail && i !== calls.length - 1) {
-          barrierError = `Terminal mail_send must be the LAST call_index in the batch (found at ${i} of ${calls.length - 1})`;
-          break;
-        }
-        parsedArgsList.push({
-          id: call.id,
-          name: call.name,
-          args: validated.value.arguments as unknown as Record<string, unknown>,
-          isTerminalMail,
-        });
-      }
+        // Execute validated tool calls sequentially via Broker IPC
+        const acceptedResponseId = `resp_${randomUUID()}`;
+        for (let idx = 0; idx < parsedArgsList.length; idx++) {
+          const item = parsedArgsList[idx]!;
+          if (totalToolCalls >= manifest.limits.max_tool_calls) {
+            exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+            stopReasonStr = stopReasonForNormalizedCode(exitCode);
+            errorClass = 'BUDGET_EXHAUSTED';
+            break turnLoop;
+          }
+          totalToolCalls++;
 
-      if (barrierError !== null) {
-        for (const call of calls) {
+          const opKey = `${acceptedResponseId}:${idx}:${item.id}`;
+          const rpcRes = await ipc.call<V2ToolResultEnvelope>('worker.tool', {
+            attempt_id: manifest.attempt_id,
+            kernel_epoch: manifest.kernel_epoch,
+            fence: manifest.fence,
+            accepted_response_id: acceptedResponseId,
+            call_index: idx,
+            operation_key: opKey,
+            idempotency_key: opKey,
+            call_id: item.id,
+            tool: item.name,
+            arguments: item.args,
+          });
+
+          const toolEnv = rpcRes.result;
           snapshot.messages.push({
             role: 'tool',
-            call_id: call.id,
-            content: JSON.stringify({
-              ok: false,
-              code: 'VALIDATION_REJECTED',
-              retryable: true,
-              error: { message: barrierError },
-            }),
+            call_id: item.id,
+            content: JSON.stringify(toolEnv),
           });
-        }
-        continue;
-      }
 
-      // Execute validated tool calls sequentially via Broker IPC
-      const acceptedResponseId = `resp_${randomUUID()}`;
-      for (let idx = 0; idx < parsedArgsList.length; idx++) {
-        const item = parsedArgsList[idx]!;
-        if (totalToolCalls >= manifest.limits.max_tool_calls) {
-          return V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
-        }
-        totalToolCalls++;
+          if (!toolEnv.ok && toolEnv.code === 'POLICY_DENIED') {
+            denials++;
+            if (denials > maxDenials) {
+              exitCode = V2_NORMALIZED_EXIT_CODES.SANDBOX_VIOLATION_ABORT;
+              stopReasonStr = stopReasonForNormalizedCode(exitCode);
+              errorClass = 'POLICY_DENIED';
+              break turnLoop;
+            }
+          }
 
-        const opKey = `${acceptedResponseId}:${idx}:${item.id}`;
-        const rpcRes = await ipc.call<V2ToolResultEnvelope>('worker.tool', {
-          attempt_id: manifest.attempt_id,
-          kernel_epoch: manifest.kernel_epoch,
-          fence: manifest.fence,
-          accepted_response_id: acceptedResponseId,
-          call_index: idx,
-          operation_key: opKey,
-          idempotency_key: opKey,
-          call_id: item.id,
-          tool: item.name,
-          arguments: item.args,
-        });
-
-        const toolEnv = rpcRes.result;
-        snapshot.messages.push({
-          role: 'tool',
-          call_id: item.id,
-          content: JSON.stringify(toolEnv),
-        });
-
-        if (!toolEnv.ok && toolEnv.code === 'POLICY_DENIED') {
-          denials++;
-          if (denials > maxDenials) {
-            return V2_NORMALIZED_EXIT_CODES.SANDBOX_VIOLATION_ABORT;
+          if (
+            item.isTerminalMail &&
+            toolEnv.ok &&
+            toolEnv.data &&
+            toolEnv.data['accepted'] === true &&
+            toolEnv.data['terminal'] === true
+          ) {
+            finalized = true;
+            exitCode = V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED;
+            stopReasonStr = stopReasonForNormalizedCode(exitCode);
+            errorClass = null;
+            break turnLoop;
           }
         }
-
-        if (
-          item.isTerminalMail &&
-          toolEnv.ok &&
-          toolEnv.data &&
-          toolEnv.data['accepted'] === true &&
-          toolEnv.data['terminal'] === true
-        ) {
-          finalized = true;
-          break;
-        }
       }
     }
-
-    return V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED;
   } catch (err) {
     if (leaseState.error) {
-      return leaseState.error instanceof IpcRpcError || leaseState.error instanceof QuizsError
-        ? mapErrorToNormalizedExitCode(leaseState.error)
-        : V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+      exitCode =
+        leaseState.error instanceof IpcRpcError || leaseState.error instanceof QuizsError
+          ? mapErrorToNormalizedExitCode(leaseState.error)
+          : V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+      errorClass = extractErrorClass(leaseState.error) ?? 'LEASE_EXPIRED';
+    } else if (controller.signal.aborted && (controller.signal.reason === 'deadline' || controller.signal.reason === 'lease_lost')) {
+      exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+      errorClass = controller.signal.reason === 'lease_lost' ? 'LEASE_EXPIRED' : 'TIMEOUT';
+    } else if (controller.signal.aborted && controller.signal.reason === 'signal') {
+      exitCode = V2_NORMALIZED_EXIT_CODES.CANCELLED;
+      errorClass = 'CANCELLED';
+    } else if (err instanceof IpcRpcError || err instanceof QuizsError) {
+      exitCode = mapErrorToNormalizedExitCode(err);
+      errorClass = extractErrorClass(err);
+    } else {
+      exitCode = V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+      errorClass = extractErrorClass(err);
     }
-    if (controller.signal.aborted) {
-      if (controller.signal.reason === 'deadline' || controller.signal.reason === 'lease_lost') {
-        return V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
-      }
-      if (controller.signal.reason === 'signal') {
-        return V2_NORMALIZED_EXIT_CODES.CANCELLED;
-      }
-    }
-    if (err instanceof IpcRpcError || err instanceof QuizsError) {
-      return mapErrorToNormalizedExitCode(err);
-    }
-    return V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+    stopReasonStr = stopReasonForNormalizedCode(exitCode);
   } finally {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     clearTimeout(deadlineTimer);
@@ -547,5 +832,106 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
     }
     closeProvider();
     await ipc.close().catch(() => {});
+
+    let usageSummary: UsageSummary;
+    if (inferenceCalls === 0) {
+      usageSummary = {
+        total_input: null,
+        cache_read: null,
+        cache_write: null,
+        output: null,
+        reasoning: null,
+        cost_microusd: null,
+        cost_source: 'unknown',
+        currency: 'USD',
+        unknown_attempts: 0,
+      };
+    } else {
+      try {
+        usageSummary = ledger.snapshot();
+      } catch (snapErr) {
+        if (exitCode === V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED) {
+          exitCode = mapErrorToNormalizedExitCode(snapErr);
+          stopReasonStr = stopReasonForNormalizedCode(exitCode);
+          errorClass = extractErrorClass(snapErr) ?? 'USAGE_ERROR';
+        }
+        usageSummary = {
+          total_input: null,
+          cache_read: null,
+          cache_write: null,
+          output: null,
+          reasoning: null,
+          cost_microusd: null,
+          cost_source: 'unknown',
+          currency: 'USD',
+          unknown_attempts: inferenceCalls,
+        };
+      }
+    }
+
+    const resultPayload: BrokerWorkerTelemetry & { type: 'result' } = {
+      type: 'result',
+      schema_version: '2.0',
+      provider: manifest.provider_ref,
+      requested_model: manifest.model_id,
+      actual_models: actualModels,
+      response_models: responseModels,
+      model_match: modelMatch,
+      model_verification_status: modelVerificationStatus,
+      thinking: thinkingState,
+      usage: usageSummary,
+      physical_attempts: inferenceCalls,
+      tool_calls: totalToolCalls,
+      exit_code: exitCode,
+      stop_reason: stopReasonStr,
+      error_class: errorClass,
+    };
+
+    try {
+      await writeTelemetryLine(resultPayload as unknown as Record<string, unknown>, secrets);
+    } catch (telemetryErr) {
+      if (telemetryErr instanceof QuizsError && telemetryErr.errorClass.startsWith('SECRET_')) {
+        exitCode = V2_NORMALIZED_EXIT_CODES.SANDBOX_VIOLATION_ABORT;
+        stopReasonStr = stopReasonForNormalizedCode(exitCode);
+        errorClass = 'SECRET_BOUNDARY';
+        const sanitizedResult: BrokerWorkerTelemetry & { type: 'result' } = {
+          type: 'result',
+          schema_version: '2.0',
+          provider: manifest.provider_ref,
+          requested_model: manifest.model_id,
+          actual_models: [],
+          response_models: [],
+          model_match: false,
+          model_verification_status: 'unverified',
+          thinking: {
+            requested: thinkingState.requested,
+            mapped: thinkingState.mapped,
+            effective: null,
+            verification_status: 'unknown',
+            mapping_rule_ref: 'redacted',
+            degradation: null,
+          },
+          usage: {
+            total_input: null,
+            cache_read: null,
+            cache_write: null,
+            output: null,
+            reasoning: null,
+            cost_microusd: null,
+            cost_source: 'unknown',
+            currency: 'USD',
+            unknown_attempts: inferenceCalls,
+          },
+          physical_attempts: inferenceCalls,
+          tool_calls: totalToolCalls,
+          exit_code: exitCode,
+          stop_reason: stopReasonStr,
+          error_class: errorClass,
+        };
+        await writeTelemetryLine(sanitizedResult as unknown as Record<string, unknown>, secrets).catch(() => {});
+      }
+    }
   }
+
+  return exitCode;
 }

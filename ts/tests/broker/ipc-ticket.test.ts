@@ -289,8 +289,9 @@ describe('Broker IPC framing, Named Pipe peer auth, launch tickets, and --launch
           attemptId: manifestExp.attempt_id,
           kernelEpoch: manifestExp.kernel_epoch,
           grantManifestSha256: manifestExpSha,
-          ttlMs: -500,
+          ttlMs: 1,
         });
+        await new Promise((r) => setTimeout(r, 20));
         const expiredRes = consumeLaunchTicket(controlDb, {
           plaintextToken: expired.plaintextToken,
           kernelEpoch: manifestExp.kernel_epoch,

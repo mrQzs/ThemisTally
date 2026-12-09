@@ -31,7 +31,7 @@ import { runCapture } from "./process-env.ts";
 import { contextFileIn } from "./preflight.ts";
 import { budgetUsage } from "./prepare.ts";
 import {
-  QUIZS_CERT_MARGIN, QUIZS_FENCED_POLICY, QUIZS_FINAL_SCHEMA, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
+  QUIZS_CERT_MARGIN, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
   QUIZS_TURN_PLAN, buildQuizsProviderBundle, buildQuizsRunnerProfiles, quizsCacheRoot, quizsLiveFiles, quizsLivePlan,
   quizsNativeExecutables, quizsWorktreeUnready, resolveQuizsCommand,
 } from "./quizs.ts";
@@ -59,11 +59,6 @@ export const QUIZS_PLAN_ID_MAX = 128;
 export const QUIZS_EXEC_MIN_WORK_SECONDS = 300n;
 /** quizs live status 带 --provider-state-dir 时会开名额库（库不在就建）：信箱里已经有这个库才带。 */
 export const QUIZS_PERMIT_DB = "provider-permits.sqlite";
-/** 执行报告的键（执行说明 JSON 模板的那几个，Quizs 版多一个 summary）：交给 Quizs 的 --final-schema 要求都在。 */
-export const QUIZS_REPORT_FIELDS: readonly string[] = [
-  "task_id", "plan_version", "attempt_id", "executor_status", "summary", "changed_files", "self_checks", "dod", "contract_conflicts",
-  "interpretations", "unresolved_questions", "limitations",
-];
 /** 纪元时刻在 parseIsoUtc 的刻度上（0001-01-01 起的微秒数）。 */
 const EPOCH_MICROS = parseIsoUtc("1970-01-01T00:00:00Z") as bigint;
 
@@ -216,7 +211,9 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   try {
     const existingTask = kernel.ensureTask({ taskId, phase: "EXECUTE" });
     if (existingTask.status === "WAITING_INPUT" || existingTask.status === "BLOCKED") {
-      kernel.controlDb.db.prepare("UPDATE tasks SET status = 'READY' WHERE task_id = ?").run(taskId);
+      kernel.controlDb.db
+        .prepare("UPDATE tasks SET status = 'READY', state_version = state_version + 1, updated_at = ? WHERE task_id = ? AND state_version = ?")
+        .run(utcNow(), taskId, existingTask.state_version);
     }
     brokerOutcome = await kernel.launchWorker({
       taskId,
@@ -260,10 +257,20 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     const brokerLogDir = path.join(kernel.stateDir, "logs", brokerOutcome.attemptId);
     const brokerStderr = path.join(brokerLogDir, "stderr.log");
     if (existsSync(brokerStderr)) copyFileSync(brokerStderr, path.join(runDir, "stderr.log"));
+    let eventLinesCount = 0n;
     const brokerStdout = path.join(brokerLogDir, "stdout.log");
     if (existsSync(brokerStdout)) {
-      const stdoutBytes = readFileSync(brokerStdout);
-      if (stdoutBytes.byteLength > 0) writeFileSync(path.join(runDir, "events.jsonl"), stdoutBytes);
+      const rawStdout = readFileSync(brokerStdout, "utf8");
+      if (rawStdout.length > 0) {
+        const redactedLines = rawStdout
+          .split(/\r?\n/u)
+          .filter((line) => line.trim().length > 0)
+          .map((line) => redactSecrets(line));
+        eventLinesCount = BigInt(redactedLines.length);
+        if (redactedLines.length > 0) {
+          writeFileSync(path.join(runDir, "events.jsonl"), `${redactedLines.join(LF)}${LF}`, "utf8");
+        }
+      }
     }
     runInfo.set("broker_attempt_id", brokerOutcome.attemptId);
     runInfo.set("broker_launch_id", brokerOutcome.launchId);
@@ -288,27 +295,121 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     const outboxRow = kernel.controlDb.db
       .prepare("SELECT body_json FROM outbox WHERE attempt_id = ? AND is_terminal = 1 ORDER BY created_at DESC LIMIT 1")
       .get(brokerOutcome.attemptId) as { body_json: string } | undefined;
+
+    const telemetry = brokerOutcome.telemetry;
+    const requestedProvider = pyItem(executor, "provider") as string;
+    const requestedModel = pyItem(executor, "model") as string;
+    const requestedThinking = pyItem(executor, "thinking") as string;
+    const mappedThinking = telemetry?.thinking.mapped ?? mapThinkingLevel(requestedThinking);
+    const effectiveThinking = telemetry?.thinking.effective ?? null;
+    const actualModels: PyDict[] = (telemetry?.actual_models ?? []).map((item) =>
+      new Map<string, PyValue>([
+        ["provider", item.provider],
+        ["model", item.model],
+      ]),
+    );
+    const responseModels: string[] = telemetry?.response_models ?? [];
+    const modelMatch =
+      telemetry !== null &&
+      telemetry.model_verification_status === "verified" &&
+      telemetry.model_match === true &&
+      telemetry.actual_models.length > 0 &&
+      telemetry.actual_models.every((item) => item.provider === requestedProvider && item.model === requestedModel);
+    const providerThinkingLevels = effectiveThinking !== null ? [effectiveThinking] : [];
+    const thinkingEvidence =
+      effectiveThinking !== null ? "provider_reported" : (telemetry?.thinking.verification_status ?? "unreported");
+    const physicalAttempts = telemetry ? telemetry.physical_attempts : (brokerOutcome.rawExitCode !== null || toolRows.length > 0 ? 1 : 0);
+    const usageUnknownAttempts = BigInt(telemetry ? telemetry.usage.unknown_attempts : physicalAttempts);
+
+    let usageMap: PyDict;
+    if (telemetry && telemetry.usage.total_input !== null && telemetry.usage.total_input !== undefined) {
+      const totalInput = BigInt(telemetry.usage.total_input);
+      const cacheReadVal = telemetry.usage.cache_read !== null ? BigInt(telemetry.usage.cache_read) : null;
+      const cacheWriteVal = telemetry.usage.cache_write !== null ? BigInt(telemetry.usage.cache_write) : null;
+      const outputVal = telemetry.usage.output !== null ? BigInt(telemetry.usage.output) : null;
+      const inputVal = totalInput - (cacheReadVal ?? 0n) - (cacheWriteVal ?? 0n);
+      const totalTokensVal = outputVal !== null ? totalInput + outputVal : totalInput;
+      usageMap = new Map<string, PyValue>([
+        ["input", inputVal],
+        ["output", outputVal],
+        ["cacheRead", cacheReadVal],
+        ["cacheWrite", cacheWriteVal],
+        ["totalTokens", totalTokensVal],
+      ]);
+    } else {
+      usageMap = new Map<string, PyValue>([
+        ["input", null],
+        ["output", null],
+        ["cacheRead", null],
+        ["cacheWrite", null],
+        ["totalTokens", null],
+      ]);
+    }
+
+    let costMap: PyDict;
+    if (
+      telemetry?.usage.cost_microusd !== null &&
+      telemetry?.usage.cost_microusd !== undefined &&
+      /^-?[0-9]+$/u.test(telemetry.usage.cost_microusd)
+    ) {
+      costMap = new Map<string, PyValue>([
+        ["total", Number(telemetry.usage.cost_microusd) / 1_000_000],
+        ["status", telemetry.usage.cost_source],
+        ["known", true],
+      ]);
+    } else {
+      costMap = new Map<string, PyValue>([
+        ["total", null],
+        ["status", "unknown"],
+        ["known", false],
+      ]);
+    }
+
     const brokerProblems: string[] = [];
     if (!brokerOutcome.finalized) {
       brokerProblems.push(`worker run 未终结交差（normalized_code=${brokerOutcome.normalizedCode}）`);
     }
+    if (telemetry === null) {
+      brokerProblems.push("缺少 worker 遥测（未记录 result 遥测）");
+    } else {
+      if (!modelMatch) {
+        const seen = actualModels.map((item) => `${pyStrValue(item.get("provider") ?? null)}/${pyStrValue(item.get("model") ?? null)}`).join("、") || "无";
+        brokerProblems.push(`实际模型 ${seen} 与要求 ${requestedProvider}/${requestedModel} 不一致或未核验（${telemetry.model_verification_status}）`);
+      }
+      if (effectiveThinking !== null && effectiveThinking !== requestedThinking && effectiveThinking !== mappedThinking) {
+        brokerProblems.push(`提供商报告的思考级别 ${effectiveThinking} 与要求的 ${requestedThinking} 不一致`);
+      }
+      if (brokerOutcome.finalized && telemetry.usage.total_input === null) {
+        brokerProblems.push("终结交付缺少 token 用量统计（usage.total_input 为空）");
+      }
+    }
+
     const isolationState = brokerOutcome.cleanupStatus === "COMPLETE" ? "restored" : "unknown";
+    const stopReason = telemetry?.stop_reason ?? (brokerOutcome.finalized ? "stop" : "error");
+    const errorClass =
+      telemetry?.error_class ?? (brokerOutcome.finalized ? null : (brokerOutcome.subReason ?? `EXIT_${brokerOutcome.normalizedCode}`));
+    const cancelSource =
+      brokerOutcome.normalizedCode === 15
+        ? (brokerOutcome.leaseExpired ? "lease_expired" : "deadline")
+        : brokerOutcome.normalizedCode === 16
+          ? "cancelled"
+          : null;
     const quizsBlock: PyDict = new Map<string, PyValue>([
       ["exit_code", brokerOutcome.rawExitCode !== null ? BigInt(brokerOutcome.rawExitCode) : null],
       ["normalized_code", BigInt(brokerOutcome.normalizedCode)],
-      ["stop_reason", brokerOutcome.finalized ? "stop" : "error"],
-      ["error_class", brokerOutcome.finalized ? null : `EXIT_${brokerOutcome.normalizedCode}`],
+      ["stop_reason", stopReason],
+      ["error_class", errorClass],
       ["reason", outboxRow ? null : "worker_run"],
-      ["cancel_source", brokerOutcome.normalizedCode === 15 ? "deadline" : null],
+      ["cancel_source", cancelSource],
       ["deadline_reached", brokerOutcome.normalizedCode === 15],
       ["deadline_ms", deadlineMs],
       ["thinking", new Map<string, PyValue>([
-        ["requested", pyItem(executor, "thinking")],
-        ["mapped", mapThinkingLevel(pyItem(executor, "thinking") as string)],
-        ["effective", null],
+        ["requested", telemetry?.thinking.requested ?? requestedThinking],
+        ["mapped", mappedThinking],
+        ["effective", effectiveThinking],
       ])],
-      ["physical_attempts", BigInt(Math.max(1, toolRows.length > 0 ? 1 : 0))],
-      ["usage_unknown_attempts", 0n],
+      ["physical_attempts", BigInt(physicalAttempts)],
+      ["usage_unknown_attempts", usageUnknownAttempts],
       ["rejected_calls", new Map()],
       ["schema_rejections", new Map()],
       ["format_rejections", 0n],
@@ -322,27 +423,25 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
       ["warnings", []],
       ["complete", brokerOutcome.finalized],
       ["terminal_event", brokerOutcome.finalized ? "mail_send" : null],
-      ["lines", 0n],
-      ["final_stop_reason", brokerOutcome.finalized ? "stop" : null],
+      ["lines", eventLinesCount],
+      ["final_stop_reason", telemetry?.stop_reason ?? (brokerOutcome.finalized ? "stop" : null)],
       ["auto_retries", []],
       ["compactions", 0n],
-      ["assistant_messages", brokerOutcome.finalized || toolRows.length > 0 ? 1n : 0n],
+      ["assistant_messages", BigInt(telemetry ? telemetry.physical_attempts : (brokerOutcome.finalized || toolRows.length > 0 ? 1 : 0))],
       ["tool_calls", toolCallsMap],
       ["tool_errors", toolErrors],
       ["requested_model", new Map<string, PyValue>([
-        ["provider", pyItem(executor, "provider")],
-        ["model", pyItem(executor, "model")],
-        ["thinking", pyItem(executor, "thinking")],
+        ["provider", requestedProvider],
+        ["model", requestedModel],
+        ["thinking", requestedThinking],
       ])],
-      ["actual_models", [new Map<string, PyValue>([
-        ["provider", pyItem(executor, "provider")],
-        ["model", pyItem(executor, "model")],
-      ])]],
-      ["model_match", true],
-      ["provider_thinking_levels", []],
-      ["thinking_evidence", ""],
-      ["usage", new Map<string, PyValue>([["input", 0n], ["output", 0n], ["cacheRead", 0n], ["cacheWrite", 0n], ["totalTokens", 0n]])],
-      ["cost", new Map<string, PyValue>([["total", null], ["status", "unknown"], ["known", false]])],
+      ["actual_models", actualModels],
+      ["response_models", responseModels],
+      ["model_match", modelMatch],
+      ["provider_thinking_levels", providerThinkingLevels],
+      ["thinking_evidence", thinkingEvidence],
+      ["usage", usageMap],
+      ["cost", costMap],
       ["command_evidence", "broker_ipc"],
       ["carrier", "quizs"],
       ["quizs", quizsBlock],
@@ -417,23 +516,6 @@ export function quizsPlanId(base: string, attemptId: string): string {
   const name = `${base}.${attemptId}`;
   if (codePoints(name).length <= QUIZS_PLAN_ID_MAX) return name;
   return `${createHash("sha256").update(base, "utf8").digest("hex").slice(0, 16)}.${attemptId}`;
-}
-
-/** quizs_report_schema：交给 Quizs 的 --final-schema（设计第 4 节）：执行报告的键都要在，状态是枚举，task_id、plan_version、attempt_id 钉成
- *  这个 attempt 的值，不关 additionalProperties。不合时 Quizs 在回合里退回修一次，修过仍不合就原样交回，验收照旧读 extractReport 的结果。 */
-export function quizsReportSchema(meta: PyValue): PyDict {
-  const text: PyDict = new Map([["type", "string"]]);
-  const objects: PyDict = new Map<string, PyValue>([["type", "array"], ["items", new Map([["type", "object"]])]]);
-  const dod: PyDict = new Map<string, PyValue>([["type", "object"], ["required", ["id", "status"]],
-    ["properties", new Map<string, PyValue>([["id", text], ["status", new Map([["enum", ["done", "not_done", "blocked"]]])]])]]);
-  const properties: PyDict = new Map<string, PyValue>([
-    ["task_id", new Map([["const", pyItem(meta, "task_id")]])], ["plan_version", new Map([["const", pyItem(meta, "plan_version")]])],
-    ["attempt_id", new Map([["const", pyItem(meta, "attempt_id")]])], ["executor_status", new Map([["enum", ["completed", "blocked", "partial"]]])],
-    ["summary", text], ["changed_files", new Map<string, PyValue>([["type", "array"], ["items", text]])], ["self_checks", objects],
-    ["dod", new Map<string, PyValue>([["type", "array"], ["items", dod]])], ["contract_conflicts", objects], ["interpretations", objects],
-    ["unresolved_questions", new Map([["type", "array"]])], ["limitations", new Map([["type", "array"]])],
-  ]);
-  return new Map<string, PyValue>([["type", "object"], ["required", [...QUIZS_REPORT_FIELDS]], ["properties", properties]]);
 }
 
 /**
@@ -575,8 +657,8 @@ function statusProblems(status: PyDict | null, code: bigint, error: string | nul
   }
   if (plan !== null) {
     const policy = plan.get("final_response_policy");
-    if (policy !== QUIZS_FENCED_POLICY && policy !== "broker_v2" && policy !== "v2_mail_send") {
-      problems.push(`live plan 的交差策略是 ${pyStrValue(policy ?? null)}，不被当前工作器支持`);
+    if (policy !== "broker_v2" && policy !== "v2_mail_send") {
+      problems.push(`live plan 的交差策略是 ${pyStrValue(policy ?? null)}，仅支持 broker_v2 / v2_mail_send`);
     }
   }
   problems.push(...expiryProblems(profile, plan, certificate, timeout, attempt));
@@ -694,7 +776,6 @@ async function prepareQuizsBrokerLaunch(
   const planId = quizsPlanId(pyItem(plan, "plan_id") as string, pyItem(meta, "attempt_id") as string);
   const turnPlanMap = new Map([...plan, ["plan_id", planId]]);
   writeJson(purePathStr(folder, QUIZS_TURN_PLAN), turnPlanMap, true);
-  writeJson(purePathStr(folder, QUIZS_FINAL_SCHEMA), quizsReportSchema(meta), true);
   const [cacheRoot, cacheProblem] = await quizsCacheRoot(mailbox, "exec");
   if (cacheProblem !== null) out.print(`NOTE  ${cacheProblem}`);
   const runnerProfiles = await buildQuizsRunnerProfiles(workDir, cacheRoot, Object.fromEntries(run.env), "exec");

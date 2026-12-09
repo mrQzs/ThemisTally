@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { utcNow } from '@themis/base/clock';
-import { canonicalJson } from '@themis/base/jcs';
+import { canonicalJson, decodeUtf8, parseJson } from '@themis/base/jcs';
 import {
   closeNativeHandle,
   createAnonymousPipe,
@@ -99,18 +99,417 @@ export interface LaunchWorkerRequest {
   readonly protectKernelTs?: boolean;
   readonly requireRoleSchemaValidation?: boolean;
   readonly knownSecrets?: readonly string[];
+  readonly leaseTtlMs?: number;
   readonly signal?: AbortSignal;
 }
+
+export interface BrokerWorkerTelemetry {
+  schema_version: '2.0';
+  provider: string;
+  requested_model: string;
+  actual_models: Array<{ provider: string; model: string }>;
+  response_models: string[];
+  model_match: boolean;
+  model_verification_status: 'verified' | 'unverified' | 'mismatch';
+  thinking: {
+    requested: string;
+    mapped: string;
+    effective: string | null;
+    verification_status: 'mapped_only' | 'unknown' | 'simulated_confirmed' | 'provider_reported';
+    mapping_rule_ref: string;
+    degradation: { reason: string; policy: 'cap' } | null;
+  };
+  usage: {
+    total_input: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+    output: number | null;
+    reasoning: number | null;
+    cost_microusd: string | null;
+    cost_source: 'simulated' | 'unknown';
+    currency: 'USD';
+    unknown_attempts: number;
+  };
+  physical_attempts: number;
+  tool_calls: number;
+  exit_code: number;
+  stop_reason: string;
+  error_class: string | null;
+}
+
+export type BrokerExitReason = 'NORMAL' | 'SIGNAL' | 'TIMEOUT' | 'KILLED' | 'UNKNOWN';
+export type BrokerExitSubReason = 'LEASE_EXPIRED' | 'TURN_TIMEOUT' | 'CANCELLED' | 'NONZERO_EXIT' | 'PROCESS_ERROR';
 
 export interface LaunchWorkerOutcome {
   readonly attemptId: string;
   readonly launchId: string;
   readonly fence: number;
   readonly rawExitCode: number | null;
+  readonly rawSignal: string | null;
   readonly normalizedCode: number;
+  readonly exitReason: BrokerExitReason;
+  readonly subReason: BrokerExitSubReason | null;
+  readonly leaseExpired: boolean;
   readonly logicalDisposition: V2Disposition | null;
   readonly finalized: boolean;
   readonly cleanupStatus: 'COMPLETE' | 'FAILED' | 'UNKNOWN';
+  readonly stdoutLog: string;
+  readonly stderrLog: string;
+  readonly telemetry: BrokerWorkerTelemetry | null;
+}
+
+interface SpawnWorkerResult {
+  readonly rawExitCode: number | null;
+  readonly rawSignal: string | null;
+  readonly terminatedBy: 'NONE' | 'LEASE_EXPIRED' | 'CANCELLED' | 'TURN_TIMEOUT' | 'PROCESS_ERROR';
+}
+
+type AbortableAdjudicator = BrokerAdjudicator & {
+  abortAttempt?: (attemptId: string, reason: 'lease_expired' | 'cancelled' | 'shutdown') => void;
+};
+
+function collectKnownSecrets(extraSecrets?: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!v || v.length < 6) continue;
+    const upper = k.toUpperCase();
+    if (STRIPPED_WORKER_ENV.has(upper) || upper.endsWith('_API_KEY')) {
+      out.add(v);
+    }
+  }
+  if (extraSecrets) {
+    for (const s of extraSecrets) {
+      if (s && s.length >= 6) out.add(s);
+    }
+  }
+  return [...out];
+}
+
+function redactSecretsInText(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const s of secrets) {
+    if (out.includes(s)) {
+      out = out.split(s).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+function appendRedactedErrorToStderr(stderrLog: string, error: unknown, secrets: readonly string[]): void {
+  const rawMsg = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  const safeMsg = redactSecretsInText(rawMsg, secrets);
+  try {
+    appendFileSync(stderrLog, `${safeMsg}\n`, 'utf8');
+  } catch {
+    // ignore log write failure
+  }
+}
+
+function redactSecretsDeep<T>(value: T, secrets: readonly string[]): T {
+  if (secrets.length === 0 || value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactSecretsInText(value, secrets) as unknown as T;
+  if (Array.isArray(value)) return value.map((item) => redactSecretsDeep(item, secrets)) as unknown as T;
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactSecretsDeep(v, secrets);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function asNullableNumber(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function asNullableString(v: unknown): string | null {
+  return typeof v === 'string' ? v : null;
+}
+
+function normalizeThinkingVerificationStatus(
+  v: unknown,
+): BrokerWorkerTelemetry['thinking']['verification_status'] {
+  if (v === 'mapped_only' || v === 'unknown' || v === 'simulated_confirmed' || v === 'provider_reported') {
+    return v;
+  }
+  return 'unknown';
+}
+
+function normalizeModelVerificationStatus(
+  v: unknown,
+  modelMatch: boolean,
+  hasActualModels: boolean,
+): BrokerWorkerTelemetry['model_verification_status'] {
+  if (v === 'verified' || v === 'unverified' || v === 'mismatch') return v;
+  if (!hasActualModels) return 'unverified';
+  return modelMatch ? 'verified' : 'mismatch';
+}
+
+function parseTelemetryFromStdoutLog(
+  stdoutLogPath: string,
+  req: LaunchWorkerRequest,
+  secrets: readonly string[],
+  fallbackExitCode: number,
+  fallbackStopReason: string,
+  fallbackErrorClass: string | null,
+): BrokerWorkerTelemetry | null {
+  if (!existsSync(stdoutLogPath)) return null;
+  let text = '';
+  try {
+    text = decodeUtf8(readFileSync(stdoutLogPath));
+  } catch {
+    return null;
+  }
+  const providerResponses: Array<Record<string, unknown>> = [];
+  let resultObj: Record<string, unknown> | null = null;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let parsed: unknown;
+    try {
+      parsed = parseJson(trimmed);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const obj = parsed as Record<string, unknown>;
+    if (obj['type'] === 'provider_response') {
+      providerResponses.push(obj);
+    } else if (obj['type'] === 'result') {
+      resultObj =
+        obj['telemetry'] && typeof obj['telemetry'] === 'object' && !Array.isArray(obj['telemetry'])
+          ? (obj['telemetry'] as Record<string, unknown>)
+          : obj;
+    }
+  }
+
+  if (resultObj !== null) {
+    const provider = typeof resultObj['provider'] === 'string' ? resultObj['provider'] : req.providerRef;
+    const requestedModel =
+      typeof resultObj['requested_model'] === 'string' ? resultObj['requested_model'] : req.modelId;
+    const rawActualModels = Array.isArray(resultObj['actual_models']) ? resultObj['actual_models'] : [];
+    const actualModels = rawActualModels
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+      .map((item) => ({
+        provider: typeof item['provider'] === 'string' ? item['provider'] : provider,
+        model: typeof item['model'] === 'string' ? item['model'] : '',
+      }))
+      .filter((item) => item.model.length > 0);
+    const responseModels = Array.isArray(resultObj['response_models'])
+      ? resultObj['response_models'].filter((m): m is string => typeof m === 'string' && m.length > 0)
+      : [...new Set(actualModels.map((m) => m.model))];
+    const modelMatch =
+      typeof resultObj['model_match'] === 'boolean'
+        ? resultObj['model_match']
+        : actualModels.length > 0 && actualModels.every((m) => m.model === requestedModel);
+    const modelVerStatus = normalizeModelVerificationStatus(
+      resultObj['model_verification_status'],
+      modelMatch,
+      actualModels.length > 0,
+    );
+
+    const rawThinking =
+      resultObj['thinking'] && typeof resultObj['thinking'] === 'object' && !Array.isArray(resultObj['thinking'])
+        ? (resultObj['thinking'] as Record<string, unknown>)
+        : {};
+    const rawDeg =
+      rawThinking['degradation'] && typeof rawThinking['degradation'] === 'object' && !Array.isArray(rawThinking['degradation'])
+        ? (rawThinking['degradation'] as Record<string, unknown>)
+        : null;
+    const rawUsage =
+      resultObj['usage'] && typeof resultObj['usage'] === 'object' && !Array.isArray(resultObj['usage'])
+        ? (resultObj['usage'] as Record<string, unknown>)
+        : {};
+
+    const normalized: BrokerWorkerTelemetry = {
+      schema_version: '2.0',
+      provider,
+      requested_model: requestedModel,
+      actual_models: actualModels,
+      response_models: responseModels,
+      model_match: modelMatch,
+      model_verification_status: modelVerStatus,
+      thinking: {
+        requested:
+          typeof rawThinking['requested'] === 'string'
+            ? rawThinking['requested']
+            : (req.requestedThinkingLevel ?? 'high'),
+        mapped:
+          typeof rawThinking['mapped'] === 'string' ? rawThinking['mapped'] : (req.requestedThinkingLevel ?? 'high'),
+        effective: asNullableString(rawThinking['effective']),
+        verification_status: normalizeThinkingVerificationStatus(rawThinking['verification_status']),
+        mapping_rule_ref:
+          typeof rawThinking['mapping_rule_ref'] === 'string' ? rawThinking['mapping_rule_ref'] : 'unknown',
+        degradation:
+          rawDeg && typeof rawDeg['reason'] === 'string'
+            ? { reason: rawDeg['reason'], policy: 'cap' }
+            : null,
+      },
+      usage: {
+        total_input: asNullableNumber(rawUsage['total_input']),
+        cache_read: asNullableNumber(rawUsage['cache_read']),
+        cache_write: asNullableNumber(rawUsage['cache_write']),
+        output: asNullableNumber(rawUsage['output']),
+        reasoning: asNullableNumber(rawUsage['reasoning']),
+        cost_microusd:
+          typeof rawUsage['cost_microusd'] === 'string'
+            ? rawUsage['cost_microusd']
+            : typeof rawUsage['cost_microusd'] === 'number' && Number.isFinite(rawUsage['cost_microusd'])
+              ? String(Math.trunc(rawUsage['cost_microusd']))
+              : null,
+        cost_source: rawUsage['cost_source'] === 'simulated' ? 'simulated' : 'unknown',
+        currency: 'USD',
+        unknown_attempts:
+          typeof rawUsage['unknown_attempts'] === 'number' && Number.isFinite(rawUsage['unknown_attempts'])
+            ? rawUsage['unknown_attempts']
+            : 0,
+      },
+      physical_attempts:
+        typeof resultObj['physical_attempts'] === 'number' && Number.isFinite(resultObj['physical_attempts'])
+          ? resultObj['physical_attempts']
+          : providerResponses.length,
+      tool_calls:
+        typeof resultObj['tool_calls'] === 'number' && Number.isFinite(resultObj['tool_calls'])
+          ? resultObj['tool_calls']
+          : 0,
+      exit_code:
+        typeof resultObj['exit_code'] === 'number' && Number.isFinite(resultObj['exit_code'])
+          ? resultObj['exit_code']
+          : fallbackExitCode,
+      stop_reason:
+        typeof resultObj['stop_reason'] === 'string' ? resultObj['stop_reason'] : fallbackStopReason,
+      error_class: asNullableString(resultObj['error_class']) ?? fallbackErrorClass,
+    };
+    return redactSecretsDeep(normalized, secrets);
+  }
+
+  if (providerResponses.length === 0) return null;
+
+  const responseModels: string[] = [];
+  let allMatched = true;
+  let lastThinking: Record<string, unknown> | null = null;
+  let totalInput: number | null = null;
+  let cacheRead: number | null = null;
+  let cacheWrite: number | null = null;
+  let output: number | null = null;
+  let reasoning: number | null = null;
+  let costMicroUsdSum: bigint | null = null;
+  let unknownAttempts = 0;
+
+  for (const pr of providerResponses) {
+    const actualModel = typeof pr['actual_model'] === 'string' ? pr['actual_model'] : null;
+    if (actualModel && !responseModels.includes(actualModel)) {
+      responseModels.push(actualModel);
+    }
+    if (pr['model_match'] !== true || !actualModel || actualModel !== req.modelId) {
+      allMatched = false;
+    }
+    if (pr['thinking'] && typeof pr['thinking'] === 'object' && !Array.isArray(pr['thinking'])) {
+      lastThinking = pr['thinking'] as Record<string, unknown>;
+    }
+    const u =
+      pr['usage_observation'] && typeof pr['usage_observation'] === 'object' && !Array.isArray(pr['usage_observation'])
+        ? (pr['usage_observation'] as Record<string, unknown>)
+        : null;
+    const inVal = u ? asNullableNumber(u['total_input']) : null;
+    if (inVal === null) {
+      unknownAttempts++;
+    } else {
+      totalInput = (totalInput ?? 0) + inVal;
+      const cr = asNullableNumber(u?.['cache_read']);
+      if (cr !== null) cacheRead = (cacheRead ?? 0) + cr;
+      const cw = asNullableNumber(u?.['cache_write']);
+      if (cw !== null) cacheWrite = (cacheWrite ?? 0) + cw;
+      const outVal = asNullableNumber(u?.['output']);
+      if (outVal !== null) output = (output ?? 0) + outVal;
+      const reasVal = asNullableNumber(u?.['reasoning']);
+      if (reasVal !== null) reasoning = (reasoning ?? 0) + reasVal;
+      const rawCost = u?.['cost_microusd'];
+      if (typeof rawCost === 'string' && /^-?[0-9]+$/.test(rawCost)) {
+        costMicroUsdSum = (costMicroUsdSum ?? 0n) + BigInt(rawCost);
+      } else if (typeof rawCost === 'number' && Number.isFinite(rawCost)) {
+        costMicroUsdSum = (costMicroUsdSum ?? 0n) + BigInt(Math.trunc(rawCost));
+      }
+    }
+  }
+
+  const actualModels = responseModels.map((model) => ({ provider: req.providerRef, model }));
+  const modelMatch = responseModels.length > 0 && allMatched;
+  const synthesized: BrokerWorkerTelemetry = {
+    schema_version: '2.0',
+    provider: req.providerRef,
+    requested_model: req.modelId,
+    actual_models: actualModels,
+    response_models: responseModels,
+    model_match: modelMatch,
+    model_verification_status: responseModels.length === 0 ? 'unverified' : modelMatch ? 'verified' : 'mismatch',
+    thinking: {
+      requested:
+        lastThinking && typeof lastThinking['requested'] === 'string'
+          ? lastThinking['requested']
+          : (req.requestedThinkingLevel ?? 'high'),
+      mapped:
+        lastThinking && typeof lastThinking['mapped'] === 'string'
+          ? lastThinking['mapped']
+          : (req.requestedThinkingLevel ?? 'high'),
+      effective: lastThinking ? asNullableString(lastThinking['effective']) : null,
+      verification_status: normalizeThinkingVerificationStatus(lastThinking?.['verification_status']),
+      mapping_rule_ref:
+        lastThinking && typeof lastThinking['mapping_rule_ref'] === 'string'
+          ? lastThinking['mapping_rule_ref']
+          : 'unknown',
+      degradation: null,
+    },
+    usage: {
+      total_input: totalInput,
+      cache_read: cacheRead,
+      cache_write: cacheWrite,
+      output,
+      reasoning,
+      cost_microusd: costMicroUsdSum !== null ? costMicroUsdSum.toString() : null,
+      cost_source: 'unknown',
+      currency: 'USD',
+      unknown_attempts: unknownAttempts,
+    },
+    physical_attempts: providerResponses.length,
+    tool_calls: 0,
+    exit_code: fallbackExitCode,
+    stop_reason: fallbackStopReason,
+    error_class: fallbackErrorClass,
+  };
+  return redactSecretsDeep(synthesized, secrets);
+}
+
+function sleepInterruptible(ms: number, signals: readonly (AbortSignal | undefined)[]): Promise<void> {
+  for (const s of signals) {
+    if (s?.aborted) return Promise.resolve();
+  }
+  return new Promise<void>((resolveSleep) => {
+    let settled = false;
+    const cleanup = () => {
+      for (const s of signals) {
+        s?.removeEventListener('abort', onAbort);
+      }
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      resolveSleep();
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveSleep();
+    }, ms);
+    for (const s of signals) {
+      s?.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 function buildSanitizedWorkerEnv(): Array<[string, string]> {
@@ -292,7 +691,8 @@ export class BrokerKernel {
 
     const now = utcNow();
     const turnDeadlineMonoMs = Math.floor(performance.now() + limits.timeout_ms);
-    const initialLeaseMonoMs = Math.floor(Math.min(performance.now() + V2_LEASE_TTL_MS, turnDeadlineMonoMs));
+    const leaseTtlMs = Math.max(100, req.leaseTtlMs ?? V2_LEASE_TTL_MS);
+    const initialLeaseMonoMs = Math.floor(Math.min(performance.now() + leaseTtlMs, turnDeadlineMonoMs));
 
     let nextFence = 0;
     let manifest!: V2LaunchManifest;
@@ -472,36 +872,133 @@ export class BrokerKernel {
       ...(req.knownSecrets !== undefined ? { knownSecrets: req.knownSecrets } : {}),
     });
 
-    let rawExitCode: number | null = null;
+    const logDir = join(this.stateDir, 'logs', attemptId);
+    mkdirSync(logDir, { recursive: true });
+    const stdoutLog = join(logDir, 'stdout.log');
+    const stderrLog = join(logDir, 'stderr.log');
+
+    const leaseWatchdogController = new AbortController();
+    let leaseExpired = false;
+    let watchdogChecking = false;
+
+    const onReqAbort = () => {
+      if (!leaseExpired) {
+        (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'cancelled');
+      }
+    };
+    if (req.signal?.aborted) {
+      onReqAbort();
+    } else {
+      req.signal?.addEventListener('abort', onReqAbort, { once: true });
+    }
+
+    const checkLease = () => {
+      if (watchdogChecking || leaseExpired || leaseWatchdogController.signal.aborted || req.signal?.aborted) {
+        return;
+      }
+      watchdogChecking = true;
+      try {
+        const nowMono = Math.floor(performance.now());
+        const attRow = this.controlDb.db
+          .prepare(`SELECT status, lease_deadline_mono_ms FROM attempts WHERE attempt_id = ?`)
+          .get(attemptId) as { status: AttemptRow['status']; lease_deadline_mono_ms: number } | undefined;
+        if (!attRow || (attRow.status !== 'ALLOCATED' && attRow.status !== 'STARTING' && attRow.status !== 'RUNNING')) {
+          return;
+        }
+        // Only trigger lease_expired when the lease deadline precedes turnDeadlineMonoMs;
+        // when timeout_ms <= leaseTtlMs, lease_deadline_mono_ms === turnDeadlineMonoMs and turn timeout handles deadline.
+        const isTrueLeaseExpiry =
+          attRow.lease_deadline_mono_ms < turnDeadlineMonoMs && nowMono >= attRow.lease_deadline_mono_ms;
+        if (!isTrueLeaseExpiry) {
+          return;
+        }
+        const expiredRes = this.controlDb.expireAttemptLease({
+          attemptId,
+          nowMonoMs: nowMono,
+          actorPrincipal: 'broker_kernel',
+        });
+        if (expiredRes.expired) {
+          leaseExpired = true;
+          (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'lease_expired');
+          leaseWatchdogController.abort('lease_expired');
+        }
+      } finally {
+        watchdogChecking = false;
+      }
+    };
+
+    const watchdogIntervalMs = Math.max(25, Math.min(250, Math.floor(leaseTtlMs / 4)));
+    const watchdogTimer = setInterval(checkLease, watchdogIntervalMs);
+    watchdogTimer.unref?.();
+
+    const secrets = collectKnownSecrets(req.knownSecrets);
+    const errorSecrets = ticketPlaintext.length >= 6 ? [...secrets, ticketPlaintext] : secrets;
+
+    let spawnResult: SpawnWorkerResult = {
+      rawExitCode: null,
+      rawSignal: null,
+      terminatedBy: 'PROCESS_ERROR',
+    };
     try {
       await ipc.start();
 
-      const envelope: V2LaunchEnvelope = {
-        api_version: '2.0',
-        pipe_path: ipc.pipePath,
-        ticket: ticketPlaintext,
-        attempt_id: attemptId,
-        worker_id: req.workerName,
-        role: req.role,
-        kernel_epoch: this.kernelEpoch,
-        fence: nextFence,
-        launch_manifest_sha256: manifestSha,
-        manifest,
-        provider_bundle: req.providerBundle,
-      };
-      const envelopeBytes = Buffer.from(JSON.stringify(envelope), 'utf8');
-
-      const logDir = join(this.stateDir, 'logs', attemptId);
-      mkdirSync(logDir, { recursive: true });
-      const stdoutLog = join(logDir, 'stdout.log');
-      const stderrLog = join(logDir, 'stderr.log');
-
-      if (process.platform === 'win32' && typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
-        rawExitCode = await this.spawnWin32Worker(attemptId, envelopeBytes, stdoutLog, stderrLog, limits.timeout_ms, req.signal);
+      if (req.signal?.aborted) {
+        spawnResult = { rawExitCode: null, rawSignal: null, terminatedBy: 'CANCELLED' };
+      } else if (leaseWatchdogController.signal.aborted) {
+        spawnResult = { rawExitCode: null, rawSignal: null, terminatedBy: 'LEASE_EXPIRED' };
       } else {
-        rawExitCode = await this.spawnPosixWorker(attemptId, envelopeBytes, stdoutLog, stderrLog, limits.timeout_ms, req.signal);
+        const envelope: V2LaunchEnvelope = {
+          api_version: '2.0',
+          pipe_path: ipc.pipePath,
+          ticket: ticketPlaintext,
+          attempt_id: attemptId,
+          worker_id: req.workerName,
+          role: req.role,
+          kernel_epoch: this.kernelEpoch,
+          fence: nextFence,
+          launch_manifest_sha256: manifestSha,
+          manifest,
+          provider_bundle: req.providerBundle,
+        };
+        const envelopeBytes = Buffer.from(JSON.stringify(envelope), 'utf8');
+
+        if (process.platform === 'win32' && typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
+          spawnResult = await this.spawnWin32Worker(
+            attemptId,
+            envelopeBytes,
+            stdoutLog,
+            stderrLog,
+            limits.timeout_ms,
+            leaseWatchdogController.signal,
+            req.signal,
+            errorSecrets,
+          );
+        } else {
+          spawnResult = await this.spawnPosixWorker(
+            attemptId,
+            envelopeBytes,
+            stdoutLog,
+            stderrLog,
+            limits.timeout_ms,
+            leaseWatchdogController.signal,
+            req.signal,
+            errorSecrets,
+          );
+        }
       }
+    } catch (error) {
+      appendRedactedErrorToStderr(stderrLog, error, errorSecrets);
+      spawnResult = {
+        rawExitCode: null,
+        rawSignal: null,
+        terminatedBy: 'PROCESS_ERROR',
+      };
     } finally {
+      clearInterval(watchdogTimer);
+      req.signal?.removeEventListener('abort', onReqAbort);
+      if ((req.signal?.aborted || spawnResult.terminatedBy === 'CANCELLED') && !leaseExpired) {
+        (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'cancelled');
+      }
       await ipc.close();
       this.adjudicator.unregisterAttempt(attemptId);
     }
@@ -509,8 +1006,44 @@ export class BrokerKernel {
     // Record EXITED + CLEANUP + release slot
     const finalAtt = this.controlDb.getAttempt(attemptId) as AttemptRow;
     const finalized = finalAtt.status === 'FINALIZED';
-    const exitReason: 'NORMAL' | 'SIGNAL' | 'TIMEOUT' | 'KILLED' | 'UNKNOWN' =
-      rawExitCode === null ? 'UNKNOWN' : rawExitCode === 0 ? 'NORMAL' : 'NORMAL';
+    const rawExitCode = spawnResult.rawExitCode;
+    const rawSignal = spawnResult.rawSignal;
+    const effectiveTerminator = leaseExpired ? 'LEASE_EXPIRED' : spawnResult.terminatedBy;
+
+    let exitReason: BrokerExitReason;
+    let subReason: BrokerExitSubReason | null;
+    let normalizedCode: number;
+
+    if (effectiveTerminator === 'LEASE_EXPIRED') {
+      exitReason = 'TIMEOUT';
+      subReason = 'LEASE_EXPIRED';
+      normalizedCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+    } else if (effectiveTerminator === 'CANCELLED') {
+      exitReason = 'KILLED';
+      subReason = 'CANCELLED';
+      normalizedCode = V2_NORMALIZED_EXIT_CODES.CANCELLED;
+    } else if (effectiveTerminator === 'TURN_TIMEOUT') {
+      exitReason = 'TIMEOUT';
+      subReason = 'TURN_TIMEOUT';
+      normalizedCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+    } else if (effectiveTerminator === 'PROCESS_ERROR' || (rawExitCode === null && rawSignal === null)) {
+      exitReason = 'UNKNOWN';
+      subReason = 'PROCESS_ERROR';
+      normalizedCode = V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+    } else if (rawExitCode === null && rawSignal !== null) {
+      exitReason = 'SIGNAL';
+      subReason = null;
+      normalizedCode = V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+    } else {
+      exitReason = 'NORMAL';
+      subReason = rawExitCode === 0 ? null : 'NONZERO_EXIT';
+      normalizedCode =
+        rawExitCode !== null && rawExitCode >= 10 && rawExitCode <= 19
+          ? rawExitCode
+          : finalized && rawExitCode === 0
+            ? V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED
+            : V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+    }
 
     const finishTx = this.controlDb.db.transaction(() => {
       const doneAt = utcNow();
@@ -525,7 +1058,7 @@ export class BrokerKernel {
         this.controlDb.db
           .prepare(
             `INSERT INTO process_observations(observation_id, attempt_id, kind, pid, process_start_id, raw_exit_code, raw_signal, exit_reason, cleanup_status, peak_memory_bytes, observed_at, detail_json)
-             VALUES(?, ?, 'EXITED', ?, ?, ?, NULL, ?, NULL, NULL, ?, ?)`,
+             VALUES(?, ?, 'EXITED', ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
           )
           .run(
             `obs_${randomUUID()}`,
@@ -533,9 +1066,16 @@ export class BrokerKernel {
             startedObs?.pid ?? null,
             startedObs?.process_start_id ?? null,
             rawExitCode,
+            rawSignal,
             exitReason,
             doneAt,
-            JSON.stringify({ finalized }),
+            JSON.stringify({
+              finalized,
+              normalized_code: normalizedCode,
+              sub_reason: subReason,
+              lease_expired: leaseExpired,
+              ...(rawSignal !== null ? { raw_signal: rawSignal } : {}),
+            }),
           );
       }
 
@@ -565,7 +1105,20 @@ export class BrokerKernel {
             schema_version: '2.0',
             attempt_id: attemptId,
             raw_exit_code: rawExitCode,
-            reason: 'WORKER_EXITED_WITHOUT_FINALIZATION',
+            raw_signal: rawSignal,
+            exit_reason: exitReason,
+            sub_reason: subReason,
+            lease_expired: leaseExpired,
+            reason:
+              subReason === 'LEASE_EXPIRED'
+                ? 'LEASE_EXPIRED'
+                : subReason === 'CANCELLED'
+                  ? 'CANCELLED'
+                  : subReason === 'TURN_TIMEOUT'
+                    ? 'TURN_TIMEOUT'
+                    : subReason === 'PROCESS_ERROR'
+                      ? 'PROCESS_ERROR'
+                      : 'WORKER_EXITED_WITHOUT_FINALIZATION',
           });
           this.controlDb.db
             .prepare(
@@ -586,9 +1139,13 @@ export class BrokerKernel {
           .run(attemptId);
       }
 
+      this.controlDb.db
+        .prepare(`UPDATE launch_tickets SET status = 'REVOKED' WHERE attempt_id = ? AND status = 'ISSUED'`)
+        .run(attemptId);
+
       const task = this.controlDb.getTask(req.taskId) as TaskRow;
       if (task.status === 'ACTIVE') {
-        const nextTaskStatus = finalized ? 'READY' : 'READY';
+        const nextTaskStatus = 'READY';
         const nextVer = task.state_version + 1;
         this.controlDb.db
           .prepare(`UPDATE tasks SET status = ?, state_version = ?, updated_at = ? WHERE task_id = ? AND state_version = ?`)
@@ -600,7 +1157,15 @@ export class BrokerKernel {
           actorPrincipal: 'broker_kernel',
           stateVersionBefore: task.state_version,
           stateVersionAfter: nextVer,
-          payload: { raw_exit_code: rawExitCode, finalized },
+          payload: {
+            raw_exit_code: rawExitCode,
+            raw_signal: rawSignal,
+            normalized_code: normalizedCode,
+            exit_reason: exitReason,
+            sub_reason: subReason,
+            lease_expired: leaseExpired,
+            finalized,
+          },
           createdAt: doneAt,
         });
       }
@@ -609,22 +1174,33 @@ export class BrokerKernel {
 
     rebuildProjections(this.controlDb, this.repoRoot);
 
-    const normalizedCode =
-      rawExitCode !== null && rawExitCode >= 10 && rawExitCode <= 19
-        ? rawExitCode
-        : finalized && rawExitCode === 0
-          ? V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED
-          : V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN;
+    const telemetry = parseTelemetryFromStdoutLog(
+      stdoutLog,
+      req,
+      secrets,
+      normalizedCode,
+      finalized ? 'stop' : (subReason?.toLowerCase() ?? exitReason.toLowerCase()),
+      finalized ? null : (subReason ?? exitReason),
+    );
+
+    const refreshedAtt = this.controlDb.getAttempt(attemptId) ?? finalAtt;
 
     return {
       attemptId,
       launchId,
-      fence: nextFence,
+      fence: refreshedAtt.fence,
       rawExitCode,
+      rawSignal,
       normalizedCode,
-      logicalDisposition: finalAtt.logical_disposition,
+      exitReason,
+      subReason,
+      leaseExpired,
+      logicalDisposition: refreshedAtt.logical_disposition,
       finalized,
       cleanupStatus: 'COMPLETE',
+      stdoutLog,
+      stderrLog,
+      telemetry,
     };
   }
 
@@ -634,24 +1210,49 @@ export class BrokerKernel {
     stdoutLog: string,
     stderrLog: string,
     timeoutMs: number,
-    signal?: AbortSignal,
-  ): Promise<number | null> {
-    const api = await winProcessApi();
-    const pipe = await createAnonymousPipe({ inheritRead: true, inheritWrite: false, bufferSize: Math.max(65536, envelopeBytes.byteLength + 1024) });
-    const job = api.createKillOnCloseJob();
-    const stdinH = api.openInheritable('NUL', 'read');
-    const stdoutH = api.openInheritable(stdoutLog, 'truncate');
-    const stderrH = api.openInheritable(stderrLog, 'truncate');
-
+    leaseSignal: AbortSignal,
+    cancelSignal?: AbortSignal,
+    secrets: readonly string[] = [],
+  ): Promise<SpawnWorkerResult> {
+    let api: Awaited<ReturnType<typeof winProcessApi>> | null = null;
+    let pipe: { readHandle: bigint; writeHandle: bigint } | null = null;
+    let job = 0n;
+    let stdinH = 0n;
+    let stdoutH = 0n;
+    let stderrH = 0n;
     let childProcessHandle = 0n;
     let childThreadHandle = 0n;
     let readHandleClosed = false;
     let writeHandleClosed = false;
+    let spawnError: unknown = null;
+
+    const readExitCodeSafe = (): number | null => {
+      if (!api || childProcessHandle === 0n || childProcessHandle === -1n) return null;
+      try {
+        return api.exitCode(childProcessHandle);
+      } catch {
+        return null;
+      }
+    };
 
     try {
+      if (this.#quizsCommand.length === 0 || !this.#quizsCommand[0]) {
+        throw new Error('Empty quizsCommand');
+      }
+      api = await winProcessApi();
+      pipe = await createAnonymousPipe({
+        inheritRead: true,
+        inheritWrite: false,
+        bufferSize: Math.max(65536, envelopeBytes.byteLength + 1024),
+      });
+      job = api.createKillOnCloseJob();
+      stdinH = api.openInheritable('NUL', 'read');
+      stdoutH = api.openInheritable(stdoutLog, 'truncate');
+      stderrH = api.openInheritable(stderrLog, 'truncate');
+
       const cmdArgs = [...this.#quizsCommand, 'worker', 'run', '--launch-fd', pipe.readHandle.toString()];
       const cmdLine = list2cmdline(cmdArgs);
-      const envBuf = environmentBlock(buildSanitizedWorkerEnv(), (a, b) => api.compareIgnoreCase(a, b));
+      const envBuf = environmentBlock(buildSanitizedWorkerEnv(), (a, b) => api!.compareIgnoreCase(a, b));
       const spawned = await spawnWithInheritedHandles(
         cmdLine,
         envBuf,
@@ -686,32 +1287,86 @@ export class BrokerKernel {
       }
 
       // Close read handle in parent, then write LaunchEnvelope to write handle & close
-      await closeNativeHandle(pipe.readHandle);
-      readHandleClosed = true;
-      await writePipeAndClose(pipe.writeHandle, envelopeBytes);
-      writeHandleClosed = true;
+      try {
+        await closeNativeHandle(pipe.readHandle);
+      } finally {
+        readHandleClosed = true;
+      }
+      try {
+        await writePipeAndClose(pipe.writeHandle, envelopeBytes);
+      } finally {
+        writeHandleClosed = true;
+      }
 
-      // Poll exit asynchronously so Bun's event loop stays responsive for IPC!
+      // Poll exit asynchronously so Bun's event loop stays responsive for IPC and lease watchdog!
       const deadline = performance.now() + timeoutMs + 5000;
       while (!api.exited(childProcessHandle, 0)) {
-        if (signal?.aborted || performance.now() >= deadline) {
+        if (leaseSignal.aborted) {
           api.terminateJob(job);
-          api.exited(childProcessHandle, 2000);
-          return signal?.aborted ? V2_NORMALIZED_EXIT_CODES.CANCELLED : V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
+          const exited = api.exited(childProcessHandle, 2000);
+          return {
+            rawExitCode: exited ? readExitCodeSafe() : null,
+            rawSignal: null,
+            terminatedBy: 'LEASE_EXPIRED',
+          };
         }
-        await new Promise((r) => setTimeout(r, 25));
+        if (cancelSignal?.aborted) {
+          (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'cancelled');
+          api.terminateJob(job);
+          const exited = api.exited(childProcessHandle, 2000);
+          return {
+            rawExitCode: exited ? readExitCodeSafe() : null,
+            rawSignal: null,
+            terminatedBy: 'CANCELLED',
+          };
+        }
+        if (performance.now() >= deadline) {
+          api.terminateJob(job);
+          const exited = api.exited(childProcessHandle, 2000);
+          return {
+            rawExitCode: exited ? readExitCodeSafe() : null,
+            rawSignal: null,
+            terminatedBy: 'TURN_TIMEOUT',
+          };
+        }
+        await sleepInterruptible(25, [leaseSignal, cancelSignal]);
       }
-      return api.exitCode(childProcessHandle);
+      return {
+        rawExitCode: readExitCodeSafe(),
+        rawSignal: null,
+        terminatedBy: 'NONE',
+      };
+    } catch (error) {
+      spawnError = error;
+      if (api && childProcessHandle !== 0n && childProcessHandle !== -1n) {
+        try {
+          api.terminateProcess(childProcessHandle);
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        rawExitCode: null,
+        rawSignal: null,
+        terminatedBy: 'PROCESS_ERROR',
+      };
     } finally {
-      if (!readHandleClosed) await closeNativeHandle(pipe.readHandle).catch(() => {});
-      if (!writeHandleClosed) await closeNativeHandle(pipe.writeHandle).catch(() => {});
-      api.close(stdinH);
-      api.close(stdoutH);
-      api.close(stderrH);
-      if (childThreadHandle !== 0n) api.close(childThreadHandle);
-      if (childProcessHandle !== 0n) api.close(childProcessHandle);
-      api.terminateJob(job);
-      api.close(job);
+      if (pipe && !readHandleClosed) await closeNativeHandle(pipe.readHandle).catch(() => {});
+      if (pipe && !writeHandleClosed) await closeNativeHandle(pipe.writeHandle).catch(() => {});
+      if (api) {
+        if (stdinH !== 0n && stdinH !== -1n) api.close(stdinH);
+        if (stdoutH !== 0n && stdoutH !== -1n) api.close(stdoutH);
+        if (stderrH !== 0n && stderrH !== -1n) api.close(stderrH);
+        if (childThreadHandle !== 0n && childThreadHandle !== -1n) api.close(childThreadHandle);
+        if (childProcessHandle !== 0n && childProcessHandle !== -1n) api.close(childProcessHandle);
+        if (job !== 0n && job !== -1n) {
+          api.terminateJob(job);
+          api.close(job);
+        }
+      }
+      if (spawnError !== null) {
+        appendRedactedErrorToStderr(stderrLog, spawnError, secrets);
+      }
     }
   }
 
@@ -721,90 +1376,201 @@ export class BrokerKernel {
     stdoutLog: string,
     stderrLog: string,
     timeoutMs: number,
-    signal?: AbortSignal,
-  ): Promise<number | null> {
-    const pipe = await createAnonymousPipe();
+    leaseSignal: AbortSignal,
+    cancelSignal?: AbortSignal,
+    secrets: readonly string[] = [],
+  ): Promise<SpawnWorkerResult> {
     const { openSync, closeSync } = await import('node:fs');
-    const outFd = openSync(stdoutLog, 'w');
-    const errFd = openSync(stderrLog, 'w');
-    const readFd = Number(pipe.readHandle);
+    let pipe: { readHandle: bigint; writeHandle: bigint } | null = null;
+    let outFd = -1;
+    let errFd = -1;
+    let readFdClosed = false;
+    let writeHandleClosed = false;
+    let spawnError: unknown = null;
 
-    const [exe, ...baseArgs] = this.#quizsCommand;
-    if (!exe) throw new Error('Empty quizsCommand');
-    const cleanEnv = Object.fromEntries(buildSanitizedWorkerEnv());
+    const killProcessTree = (child: ReturnType<typeof nodeSpawn> | null, sig: NodeJS.Signals): void => {
+      if (!child) return;
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // fallback to direct child signal
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // ignore
+      }
+    };
 
     let child: ReturnType<typeof nodeSpawn> | null = null;
     try {
+      const [exe, ...baseArgs] = this.#quizsCommand;
+      if (!exe) throw new Error('Empty quizsCommand');
+      pipe = await createAnonymousPipe();
+      outFd = openSync(stdoutLog, 'w');
+      errFd = openSync(stderrLog, 'w');
+      const readFd = Number(pipe.readHandle);
+      const cleanEnv = Object.fromEntries(buildSanitizedWorkerEnv());
+
       child = nodeSpawn(exe, [...baseArgs, 'worker', 'run', '--launch-fd', String(readFd)], {
         cwd: this.repoRoot,
         env: cleanEnv,
         stdio: ['ignore', outFd, errFd, readFd],
+        detached: true,
       });
-      closeSync(readFd);
-      await writePipeAndClose(pipe.writeHandle, envelopeBytes);
 
-      if (child.pid) {
-        const startId = await queryProcessStartId(child.pid);
-        this.controlDb.db
-          .prepare(
-            `INSERT INTO process_observations(observation_id, attempt_id, kind, pid, process_start_id, raw_exit_code, raw_signal, exit_reason, cleanup_status, peak_memory_bytes, observed_at, detail_json)
-             VALUES(?, ?, 'STARTED', ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
-          )
-          .run(`obs_${randomUUID()}`, attemptId, child.pid, startId, utcNow(), JSON.stringify({ launch_fd: readFd }));
-        this.controlDb.db
-          .prepare(`UPDATE attempts SET status = 'STARTING' WHERE attempt_id = ? AND status = 'ALLOCATED'`)
-          .run(attemptId);
-      }
-
-      return await new Promise<number | null>((resolveDone) => {
+      return await new Promise<SpawnWorkerResult>((resolveDone) => {
         let settled = false;
-        const timer = setTimeout(() => {
+        let forcedTerminator: SpawnWorkerResult['terminatedBy'] = 'NONE';
+        let forceFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+        let escalateTimer: ReturnType<typeof setTimeout> | null = null;
+        let turnTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const finish = (res: SpawnWorkerResult) => {
           if (settled) return;
           settled = true;
-          try {
-            child?.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          resolveDone(V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT);
-        }, timeoutMs + 5000);
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          try {
-            child?.kill('SIGTERM');
-          } catch {
-            // ignore
-          }
-          resolveDone(V2_NORMALIZED_EXIT_CODES.CANCELLED);
+          if (turnTimer) clearTimeout(turnTimer);
+          if (forceFallbackTimer) clearTimeout(forceFallbackTimer);
+          if (escalateTimer) clearTimeout(escalateTimer);
+          leaseSignal.removeEventListener('abort', onLeaseExpired);
+          cancelSignal?.removeEventListener('abort', onCancel);
+          resolveDone(res);
         };
-        signal?.addEventListener('abort', onAbort, { once: true });
-        child!.on('close', (code) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          resolveDone(code);
+
+        const forceKillAndAwaitClose = (terminator: 'LEASE_EXPIRED' | 'CANCELLED' | 'TURN_TIMEOUT', initialSig: NodeJS.Signals) => {
+          if (settled || forcedTerminator !== 'NONE') return;
+          forcedTerminator = terminator;
+          if (turnTimer) clearTimeout(turnTimer);
+          killProcessTree(child, initialSig);
+          if (initialSig !== 'SIGKILL') {
+            escalateTimer = setTimeout(() => {
+              killProcessTree(child, 'SIGKILL');
+            }, 400);
+            escalateTimer.unref?.();
+          }
+          forceFallbackTimer = setTimeout(() => {
+            finish({
+              rawExitCode: null,
+              rawSignal: initialSig,
+              terminatedBy: terminator,
+            });
+          }, 2000);
+          forceFallbackTimer.unref?.();
+        };
+
+        const onLeaseExpired = () => {
+          forceKillAndAwaitClose('LEASE_EXPIRED', 'SIGKILL');
+        };
+        const onCancel = () => {
+          (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'cancelled');
+          forceKillAndAwaitClose('CANCELLED', 'SIGTERM');
+        };
+
+        child!.on('close', (code, sig) => {
+          finish({
+            rawExitCode: code,
+            rawSignal: sig ?? null,
+            terminatedBy: forcedTerminator,
+          });
         });
-        child!.on('error', () => {
+        child!.on('error', (err) => {
+          spawnError = err;
+          finish({
+            rawExitCode: null,
+            rawSignal: null,
+            terminatedBy: forcedTerminator !== 'NONE' ? forcedTerminator : 'PROCESS_ERROR',
+          });
+        });
+
+        try {
+          closeSync(readFd);
+        } finally {
+          readFdClosed = true;
+        }
+
+        const setupAndWrite = async () => {
+          try {
+            await writePipeAndClose(pipe!.writeHandle, envelopeBytes);
+          } finally {
+            writeHandleClosed = true;
+          }
+
+          if (child!.pid) {
+            const startId = await queryProcessStartId(child!.pid);
+            this.controlDb.db
+              .prepare(
+                `INSERT INTO process_observations(observation_id, attempt_id, kind, pid, process_start_id, raw_exit_code, raw_signal, exit_reason, cleanup_status, peak_memory_bytes, observed_at, detail_json)
+                 VALUES(?, ?, 'STARTED', ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+              )
+              .run(`obs_${randomUUID()}`, attemptId, child!.pid, startId, utcNow(), JSON.stringify({ launch_fd: readFd }));
+            this.controlDb.db
+              .prepare(`UPDATE attempts SET status = 'STARTING' WHERE attempt_id = ? AND status = 'ALLOCATED'`)
+              .run(attemptId);
+          }
+
           if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          resolveDone(V2_NORMALIZED_EXIT_CODES.INTERNAL_OR_UNKNOWN);
+
+          turnTimer = setTimeout(() => {
+            forceKillAndAwaitClose('TURN_TIMEOUT', 'SIGKILL');
+          }, timeoutMs + 5000);
+          turnTimer.unref?.();
+
+          if (leaseSignal.aborted) {
+            onLeaseExpired();
+          } else if (cancelSignal?.aborted) {
+            onCancel();
+          } else {
+            leaseSignal.addEventListener('abort', onLeaseExpired, { once: true });
+            cancelSignal?.addEventListener('abort', onCancel, { once: true });
+          }
+        };
+
+        void setupAndWrite().catch((err) => {
+          spawnError = err;
+          finish({
+            rawExitCode: null,
+            rawSignal: null,
+            terminatedBy: forcedTerminator !== 'NONE' ? forcedTerminator : 'PROCESS_ERROR',
+          });
         });
       });
+    } catch (error) {
+      spawnError = error;
+      return {
+        rawExitCode: null,
+        rawSignal: null,
+        terminatedBy: 'PROCESS_ERROR',
+      };
     } finally {
-      try {
-        closeSync(outFd);
-      } catch {
-        // ignore
+      if (pipe && !readFdClosed) {
+        try {
+          closeSync(Number(pipe.readHandle));
+        } catch {
+          // ignore
+        }
       }
-      try {
-        closeSync(errFd);
-      } catch {
-        // ignore
+      if (pipe && !writeHandleClosed) {
+        await closeNativeHandle(pipe.writeHandle).catch(() => {});
+      }
+      if (outFd >= 0) {
+        try {
+          closeSync(outFd);
+        } catch {
+          // ignore
+        }
+      }
+      if (errFd >= 0) {
+        try {
+          closeSync(errFd);
+        } catch {
+          // ignore
+        }
+      }
+      if (spawnError !== null) {
+        appendRedactedErrorToStderr(stderrLog, spawnError, secrets);
       }
     }
   }

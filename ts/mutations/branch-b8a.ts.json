@@ -81,8 +81,8 @@
     {
       "name": "B12 --rework 不换前缀",
       "file": "ts/packages/dispatcher/src/branch.ts",
-      "old": "options.rework ? \"pi-rework\" : \"pi\"",
-      "new": "\"pi\""
+      "old": "options.rework ? \"themis-rework\" : \"themis\"",
+      "new": "\"themis\""
     },
     {
       "name": "B13 空的 --name 也用",

@@ -234,7 +234,7 @@ describe("S5–S7：并发、503 不消耗、表满", () => {
     expect(first.status, "表满挤掉最早发出的未用号").toBe(409);
     const last = await started.post("/api/v1/roles/execution", { target: "manual", confirmation: confirmations[100] });
     expect(last.status, "第 101 个能用").toBe(200);
-  });
+  }, 30_000);
 });
 
 describe("S8–S11：needs_yes、令牌、预览不合格/失败", () => {

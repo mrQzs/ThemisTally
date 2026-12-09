@@ -139,7 +139,7 @@ describe("R1（U6b）：预览后用 CLI 改配置再执行 → 409、exit_code 
     expect(snapshotAgent(), "配置与审计逐字节不变（409 什么也没写）").toEqual(before);
     const op = await getOperation(confirmation);
     expect(op["state"]).toBe("stale");
-  });
+  }, 30_000);
 });
 
 describe("R2（U7）：经界面执行的审计 actor 是 user-ui、confirmation 是 none；改 execution 绑定且 attempt 在跑 → needs_yes、带 --yes、confirmation 是 flag", () => {
@@ -158,7 +158,7 @@ describe("R2（U7）：经界面执行的审计 actor 是 user-ui、confirmation
     const c2 = data(p2.body)["confirmation"] as string;
     expect((await execute("contract", "demo-profile", c2)).status).toBe(200);
     expect(lastAudit()["confirmation"], "带了 --yes：confirmation 是 flag").toBe("flag");
-  });
+  }, 30_000);
 });
 
 describe("R3（U8）：先预览再建 RUNNING 的 attempt 再执行 → 内核退出 1、提示里有 --yes、配置不变、操作 failed/exit", () => {

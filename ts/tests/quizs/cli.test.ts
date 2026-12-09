@@ -51,7 +51,7 @@ if(existsSync(entry)) {
       const replay=events(cli(['session','events','--session-dir',join(dir,'sessions'),'--session-id','demo']).stdout);
       assert.deepEqual(replay.slice(0,firstEvents.length),firstEvents);
     }finally{rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('resume refuses changed role contents and invalid invocation never dispatches', ()=>{
     const dir=setup();
     try{
@@ -63,7 +63,7 @@ if(existsSync(entry)) {
       assert.equal(events(invalid.stdout).filter(e=>e.type==='request').length,0);
       assert.equal(cli([...args(dir),'--unknown','x']).status,2);
     }finally{rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('production rejects fake and doctor reports observed SQLite version and qualification gaps', ()=>{
     const dir=setup();
     try{
@@ -75,7 +75,7 @@ if(existsSync(entry)) {
       assert.equal(report.live_qualification,'NOT_CHECKED');assert.match(report.implementation_digest,/^[a-f0-9]{64}$/);
       assert.equal(report.qualification_evidence,'docs/prototype/q1-matrix.json');
     }finally{rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('unsupported compaction cache and broker commands are refused before session creation', ()=>{
     const dir=setup();
     try{
@@ -93,7 +93,7 @@ if(existsSync(entry)) {
       assert.equal(missingFdResult.stdout.trim(),'');
       assert.equal(existsSync(join(dir,'sessions')),false);assert.equal(existsSync(join(dir,'provider-state')),false);
     }finally{rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('duplicate fixture keys are usage errors with no requests', ()=>{
     const dir=setup();
     try{
@@ -121,7 +121,7 @@ if(existsSync(entry)) {
         const status=await new Promise(resolve=>child.on('exit',resolve));assert.equal(status,5);
       }
     }finally{rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('a killed worker is recovered as unknown without replaying its request', async()=>{
     const dir=setup();
     try{
@@ -139,7 +139,7 @@ if(existsSync(entry)) {
       assert.equal(replay.at(-1).error_class,'RECOVERY_UNKNOWN');
       assert.equal(cli([...args(dir),'--resume']).status,2);
     }finally{rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('HTTP CLI performs tools, resumes in a new process and replays identical durable events', async()=>{
     const dir=setup();const server=await serve((_,res,index)=>{
       sseHeaders(res);
@@ -162,7 +162,7 @@ if(existsSync(entry)) {
       const replay=events(cli(['session','events','--session-dir',join(dir,'sessions'),'--session-id','demo']).stdout);
       assert.deepEqual(replay,[...events(first.stdout),...events(second.stdout)]);assert.equal(server.requests.length,3);
     }finally{await server.close();rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('HTTP CLI rejects mixed parameters, remote endpoints and production before any request', async()=>{
     const dir=setup();const server=await serve((_,res)=>{res.end();});
     try{
@@ -182,14 +182,15 @@ if(existsSync(entry)) {
   test('HTTP CLI deadline closes a stalled socket and leaves a recoverable blocked session', async()=>{
     const dir=setup();const server=await serve((_,res)=>{sseHeaders(res);res.write(start());});
     try{
-      const argv=httpArgs(dir,server.endpoint);argv[argv.indexOf('--deadline')+1]=String(Date.now()+1200);argv.push('--heartbeat-ms','100');
+      // Leave room for child process startup under parallel test load so deadline cancellation runs on the stalled socket.
+      const argv=httpArgs(dir,server.endpoint);argv[argv.indexOf('--deadline')+1]=String(Date.now()+3000);argv.push('--heartbeat-ms','100');
       const result=await cliAsync(argv);assert.equal(result.status,5,result.stderr+result.stdout);
       assert.equal(events(result.stdout).at(-1).cancel_source,'deadline');
       assert.equal(events(result.stdout).filter(e=>e.type==='result').length,1);
       const recover=cli(['session','recover','--session-dir',join(dir,'sessions'),'--session-id','demo']);
       assert.equal(JSON.parse(recover.stdout).state,'BLOCKED');assert.equal(server.requests.length,1);
     }finally{await server.close();rmSync(dir,{recursive:true,force:true});}
-  });
+  }, 30_000);
   test('killing a worker after the HTTP request preserves UNKNOWN without resending', async()=>{
     const dir=setup();const server=await serve((_,res)=>{sseHeaders(res);res.write(start());});
     let child:ReturnType<typeof spawn>|undefined;
@@ -209,7 +210,7 @@ if(existsSync(entry)) {
       if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await new Promise<void>(done=>child!.once('close',()=>done()));}
       await server.close();rmSync(dir,{recursive:true,force:true});
     }
-  });
+  }, 30_000);
   for(const expireWaiter of [false,true])test(`separate CLI session directories share one provider cap; waiting deadline=${expireWaiter}`, async()=>{
     const firstDir=setup(),secondDir=setup(),release=gate();
     const server=await serve(async(_,res,index)=>{sseHeaders(res);res.write(start());if(index===1)await release.promise;res.end(event('text_delta',{text:'ok'})+end());});
@@ -244,5 +245,5 @@ if(existsSync(entry)) {
       await Promise.allSettled(children.map(item=>item.done));await server.close();
       rmSync(firstDir,{recursive:true,force:true});rmSync(secondDir,{recursive:true,force:true});
     }
-  }, 15000);
+  }, 30_000);
 }

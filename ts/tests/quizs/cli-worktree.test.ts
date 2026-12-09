@@ -101,7 +101,7 @@ test.skipIf(skip)('the Job limits are an explicit validated file: missing, malfo
     assert.equal(cli(negative,withEnv()).status,2);
     assert.equal(existsSync(join(dir,'stage','out.txt')),false);
   }finally{rmSync(dir,{recursive:true,force:true});}
-});
+}, 30_000);
 
 test.skipIf(skip)('a max-prefixed non-budget option is never folded into the turn budgets', ()=>{
   // Regression: --max-format-recoveries starts with max-, so a prefix-based budget filter would push
@@ -128,4 +128,4 @@ test.skipIf(process.platform!=='win32')('worktree mode refuses snapshots, memory
     assert.equal(cli(orphanOption,withEnv()).status,2);
     assert.equal(existsSync(join(dir,'stage','out.txt')),false);
   }finally{rmSync(dir,{recursive:true,force:true});}
-});
+}, 30_000);

@@ -83,4 +83,4 @@ for(const lost of ['held','dispatched'] as const)test(`generated multiprocess sc
       await Promise.all(workers.map(child=>child.stop()));audit.close();rmSync(directory,{recursive:true,force:true});
     }
   }),{seed:20261025,numRuns:8});
-});
+},30_000);

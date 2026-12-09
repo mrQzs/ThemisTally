@@ -505,6 +505,7 @@ export function fileAttributes(path: string): number | null {
 
 const CRED_TYPE_GENERIC = 1;
 const CRED_PERSIST_LOCAL_MACHINE = 2;
+const ERROR_NOT_FOUND = 1168;
 
 interface CredentialApi {
   blobSize(target: string): number | null;
@@ -524,6 +525,10 @@ async function bindCredentialApi(): Promise<CredentialApi> {
     CredDeleteW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32], returns: FFIType.i32 },
     CredFree: { args: [FFIType.ptr], returns: FFIType.void },
   });
+  const kernel32 = ffi.dlopen("kernel32.dll", {
+    GetLastError: { args: [], returns: FFIType.u32 },
+  });
+  const readLastError = (kernel32.symbols as unknown as { GetLastError: () => number }).GetLastError;
   const call = advapi32.symbols as unknown as {
     CredReadW(target: number, type: number, flags: number, out: number): number;
     CredWriteW(credential: number, flags: number): number;
@@ -534,43 +539,68 @@ async function bindCredentialApi(): Promise<CredentialApi> {
     blobSize(target) {
       const name = Buffer.from(`${target}\0`, "utf16le");
       const out = new BigUint64Array(1);
-      if (!call.CredReadW(ffi.ptr(name), CRED_TYPE_GENERIC, 0, ffi.ptr(out))) return null;
-      const credential = Number(out[0]);
       try {
-        return ffi.read.u32(credential, 32);
+        const res = retryWin32(() => call.CredReadW(ffi.ptr(name), CRED_TYPE_GENERIC, 0, ffi.ptr(out)), (ok) => ok === 0, readLastError);
+        if ("winerror" in res) {
+          if (res.winerror === ERROR_NOT_FOUND) return null;
+          throw new Win32CredentialError("CredReadW", res.winerror);
+        }
+        const credential = Number(out[0]);
+        try {
+          return ffi.read.u32(credential, 32);
+        } finally {
+          call.CredFree(credential);
+        }
       } finally {
-        call.CredFree(credential);
+        name.fill(0);
       }
     },
     blob(target) {
       const name = Buffer.from(`${target}\0`, "utf16le");
       const out = new BigUint64Array(1);
-      if (!call.CredReadW(ffi.ptr(name), CRED_TYPE_GENERIC, 0, ffi.ptr(out))) return null;
-      const credential = Number(out[0]);
       try {
-        const size = ffi.read.u32(credential, 32);
-        return size ? Buffer.from(ffi.toArrayBuffer(ffi.read.ptr(credential, 40), 0, size).slice(0)) : Buffer.alloc(0);
+        const res = retryWin32(() => call.CredReadW(ffi.ptr(name), CRED_TYPE_GENERIC, 0, ffi.ptr(out)), (ok) => ok === 0, readLastError);
+        if ("winerror" in res) {
+          if (res.winerror === ERROR_NOT_FOUND) return null;
+          throw new Win32CredentialError("CredReadW", res.winerror);
+        }
+        const credential = Number(out[0]);
+        try {
+          const size = ffi.read.u32(credential, 32);
+          return size ? Buffer.from(ffi.toArrayBuffer(ffi.read.ptr(credential, 40), 0, size).slice(0)) : Buffer.alloc(0);
+        } finally {
+          call.CredFree(credential);
+        }
       } finally {
-        call.CredFree(credential);
+        name.fill(0);
       }
     },
     write(target, blob) {
       const name = Buffer.from(`${target}\0`, "utf16le");
-      const payload = Buffer.isBuffer(blob) ? blob : Buffer.from(blob);
+      const payload = Buffer.from(blob);
       const credential = new Uint8Array(80);
-      const view = new DataView(credential.buffer);
-      view.setUint32(0, 0, true);
-      view.setUint32(4, CRED_TYPE_GENERIC, true);
-      view.setBigUint64(8, BigInt(ffi.ptr(name)), true);
-      view.setUint32(32, payload.byteLength, true);
-      view.setBigUint64(40, payload.byteLength > 0 ? BigInt(ffi.ptr(payload)) : 0n, true);
-      view.setUint32(48, CRED_PERSIST_LOCAL_MACHINE, true);
-      retain([name, payload, credential]);
-      return call.CredWriteW(ffi.ptr(credential), 0) !== 0;
+      try {
+        const view = new DataView(credential.buffer);
+        view.setUint32(0, 0, true);
+        view.setUint32(4, CRED_TYPE_GENERIC, true);
+        view.setBigUint64(8, BigInt(ffi.ptr(name)), true);
+        view.setUint32(32, payload.byteLength, true);
+        view.setBigUint64(40, payload.byteLength > 0 ? BigInt(ffi.ptr(payload)) : 0n, true);
+        view.setUint32(48, CRED_PERSIST_LOCAL_MACHINE, true);
+        return call.CredWriteW(ffi.ptr(credential), 0) !== 0;
+      } finally {
+        payload.fill(0);
+        credential.fill(0);
+        name.fill(0);
+      }
     },
     remove(target) {
       const name = Buffer.from(`${target}\0`, "utf16le");
-      return call.CredDeleteW(ffi.ptr(name), CRED_TYPE_GENERIC, 0) !== 0;
+      try {
+        return call.CredDeleteW(ffi.ptr(name), CRED_TYPE_GENERIC, 0) !== 0;
+      } finally {
+        name.fill(0);
+      }
     },
   };
 }
@@ -618,12 +648,23 @@ export async function credentialDelete(target: string): Promise<boolean> {
 
 /** Win32 调用失败：带 GetLastError 的错误码。 */
 export class Win32Error extends Error {
-  override readonly name = "Win32Error";
+  override readonly name: string = "Win32Error";
   readonly winerror: number;
 
   constructor(call: string, winerror: number) {
     super(`${call} 失败（错误码 ${winerror}）`);
     this.winerror = winerror;
+  }
+}
+
+/** Windows 凭据管理器 Win32 调用失败（如 ERROR_ACCESS_DENIED）。 */
+export class Win32CredentialError extends Win32Error {
+  override readonly name = "Win32CredentialError";
+  readonly operation: "CredReadW" | "CredWriteW" | "CredDeleteW";
+
+  constructor(operation: "CredReadW" | "CredWriteW" | "CredDeleteW", winerror: number) {
+    super(operation, winerror);
+    this.operation = operation;
   }
 }
 

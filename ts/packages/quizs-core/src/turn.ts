@@ -28,6 +28,9 @@ import { UsageLedger } from './usage.ts';
 import { LocalPermissions } from './permissions.ts';
 import { normalizeFailure } from './failure.ts';
 import {LiveProvider} from '@themis/quizs-providers/stepfun-provider';
+// LEGACY (v1 test-only compat): runTurn and its fenced_json_final_once_v1 / json_final_only_v1 delivery
+// policies are retained solely for v1 unit/contract test coverage (including ts/tests/quizs/final-response-policy.test.ts).
+// Production TT v2 workers run via worker-run.ts (`runWorkerV2`) and terminate only via Broker `mail_send`.
 import {assertFreshFinalResponseTurn,isFinalResponseRequest,JSON_FINAL_RESPONSE_POLICY,jsonFinalTurnLimit,isJsonFinalResponseRequest,assertJsonFinalResponsePayload,
   FENCED_JSON_FINAL_POLICY,fencedFinalPhase,fencedFinalDecision,fencedFinalControlMessage,validateFencedJsonFinal,assertFinalResponsePayload,
   compileFinalSchema,fencedSchemaRepairMessage,describeUnparsedFinal,fencedFormatRepairMessage} from '@themis/quizs-providers/final-response';
@@ -41,7 +44,7 @@ export interface TurnOptions {
   qualification?:boolean;
   readSnapshot?:string;
   worktree?:WorktreeTools;
-  /** TT M7: JSON Schema for the fenced JSON final answer (requires the fenced final-response policy). */
+  /** LEGACY (v1 test-only compat): JSON Schema for fenced JSON final answer (retained for tests/quizs/final-response-policy.test.ts). */
   finalSchema?:JsonObject;
   /** TT M9: the waits before resending a request an overloaded provider refused (tests shorten them); since TT M19 also one a
    * gateway or an unsent connection failed. */
@@ -90,6 +93,7 @@ export async function runTurn(options:TurnOptions):Promise<ExitCode> {
   const initialWall=Date.now();
   const provider=options.provider;
   const live=provider instanceof LiveProvider?provider:null;
+  // LEGACY (v1 test-only compat): v1 staged/fenced final-response delivery policies (not used by v2 Broker workers).
   const stagedJson=live?.plan.final_response_policy===JSON_FINAL_RESPONSE_POLICY;
   const fencedJson=live?.plan.final_response_policy===FENCED_JSON_FINAL_POLICY;
   const externalBefore=live?.externalRequests??0;
@@ -122,6 +126,7 @@ export async function runTurn(options:TurnOptions):Promise<ExitCode> {
   for (const [name,value] of Object.entries(budget)) {
     if (!Number.isSafeInteger(value) || value < (name==='max_tool_calls'?0:1)) throw new QuizsError('USAGE','Budgets must be finite positive integers',2);
   }
+  // LEGACY (v1 test-only compat): v1 fenced-json/staged-json slot and schema validation (retained for final-response-policy.test.ts).
   if(stagedJson)budget.max_requests=jsonFinalTurnLimit(live.plan,live.budgetSnapshot(),budget.max_requests);
   if(fencedJson&&budget.max_requests<2)throw new QuizsError('USAGE','Fenced JSON final policy requires at least two request slots',2);
   if(options.finalSchema!==undefined&&!fencedJson)throw new QuizsError('USAGE','A final-answer schema requires the fenced JSON final-response policy',2);
@@ -168,6 +173,7 @@ export async function runTurn(options:TurnOptions):Promise<ExitCode> {
   if (previous && canonicalJson(previous.snapshot.stable)!==canonicalJson(stable)) throw new QuizsError('SESSION_INCOMPATIBLE','Stable context changed; create a new session',2);
   const snapshot=structuredClone(previous?.snapshot ?? initial);
   snapshot.messages.push({role:'user',content:options.prompt});
+  // LEGACY (v1 test-only compat): v1 fenced-json/staged-json initial prompt delivery decision.
   const initialFinalDecision=fencedJson&&live.plan.final_response_reserve_ms!==undefined?
     fencedFinalDecision(1,budget.max_requests,false,Math.max(0,Math.floor(deadlineMono-budget.final_reserve_ms-performance.now())),live.plan.final_response_reserve_ms):undefined;
   const initialFinal=fencedJson?(initialFinalDecision?.phase??fencedFinalPhase(1,budget.max_requests,false))!=='tools':stagedJson&&isJsonFinalResponseRequest(0,budget.max_requests,false,budget.max_tool_calls>0?definitions.length:0);
@@ -299,6 +305,7 @@ export async function runTurn(options:TurnOptions):Promise<ExitCode> {
     while(true) {
       check();
       if (requests>=budget.max_requests) budgetExceeded('BUDGET_EXHAUSTED');
+      // LEGACY (v1 test-only compat): v1 fenced-json/staged-json per-request final-response control injection.
       const finalDecision=requests===0?initialFinalDecision:fencedJson&&live.plan.final_response_reserve_ms!==undefined?
         fencedFinalDecision(requests+1,budget.max_requests,pendingFormatRepair,Math.max(0,Math.floor(deadlineMono-budget.final_reserve_ms-performance.now())),live.plan.final_response_reserve_ms):undefined;
       const fencedPhase=finalDecision?.phase??fencedFinalPhase(requests+1,budget.max_requests,pendingFormatRepair);
@@ -415,6 +422,7 @@ export async function runTurn(options:TurnOptions):Promise<ExitCode> {
       await emit('message_end',{model:response.model,complete:true,tool_calls:calls.length});
       if (calls.length===0) {
         check();snapshot.messages.push({role:'assistant',content:text,...(response.continuation?{continuation:response.continuation}:{})});
+        // LEGACY (v1 test-only compat): v1 fenced-json / staged-json final delivery & schema repair loop.
         if(stagedJson&&!finalResponse){pendingEarlyFinal=true;continue;}
         if(fencedJson&&!validateFencedJsonFinal(text)){
           if(pendingFormatRepair||requests>=budget.max_requests)throw new QuizsError('FINAL_OUTPUT_FORMAT','Final answer does not satisfy the frozen fenced JSON contract',4);

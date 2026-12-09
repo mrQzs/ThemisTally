@@ -193,6 +193,9 @@ describe('control.db Appendix B schema, triggers, import, and startup recovery',
         assert.equal(res.importedTasks, 4);
         assert.equal(res.importedEvents, 2);
         assert.equal(res.importedMessages, 2);
+        assert.equal(res.corruptLines, 0);
+        assert.deepEqual(res.warnings, []);
+        assert.deepEqual(res.errors, []);
 
         const tActive = controlDb.getTask('task_active')!;
         assert.equal(tActive.status, 'READY');
@@ -212,7 +215,137 @@ describe('control.db Appendix B schema, triggers, import, and startup recovery',
 
         // Second import call must be a no-op once tasks exist
         const second = controlDb.importLegacyMailbox(mailbox, dir);
-        assert.deepEqual(second, { importedTasks: 0, importedEvents: 0, importedMessages: 0 });
+        assert.deepEqual(second, { importedTasks: 0, importedEvents: 0, importedMessages: 0, corruptLines: 0, warnings: [], errors: [] });
+      } finally {
+        controlDb.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('P2-21: importLegacyMailbox accounts corrupt JSONL lines and routes unmatched events/inbox to __legacy_unattributed__', () => {
+    const dir = makeTempDir('themis-cdb-p221-');
+    try {
+      const mailbox = join(dir, '.agent', 'mailbox');
+      mkdirSync(join(mailbox, 'ledger'), { recursive: true });
+      mkdirSync(join(mailbox, 'inbox', 'executor', 'new'), { recursive: true });
+
+      writeFileSync(
+        join(mailbox, 'ledger', 'state.json'),
+        JSON.stringify({
+          schema_version: 1,
+          tasks: {
+            task_known: { status: 'active' },
+          },
+        }),
+        'utf8',
+      );
+      writeFileSync(
+        join(mailbox, 'ledger', 'events.jsonl'),
+        [
+          JSON.stringify({ task_id: 'task_known', event: 'task.created', at: '2026-10-25T00:00:00.000Z' }),
+          '{not-valid-json',
+          JSON.stringify({ task_id: 'task_unmatched', event: 'orphan.event', at: '2026-10-25T00:01:00.000Z' }),
+          '123',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      writeFileSync(join(mailbox, 'inbox', 'executor', 'new', 'msg_orphan.md'), '# Unattributed\n', 'utf8');
+
+      const controlDb = ControlDb.open(join(dir, '.agent', 'control.db'));
+      try {
+        const res = controlDb.importLegacyMailbox(mailbox, dir);
+        assert.equal(res.importedTasks, 1);
+        assert.equal(res.importedEvents, 2);
+        assert.equal(res.importedMessages, 1);
+        assert.equal(res.corruptLines, 2);
+        assert.equal(res.warnings.length, 2);
+        assert.equal(res.warnings[0]!.lineNumber, 2);
+        assert.equal(res.warnings[1]!.lineNumber, 4);
+        assert.equal(res.errors.length, 2);
+
+        const sentinel = controlDb.getTask('__legacy_unattributed__');
+        assert.ok(sentinel !== undefined);
+        assert.equal(sentinel.status, 'CANCELLED');
+
+        const events = controlDb.db
+          .prepare('SELECT task_id, kind FROM events ORDER BY event_seq ASC')
+          .all() as Array<{ task_id: string; kind: string }>;
+        assert.deepEqual(events, [
+          { task_id: 'task_known', kind: 'task.created' },
+          { task_id: '__legacy_unattributed__', kind: 'orphan.event' },
+        ]);
+
+        const inboxRow = controlDb.db
+          .prepare('SELECT msg_id, task_id, status FROM inbox WHERE msg_id = ?')
+          .get('msg_orphan') as { msg_id: string; task_id: string; status: string } | undefined;
+        assert.deepEqual(inboxRow, { msg_id: 'msg_orphan', task_id: '__legacy_unattributed__', status: 'READY' });
+      } finally {
+        controlDb.close();
+      }
+
+      // failOnCorrupt: true fails closed on a fresh DB
+      const failDb = ControlDb.open(join(dir, '.agent', 'control-fail.db'));
+      try {
+        assert.throws(() => failDb.importLegacyMailbox(mailbox, dir, { failOnCorrupt: true }), /corrupt line/i);
+      } finally {
+        failDb.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('P2-11: startup recovery reconciles RUNNING tool_calls to UNKNOWN with valid result_json', async () => {
+    const dir = makeTempDir('themis-cdb-p211-');
+    try {
+      const controlDb = ControlDb.open(join(dir, '.agent', 'control.db'));
+      try {
+        const now = utcNow();
+        const sha = sha256Prefixed('manifest');
+        seedTask(controlDb, 't_tc', 'ACTIVE', 'EXECUTE');
+        controlDb.db
+          .prepare("INSERT INTO sessions(session_id, task_id, role, created_at) VALUES('s_tc', 't_tc', 'executor', ?)")
+          .run(now);
+        controlDb.db
+          .prepare(
+            `INSERT INTO attempts(attempt_id, task_id, session_id, worker_id, role, phase, stage_revision, fence, kernel_epoch, lease_deadline_mono_ms, grant_manifest_sha256, workspace_generation, workspace_sha256, status, slot_released, created_at)
+             VALUES('att_tc', 't_tc', 's_tc', 'exec-step', 'executor', 'EXECUTE', 1, 1, 'ep_old', 999999, ?, 0, ?, 'ALLOCATED', 0, ?)`,
+          )
+          .run(sha, sha, now);
+        controlDb.db.prepare("UPDATE attempts SET status = 'RUNNING' WHERE attempt_id = 'att_tc'").run();
+        controlDb.db
+          .prepare(
+            `INSERT INTO tool_calls(attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at)
+             VALUES('att_tc', 'resp_1', 0, 'op_1', 'bash_exec', ?, 'EXTERNAL', 'RUNNING', NULL, ?)`,
+          )
+          .run(sha, now);
+
+        const recovery = await runStartupRecovery(controlDb, dir, {
+          lockPath: join(dir, '.agent', 'control.lock'),
+          rebuildFiles: false,
+        });
+        try {
+          assert.equal(recovery.reconciledToolCalls, 1);
+          const tc = controlDb.db
+            .prepare('SELECT status, result_json FROM tool_calls WHERE attempt_id = ? AND operation_key = ?')
+            .get('att_tc', 'op_1') as { status: string; result_json: string | null };
+          assert.equal(tc.status, 'UNKNOWN');
+          assert.ok(tc.result_json !== null);
+          const parsed = JSON.parse(tc.result_json) as Record<string, unknown>;
+          assert.equal(parsed['code'], 'RESULT_UNKNOWN');
+          assert.equal(parsed['reason'], 'KERNEL_RECOVERY_INTERRUPTED');
+          assert.equal(parsed['kernel_epoch'], recovery.kernelEpoch);
+
+          const ev = controlDb.db
+            .prepare("SELECT payload_json FROM events WHERE attempt_id = ? AND kind = 'recovery.tool_calls_unknown'")
+            .get('att_tc') as { payload_json: string } | undefined;
+          assert.ok(ev !== undefined);
+          assert.equal((JSON.parse(ev.payload_json) as Record<string, unknown>)['count'], 1);
+        } finally {
+          await recovery.lock.release();
+        }
       } finally {
         controlDb.close();
       }

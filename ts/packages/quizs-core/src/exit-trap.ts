@@ -37,7 +37,7 @@ export function mapErrorToNormalizedExitCode(error: unknown): V2NormalizedExitCo
     ) {
       return V2_NORMALIZED_EXIT_CODES.AUTH_OR_TOKEN_INVALID;
     }
-    if (ec === 'POLICY' || ec === 'POLICY_DENIED' || ec === 'POLICY_REVOKED' || ec === 'SECRET_BOUNDARY' || ec === 'POLICY_AUTHORITY') {
+    if (ec === 'POLICY' || ec === 'POLICY_DENIED' || ec === 'POLICY_REVOKED' || ec === 'SECRET_BOUNDARY' || ec === 'SECRET_SCAN_INPUT' || ec === 'POLICY_AUTHORITY') {
       return V2_NORMALIZED_EXIT_CODES.SANDBOX_VIOLATION_ABORT;
     }
     if (
@@ -47,7 +47,17 @@ export function mapErrorToNormalizedExitCode(error: unknown): V2NormalizedExitCo
       ec === 'UPSTREAM' ||
       ec === 'UPSTREAM_CONNECTION' ||
       ec === 'UPSTREAM_TLS' ||
-      ec === 'REFUSAL'
+      ec === 'REFUSAL' ||
+      ec === 'MODEL_UNVERIFIED' ||
+      ec === 'MODEL_MISMATCH' ||
+      ec === 'THINKING_MISMATCH' ||
+      ec === 'PROVIDER_FORMAT' ||
+      ec === 'TRANSPORT' ||
+      ec === 'TRANSPORT_BINDING' ||
+      ec === 'REDIRECT_REFUSED' ||
+      ec === 'CONTINUATION_MISSING' ||
+      ec === 'USAGE_FORMAT' ||
+      ec === 'USAGE_RESET'
     ) {
       return V2_NORMALIZED_EXIT_CODES.UPSTREAM_EXHAUSTED;
     }
@@ -71,7 +81,15 @@ export function mapErrorToNormalizedExitCode(error: unknown): V2NormalizedExitCo
         ? V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT
         : V2_NORMALIZED_EXIT_CODES.CANCELLED;
     }
-    if (ec === 'ISOLATION_UNRESTORED' || ec === 'PERMIT_STORE' || ec === 'BUDGET_STORE') {
+    if (
+      ec === 'ISOLATION_UNRESTORED' ||
+      ec === 'PERMIT_STORE' ||
+      ec === 'BUDGET_STORE' ||
+      ec === 'USAGE_CONFLICT' ||
+      ec === 'USAGE_OVERFLOW' ||
+      ec === 'USAGE_ERROR' ||
+      ec.startsWith('USAGE_')
+    ) {
       return V2_NORMALIZED_EXIT_CODES.PERSISTENCE_FAILURE;
     }
     if (
@@ -86,6 +104,13 @@ export function mapErrorToNormalizedExitCode(error: unknown): V2NormalizedExitCo
       ec === 'RUNTIME_UNSUPPORTED' ||
       ec === 'COUNT_UNVERIFIED' ||
       ec === 'PRICE_UNVERIFIED' ||
+      ec === 'TEST_ONLY' ||
+      ec === 'ATTEMPT_REQUIRED' ||
+      ec === 'PROFILE_CHANGED' ||
+      ec === 'PREPARED_MISMATCH' ||
+      ec === 'CONTINUATION_REQUIRED' ||
+      ec === 'CONTINUATION_BINDING' ||
+      ec === 'CONTINUATION_MISMATCH' ||
       ec.startsWith('QUALIFICATION_')
     ) {
       return V2_NORMALIZED_EXIT_CODES.CONFIG_OR_CAPABILITY_UNSUPPORTED;

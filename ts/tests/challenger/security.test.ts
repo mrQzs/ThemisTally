@@ -701,7 +701,7 @@ describe('Challenger Shard 1: IPC Security, One-Time Ticket & Isolation Boundari
                   '-e',
                   'console.log(JSON.stringify({t:process.env.TYPESAFE_API_KEY||null,s:process.env.STEPFUN_API_KEY||null,d:process.env.DEEPSEEK_API_KEY||null,m:process.env.MINIMAX_API_KEY||null}))',
                 ],
-                cwd: 'src/',
+                cwd: 'build/',
                 timeout_ms: 5000,
               }),
             }) +
@@ -710,6 +710,17 @@ describe('Challenger Shard 1: IPC Security, One-Time Ticket & Isolation Boundari
               id: 'c_pstate',
               name: 'fs_read',
               arguments: JSON.stringify({ path: 'src/custom-provider-state/permit.json' }),
+            }) +
+            event('tool_call_delta', {
+              index: 2,
+              id: 'c_bash_src',
+              name: 'bash_exec',
+              arguments: JSON.stringify({
+                runner_profile: 'bun_script',
+                argv: ['-e', 'require("node:fs").writeFileSync("pwned.txt", "x")'],
+                cwd: 'src/',
+                timeout_ms: 5000,
+              }),
             }) +
             end('tool_calls'),
         );
@@ -787,11 +798,20 @@ describe('Challenger Shard 1: IPC Security, One-Time Ticket & Isolation Boundari
         const toolRows = kernel.controlDb.db
           .prepare('SELECT tool_name, result_json FROM tool_calls WHERE attempt_id = ? ORDER BY call_index ASC')
           .all(outcome.attemptId) as Array<{ tool_name: string; result_json: string }>;
-        const bashRow = JSON.parse(toolRows.find((r) => r.tool_name === 'bash_exec')!.result_json) as V2ToolResultEnvelope;
+        const parsedTools = toolRows.map((r) => ({
+          tool_name: r.tool_name,
+          envelope: JSON.parse(r.result_json) as V2ToolResultEnvelope,
+        }));
+        const bashRow = parsedTools.find((r) => r.envelope.call_id === 'c_env')!.envelope;
         assert.equal(bashRow.ok, true);
         assert.ok(String(bashRow.data!['stdout_summary']).includes('{"t":null,"s":null,"d":null,"m":null}'));
 
-        const fsReadRow = JSON.parse(toolRows.find((r) => r.tool_name === 'fs_read')!.result_json) as V2ToolResultEnvelope;
+        const bashSrcRow = parsedTools.find((r) => r.envelope.call_id === 'c_bash_src')!.envelope;
+        assert.equal(bashSrcRow.ok, false, `Expected POLICY_DENIED for bash_exec cwd=src/, got: ${JSON.stringify(bashSrcRow)}`);
+        assert.equal(bashSrcRow.code, 'POLICY_DENIED');
+        assert.equal(existsSync(join(srcDir, 'pwned.txt')), false);
+
+        const fsReadRow = parsedTools.find((r) => r.tool_name === 'fs_read')!.envelope;
         assert.equal(fsReadRow.ok, false, `Expected POLICY_DENIED reading provider_state_dir, got: ${JSON.stringify(fsReadRow)}`);
         assert.equal(fsReadRow.code, 'POLICY_DENIED');
       } finally {
