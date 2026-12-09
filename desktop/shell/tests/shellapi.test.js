@@ -85,6 +85,7 @@ function makeHarness(over) {
     store,
     initialSettings: opts.initialSettings,
     onAppearanceChange: opts.onAppearanceChange,
+    onboardRepo: opts.onboardRepo,
     onRepoOps: (handed) => { ops.captured = handed; ops.calls += 1; },
     chooseDirectory: async () => chooser.dir,
     chooseFile: async () => chooser.file,
@@ -996,4 +997,43 @@ test("selectRepo 的 at 不是有限数字 → 用 Date.now() 兜底", async () 
   } finally {
     Date.now = realNow;
   }
+});
+
+test("pickRepo 接入 onboardRepo：未接入仓库确认自动配置后落盘 saved 并刷新 kit 探测缓存；拒绝时回 rejected(no-agent)", async () => {
+  const calls = [];
+  let allow = true;
+  const h = makeHarness({
+    onboardRepo: async (chosenPath) => {
+      calls.push(chosenPath);
+      if (!allow) return { ok: false, declined: true };
+      fs.mkdirSync(path.join(chosenPath, ".agent"), { recursive: true });
+      return { ok: true };
+    },
+  });
+  // 首次启动先调一次 getState：此时没有 currentRepo，kit 缓存为 missing
+  const initial = await h.api.getState();
+  assert.equal(initial.value.kit.status, "missing");
+
+  const repoDir = path.join(h.b, "auto-repo");
+  fs.mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  h.chooser.dir = repoDir;
+
+  // 1) 用户选“暂不接入” → rejected(no-agent)，不写盘
+  allow = false;
+  const declined = await h.api.pickRepo();
+  assert.deepEqual(declined, {
+    ok: true,
+    value: { kind: "rejected", problem: "no-agent", path: repoDir },
+  });
+  assert.equal(h.bytes(), null);
+
+  // 2) 用户选“一键接入并自动配置” → 自动创建 .agent、saved 且 kit 探测已刷新为 ok
+  allow = true;
+  const accepted = await h.api.pickRepo();
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.value.kind, "saved");
+  assert.equal(accepted.value.id, "auto-repo");
+  assert.equal(accepted.value.state.currentRepoCheck, "ok");
+  assert.equal(accepted.value.state.kit.status, "ok");
+  assert.deepEqual(calls, [repoDir, repoDir]);
 });

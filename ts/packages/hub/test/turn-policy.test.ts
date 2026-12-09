@@ -4,12 +4,15 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { initFileAttributes } from "@themis/base/native";
 import { BrokerKernel, type BrokerWorkerTelemetry, type LaunchWorkerOutcome, type LaunchWorkerRequest } from "@themis/broker/launcher";
 import { ROSTER, STAGE_ORDER } from "../src/constants.ts";
 import { stageOf } from "../src/letters.ts";
 import { Hub } from "../src/mailbox.ts";
 import { turnPrompt } from "../src/prompt.ts";
 import { TurnRunner } from "../src/turn.ts";
+
+initFileAttributes();
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 const CLI_ENTRY = fileURLToPath(import.meta.resolve("@themis/quizs-cli/main"));

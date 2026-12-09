@@ -562,6 +562,9 @@ async function queryProcessStartId(pid: number): Promise<string> {
 function defaultNativeBinary(name: string, repoRoot: string): string | undefined {
   const candidates = [
     join(dirname(process.execPath), name),
+    join(dirname(process.execPath), 'service', name),
+    join(dirname(process.execPath), 'native', name),
+    join(repoRoot, 'scripts', name),
     join(repoRoot, 'dist', 'native', name),
     resolve(fileURLToPath(new URL(`../../../../dist/native/${name}`, import.meta.url))),
   ];

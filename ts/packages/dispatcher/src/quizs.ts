@@ -160,6 +160,10 @@ export function quizsNativeDir(given: readonly string[] | null = null): string |
     }
     const exeDir = dirname(process.execPath);
     candidates.push(join(exeDir, "service"), join(exeDir, "native"), exeDir);
+    if (command.length > 0 && (command[0]!.includes("/") || command[0]!.includes(BS))) {
+      const cmdDir = dirname(command[0]!);
+      candidates.push(cmdDir, join(cmdDir, "native"), join(cmdDir, "service"));
+    }
     for (const part of command) {
       const normalized = part.split(BS).join("/");
       if (normalized.endsWith(QUIZS_MAIN_TAIL) || normalized.endsWith("ts/packages/quizs/cli/src/main.ts")) {

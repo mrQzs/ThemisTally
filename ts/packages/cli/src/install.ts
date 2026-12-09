@@ -4,8 +4,11 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rea
 import { dirname, join, resolve } from "node:path";
 import { publishNew } from "@themis/base/publish";
 import { PyOut } from "@themis/base/pyfmt";
+import { loads } from "@themis/base/pyjson";
 import { firstLinkComponent, isLinkOrJunction } from "@themis/base/pypath";
+import { secretLikePaths } from "@themis/base/secrets";
 import { TOOL_VERSION } from "@themis/dispatcher/prepare";
+import { Hub } from "@themis/hub/mailbox";
 import { readAssetBytes, resolveLocalKitRoot } from "./assets.ts";
 import { EMBEDDED_ASSETS_BASE64, listEmbeddedAssets } from "./embedded-assets.ts";
 
@@ -17,9 +20,12 @@ const RECORD_TYPE = "code-kit-install";
 const SCHEMA_VERSION = 1;
 const AGENTS_NAME = "AGENTS.md";
 const CONFIG_NAME = ".agent/dispatch.config.json";
+const LOCAL_CONFIG_NAME = ".agent/dispatch.local.json";
 const CONFIG_EXAMPLE = ".agent/dispatch.config.example.json";
 const BACKUP_DIR = ".agent/kit-backup";
 const APPEND_HEADER = "# Code-Kit（themis install 追加）";
+const AGENTS_APPEND_HEADER = "# Themis Tally 协作规则（themis install 自动补齐）";
+const LIVE_FILE_NAMES = ["plan.json", "profile.json", "qualification.json"] as const;
 const TMP_SUFFIX = ".kit-install.tmp";
 
 const EXIT_OK = 0;
@@ -159,8 +165,8 @@ function collectPayload(localKitRoot: string | null): Map<string, Buffer> {
   if (!wrapper) throw new InstallError("kit 缺少发放文件：scripts/dispatch-pi.sh");
   files.set("scripts/dispatch-pi.sh", wrapper);
 
-  // 3. Hub assets (scripts/hub/*) and decisions plugin (plugins/decisions/**)
-  for (const prefix of ["scripts/hub", "plugins/decisions"]) {
+  // 3. Hub assets (scripts/hub/*), decisions plugin (plugins/decisions/**) and 4 skills (.agents/.claude)
+  for (const prefix of ["scripts/hub", "plugins/decisions", ".agents/skills", ".claude/skills"]) {
     const diskList = localKitRoot ? collectDiskDir(localKitRoot, prefix) : [];
     const relList = diskList.length > 0 ? diskList : listEmbeddedAssets(prefix);
     if (relList.length === 0) throw new InstallError(`kit 缺少发放目录：${prefix}`);
@@ -239,6 +245,72 @@ function utcIsoNow(): string {
   return new Date().toISOString().replace(/\.\d+Z$/, "Z");
 }
 
+function extractKitAgentSections(kitText: string): { heading: string; title: string; block: string }[] {
+  const lines = kitText.replace(/\r\n/g, "\n").split("\n");
+  const sections: { heading: string; title: string; block: string }[] = [];
+  let current: { heading: string; title: string; lines: string[] } | null = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("## ")) {
+      if (current) {
+        sections.push({ heading: current.heading, title: current.title, block: current.lines.join("\n").trimEnd() });
+      }
+      current = { heading: trimmed, title: trimmed.slice(3).trim(), lines: [line] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  if (current) {
+    sections.push({ heading: current.heading, title: current.title, block: current.lines.join("\n").trimEnd() });
+  }
+  return sections;
+}
+
+function seedNonSecretLiveRoutes(target: string, localKitRoot: string | null): string[] {
+  const seeded: string[] = [];
+  const exeDir = dirname(process.execPath);
+  const candidateRoots = [
+    localKitRoot ? join(localKitRoot, ".agent", "mailbox", "quizs-live") : "",
+    join(exeDir, "..", ".agent", "mailbox", "quizs-live"),
+    join(exeDir, "..", "..", ".agent", "mailbox", "quizs-live"),
+  ].filter(Boolean);
+  const srcRoot = candidateRoots.find((dir) => isDir(dir) && !isLinkOrJunction(dir));
+  if (!srcRoot) return seeded;
+  const dstRoot = join(target, ".agent", "mailbox", "quizs-live");
+  if (normCase(srcRoot) === normCase(dstRoot)) return seeded;
+  for (const entry of readdirSync(srcRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const srcProviderDir = join(srcRoot, entry.name);
+    if (isLinkOrJunction(srcProviderDir)) continue;
+    const dstProviderDir = join(dstRoot, entry.name);
+    if (LIVE_FILE_NAMES.every((f) => isFile(join(dstProviderDir, f)))) continue;
+    if (!LIVE_FILE_NAMES.every((f) => isFile(join(srcProviderDir, f)) && !isLinkOrJunction(join(srcProviderDir, f)))) continue;
+    const blobs: [string, Buffer][] = [];
+    let safe = true;
+    for (const fileName of LIVE_FILE_NAMES) {
+      try {
+        const raw = readFileSync(join(srcProviderDir, fileName));
+        const parsed = loads(raw.toString("utf8"));
+        if (secretLikePaths(parsed).length > 0) {
+          safe = false;
+          break;
+        }
+        blobs.push([fileName, raw]);
+      } catch {
+        safe = false;
+        break;
+      }
+    }
+    if (!safe) continue;
+    for (const [fileName, raw] of blobs) {
+      const dstFile = join(dstProviderDir, fileName);
+      if (!existsSync(dstFile)) writeBytesAtomic(dstFile, raw);
+    }
+    seeded.push(entry.name);
+  }
+  return seeded.sort();
+}
+
 export function runInstallCommand(command: "check" | "install" | "update", targetArg: string, force: boolean, out: PyOut = new PyOut()): number {
   try {
     return executeInstall(command, targetArg, force, out);
@@ -277,7 +349,7 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
     [".gitattributes", "gitattributes.append.txt"],
   ];
 
-  for (const rel of [...relList, AGENTS_NAME, CONFIG_NAME, ...ruleSnippets.map(([n]) => n)]) {
+  for (const rel of [...relList, AGENTS_NAME, CONFIG_NAME, LOCAL_CONFIG_NAME, ...ruleSnippets.map(([n]) => n)]) {
     checkTargetPath(target, rel, "file");
   }
   checkTargetPath(target, RECORD, "file");
@@ -285,7 +357,7 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
 
   const writable = command === "install" || command === "update";
   if (writable) {
-    for (const rel of [...relList, AGENTS_NAME, CONFIG_NAME, RECORD, ...ruleSnippets.map(([n]) => n)]) {
+    for (const rel of [...relList, AGENTS_NAME, CONFIG_NAME, LOCAL_CONFIG_NAME, RECORD, ...ruleSnippets.map(([n]) => n)]) {
       const tmp = join(target, ...`${rel}${TMP_SUFFIX}`.split("/"));
       if (lexists(tmp)) {
         throw new InstallError(`目标里已有 ${rel}${TMP_SUFFIX}（链接、目录或上次中断留下的文件）：临时文件名被占用，核对后删掉再运行`);
@@ -364,11 +436,20 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
       rows.push(["ADD", AGENTS_NAME, null]);
       if (writable) writes.push([AGENTS_NAME, kitAgents]);
     } else {
-      const kitHeads = kitAgents.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("## "));
-      const mine = new Set(readFileSync(targetAgents, "utf8").split(/\r?\n/).map((l) => l.trim()));
-      const missing = kitHeads.filter((h) => !mine.has(h)).map((h) => h.slice(3).trim());
-      if (missing.length > 0) rows.push(["MANUAL", AGENTS_NAME, `缺少 kit 章节：${missing.join("、")}`]);
-      else rows.push(["SAME", AGENTS_NAME, null]);
+      const sections = extractKitAgentSections(kitAgents.toString("utf8"));
+      const existingRaw = readFileSync(targetAgents, "utf8");
+      const mine = new Set(existingRaw.split(/\r?\n/).map((l) => l.trim()));
+      const missing = sections.filter((s) => !mine.has(s.heading));
+      if (missing.length > 0) {
+        rows.push(["APPEND", AGENTS_NAME, `补上 kit 章节：${missing.map((s) => s.title).join("、")}`]);
+        let combined = existingRaw;
+        if (combined.length > 0 && !combined.endsWith("\n")) combined += "\n";
+        if (combined.length > 0) combined += "\n";
+        combined += `${AGENTS_APPEND_HEADER}\n\n${missing.map((s) => s.block).join("\n\n")}\n`;
+        if (writable) writes.push([AGENTS_NAME, Buffer.from(combined, "utf8")]);
+      } else {
+        rows.push(["SAME", AGENTS_NAME, null]);
+      }
     }
   }
 
@@ -403,6 +484,22 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
     if (writable) writes.push([CONFIG_NAME, exampleBytes]);
   }
 
+  const targetLocalConfigPath = join(target, ...LOCAL_CONFIG_NAME.split("/"));
+  const quizsBinName = process.platform === "win32" ? "quizs.exe" : "quizs";
+  if (!existsSync(targetLocalConfigPath)) {
+    const localObj = {
+      runtimes: {
+        quizs: {
+          command: [join(target, "scripts", quizsBinName)],
+        },
+      },
+    };
+    rows.push(["ADD", LOCAL_CONFIG_NAME, "自动绑定内置 quizs 运行时"]);
+    if (writable) {
+      writes.push([LOCAL_CONFIG_NAME, Buffer.from(`${JSON.stringify(localObj, null, 2)}\n`, "utf8")]);
+    }
+  }
+
   for (const oldRel of Object.keys(oldFiles).sort()) {
     if (!payload.has(oldRel)) {
       rows.push(["REMOVED", oldRel, "kit 已不再发放，没有删除"]);
@@ -419,16 +516,20 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
   if (writable) {
     for (const [rel, data] of writes) {
       const dest = join(target, ...rel.split("/"));
-      if (rel === CONFIG_NAME) {
+      if (rel === CONFIG_NAME || rel === LOCAL_CONFIG_NAME) {
         mkdirSync(dirname(dest), { recursive: true });
         if (!publishNew(dest, data)) {
-          const idx = rows.findIndex(([st, r]) => st === "ADD" && r === CONFIG_NAME);
-          if (idx >= 0) rows[idx] = ["KEEP", CONFIG_NAME, "写入时已存在，未覆盖"];
+          const idx = rows.findIndex(([st, r]) => st === "ADD" && r === rel);
+          if (idx >= 0) rows[idx] = ["KEEP", rel, "写入时已存在，未覆盖"];
         }
         continue;
       }
       writeBytesAtomic(dest, data);
     }
+    const hub = new Hub(target);
+    hub.ensure();
+    mkdirSync(join(target, ".agent", "broker"), { recursive: true });
+    seedNonSecretLiveRoutes(target, localKitRoot);
     const now = utcIsoNow();
     const installedAt = record && typeof record.installed_at === "string" && record.installed_at ? record.installed_at : now;
     const sortedFiles: Record<string, string> = {};

@@ -26,3 +26,6 @@ ts/**/dist/
 # 单文件可执行程序与原生组件构建产物（TS 迁移第六步）：不提交
 /dist/
 /.quizs/
+.agent/broker/
+.agent/control.db*
+.agent/control.lock*

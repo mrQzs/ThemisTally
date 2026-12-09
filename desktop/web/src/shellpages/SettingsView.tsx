@@ -61,7 +61,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
         setBannerFor(
           'repos',
           r.problem === 'no-agent'
-            ? `这个仓库还没有接入 Themis Tally。在终端里运行 python <ThemisTally>/scripts/kit_install.py install ${r.path} 接入。`
+            ? `这个仓库还没有接入 Themis Tally。再次点击“添加仓库…”选中该目录可一键自动接入，或在终端里运行 themis install "${r.path}" 接入。`
             : '这个文件夹不是 Git 仓库。',
         );
       }

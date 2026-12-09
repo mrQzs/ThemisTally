@@ -168,7 +168,7 @@ describe('D05 首次启动的错误与操作', () => {
     expect(textOf(a)).toContain('这个仓库还没有接入 Themis Tally。');
     expect(textOf(a)).toContain('在终端里运行下面的命令接入，然后重新选择。');
     const repo = state.settings.repos.find((r: any) => r.id === curId(state));
-    expect(textOf(a.querySelector('code'))).toBe('python <ThemisTally>/scripts/kit_install.py install ' + repo.path);
+    expect(textOf(a.querySelector('code'))).toBe(`themis install "${repo.path}"`);
     expect(body()).toContain('接入后点“重新选择”再检查一次');
   });
 

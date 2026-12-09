@@ -25,6 +25,7 @@ const { trayTooltip, closeAction } = require("./src/tray.js");
 const { nextZoomFactor } = require("./src/zoom.js");
 const { allowPermission } = require("./src/permissions.js");
 const { shellAssetsRoot, serviceProgramPath } = require("./src/paths.js");
+const { runProcess, detectThemisRuntime } = require("./src/detect.js");
 
 Menu.setApplicationMenu(null);
 
@@ -437,6 +438,16 @@ async function runShellPage() {
     return { ok: true };
   }
 
+  const bundledServiceExe = serviceProgramPath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+  const pickDialogOwner = () =>
+    shellWin !== null && !shellWin.isDestroyed()
+      ? shellWin
+      : settingsWin !== null && !settingsWin.isDestroyed()
+        ? settingsWin
+        : serviceWindow !== null && !serviceWindow.isDestroyed()
+          ? serviceWindow
+          : null;
+
   // 选择框与外部链接确认框挂在当前外壳窗口上
   const api = createShellApi({
     store,
@@ -448,7 +459,80 @@ async function runShellPage() {
     service: flow,
     assets: root,
     // 打包态自带的本机服务程序（片 B）：开发态是空串，起服务的路逐字不变
-    serviceExe: serviceProgramPath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+    serviceExe: bundledServiceExe,
+    onboardRepo: async (chosenPath) => {
+      const owner = pickDialogOwner();
+      const promptOpts = {
+        type: "question",
+        buttons: ["一键接入并自动配置", "暂不接入"],
+        defaultId: 0,
+        cancelId: 1,
+        title: "一键接入 Themis Tally",
+        message: "该 Git 仓库尚未接入 Themis Tally，是否一键自动接入并完成全套配置？",
+        detail:
+          `目标仓库：${chosenPath}\n\n` +
+          "将自动为您完成：\n" +
+          "• 安装 .agent/ 目录、四个技能与内置受控运行组件\n" +
+          "• 生成预置 Quizs 运行时与七端岗位绑定的默认配置\n" +
+          "• 绑定内置 quizs.exe、无损补齐 AGENTS.md 与 .gitignore 规则\n" +
+          "• 初始化七端 Hub 信箱与 Broker 控制目录",
+        noLink: true,
+      };
+      const confirm = owner === null
+        ? await dialog.showMessageBox(promptOpts)
+        : await dialog.showMessageBox(owner, promptOpts);
+      if (confirm.response !== 0) return { ok: false, declined: true };
+
+      let cmd = null;
+      if (bundledServiceExe.length > 0 && fs.existsSync(bundledServiceExe)) {
+        cmd = [bundledServiceExe];
+      } else {
+        const curSettings = store.load().settings;
+        const devDistExe = path.resolve(__dirname, "..", "..", "dist", process.platform === "win32" ? "themis.exe" : "themis");
+        if (fs.existsSync(devDistExe)) {
+          cmd = [devDistExe];
+        } else {
+          const detected = await detectThemisRuntime({
+            kitPath: typeof curSettings.kitPath === "string" ? curSettings.kitPath : path.resolve(__dirname, "..", ".."),
+            runtimePath: typeof curSettings.pythonPath === "string" ? curSettings.pythonPath : "",
+          });
+          if (detected && detected.themis && detected.themis.status === "ok" && Array.isArray(detected.themis.command) && detected.themis.command.length > 0) {
+            cmd = detected.themis.command;
+          }
+        }
+      }
+
+      if (!cmd) {
+        const errOpts = {
+          type: "error",
+          buttons: ["确定"],
+          title: "自动接入失败",
+          message: "找不到可用的 themis 可执行程序，无法自动初始化仓库。",
+          noLink: true,
+        };
+        if (owner === null) await dialog.showMessageBox(errOpts);
+        else await dialog.showMessageBox(owner, errOpts);
+        return { ok: false };
+      }
+
+      const subcmd = fs.existsSync(path.join(chosenPath, ".agent", "kit-install.json")) ? "update" : "install";
+      const res = await runProcess(cmd[0], [...cmd.slice(1), subcmd, chosenPath], { timeoutMs: 60000 });
+      if (res.error !== undefined || res.timedOut || res.code !== 0) {
+        const detail = (res.stderr || res.stdout || res.error || (res.timedOut ? "执行超时" : `退出码 ${res.code}`)).trim().slice(0, 800);
+        const errOpts = {
+          type: "error",
+          buttons: ["确定"],
+          title: "自动接入失败",
+          message: "自动配置仓库时遇到问题",
+          detail,
+          noLink: true,
+        };
+        if (owner === null) await dialog.showMessageBox(errOpts);
+        else await dialog.showMessageBox(owner, errOpts);
+        return { ok: false };
+      }
+      return { ok: true };
+    },
     // 外观变化：更新主进程持有的当前外观，并当场广播给还开着的窗口——服务窗口收宿主事件，
     // 外壳页窗口与设置窗口各收外壳事件；每个窗口发之前自己判 isDestroyed()
     onAppearanceChange: (appearance) => {

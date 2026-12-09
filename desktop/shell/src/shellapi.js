@@ -42,6 +42,7 @@ function createShellApi(options) {
   const serviceExe = typeof opts.serviceExe === "string" ? opts.serviceExe : "";
   const onAppearanceChange = typeof opts.onAppearanceChange === "function" ? opts.onAppearanceChange : null;
   const onRepoOps = typeof opts.onRepoOps === "function" ? opts.onRepoOps : null;
+  const onboardRepo = typeof opts.onboardRepo === "function" ? opts.onboardRepo : null;
 
   let settings = opts.initialSettings !== undefined ? cloneSettings(opts.initialSettings) : null;
   let cache = null;
@@ -176,11 +177,18 @@ function createShellApi(options) {
   async function pickRepo() {
     const chosen = await chooseDirectory({ title: "选择仓库" });
     if (chosen === null || chosen === undefined) return cancelled();
-    const check = checkRepo(chosen);
+    let check = checkRepo(chosen);
+    if (check === "no-agent" && onboardRepo !== null) {
+      const outcome = await onboardRepo(chosen);
+      if (outcome && outcome.cancelled === true) return cancelled();
+      check = checkRepo(chosen);
+    }
     if (check !== "ok") return rejected(check, chosen);
+    const prevCurrent = current().currentRepo;
     const added = addRepo(current(), chosen);
     const written = await persist(added.settings);
     if (!written.ok) return written;
+    if (prevCurrent !== added.settings.currentRepo) dropCache();
     return saved(chosen, added.id);
   }
 
@@ -268,6 +276,10 @@ function createShellApi(options) {
     const source = current();
     const entry = source.repos.find((item) => item.id === repoId) || null;
     if (entry === null) return { ok: false, reason: "unknown-repo" };
+    if (onboardRepo !== null && checkRepo(entry.path) === "no-agent") {
+      await onboardRepo(entry.path);
+      dropCache();
+    }
     const state = serviceState();
     if (state.kind === "starting" || state.kind === "running") {
       if (state.repo === entry.id) return { ok: true, value: null };

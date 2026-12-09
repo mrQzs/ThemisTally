@@ -8,3 +8,11 @@
 .agent/.config.lock/
 # 桌面端本机服务（3.0 桌面端 D4）：锁目录记 pid 与端口，不提交
 .agent/.ui.lock/
+# 七端信箱与内核 Broker 控制库：本机运行状态，不提交
+.agent/mailbox/
+.agent/broker/
+.agent/control.db*
+.agent/control.lock*
+.quizs/
+# 安装到目标仓库的原生单文件与辅助二进制：体积大，不进目标仓库提交
+scripts/*.exe

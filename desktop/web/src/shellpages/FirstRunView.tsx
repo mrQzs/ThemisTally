@@ -143,8 +143,8 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
         {error.kind === 'no-agent' && (
           <>
             <span>这个仓库还没有接入 Themis Tally。</span>
-            <span>在终端里运行下面的命令接入，然后重新选择。</span>
-            <CommandLine size="md" command={`python <ThemisTally>/scripts/kit_install.py install ${error.path ?? ''}`} onCopy={onCopy} />
+            <span>点击“重新选择”再次选中该目录即可一键自动接入并配齐配置，或在终端里运行下面的命令接入，然后重新选择。</span>
+            <CommandLine size="md" command={`themis install "${error.path ?? ''}"`} onCopy={onCopy} />
             {copyResult && <span className="tt-fr__copyres">{COPY_RESULT_TEXT[copyResult]}</span>}
             <div>
               <Button {...small} onClick={onPickRepo}>

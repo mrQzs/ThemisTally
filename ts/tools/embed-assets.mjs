@@ -24,6 +24,8 @@ function collect(relDir, filter, out) {
 const files = [];
 collect("scripts/hub", null, files);
 collect("plugins/decisions", null, files);
+collect(".agents/skills", null, files);
+collect(".claude/skills", null, files);
 collect("schemas", (rel) => rel.endsWith(".json"), files);
 for (const single of [
   "scripts/dispatch-pi.sh",
