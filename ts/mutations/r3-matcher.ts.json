@@ -1,0 +1,83 @@
+{
+  "command": [
+    "bun",
+    "test",
+    "packages/config/test/matcher-and-global.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 180,
+  "mutations": [
+    {
+      "name": "R3-M01 Q1 greenfield_arch architecture_planning weight delta reduced",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "      add(\"architecture_planning\", 0.15, [\"hub.coordinator\", \"hub.planner\", \"roles.planning_review\"]);",
+      "new": "      add(\"architecture_planning\", 0.05, [\"hub.coordinator\", \"hub.planner\", \"roles.planning_review\"]);"
+    },
+    {
+      "name": "R3-M02 Q2 small codebase latency_economy delta zeroed",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "  if (answers.codebase_scale === \"small\") {\n    raw.latency_economy += 0.08;\n  }",
+      "new": "  if (answers.codebase_scale === \"small\") {\n    raw.latency_economy += 0.0;\n  }"
+    },
+    {
+      "name": "R3-M03 computeAdjustedWeights omits non-negative weight clamping",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    raw[dim] = Math.max(0, raw[dim]);",
+      "new": "    raw[dim] = raw[dim];"
+    },
+    {
+      "name": "R3-M04 Q8 subscription_only pool bonus lowered from +1.50 to +0.50",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    if (answers.pool_filter === \"subscription_only\" && pool === \"subscription\") {\n      bonus += 1.5;\n    }",
+      "new": "    if (answers.pool_filter === \"subscription_only\" && pool === \"subscription\") {\n      bonus += 0.5;\n    }"
+    },
+    {
+      "name": "R3-M05 Q8 api_only pool bonus lowered from +1.50 to +0.20",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    } else if (answers.pool_filter === \"api_only\" && pool === \"api\") {\n      bonus += 1.5;\n    }",
+      "new": "    } else if (answers.pool_filter === \"api_only\" && pool === \"api\") {\n      bonus += 0.2;\n    }"
+    },
+    {
+      "name": "R3-M06 Q7 +0.35 reuse bonus applied to hub.exec instead of non-exec targets",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    if (\n      target !== \"hub.exec\" &&\n      answers.reuse_preference === \"allow_single_model\" &&\n      execAnchorProfile !== null &&\n      candidate.id === execAnchorProfile\n    ) {\n      bonus += 0.35;\n    }",
+      "new": "    if (\n      target === \"hub.exec\" &&\n      answers.reuse_preference === \"allow_single_model\" &&\n      execAnchorProfile !== null &&\n      candidate.id === execAnchorProfile\n    ) {\n      bonus += 0.35;\n    }"
+    },
+    {
+      "name": "R3-M07 tie-breaker step 2 inverts credentialReady preference",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    if (aCred !== bCred) return bCred ? 1 : -1;",
+      "new": "    if (aCred !== bCred) return bCred ? -1 : 1;"
+    },
+    {
+      "name": "R3-M08 tie-breaker step 3 inverts lexicographical profileId order",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    return a.profileId < b.profileId ? -1 : a.profileId > b.profileId ? 1 : 0;",
+      "new": "    return a.profileId < b.profileId ? 1 : a.profileId > b.profileId ? -1 : 0;"
+    },
+    {
+      "name": "R3-M09 isTargetCompatible allows null or unregistered adapters",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "  if (candidate.adapter === null || !Object.hasOwn(ADAPTERS, candidate.adapter)) return false;",
+      "new": "  if (candidate.adapter === null) return true;"
+    },
+    {
+      "name": "R3-M10 isTargetCompatible skips HUB_POST_ADAPTERS allowlist check",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    return allowed.includes(candidate.adapter);",
+      "new": "    return true;"
+    },
+    {
+      "name": "R3-M11 recommendThinkingForTarget fails to clamp down to supported thinking level",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "      if (lower !== null) return lower;\n      return supported[0]!;",
+      "new": "      if (lower !== null) return supported[supported.length - 1]!;\n      return desired;"
+    },
+    {
+      "name": "R3-M12 recommendModels disables default non-headless dispatcher preservation",
+      "file": "ts/packages/config/src/matcher.ts",
+      "old": "    const isPreservedDispatcher =\n      !includeAllDispatcher &&\n      (target === \"roles.planning_review\" || target === \"roles.contract\" || target === \"roles.scheduler_agent\");",
+      "new": "    const isPreservedDispatcher = false;"
+    }
+  ]
+}

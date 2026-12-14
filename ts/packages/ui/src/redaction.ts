@@ -10,15 +10,25 @@ export const SOURCE_ENUM = allowEnum("env", "credential_store", "file", "none");
 export const STORE_MODE_ENUM = allowEnum("system", "file", "off");
 /** 系统后端的名字（codekit/secrets.py）：windows-credential-manager 与 file；没有系统后端时是 null。 */
 export const SYSTEM_BACKEND_ENUM = allowEnum("windows-credential-manager", "file", null);
-/** 岗位绑定用的适配器名（scripts/kit_roles.py 的 HUB_POST_ADAPTERS 与 ADAPTERS；TS 一份在 ts/packages/config/src/roles-check.ts）：
- * 五个载体 quizs 只承载七端岗位，runtime.add 的 ADAPTERS 也是这五个（ts/packages/ui/src/writeroutes.ts）；runtime 没登记时内核给 null，枚举带上 null 才放行。 */
-const HUB_ADAPTER_ENUM = allowEnum("pi", "claude-code", "codex", "opencode", "quizs", null);
+/** 岗位绑定用的适配器名（TS 在 ts/packages/config/src/roles-check.ts）：
+ * 四个现役载体，runtime.add 的 ADAPTERS 也是这四个（ts/packages/ui/src/writeroutes.ts）；runtime 没登记时内核给 null，枚举带上 null 才放行。 */
+const HUB_ADAPTER_ENUM = allowEnum("claude-code", "codex", "opencode", "quizs", null);
 /** 岗位绑定用的思考档位（scripts/pi_dispatch.py 的 FALLBACK_THINKING_LEVELS）：七个取值；可空，枚举带上 null。 */
 const HUB_THINKING_ENUM = allowEnum("off", "minimal", "low", "medium", "high", "xhigh", "max", null);
 
 /** 允许 null 的 id：内核没配的岗位，profile 与 runtime 就是 null（base 的 allowId 不放行 null）。 */
 export function allowNullableId(value: PyValue): boolean {
   return value === null || allowId(value);
+}
+
+/** 订阅账号 id：^[a-z0-9][a-z0-9_.-]{0,95}$ 且不像凭据。 */
+export function allowAccountId(value: PyValue): boolean {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9_.-]{0,95}$/u.test(value) && !tokenShaped(value);
+}
+
+/** 可空的订阅账号 id。 */
+export function allowNullableAccountId(value: PyValue): boolean {
+  return value === null || allowAccountId(value);
 }
 
 /** 岗位绑定的 provider/model 名：null 放行；否则是字符串，过这个正则且不像凭据（比 allowPreviewName 宽，带 @ 与 +）。 */
@@ -84,8 +94,11 @@ export const CONFIG_ALLOW: AllowList = [
   [["decisions", "error"], allowPreviewText],
 ];
 
-/** /profiles 的白名单：每个 profile 的 credential_env 里的环境变量名。 */
-export const PROFILES_ALLOW: AllowList = [[["profiles", "*", "credential_env", "*"], allowEnvName]];
+/** /profiles 的白名单：每个 profile 的 credential_env 里的环境变量名与可选的订阅账号 id。 */
+export const PROFILES_ALLOW: AllowList = [
+  [["profiles", "*", "credential_env", "*"], allowEnvName],
+  [["profiles", "*", "account"], allowNullableAccountId],
+];
 
 /** 合成的 /secrets 的白名单：名字、来源与 used_by（kind/id）。 */
 export const SECRETS_ALLOW: AllowList = [
@@ -552,12 +565,14 @@ export const PREVIEW_ALLOW: AllowList = [
   [["binding_changes", "*", "before", "provider"], allowPreviewName],
   [["binding_changes", "*", "before", "model"], allowPreviewName],
   [["binding_changes", "*", "before", "thinking"], allowPreviewName],
+  [["binding_changes", "*", "before", "account"], allowNullableAccountId],
   [["binding_changes", "*", "after", "profile"], allowPreviewName],
   [["binding_changes", "*", "after", "runtime"], allowPreviewName],
   [["binding_changes", "*", "after", "adapter"], allowPreviewName],
   [["binding_changes", "*", "after", "provider"], allowPreviewName],
   [["binding_changes", "*", "after", "model"], allowPreviewName],
   [["binding_changes", "*", "after", "thinking"], allowPreviewName],
+  [["binding_changes", "*", "after", "account"], allowNullableAccountId],
   [["hub_changes", "*", "post"], allowPreviewName],
   [["hub_changes", "*", "before", "source"], allowPreviewName],
   [["hub_changes", "*", "after", "source"], allowPreviewName],
@@ -567,24 +582,28 @@ export const PREVIEW_ALLOW: AllowList = [
   [["hub_changes", "*", "before", "provider"], allowPreviewName],
   [["hub_changes", "*", "before", "model"], allowPreviewName],
   [["hub_changes", "*", "before", "thinking"], allowPreviewName],
+  [["hub_changes", "*", "before", "account"], allowNullableAccountId],
   [["hub_changes", "*", "after", "profile"], allowPreviewName],
   [["hub_changes", "*", "after", "runtime"], allowPreviewName],
   [["hub_changes", "*", "after", "adapter"], allowPreviewName],
   [["hub_changes", "*", "after", "provider"], allowPreviewName],
   [["hub_changes", "*", "after", "model"], allowPreviewName],
   [["hub_changes", "*", "after", "thinking"], allowPreviewName],
+  [["hub_changes", "*", "after", "account"], allowNullableAccountId],
   [["hub_changes", "*", "before", "fallback", "profile"], allowPreviewName],
   [["hub_changes", "*", "before", "fallback", "runtime"], allowPreviewName],
   [["hub_changes", "*", "before", "fallback", "adapter"], allowPreviewName],
   [["hub_changes", "*", "before", "fallback", "provider"], allowPreviewName],
   [["hub_changes", "*", "before", "fallback", "model"], allowPreviewName],
   [["hub_changes", "*", "before", "fallback", "thinking"], allowPreviewName],
+  [["hub_changes", "*", "before", "fallback", "account"], allowNullableAccountId],
   [["hub_changes", "*", "after", "fallback", "profile"], allowPreviewName],
   [["hub_changes", "*", "after", "fallback", "runtime"], allowPreviewName],
   [["hub_changes", "*", "after", "fallback", "adapter"], allowPreviewName],
   [["hub_changes", "*", "after", "fallback", "provider"], allowPreviewName],
   [["hub_changes", "*", "after", "fallback", "model"], allowPreviewName],
   [["hub_changes", "*", "after", "fallback", "thinking"], allowPreviewName],
+  [["hub_changes", "*", "after", "fallback", "account"], allowNullableAccountId],
   [["resources", "*", "changed_keys", "*"], allowPreviewName],
   [["notes", "*"], allowPreviewText],
   [["warnings", "*"], allowPreviewText],
@@ -1086,3 +1105,123 @@ export function integratePreviewData(parsed: PyValue): PyValue {
     ["record", parsed.get("record") as PyValue],
   ]);
 }
+
+const ALLOW_BOOL = allowEnum(true, false);
+
+function allowNullablePath(value: PyValue): boolean {
+  return value === null || (typeof value === "string" && value.length > 0 && value.length <= 1024 && !tokenShaped(value));
+}
+
+function allowNullableText(value: PyValue): boolean {
+  return value === null || (typeof value === "string" && value.length <= 256 && !tokenShaped(value));
+}
+
+function accountSummaryRules(prefix: string[]): AllowList {
+  return [
+    [[...prefix, "account_id"], allowAccountId],
+    [[...prefix, "provider"], allowAccountId],
+    [[...prefix, "tier"], allowEnum(1, 2, 1n, 2n)],
+    [[...prefix, "auth_mode"], allowEnum("oauth", "oauth_pkce", "setup_token", "api_key", "local")],
+    [[...prefix, "status"], allowEnum("active", "expiring", "expiring_soon", "expired", "missing_secret", "refresh_required", "disabled", "unknown")],
+    [[...prefix, "label"], allowNullableText],
+    [[...prefix, "email"], allowNullableText],
+    [[...prefix, "plan_tier"], allowNullableText],
+    [[...prefix, "has_secret"], ALLOW_BOOL],
+    [[...prefix, "has_refresh_token"], ALLOW_BOOL],
+    [[...prefix, "expires_at"], allowNullableText],
+    [[...prefix, "created_at"], allowNullableText],
+    [[...prefix, "updated_at"], allowNullableText],
+    [[...prefix, "scopes", "*"], allowNullableText],
+  ];
+}
+
+export const ACCOUNTS_ALLOW: AllowList = [
+  ...accountSummaryRules(["accounts", "*"]),
+  ...accountSummaryRules(["account"]),
+  [["account_id"], allowAccountId],
+  [["removed_record"], ALLOW_BOOL],
+  [["removed_secret"], ALLOW_BOOL],
+];
+
+export function allowPkceSessionId(value: PyValue): boolean {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value) && !tokenShaped(value);
+}
+
+export function allowPkceAuthorizeUrl(value: PyValue): boolean {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096 || tokenShaped(value)) return false;
+  try {
+    const parsed = new URL(value);
+    const loopback = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(parsed.hostname);
+    return (parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback))
+      && parsed.username === "" && parsed.password === "";
+  } catch {
+    return false;
+  }
+}
+
+export function allowPkceRedirectUri(value: PyValue): boolean {
+  if (typeof value !== "string" || value.length === 0 || value.length > 512 || tokenShaped(value)) return false;
+  try {
+    const parsed = new URL(value);
+    const loopback = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(parsed.hostname);
+    return parsed.protocol === "http:" && loopback && parsed.username === "" && parsed.password === "";
+  } catch {
+    return false;
+  }
+}
+
+export function allowRiskTier(value: PyValue): boolean {
+  return value === null || (typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(value) && !tokenShaped(value));
+}
+
+export const PKCE_LOGIN_ALLOW: AllowList = [
+  [["session_id"], allowPkceSessionId],
+  [["state"], allowEnum("pending", "completed", "failed", "cancelled", "expired")],
+  [["authorize_url"], allowPkceAuthorizeUrl],
+  [["redirect_uri"], allowPkceRedirectUri],
+  [["provider"], allowAccountId],
+  [["account_id"], allowAccountId],
+  [["error"], allowNullablePreviewText],
+  ...accountSummaryRules(["account"]),
+];
+
+export const ACCOUNT_PROVIDERS_ALLOW: AllowList = [
+  [["providers", "*", "id"], allowAccountId],
+  [["providers", "*", "tier"], allowEnum(1, 2, 1n, 2n)],
+  [["providers", "*", "authModes", "*"], allowEnum("oauth_pkce", "setup_token", "device_code", "api_key", "local")],
+  [["providers", "*", "supportsUsage"], ALLOW_BOOL],
+  [["providers", "*", "tier1Implemented"], ALLOW_BOOL],
+  [["providers", "*", "envVar"], allowEnvName],
+  [["providers", "*", "riskTier"], allowRiskTier],
+  [["providers", "*", "oauthRiskWarning"], allowNullablePreviewText],
+  [["stub_enabled"], ALLOW_BOOL],
+];
+
+function allowQuestionCode(value: PyValue): boolean {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(value) && !tokenShaped(value);
+}
+
+export const MATCH_QUESTIONNAIRE_ALLOW: AllowList = [
+  [["questions", "*", "id"], allowAccountId],
+  [["questions", "*", "code"], allowQuestionCode],
+  [["questions", "*", "options", "*", "value"], allowAccountId],
+  [["dimensions", "*"], allowAccountId],
+];
+
+export const MATCH_RECOMMEND_ALLOW: AllowList = [
+  [["recommendations", "*", "target"], allowBindingName],
+  [["recommendations", "*", "recommendedProfile"], allowNullableId],
+  [["recommendations", "*", "recommendedThinking"], HUB_THINKING_ENUM],
+  [["recommendations", "*", "candidates", "*", "profileId"], allowId],
+  [["recommendations", "*", "candidates", "*", "provider"], allowAccountId],
+  [["recommendations", "*", "candidates", "*", "model"], allowBindingName],
+  [["recommendations", "*", "candidates", "*", "account"], allowNullableAccountId],
+];
+
+export const CONTEXT_ALLOW: AllowList = [
+  [["mode"], allowEnum("global", "repo")],
+  [["repo_root"], allowNullablePath],
+  [["config_home"], allowNullablePath],
+  [["bound"], ALLOW_BOOL],
+  [["global_has_customizations"], ALLOW_BOOL],
+];

@@ -5,8 +5,12 @@ import { statSync } from "node:fs";
 /** 交给 runUi 的参数：原生 CLI 解析 `themis ui` 之后的参数。 */
 export interface UiArgs {
   readonly command: readonly ["ui"];
-  /** 仓库根目录 */
-  readonly repo: string;
+  /** 仓库根目录（全局模式下为 null） */
+  readonly repo: string | null;
+  /** 全局配置模式（无仓库） */
+  readonly global?: boolean | undefined;
+  /** 全局配置目录（缺省由 resolveGlobalConfigHome() 解析） */
+  readonly configHome?: string | undefined;
   readonly desktop: boolean;
   readonly assets: string | null;
   /** 用量路由原样交给 `logs usage` 的会话记录（可以为空） */
@@ -37,6 +41,8 @@ export function checkArgs(args: UiArgs): string | null {
   if (!args.desktop) return "管理台只由桌面应用启动";
   if (args.assets === null || !isDirectory(args.assets)) return `找不到前端资源目录：${String(args.assets)}`;
   if (args.idle_timeout !== null && !(Number(args.idle_timeout) > 0)) return `--idle-timeout 必须是正整数：${String(args.idle_timeout)}`;
+  if (args.global === true && args.repo !== null) return "--global 与 --repo 不能同时使用";
+  if (args.global !== true && (args.repo === null || args.repo === "")) return "需要指定 --repo 或 --global";
   return null;
 }
 

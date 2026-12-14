@@ -4,7 +4,7 @@
 
 const ALREADY_OPEN = '这个仓库已经在另一个窗口里打开了。';
 const INCOMPLETE = '应用文件不完整，请重新安装。';
-const UNEXPECTED = '本机服务意外退出。重启服务；反复出现时打开设置检查 Python 与 kit。';
+const UNEXPECTED = '本机服务意外退出。重启服务；反复出现时打开设置检查运行时与 Themis 内核。';
 
 /** 服务状态页的一段说明；afterRunning 是外壳给的「跑起来之后才退出」标志，为真时一律按意外退出。 */
 export function stoppedNote(code: number, afterRunning = false): string {

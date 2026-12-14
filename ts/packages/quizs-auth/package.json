@@ -3,9 +3,12 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./account-registry": "./src/account-registry.ts",
+    "./accounts": "./src/accounts.ts",
     "./credentials": "./src/credentials.ts",
     "./failure": "./src/failure.ts",
     "./input": "./src/input.ts",
+    "./oauth": "./src/oauth.ts",
     "./secrets": "./src/secrets.ts"
   },
   "dependencies": {

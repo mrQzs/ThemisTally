@@ -8,6 +8,7 @@
 // 与读路由、jobRoutes 对称，另建一批、不并进 readRoutes()。服务只校验形状，组合规则交给内核；提示固定、不回显请求里的值。
 import { allowEnvName, redactJson, TASK_ID_RE } from "@themis/base/secrets";
 import { type PyDict, type PyKey, type PyValue } from "@themis/base/pyjson";
+import { DEFAULT_MATCH_ANSWERS, parseMatchAnswers } from "@themis/config/matcher";
 import { errorResponse } from "./envelope.ts";
 import type { Route, RouteInput } from "./routes.ts";
 import { KernelRunner } from "./kernel.ts";
@@ -23,7 +24,7 @@ import {
   timeoutEnvelope,
   type KernelEnvelope,
 } from "./kernelenvelope.ts";
-import { PREVIEW_ALLOW } from "./redaction.ts";
+import { allowAccountId, PREVIEW_ALLOW } from "./redaction.ts";
 import { argvMatches, CONFIRMATION_ID_RE, ConfirmationTable } from "./confirmations.ts";
 import {
   envelopeRecord,
@@ -80,6 +81,10 @@ const HUB_POSTS = ["coordinator", "planner", "contract", "gate", "audit", "exec"
 const TARGET_ENUM = ["manual", "disabled", "interactive_host"] as const;
 /** host 的两个取值（kit_config.py）。 */
 const HOST_ENUM = ["claude-code", "codex"] as const;
+/** role.match 的 scope 三个取值。 */
+const MATCH_SCOPES = ["all", "hub", "dispatcher"] as const;
+/** config.decisions 的模式三个取值。 */
+const DECISIONS_MODES = ["off", "shadow", "on"] as const;
 
 /** 提示原文（固定、不回显请求里的值）。 */
 const CONFIRM_409_MESSAGE = "确认号无效、已过期或已用过：请重新预览";
@@ -93,17 +98,20 @@ interface WriteActionSpec {
   readonly optional: readonly string[];
 }
 
-/** 19 个写 action 与各自参数的形状。profile/runtime 的路径参数与正文同名键合并后校验（路径参数压正文）。 */
+/** 22 个写 action 与各自参数的形状。profile/runtime 的路径参数与正文同名键合并后校验（路径参数压正文）。 */
 export const WRITE_ACTIONS: Readonly<Record<string, WriteActionSpec>> = {
   "role.set": { required: ["role", "target"], optional: ["host", "cadence_seconds"] },
+  "role.match": { required: [], optional: ["answers", "scope", "include_all_dispatcher"] },
+  "role.apply_all": { required: ["profile"], optional: ["include_all_dispatcher"] },
   "preset.use": { required: ["name"], optional: [] },
   "preset.save": { required: ["name"], optional: ["description", "roles", "force"] },
   "preset.remove": { required: ["name"], optional: [] },
   "config.rollback": { required: ["number"], optional: [] },
+  "config.decisions": { required: ["mode"], optional: [] },
   "plugin.enable": { required: ["id"], optional: ["allow_permission"] },
   "plugin.disable": { required: ["id"], optional: [] },
-  "profile.add": { required: ["profile", "runtime", "model"], optional: ["thinking", "credential_env"] },
-  "profile.edit": { required: ["profile"], optional: ["runtime", "model", "thinking", "credential_env"] },
+  "profile.add": { required: ["profile", "runtime", "model"], optional: ["thinking", "credential_env", "account"] },
+  "profile.edit": { required: ["profile"], optional: ["runtime", "model", "thinking", "credential_env", "account"] },
   "profile.remove": { required: ["profile"], optional: [] },
   "runtime.add": { required: ["runtime", "adapter"], optional: ["command", "force"] },
   "runtime.remove": { required: ["runtime"], optional: [] },
@@ -117,19 +125,20 @@ export const WRITE_ACTIONS: Readonly<Record<string, WriteActionSpec>> = {
 };
 
 /**
- * 19 条写命令的示例 argv（20 条示例：role.set 保留两行，其余各一行；填示例值：role=execution、target=manual 与
- * demo-profile、preset=demo-preset、number=1、插件 id=example-plugin、权限=demo-permission、runtime=demo-runtime、
- * adapter=pi、model=demo-provider/demo-model、岗位=coordinator、profile=demo-profile、fallback=demo-fallback、
- * 主任务号=T083、被回的信=…planner-opus-abcdef、正文 demo reply body 的 base64=ZGVtbyByZXBseSBib2R5），供真内核与替身用例逐条过内核解析器，写法照 READ_ROUTE_ARGV。位置参数
- * 都由正则保证不以 - 开头；选项的值一律写成 --opt=值；--force 是不取值的开关；--command 的值是 JSON.stringify(command)；--body-b64 是正文 UTF-8 的标准 base64。
+ * 22 条写命令的示例 argv（23 条示例：role.set 保留两行，其余各一行），供真内核与替身用例逐条过内核解析器，写法照 READ_ROUTE_ARGV。
+ * 位置参数都由正则保证不以 - 开头；选项的值一律写成 --opt=值；--force / --apply / --include-all-dispatcher 是不取值的开关；
+ * --command 的值是 JSON.stringify(command)；--body-b64 是正文 UTF-8 的标准 base64。
  */
 export const WRITE_ARGV: Readonly<Record<string, readonly string[]>> = {
   "role.set": ["config", "role", "set", "execution", "manual"],
   "role.set.profile": ["config", "role", "set", "execution", "demo-profile", "--host=claude-code", "--cadence-seconds=3600"],
+  "role.match": ["config", "role", "match", `--answers=${JSON.stringify(DEFAULT_MATCH_ANSWERS)}`, "--scope=all", "--apply"],
+  "role.apply_all": ["config", "role", "apply-all", "--profile=demo-profile"],
   "preset.use": ["config", "preset", "use", "demo-preset"],
   "preset.save": ["config", "preset", "save", "demo-preset", "--description=demo preset", "--roles=contract,execution", "--force"],
   "preset.remove": ["config", "preset", "remove", "demo-preset"],
   "config.rollback": ["config", "rollback", "1"],
+  "config.decisions": ["config", "decisions", "shadow"],
   "plugin.enable": ["plugins", "enable", "example-plugin", "--allow-permission=demo-permission"],
   "plugin.disable": ["plugins", "disable", "example-plugin"],
   "profile.add": ["config", "profile", "add", "demo-profile", "--runtime=demo-runtime", "--model=demo-provider/demo-model", "--thinking=high", "--credential-env=DEMO_API_KEY", "--credential-env=OTHER_KEY"],
@@ -147,15 +156,17 @@ export const WRITE_ARGV: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * U4：开放给界面的写命令路径，恰好 19 条，每条一个字符串；与内核里带 --dry-run 的写命令集合逐条相等
- * （write-argv.test.ts 的 W2 用 kit_config/kit_plugins 的 build_parser 递归枚举核对）。
+ * U4：开放给界面的写命令路径，恰好 22 条，每条一个字符串；与内核里带 --dry-run 的写命令集合逐条相等。
  */
 export const OPEN_WRITE_COMMAND_PATHS: readonly string[] = [
   "config role set",
+  "config role match",
+  "config role apply-all",
   "config preset use",
   "config preset save",
   "config preset remove",
   "config rollback",
+  "config decisions",
   "plugins enable",
   "plugins disable",
   "config profile add",
@@ -189,7 +200,6 @@ export const NOT_OPEN_WRITE_COMMANDS: readonly { readonly path: readonly string[
   { path: ["config", "set"], reason: "任意键写入，没有 --dry-run 与 --expect-state，无从预览，也无从比对令牌。" },
   { path: ["config", "unset"], reason: "同 config set。" },
   { path: ["config", "init"], reason: "首次从示例生成配置，已存在就拒绝；归首次运行与 CLI，没有预览。" },
-  { path: ["config", "decisions"], reason: "决策模式的开关，没有预览与令牌；要开放，先由站主给内核加 --dry-run。" },
   { path: ["config", "runtime", "scan"], reason: "批量登记（--add），没有预览；设计稿定为「扫描结果逐个登记，一次确认一条 runtime add」，界面走 runtime.add。" },
   { path: ["config", "secret"], reason: "凭据。set 是凭据录入作业，归 T021；remove 没有预览与令牌。" },
   { path: ["prepare", "run", "verdict"], reason: "调度器顶层命令（花钱或集成一档）没有 --dry-run 与令牌，不在配置写命令的比对范围里。" },
@@ -278,8 +288,20 @@ function validCommand(value: unknown): boolean {
   return value.every((item) => cleanText(item, 1, 1024));
 }
 
+/** answers：对象或 JSON 字符串，能通过 parseMatchAnswers 校验。 */
+function validMatchAnswers(value: unknown): boolean {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    parseMatchAnswers(parsed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 单个键的取值是否合格（键名已在 WRITE_ACTIONS 里，未知键在此之前已被拒）。 */
-function validValue(key: string, value: unknown): boolean {
+function validValue(action: string, key: string, value: unknown): boolean {
   if (key === "role") return typeof value === "string" && (ROLES as readonly string[]).includes(value);
   if (key === "target") return typeof value === "string" && ((TARGET_ENUM as readonly string[]).includes(value) || TASK_ID_RE.test(value));
   if (key === "host") return typeof value === "string" && (HOST_ENUM as readonly string[]).includes(value);
@@ -292,6 +314,14 @@ function validValue(key: string, value: unknown): boolean {
   if (key === "id") return typeof value === "string" && PLUGIN_ID_RE.test(value);
   if (key === "allow_permission") return validAllowPermission(value);
   if (key === "profile" || key === "runtime") return typeof value === "string" && TASK_ID_RE.test(value);
+  if (key === "account") {
+    if (action === "profile.edit") return value === "" || (typeof value === "string" && allowAccountId(value));
+    return typeof value === "string" && allowAccountId(value);
+  }
+  if (key === "answers") return validMatchAnswers(value);
+  if (key === "scope") return typeof value === "string" && (MATCH_SCOPES as readonly string[]).includes(value);
+  if (key === "include_all_dispatcher") return typeof value === "boolean";
+  if (key === "mode") return typeof value === "string" && (DECISIONS_MODES as readonly string[]).includes(value);
   if (key === "post") return typeof value === "string" && (HUB_POSTS as readonly string[]).includes(value);
   if (key === "fallback") return typeof value === "string" && TASK_ID_RE.test(value);
   if (key === "task") return typeof value === "string" && HUB_TASK_RE.test(value);
@@ -328,7 +358,7 @@ export function validateWriteArgs(action: string, args: unknown): Verdict {
     if (!(key in obj)) return { ok: false, message: "参数缺少必填键" };
   }
   for (const [key, value] of Object.entries(obj)) {
-    if (!validValue(key, value)) return { ok: false, message: `${key} 不合法` };
+    if (!validValue(action, key, value)) return { ok: false, message: `${key} 不合法` };
   }
   return { ok: true, args: obj };
 }
@@ -340,6 +370,28 @@ export function buildWriteArgv(action: string, args: Record<string, unknown>): r
       const argv = ["config", "role", "set", String(args["role"]), String(args["target"])];
       if (args["host"] !== undefined) argv.push(`--host=${String(args["host"])}`);
       if (args["cadence_seconds"] !== undefined) argv.push(`--cadence-seconds=${String(args["cadence_seconds"])}`);
+      return argv;
+    }
+    case "role.match": {
+      const rawAnswers = args["answers"];
+      const parsedAnswers = parseMatchAnswers(
+        typeof rawAnswers === "string" ? JSON.parse(rawAnswers) : (rawAnswers ?? DEFAULT_MATCH_ANSWERS),
+      );
+      const scope = typeof args["scope"] === "string" ? args["scope"] : "all";
+      const argv = [
+        "config",
+        "role",
+        "match",
+        `--answers=${JSON.stringify(parsedAnswers)}`,
+        `--scope=${scope}`,
+      ];
+      if (args["include_all_dispatcher"] === true) argv.push("--include-all-dispatcher");
+      argv.push("--apply");
+      return argv;
+    }
+    case "role.apply_all": {
+      const argv = ["config", "role", "apply-all", `--profile=${String(args["profile"])}`];
+      if (args["include_all_dispatcher"] === true) argv.push("--include-all-dispatcher");
       return argv;
     }
     case "preset.use":
@@ -355,6 +407,8 @@ export function buildWriteArgv(action: string, args: Record<string, unknown>): r
       return ["config", "preset", "remove", String(args["name"])];
     case "config.rollback":
       return ["config", "rollback", String(args["number"])];
+    case "config.decisions":
+      return ["config", "decisions", String(args["mode"])];
     case "plugin.enable": {
       const argv = ["plugins", "enable", String(args["id"])];
       for (const permission of (args["allow_permission"] as string[] | undefined) ?? []) argv.push(`--allow-permission=${permission}`);
@@ -366,6 +420,7 @@ export function buildWriteArgv(action: string, args: Record<string, unknown>): r
       const argv = ["config", "profile", "add", String(args["profile"]), `--runtime=${String(args["runtime"])}`, `--model=${String(args["model"])}`];
       if (args["thinking"] !== undefined) argv.push(`--thinking=${String(args["thinking"])}`);
       for (const name of (args["credential_env"] as string[] | undefined) ?? []) argv.push(`--credential-env=${name}`);
+      if (args["account"] !== undefined) argv.push(`--account=${String(args["account"])}`);
       return argv;
     }
     case "profile.edit": {
@@ -374,6 +429,7 @@ export function buildWriteArgv(action: string, args: Record<string, unknown>): r
       if (args["model"] !== undefined) argv.push(`--model=${String(args["model"])}`);
       if (args["thinking"] !== undefined) argv.push(`--thinking=${String(args["thinking"])}`);
       for (const name of (args["credential_env"] as string[] | undefined) ?? []) argv.push(`--credential-env=${name}`);
+      if (args["account"] !== undefined) argv.push(`--account=${String(args["account"])}`);
       return argv;
     }
     case "profile.remove":
@@ -625,6 +681,17 @@ async function executeWrite(
   return op.response ?? envelopeStatusResponse(serviceErrorEnvelope(runArgv, "服务正在关闭"), 503);
 }
 
+/** 供 accountroutes / matchroutes 复用的双步确认写执行入口（与 writeRoutes 共享确认号表、操作表与 --expect-state）。 */
+export function executeConfirmedWrite(
+  state: WriteRoutesState,
+  action: string,
+  args: Record<string, unknown>,
+  confirmation: unknown,
+  timeoutSeconds = WRITE_TIMEOUT,
+): Promise<Response> {
+  return executeWrite(state, action, args, confirmation, timeoutSeconds);
+}
+
 /** config.rollback 的路径参数：过 HISTORY_N_RE 再转整数，否则给个过不了校验的值。 */
 function rollbackArgs(param: string): Record<string, unknown> {
   return { number: HISTORY_N_RE.test(param) ? Number(param) : Number.NaN };
@@ -675,6 +742,12 @@ export function writeRoutes(state: WriteRoutesState, timeouts: Readonly<Record<s
       method: "POST",
       pattern: /^\/api\/v1\/config\/rollback\/([^/]+)$/u,
       handle: (_state, params, input) => run("config.rollback", rollbackArgs(params[0] ?? ""), input),
+    },
+    {
+      name: "api.config.decisions",
+      method: "POST",
+      pattern: exact("/api/v1/config/decisions"),
+      handle: (_state, _params, input) => run("config.decisions", {}, input),
     },
     {
       name: "api.plugins.enable",

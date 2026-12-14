@@ -8,7 +8,9 @@
     "./decisions": "./src/decisions.ts",
     "./decisions-client": "./src/decisions-client.ts",
     "./doctor-decisions": "./src/doctor-decisions.ts",
+    "./global-store": "./src/global-store.ts",
     "./history": "./src/history.ts",
+    "./matcher": "./src/matcher.ts",
     "./plugin-records": "./src/plugin-records.ts",
     "./plugins-commands": "./src/plugins-commands.ts",
     "./roles-binding": "./src/roles-binding.ts",
@@ -26,6 +28,7 @@
     "@themis/base": "workspace:*",
     "@themis/contracts": "workspace:*",
     "@themis/dispatcher": "workspace:*",
+    "@themis/quizs-auth": "workspace:*",
     "@themis/quizs-providers": "workspace:*"
   }
 }

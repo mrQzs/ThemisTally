@@ -51,7 +51,7 @@ export default function OverviewPage() {
       description={desc}
       load={loadOverview}
       isEmpty={isOverviewEmpty}
-      empty={{ title: '还没有 attempt', description: '在规划端用 /dispatch-pi 派遣第一个任务' }}
+      empty={{ title: '还没有 attempt', description: '可在「七端与信箱」新建主任务并启动 Hub 调度，或使用 themis CLI 派遣第一个任务' }}
     >
       {(data) => <OverviewLive data={data} navigate={navigate} />}
     </PageFrame>

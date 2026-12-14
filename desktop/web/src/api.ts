@@ -27,6 +27,8 @@ import {
 import {
   mockAddProfile,
   mockAddRuntime,
+  mockApplyAllRoles,
+  mockApplyMatch,
   mockEditProfile,
   mockGetOperation,
   mockPreview,
@@ -35,6 +37,7 @@ import {
   mockRemoveRuntime,
   mockRollback,
   mockSavePreset,
+  mockSetDecisionsMode,
   mockSetRoleBinding,
   mockSetHubRole,
   mockSetPluginEnabled,
@@ -85,12 +88,15 @@ export type WriteAction =
   | 'profile.remove'
   | 'runtime.remove'
   | 'config.rollback'
+  | 'config.decisions'
   | 'profile.add'
   | 'profile.edit'
   | 'hub.set'
   | 'hub.unset'
   | 'runtime.add'
   | 'role.set'
+  | 'role.match'
+  | 'role.apply_all'
   | 'preset.save';
 
 // 写操作的参数：值是字符串或字符串数组（T024 新增；数组按顺序原样传给服务，不拼成字符串）。
@@ -225,7 +231,7 @@ export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelle
 // envelope 不是合法七字段信封时取 null，作业被取消时服务给的就是 null）。
 export interface JobView {
   id: string;
-  kind: JobKind | 'integrate-preview' | 'hub-recheck';
+  kind: JobKind | 'integrate-preview' | 'hub-recheck' | 'hub-run' | 'integrate';
   state: JobState;
   reason: string | null;
   created_ms: number;
@@ -649,17 +655,26 @@ function asNumber(value: string): string | number {
 // 预览与执行共用的参数整理：值是空串或空数组不传这个键（服务侧都不合法）；number 与 cadence_seconds
 // 键转成 JSON 数字（转不成原样传，服务回 400）；其余键值原样传，数组按顺序原样传、不拼成字符串。
 // 预览与执行必须用同一份规则，否则服务按确认号记的 argv 与这次的 argv 对不上，回 409「参数不符」。
-function writeArgs(args: WriteArgs): Record<string, unknown> {
+function writeArgs(args: WriteArgs, action?: WriteAction): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
     if (Array.isArray(value)) {
       if (value.length > 0) out[key] = value;
       continue;
     }
-    if (value === '') continue;
+    if (value === '') {
+      if (action === 'profile.edit' && key === 'account') {
+        out[key] = '';
+      }
+      continue;
+    }
     // force 只认字符串 'true'，转成 JSON 布尔 true（服务侧 validValue 只认布尔 true）；其余写法原样传，服务回 400。
     if (key === 'force' && value === 'true') {
       out[key] = true;
+      continue;
+    }
+    if (key === 'include_all_dispatcher' && (value === 'true' || value === 'false')) {
+      out[key] = value === 'true';
       continue;
     }
     out[key] = key === 'number' || key === 'cadence_seconds' ? asNumber(value) : value;
@@ -809,7 +824,7 @@ function toJobView(body: unknown): JobView | null {
   if (typeof row.kind !== 'string' || typeof row.state !== 'string') return null;
   return {
     id: textOf(row.id),
-    kind: row.kind as JobKind | 'integrate-preview' | 'hub-recheck',
+    kind: row.kind as JobView['kind'],
     state: row.state as JobState,
     reason: textOf(row.reason) === '' ? null : textOf(row.reason),
     created_ms: typeof row.created_ms === 'number' ? row.created_ms : 0,
@@ -821,15 +836,17 @@ function toJobView(body: unknown): JobView | null {
 
 // profile.add / profile.edit 的执行正文：除路径参数 profile 以外的键，过同一份整理规则，再加确认号。
 function profileBody(
-  args: { runtime?: string; model?: string; thinking?: string; credential_env?: string[] },
+  args: { runtime?: string; model?: string; thinking?: string; credential_env?: string[]; account?: string },
   confirmation: string,
+  action: 'profile.add' | 'profile.edit',
 ): Record<string, unknown> {
   const w: WriteArgs = {};
   if (args.runtime !== undefined) w.runtime = args.runtime;
   if (args.model !== undefined) w.model = args.model;
   if (args.thinking !== undefined) w.thinking = args.thinking;
   if (args.credential_env !== undefined) w.credential_env = args.credential_env;
-  return { ...writeArgs(w), confirmation };
+  if (args.account !== undefined) w.account = args.account;
+  return { ...writeArgs(w, action), confirmation };
 }
 
 // meta：version 是内核 --version 的输出（pi_dispatch 2.12.0），去掉前缀才是 kit 版本；对不上格式就原样。
@@ -1182,7 +1199,7 @@ export function preview(action: WriteAction, args: WriteArgs): Promise<HttpReply
   const client = liveClient();
   if (client) {
     return client
-      .post<PreviewData>('/api/v1/preview', { action, args: writeArgs(args) }, PREVIEW_TIMEOUT_SECONDS)
+      .post<PreviewData>('/api/v1/preview', { action, args: writeArgs(args, action) }, PREVIEW_TIMEOUT_SECONDS)
       .then(mappedPreview);
   }
   return mockPreview(action, args);
@@ -1237,6 +1254,7 @@ export function getJob(id: string): Promise<HttpReply<JobView>> {
       );
   }
   if (id.startsWith('mock-integrate-')) return mockGetIntegratePreviewJob(id);
+  if (id.startsWith('mock-hub-run-') || id.startsWith('mock-formal-integrate-')) return mockGetWorkbenchJob(id);
   return mockGetJob(id);
 }
 
@@ -1252,6 +1270,7 @@ export function cancelJob(id: string): Promise<HttpReply<JobView>> {
       );
   }
   if (id.startsWith('mock-integrate-')) return mockCancelIntegratePreviewJob(id);
+  if (id.startsWith('mock-hub-run-') || id.startsWith('mock-formal-integrate-')) return mockCancelWorkbenchJob(id);
   return mockCancelJob(id);
 }
 
@@ -1366,6 +1385,7 @@ export function addProfile(
     model: string;
     thinking?: string;
     credential_env?: string[];
+    account?: string;
   },
   confirmation: string
 ): Promise<HttpReply<null>> {
@@ -1373,7 +1393,7 @@ export function addProfile(
   if (client) {
     return client.post<null>(
       `/api/v1/profiles/${encodeURIComponent(args.profile)}/add`,
-      profileBody(args, confirmation),
+      profileBody(args, confirmation, 'profile.add'),
       WRITE_TIMEOUT_SECONDS,
     );
   }
@@ -1387,6 +1407,7 @@ export function editProfile(
     model?: string;
     thinking?: string;
     credential_env?: string[];
+    account?: string;
   },
   confirmation: string
 ): Promise<HttpReply<null>> {
@@ -1394,11 +1415,19 @@ export function editProfile(
   if (client) {
     return client.post<null>(
       `/api/v1/profiles/${encodeURIComponent(args.profile)}/edit`,
-      profileBody(args, confirmation),
+      profileBody(args, confirmation, 'profile.edit'),
       WRITE_TIMEOUT_SECONDS,
     );
   }
   return mockEditProfile(args, confirmation);
+}
+
+export function setDecisionsMode(mode: 'off' | 'shadow' | 'on', confirmation: string): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<null>('/api/v1/config/decisions', { mode, confirmation }, WRITE_TIMEOUT_SECONDS);
+  }
+  return mockSetDecisionsMode(mode, confirmation);
 }
 
 // 七端岗位两个写函数：hub.set 的正文带 profile 与可选的 fallback（post 是路径参数，不重复传）；
@@ -2040,4 +2069,1060 @@ export function parseHubSweepReceipt(output: readonly string[]): HubSweepReceipt
 }
 
 import { mockPreviewHubSweep, mockSendHubSweep } from './mock/hub-sweep';
+
+// ── M3: 全局模式上下文、订阅账号管理、角色模型智能匹配 ─────────────────────────
+
+export interface AppContextData {
+  mode: 'global' | 'repo';
+  repo_root: string | null;
+  config_home: string;
+  bound: boolean;
+  global_has_customizations: boolean;
+}
+
+export const SUBSCRIPTION_OAUTH_RISK_WARNING =
+  '使用订阅账号 OAuth 授权调用第三方客户端可能受服务商条款或风控策略限制；请仅授权本人账号，并注意配额与风控提示。';
+
+export interface AccountProviderDescriptor {
+  id: string;
+  displayName: string;
+  category: 'subscription' | 'api_key' | 'local';
+  authModes: ('oauth_pkce' | 'setup_token' | 'device_code' | 'api_key' | 'local')[];
+  defaultModels: string[];
+  supportsUsage: boolean;
+  tier1Implemented: boolean;
+  envVar?: string;
+  riskTier?: string | null;
+  oauthRiskWarning?: string | null;
+}
+
+export type PkceSessionState = 'pending' | 'completed' | 'failed' | 'cancelled' | 'expired';
+
+export interface PkceLoginStartData {
+  session_id: string;
+  authorize_url: string;
+  redirect_uri: string;
+  provider: string;
+  account_id: string;
+  state: PkceSessionState;
+}
+
+export interface PkceLoginStatusData {
+  session_id: string;
+  state: PkceSessionState;
+  authorize_url: string;
+  account?: AccountSummary | null;
+  error?: string | null;
+}
+
+export interface HubTaskCreateArgs {
+  task: string;
+  slug: string;
+  title: string;
+  brief: string;
+  tier?: 'L1' | 'L2';
+  after?: string[];
+  jev?: 'off' | 'advisory' | 'gating';
+  no_jev?: boolean;
+  cap_usd?: number;
+  cap_tokens?: number;
+}
+
+export interface HubTaskCreateData {
+  task: string;
+  output: string[];
+}
+
+export interface AccountProvidersData {
+  providers: AccountProviderDescriptor[];
+  stub_enabled: boolean;
+}
+
+export interface AccountUsageSnapshot {
+  checked_at: string;
+  status: 'ok' | 'rate_limited' | 'expired' | 'unsupported' | 'stub' | 'error';
+  plan_tier?: string;
+  window_5h_remaining_pct?: number;
+  window_7d_remaining_pct?: number;
+  reset_at?: string;
+  note?: string;
+}
+
+export interface AccountSummary {
+  account_id: string;
+  provider: string;
+  auth_mode: 'oauth_pkce' | 'setup_token' | 'api_key' | 'local';
+  status: 'active' | 'expiring' | 'expired' | 'missing_secret' | 'unknown';
+  label?: string | null;
+  email?: string | null;
+  plan_tier?: string | null;
+  has_secret: boolean;
+  has_refresh_token: boolean;
+  expires_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  last_usage?: AccountUsageSnapshot | null;
+}
+
+export interface AccountsListData {
+  config_home?: string;
+  accounts: AccountSummary[];
+}
+
+export interface MatchQuestionOption {
+  value: string;
+  label: string;
+}
+
+export interface MatchQuestion {
+  id: string;
+  code: string;
+  title: string;
+  options: MatchQuestionOption[];
+}
+
+export interface MatchQuestionnaireData {
+  questions: MatchQuestion[];
+  defaults: Record<string, string>;
+  dimensions: readonly string[];
+}
+
+export interface MatchCandidateScore {
+  profileId: string;
+  provider: string | null;
+  model: string | null;
+  account: string | null;
+  pool: string;
+  score: number;
+  matchedPattern: string | null;
+}
+
+export interface MatchRecommendationRow {
+  target: string;
+  recommendedProfile: string | null;
+  recommendedThinking: string;
+  preserved: boolean;
+  preservedReason?: string;
+  primaryDimension: string;
+  candidates: MatchCandidateScore[];
+  currentBinding: { profile?: string | null; mode?: string | null } | null;
+}
+
+export interface MatchRecommendResult {
+  ok?: boolean;
+  applied?: boolean;
+  changed?: boolean;
+  scope: string;
+  includeAllDispatcher?: boolean;
+  execAnchorProfile?: string | null;
+  recommendations: MatchRecommendationRow[];
+  changes?: { target: string; before: unknown; after: unknown }[];
+}
+
+const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
+  {
+    id: 'claude-sub',
+    displayName: 'Claude Subscription (Pro / Max)',
+    category: 'subscription',
+    authModes: ['oauth_pkce', 'setup_token'],
+    defaultModels: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'],
+    supportsUsage: true,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+  },
+  {
+    id: 'codex-sub',
+    displayName: 'Codex / ChatGPT Subscription (Plus / Pro)',
+    category: 'subscription',
+    authModes: ['oauth_pkce', 'setup_token'],
+    defaultModels: ['gpt-5.3-codex', 'gpt-5-codex', 'gpt-5', 'o3'],
+    supportsUsage: true,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+  },
+  {
+    id: 'gemini-oauth',
+    displayName: 'Gemini Code Assist / Google OAuth',
+    category: 'subscription',
+    authModes: ['oauth_pkce', 'device_code'],
+    defaultModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    supportsUsage: true,
+    tier1Implemented: false,
+  },
+  {
+    id: 'copilot-oauth',
+    displayName: 'GitHub Copilot Subscription',
+    category: 'subscription',
+    authModes: ['device_code', 'oauth_pkce'],
+    defaultModels: ['gpt-4o', 'claude-sonnet-4'],
+    supportsUsage: true,
+    tier1Implemented: false,
+  },
+  {
+    id: 'openai-api',
+    displayName: 'OpenAI Platform API Key',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['gpt-5', 'o3'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'anthropic-api',
+    displayName: 'Anthropic Console API Key',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'deepseek-api',
+    displayName: 'DeepSeek API Key',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['deepseek-flash', 'deepseek-reasoner'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'stepfun-api',
+    displayName: 'StepFun Step Plan API Key',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['step-5'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'minimax-api',
+    displayName: 'MiniMax M-Plan API Key',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['MiniMax-M3.1-Flash'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'glm-api',
+    displayName: 'Zhipu GLM Coding Plan API Key',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['glm-5.4'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'qwen-oauth',
+    displayName: 'Qwen Code OAuth',
+    category: 'subscription',
+    authModes: ['oauth_pkce', 'device_code'],
+    defaultModels: ['qwen3-coder-plus'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'cursor-sub',
+    displayName: 'Cursor Subscription',
+    category: 'subscription',
+    authModes: ['oauth_pkce'],
+    defaultModels: ['claude-sonnet-4', 'gpt-5'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'windsurf-sub',
+    displayName: 'Windsurf Subscription',
+    category: 'subscription',
+    authModes: ['oauth_pkce'],
+    defaultModels: ['claude-sonnet-4', 'gpt-5'],
+    supportsUsage: false,
+    tier1Implemented: false,
+  },
+  {
+    id: 'antigravity-oauth',
+    displayName: 'Antigravity OAuth',
+    category: 'subscription',
+    authModes: ['oauth_pkce'],
+    defaultModels: ['gemini-2.5-pro'],
+    supportsUsage: true,
+    tier1Implemented: false,
+  },
+];
+
+let mockAccountsStore: AccountSummary[] = [
+  {
+    account_id: 'claude-default',
+    provider: 'claude-sub',
+    auth_mode: 'oauth_pkce',
+    status: 'active',
+    label: '主力订阅账号',
+    plan_tier: 'max',
+    has_secret: true,
+    has_refresh_token: true,
+    expires_at: '2026-12-31T23:59:59Z',
+    last_usage: {
+      checked_at: '2026-12-14T08:00:00Z',
+      status: 'ok',
+      plan_tier: 'max',
+      window_5h_remaining_pct: 86,
+      window_7d_remaining_pct: 74,
+    },
+  },
+];
+
+const MOCK_QUESTIONS: MatchQuestion[] = [
+  {
+    id: 'project_focus',
+    code: 'Q1',
+    title: '当前任务与项目重心',
+    options: [
+      { value: 'greenfield_arch', label: '新架构/多模块拆解（偏重规划与协调）' },
+      { value: 'feature_delivery', label: '功能交付（偏重代码实现）' },
+      { value: 'bugfix_maintenance', label: '缺陷修复与维护（代码+门禁验证）' },
+      { value: 'security_compliance', label: '安全与合规（高合同严谨度与审计）' },
+    ],
+  },
+  {
+    id: 'codebase_scale',
+    code: 'Q2',
+    title: '代码库规模',
+    options: [
+      { value: 'small', label: '小型仓库（重速度与经济性）' },
+      { value: 'medium', label: '中型仓库（均衡）' },
+      { value: 'large_monorepo', label: '大型 Monorepo（重上下文深度）' },
+    ],
+  },
+  {
+    id: 'verification_strictness',
+    code: 'Q3',
+    title: '合同与验收严格度',
+    options: [
+      { value: 'fast_iteration', label: '快速迭代（重门禁与审计响应速度）' },
+      { value: 'balanced', label: '均衡验证' },
+      { value: 'strict_contract_audit', label: '严格合同与审计（提升严谨度与思考深度）' },
+    ],
+  },
+  {
+    id: 'quota_sensitivity',
+    code: 'Q4',
+    title: '配额与成本敏感度',
+    options: [
+      { value: 'quality_first', label: '质量优先（规划/合同/审计不惜配额）' },
+      { value: 'balanced', label: '均衡配额' },
+      { value: 'quota_saver', label: '节省配额（高频端降思考、提速省流）' },
+    ],
+  },
+  {
+    id: 'execution_autonomy',
+    code: 'Q5',
+    title: '执行自治度',
+    options: [
+      { value: 'guided_small_steps', label: '小步引导（强化门禁检查）' },
+      { value: 'autonomous_multi_file', label: '多文件自治执行（强化执行与上下文）' },
+    ],
+  },
+  {
+    id: 'latency_tolerance',
+    code: 'Q6',
+    title: '响应时延容忍度',
+    options: [
+      { value: 'low_latency', label: '低延迟优先（协调/门禁/调度加速）' },
+      { value: 'standard', label: '标准延迟' },
+      { value: 'deep_review_ok', label: '允许深度慢审（审计/合同加严）' },
+    ],
+  },
+  {
+    id: 'reuse_preference',
+    code: 'Q7',
+    title: '多角色模型复用偏好',
+    options: [
+      { value: 'allow_single_model', label: '允许单模型复用（同分或相近优先复用执行主力）' },
+      { value: 'prefer_specialized_when_available', label: '有专用模型时优先专才分工' },
+    ],
+  },
+  {
+    id: 'pool_filter',
+    code: 'Q8',
+    title: '凭据池偏好',
+    options: [
+      { value: 'all_configured', label: '全部已配置 Profile' },
+      { value: 'subscription_only', label: '优先订阅账号（Claude / Codex 等）' },
+      { value: 'api_only', label: '优先 API Key 路由' },
+    ],
+  },
+];
+
+const MOCK_DEFAULTS: Record<string, string> = {
+  project_focus: 'feature_delivery',
+  codebase_scale: 'medium',
+  verification_strictness: 'balanced',
+  quota_sensitivity: 'balanced',
+  execution_autonomy: 'autonomous_multi_file',
+  latency_tolerance: 'standard',
+  reuse_preference: 'allow_single_model',
+  pool_filter: 'all_configured',
+};
+
+function isGlobalMockUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /[?&]global=1\b/.test(window.location.hash) || /[?&]global=1\b/.test(window.location.search);
+}
+
+export function getAppContext(): Promise<Envelope<AppContextData>> {
+  const client = liveClient();
+  if (client) return client.get<AppContextData>('/api/v1/context', undefined, 15);
+  const globalMode = isGlobalMockUrl();
+  return Promise.resolve(
+    okEnvelope(['context'], {
+      mode: globalMode ? 'global' : 'repo',
+      repo_root: globalMode ? null : '/mock/repo',
+      config_home: '/mock/.themistally',
+      bound: !globalMode,
+      global_has_customizations: globalMode,
+    }),
+  );
+}
+
+export function listAccountProviders(): Promise<Envelope<AccountProvidersData>> {
+  const client = liveClient();
+  if (client) return client.get<AccountProvidersData>('/api/v1/accounts/providers', undefined, 15);
+  return Promise.resolve(
+    okEnvelope(['auth', 'providers', '--json'], {
+      providers: clone(MOCK_PROVIDERS),
+      stub_enabled: true,
+    }),
+  );
+}
+
+export function listAccounts(): Promise<Envelope<AccountsListData>> {
+  const client = liveClient();
+  if (client) return client.get<AccountsListData>('/api/v1/accounts', undefined, 15);
+  return Promise.resolve(
+    okEnvelope(['auth', 'list', '--json'], {
+      config_home: '/mock/.themistally',
+      accounts: clone(mockAccountsStore),
+    }),
+  );
+}
+
+export function loginAccount(args: {
+  provider: string;
+  account_id: string;
+  mode?: 'pkce' | 'token';
+  token?: string;
+  label?: string;
+  no_browser?: boolean;
+}): Promise<HttpReply<{ account: AccountSummary }>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<{ account: AccountSummary }>('/api/v1/accounts/login', args, 60);
+  }
+  const now = new Date().toISOString();
+  const next: AccountSummary = {
+    account_id: args.account_id,
+    provider: args.provider,
+    auth_mode: args.mode === 'token' ? 'setup_token' : 'oauth_pkce',
+    status: 'active',
+    label: args.label ?? null,
+    plan_tier: 'pro',
+    has_secret: true,
+    has_refresh_token: args.mode !== 'token',
+    expires_at: '2026-12-31T23:59:59Z',
+    created_at: now,
+    updated_at: now,
+  };
+  mockAccountsStore = [...mockAccountsStore.filter((a) => a.account_id !== args.account_id), next];
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'login'], { account: clone(next) }),
+  });
+}
+
+export function refreshAccount(accountId: string): Promise<HttpReply<{ account: AccountSummary }>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<{ account: AccountSummary }>('/api/v1/accounts/refresh', { account_id: accountId }, 30);
+  }
+  const found = mockAccountsStore.find((a) => a.account_id === accountId);
+  if (!found) {
+    return Promise.resolve({
+      status: 200,
+      body: { ok: false, exit_code: 2, data: null, output: [`Account "${accountId}" not found`], messages: [`Account "${accountId}" not found`], command: ['auth', 'refresh'], elapsed_ms: 1 },
+    });
+  }
+  const updated: AccountSummary = { ...found, status: 'active', updated_at: new Date().toISOString() };
+  mockAccountsStore = mockAccountsStore.map((a) => (a.account_id === accountId ? updated : a));
+  return Promise.resolve({ status: 200, body: okEnvelope(['auth', 'refresh'], { account: clone(updated) }) });
+}
+
+export function refreshAccountUsage(accountId: string): Promise<HttpReply<{ account: AccountSummary }>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<{ account: AccountSummary }>('/api/v1/accounts/usage', { account_id: accountId }, 30);
+  }
+  const found = mockAccountsStore.find((a) => a.account_id === accountId);
+  if (!found) {
+    return Promise.resolve({
+      status: 200,
+      body: { ok: false, exit_code: 2, data: null, output: [`Account "${accountId}" not found`], messages: [`Account "${accountId}" not found`], command: ['auth', 'usage'], elapsed_ms: 1 },
+    });
+  }
+  const updated: AccountSummary = {
+    ...found,
+    last_usage: {
+      checked_at: new Date().toISOString(),
+      status: 'ok',
+      plan_tier: found.plan_tier ?? 'pro',
+      window_5h_remaining_pct: 91,
+      window_7d_remaining_pct: 80,
+    },
+  };
+  mockAccountsStore = mockAccountsStore.map((a) => (a.account_id === accountId ? updated : a));
+  return Promise.resolve({ status: 200, body: okEnvelope(['auth', 'usage'], { account: clone(updated) }) });
+}
+
+export function logoutAccount(
+  accountId: string,
+): Promise<HttpReply<{ account_id: string; removed_record: boolean; removed_secret: boolean }>> {
+  const client = liveClient();
+  if (client) {
+    return client.post('/api/v1/accounts/logout', { account_id: accountId }, 15);
+  }
+  const existed = mockAccountsStore.some((a) => a.account_id === accountId);
+  mockAccountsStore = mockAccountsStore.filter((a) => a.account_id !== accountId);
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'logout'], { account_id: accountId, removed_record: existed, removed_secret: existed }),
+  });
+}
+
+interface MockPkceSession {
+  session_id: string;
+  provider: string;
+  account_id: string;
+  label?: string;
+  authorize_url: string;
+  redirect_uri: string;
+  state: PkceSessionState;
+  account: AccountSummary | null;
+  error: string | null;
+}
+
+let mockPkceSeq = 0;
+const mockPkceSessions = new Map<string, MockPkceSession>();
+
+export function startPkceLogin(args: {
+  provider: string;
+  account_id: string;
+  label?: string;
+  no_browser?: boolean;
+}): Promise<HttpReply<PkceLoginStartData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<PkceLoginStartData>('/api/v1/accounts/login/start', args, 30);
+  }
+  mockPkceSeq += 1;
+  const session_id = `pkce${mockPkceSeq}${'a'.repeat(40)}`.slice(0, 43);
+  const authorize_url = `https://oauth.example.test/authorize?provider=${encodeURIComponent(args.provider)}&state=${session_id}`;
+  const redirect_uri = 'http://127.0.0.1:54545/callback';
+  const session: MockPkceSession = {
+    session_id,
+    provider: args.provider,
+    account_id: args.account_id,
+    label: args.label,
+    authorize_url,
+    redirect_uri,
+    state: 'pending',
+    account: null,
+    error: null,
+  };
+  mockPkceSessions.set(session_id, session);
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'login', 'start'], {
+      session_id,
+      authorize_url,
+      redirect_uri,
+      provider: args.provider,
+      account_id: args.account_id,
+      state: 'pending',
+    }),
+  });
+}
+
+export function getPkceLoginStatus(sessionId: string): Promise<HttpReply<PkceLoginStatusData>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .getRaw<unknown>(`/api/v1/accounts/login/${encodeURIComponent(sessionId)}`, undefined, 15)
+      .then((reply) => ({
+        status: reply.status,
+        body: isEnvelope(reply.body)
+          ? (reply.body as Envelope<PkceLoginStatusData>)
+          : badEnvelope<PkceLoginStatusData>(`ERROR: 服务返回 HTTP ${reply.status}`),
+      }));
+  }
+  const session = mockPkceSessions.get(sessionId);
+  if (!session) {
+    return Promise.resolve({
+      status: 404,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR: 授权会话不存在或已过期'],
+        command: ['auth', 'login', 'status'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'login', 'status'], {
+      session_id: session.session_id,
+      state: session.state,
+      authorize_url: session.authorize_url,
+      account: session.account ? clone(session.account) : null,
+      error: session.error,
+    }),
+  });
+}
+
+export function completePkceLogin(sessionId: string, code: string): Promise<HttpReply<PkceLoginStatusData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<PkceLoginStatusData>(
+      `/api/v1/accounts/login/${encodeURIComponent(sessionId)}/complete`,
+      { code },
+      60,
+    );
+  }
+  const session = mockPkceSessions.get(sessionId);
+  if (!session) {
+    return Promise.resolve({
+      status: 404,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR: 授权会话不存在或已过期'],
+        command: ['auth', 'login', 'complete'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  if (!code.trim()) {
+    return Promise.resolve({
+      status: 400,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR: code 不能为空'],
+        command: ['auth', 'login', 'complete'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  const now = new Date().toISOString();
+  const next: AccountSummary = {
+    account_id: session.account_id,
+    provider: session.provider,
+    auth_mode: 'oauth_pkce',
+    status: 'active',
+    label: session.label ?? null,
+    plan_tier: 'pro',
+    has_secret: true,
+    has_refresh_token: true,
+    expires_at: '2026-12-31T23:59:59Z',
+    created_at: now,
+    updated_at: now,
+  };
+  mockAccountsStore = [...mockAccountsStore.filter((a) => a.account_id !== session.account_id), next];
+  session.state = 'completed';
+  session.account = next;
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'login', 'complete'], {
+      session_id: session.session_id,
+      state: 'completed',
+      authorize_url: session.authorize_url,
+      account: clone(next),
+      error: null,
+    }),
+  });
+}
+
+export function cancelPkceLogin(sessionId: string): Promise<HttpReply<PkceLoginStatusData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<PkceLoginStatusData>(
+      `/api/v1/accounts/login/${encodeURIComponent(sessionId)}/cancel`,
+      {},
+      15,
+    );
+  }
+  const session = mockPkceSessions.get(sessionId);
+  if (!session) {
+    return Promise.resolve({
+      status: 404,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR: 授权会话不存在或已过期'],
+        command: ['auth', 'login', 'cancel'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  session.state = 'cancelled';
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'login', 'cancel'], {
+      session_id: session.session_id,
+      state: 'cancelled',
+      authorize_url: session.authorize_url,
+      account: null,
+      error: null,
+    }),
+  });
+}
+
+export function bindProfileAccount(
+  profile: string,
+  account: string | null,
+  confirmation?: string,
+): Promise<HttpReply<{ profile: string; account: string | null }>> {
+  const client = liveClient();
+  if (client) {
+    return client.post(
+      '/api/v1/accounts/bind-profile',
+      { profile, account, ...(confirmation !== undefined ? { confirmation } : {}) },
+      WRITE_TIMEOUT_SECONDS,
+    );
+  }
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['config', 'profile', 'edit', profile], { profile, account }),
+  });
+}
+
+export function getMatchQuestionnaire(): Promise<Envelope<MatchQuestionnaireData>> {
+  const client = liveClient();
+  if (client) return client.get<MatchQuestionnaireData>('/api/v1/match/questionnaire', undefined, 15);
+  return Promise.resolve(
+    okEnvelope(['config', 'role', 'match', '--questionnaire'], {
+      questions: clone(MOCK_QUESTIONS),
+      defaults: clone(MOCK_DEFAULTS),
+      dimensions: ['architecture_planning', 'contract_rigor', 'code_execution', 'latency_economy', 'context_depth'],
+    }),
+  );
+}
+
+function buildMockRecommendations(scope: string): MatchRecommendResult {
+  const profileId = profilesJson.profiles[0]?.id ?? 'default';
+  const provider = profilesJson.profiles[0]?.provider ?? 'anthropic';
+  const model = profilesJson.profiles[0]?.model ?? 'claude-sonnet-4-20250514';
+  const targets = [
+    { target: 'hub.coordinator', thinking: 'medium', dim: 'architecture_planning' },
+    { target: 'hub.planner', thinking: 'high', dim: 'architecture_planning' },
+    { target: 'hub.contract', thinking: 'high', dim: 'contract_rigor' },
+    { target: 'hub.gate', thinking: 'medium', dim: 'contract_rigor' },
+    { target: 'hub.audit', thinking: 'high', dim: 'contract_rigor' },
+    { target: 'hub.exec', thinking: 'high', dim: 'code_execution' },
+    { target: 'roles.execution', thinking: 'medium', dim: 'code_execution' },
+  ].filter((t) => scope === 'all' || (scope === 'hub' && t.target.startsWith('hub.')) || (scope === 'dispatcher' && t.target.startsWith('roles.')));
+  return {
+    ok: true,
+    applied: false,
+    scope,
+    execAnchorProfile: profileId,
+    recommendations: targets.map((t) => ({
+      target: t.target,
+      recommendedProfile: profileId,
+      recommendedThinking: t.thinking,
+      preserved: false,
+      primaryDimension: t.dim,
+      candidates: [
+        {
+          profileId,
+          provider,
+          model,
+          account: 'claude-default',
+          pool: 'subscription',
+          score: 9.1,
+          matchedPattern: model,
+        },
+      ],
+      currentBinding: null,
+    })),
+  };
+}
+
+export function recommendMatch(args: {
+  answers: Record<string, string>;
+  scope?: 'all' | 'hub' | 'dispatcher';
+  include_all_dispatcher?: boolean;
+}): Promise<HttpReply<MatchRecommendResult>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<MatchRecommendResult>('/api/v1/match/recommend', args, WRITE_TIMEOUT_SECONDS);
+  }
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['config', 'role', 'match', '--json'], buildMockRecommendations(args.scope ?? 'all')),
+  });
+}
+
+export function applyMatch(
+  args: {
+    answers: Record<string, string> | string;
+    scope?: 'all' | 'hub' | 'dispatcher';
+    include_all_dispatcher?: boolean;
+  },
+  confirmation?: string,
+): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<null>(
+      '/api/v1/match/apply',
+      { ...args, ...(confirmation !== undefined ? { confirmation } : {}) },
+      WRITE_TIMEOUT_SECONDS,
+    );
+  }
+  return mockApplyMatch(args, confirmation ?? '');
+}
+
+export function applyAllRoles(
+  args: {
+    profile: string;
+    include_all_dispatcher?: boolean;
+  },
+  confirmation?: string,
+): Promise<HttpReply<null>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<null>(
+      '/api/v1/roles/apply-all',
+      { ...args, ...(confirmation !== undefined ? { confirmation } : {}) },
+      WRITE_TIMEOUT_SECONDS,
+    );
+  }
+  return mockApplyAllRoles(args, confirmation ?? '');
+}
+
+// ── IT-08: 工作台 Hub 新建主任务 / 启动调度 / 正式集成落地 ─────────────────────────
+
+interface MockWorkbenchJob {
+  job: JobView;
+  polls: number;
+  command: string[];
+  output: string[];
+}
+
+let mockWorkbenchSeq = 0;
+const mockWorkbenchJobs = new Map<string, MockWorkbenchJob>();
+
+function mockGetWorkbenchJob(id: string): Promise<HttpReply<JobView>> {
+  const entry = mockWorkbenchJobs.get(id);
+  if (!entry) {
+    return Promise.resolve({
+      status: 404,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR 没有这个作业'],
+        command: ['jobs', id],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  if (entry.job.state === 'running') {
+    entry.polls += 1;
+    if (entry.polls >= 1) {
+      entry.job = {
+        ...entry.job,
+        state: 'succeeded',
+        finished_ms: Date.now(),
+        envelope: {
+          ok: true,
+          exit_code: 0,
+          data: null,
+          output: entry.output,
+          messages: [],
+          command: entry.command,
+          elapsed_ms: 100,
+        },
+      };
+    }
+  }
+  return Promise.resolve({ status: 200, body: okEnvelope([], clone(entry.job)) });
+}
+
+function mockCancelWorkbenchJob(id: string): Promise<HttpReply<JobView>> {
+  const entry = mockWorkbenchJobs.get(id);
+  if (!entry) {
+    return Promise.resolve({
+      status: 404,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR 没有这个作业'],
+        command: ['jobs', id, 'cancel'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  if (entry.job.state === 'queued' || entry.job.state === 'running') {
+    entry.job = { ...entry.job, state: 'cancelled', reason: 'cancelled', finished_ms: Date.now(), envelope: null };
+  }
+  return Promise.resolve({ status: 200, body: okEnvelope([], clone(entry.job)) });
+}
+
+export function createHubTask(args: HubTaskCreateArgs): Promise<HttpReply<HubTaskCreateData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<HubTaskCreateData>('/api/v1/hub/tasks', args, WRITE_TIMEOUT_SECONDS);
+  }
+  if (isGlobalMockUrl()) {
+    return Promise.resolve({
+      status: 409,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR: 全局配置模式下无法创建仓库主任务，请先绑定目标仓库'],
+        command: ['hub', 'task', 'new'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  const output = [`已创建主任务 ${args.task}（${args.slug}）：${args.title}`];
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['hub', 'task', 'new', args.task, args.slug], { task: args.task, output }),
+  });
+}
+
+export function startHubRun(args?: {
+  task?: string;
+  parallel?: number;
+  max_steps?: number;
+  idle_exit?: number;
+  no_restart?: boolean;
+}): Promise<HttpReply<JobView>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .postRaw<unknown>('/api/v1/hub/run', args ?? {}, 15)
+      .then((reply) =>
+        reply.status === 201
+          ? { status: 201, body: okEnvelope<JobView>([], toJobView(reply.body)) }
+          : { status: reply.status, body: reply.body as Envelope<JobView> },
+      );
+  }
+  if (isGlobalMockUrl()) {
+    return Promise.resolve({
+      status: 409,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: ['ERROR: 全局配置模式下无法启动 Hub 调度，请先绑定目标仓库'],
+        command: ['hub', 'run'],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  mockWorkbenchSeq += 1;
+  const id = `mock-hub-run-${mockWorkbenchSeq}`;
+  const now = Date.now();
+  const job: JobView = {
+    id,
+    kind: 'hub-run',
+    state: 'running',
+    reason: null,
+    created_ms: now,
+    started_ms: now,
+    finished_ms: null,
+    envelope: null,
+  };
+  mockWorkbenchJobs.set(id, {
+    job,
+    polls: 0,
+    command: ['hub', 'run'],
+    output: ['Hub 调度回合已完成'],
+  });
+  return Promise.resolve({ status: 201, body: okEnvelope([], clone(job)) });
+}
+
+export function startIntegrate(
+  task: string,
+  attempt: string,
+  args: { confirm_target: string; name?: string; recheck?: boolean },
+): Promise<HttpReply<JobView>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .postRaw<unknown>(
+        `/api/v1/attempts/${encodeURIComponent(task)}/${encodeURIComponent(attempt)}/integrate`,
+        args,
+        15,
+      )
+      .then((reply) =>
+        reply.status === 201
+          ? { status: 201, body: okEnvelope<JobView>([], toJobView(reply.body)) }
+          : { status: reply.status, body: reply.body as Envelope<JobView> },
+      );
+  }
+  const expected = `${task}/${attempt}`;
+  if (args.confirm_target !== expected) {
+    return Promise.resolve({
+      status: 409,
+      body: {
+        ok: false,
+        exit_code: null,
+        data: null,
+        output: [],
+        messages: [`ERROR: 需要显式确认目标 ${expected} 才能执行集成`],
+        command: ['integrate', expected],
+        elapsed_ms: 0,
+      },
+    });
+  }
+  mockWorkbenchSeq += 1;
+  const id = `mock-formal-integrate-${mockWorkbenchSeq}`;
+  const now = Date.now();
+  const job: JobView = {
+    id,
+    kind: 'integrate',
+    state: 'running',
+    reason: null,
+    created_ms: now,
+    started_ms: now,
+    finished_ms: null,
+    envelope: null,
+  };
+  mockWorkbenchJobs.set(id, {
+    job,
+    polls: 0,
+    command: ['integrate', expected, '--json'],
+    output: [`已将 ${expected} 集成落地`],
+  });
+  return Promise.resolve({ status: 201, body: okEnvelope([], clone(job)) });
+}
 

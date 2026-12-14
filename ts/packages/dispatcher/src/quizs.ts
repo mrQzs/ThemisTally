@@ -12,7 +12,16 @@ import { pyLower, pyStrip } from "@themis/base/pyre";
 import { pyWhich } from "@themis/base/pyshutil";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path, { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
 import type { V2ProviderBundle, V2RunnerProfileSpec } from "@themis/contracts/quizs/v2-launch-manifest";
+import { providerPermitScope } from "@themis/quizs-base/permit-scope";
+import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS, resolveSubscriptionCapacity } from "@themis/quizs-base/permits";
+import {
+  SUBSCRIPTION_ROUTES,
+  type SubscriptionProviderId,
+  isSubscriptionProviderId,
+  makeSubscriptionProfile,
+} from "@themis/quizs-providers/subscription-routes";
 import { writeJson } from "./evidence.ts";
 import { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_FORMAT_RECOVERIES, QUIZS_EXEC_RAW_OUTPUT_BYTES } from "./instruction-quizs.ts";
 import { runCapture } from "./process-env.ts";
@@ -60,6 +69,12 @@ export const QUIZS_PURPOSES: Readonly<Record<string, QuizsPurpose>> = {
 /** 第 198 轮：Quizs 原生组件（工作区模式的 runner 与文件后端）。QUIZS_NATIVE 是放它们的目录；没设时从 QUIZS_CMD 里的源码入口
  *  （…/ts/packages/quizs/cli/src/main.ts）往上推出 Quizs 根、拼 dist/native。 */
 export const QUIZS_NATIVE_ENV = "QUIZS_NATIVE";
+export const THEMIS_NATIVE_ENV = "THEMIS_NATIVE_DIR";
+export const THEMIS_LIVE_ENV_ALIASES: Readonly<Record<string, string>> = {
+  QUIZS_LIVE_PLAN: "THEMIS_LIVE_PLAN",
+  QUIZS_PROVIDER_PROFILE: "THEMIS_PROVIDER_PROFILE",
+  QUIZS_QUALIFICATION: "THEMIS_QUALIFICATION",
+};
 export const QUIZS_NATIVE_FILES: readonly [string, string] = ["worktree-runner.exe", "worktree-fs.exe"];
 export const BROKER_PIPE_FILE = "broker-pipe.exe";
 export const QUIZS_ALL_NATIVE_FILES: readonly [string, string, string] = ["worktree-runner.exe", "worktree-fs.exe", "broker-pipe.exe"];
@@ -110,12 +125,18 @@ export function quizsLiveFiles(hubRoot: string | null, provider: string): [Map<s
     const found = new Map(QUIZS_LIVE_NAMES.map(([flag, name]) => [flag, join(folder, name)] as [string, string]));
     if ([...found.values()].every((path) => isFile(path))) return [found, null];
   }
+  const liveEnvValue = (legacyName: string): string | undefined => {
+    const alias = THEMIS_LIVE_ENV_ALIASES[legacyName];
+    return (alias ? process.env[alias] : undefined) || process.env[legacyName];
+  };
   for (const [, name] of QUIZS_LIVE_FILES) {
+    const alias = THEMIS_LIVE_ENV_ALIASES[name];
+    if (alias && process.env[alias]) continue;
     if (!process.env[name]) return [null, `没有设 ${name}`];
   }
   let owner: PyValue = null;
   try {
-    const profile = loads(readFileSync(process.env["QUIZS_PROVIDER_PROFILE"] as string, "utf-8"));
+    const profile = loads(readFileSync(liveEnvValue("QUIZS_PROVIDER_PROFILE") as string, "utf-8"));
     owner = profile instanceof Map ? (profile.get("id") ?? null) : null;
   } catch (error) {
     if (!(error instanceof PyJsonError) && !(error instanceof Error && "code" in error)) throw error;
@@ -123,7 +144,7 @@ export function quizsLiveFiles(hubRoot: string | null, provider: string): [Map<s
   if (typeof owner === "string" && Object.values(QUIZS_PROFILE_IDS).includes(owner) && owner !== QUIZS_PROFILE_IDS[provider]) {
     return [null, `环境给的 live 文件是 ${owner} 的，没有 ${provider} 的（信箱的 ${QUIZS_LIVE_ROOT}/${provider}/ 不全）`];
   }
-  return [new Map(QUIZS_LIVE_FILES.map(([flag, name]) => [flag, process.env[name] as string] as [string, string])), null];
+  return [new Map(QUIZS_LIVE_FILES.map(([flag, name]) => [flag, liveEnvValue(name) as string] as [string, string])), null];
 }
 
 /** 第 148 轮：这个提供方的那份 live plan（第 156 轮起不只看环境），交回 [plan, 问题]。 */
@@ -145,7 +166,8 @@ const ICACLS_EXE = osPathJoin(process.env["SystemRoot"] || "C:\\Windows", "Syste
 /** 第 198 轮：pi_dispatch.quizs_native_dir：Quizs 原生组件所在的目录（QUIZS_NATIVE_FILES 都在才算），找不到是 null。第 212 轮：
  *  given 是实际起 quizs 的命令（执行端的命令可能来自本机文件）；不给时照 QUIZS_CMD 或 PATH。 */
 export function quizsNativeDir(given: readonly string[] | null = null): string | null {
-  const raw = process.env[QUIZS_NATIVE_ENV];
+  if (process.platform !== "win32") return null;
+  const raw = process.env[THEMIS_NATIVE_ENV] || process.env[QUIZS_NATIVE_ENV];
   const candidates: string[] = [];
   if (raw) {
     candidates.push(raw);
@@ -204,8 +226,9 @@ export function quizsNativeExecutables(given: readonly string[] | null = null): 
 /** 第 198 轮：pi_dispatch.quizs_worktree_unready：工作区模式起不了的原因（原生组件找不到，命令档案要的程序不在 PATH 上）；起得了是 null。
  *  第 212 轮：purpose 见 QUIZS_PURPOSES，command 见 quizsNativeDir。 */
 export function quizsWorktreeUnready(purpose = "gate", command: readonly string[] | null = null): string | null {
+  if (process.platform !== "win32") return null;
   if (quizsNativeDir(command) === null) {
-    return `找不到 Quizs 的原生组件（${QUIZS_NATIVE_FILES.join("、")}）：设 ${QUIZS_NATIVE_ENV} 指向放它们的目录，或让 QUIZS_CMD 指向 Quizs 源码入口`;
+    return `找不到 Quizs 的原生组件（${QUIZS_NATIVE_FILES.join("、")}）：设 ${THEMIS_NATIVE_ENV} / ${QUIZS_NATIVE_ENV} 指向放它们的目录，或让 THEMIS_QUIZS_CMD / QUIZS_CMD 指向 Quizs 源码入口`;
   }
   const missing = ["git"].filter((name) => !pyWhich(name));
   return missing.length > 0 ? `${(QUIZS_PURPOSES[purpose] as QuizsPurpose).label}的命令档案缺程序：${missing.join("、")} 不在 PATH 上` : null;
@@ -216,6 +239,10 @@ export function quizsWorktreeUnready(purpose = "gate", command: readonly string[
  *  用自己的 quizs-cache/exec。 */
 export async function quizsCacheRoot(hubRoot: string, purpose = "gate"): Promise<[string, string | null]> {
   const root = purePathStr(hubRoot, QUIZS_CACHE_DIR, purpose);
+  if (process.platform !== "win32") {
+    mkdirSync(root, { recursive: true });
+    return [root, null];
+  }
   if (isFile(purePathStr(root, QUIZS_CACHE_MARK))) return [root, null];
   mkdirSync(root, { recursive: true });
   const [code] = await runCapture([ICACLS_EXE, root, "/setintegritylevel", "(OI)(CI)low"], { timeout: 60 });
@@ -228,7 +255,7 @@ export async function quizsCacheRoot(hubRoot: string, purpose = "gate"): Promise
 /** 第 198 轮：pi_dispatch.quizs_command_profile：门禁在 quizs 上的命令档案（Quizs M11）：python 脚本与 node，node、bun、git 的目录进 PATH，
  *  npm、bun 的缓存指到缓存根；git 照工作目录实际的 core.autocrlf 钉住（Quizs 藏起了系统与全局的 git 配置）。env 是找 Bun 用的环境。 */
 export async function quizsCommandProfile(workspace: string, cacheRoot: string, env: Readonly<Record<string, string>>): Promise<PyDict> {
-  const python = pyWhich("python");
+  const python = pyWhich("python") ?? pyWhich("python3");
   const git = pyWhich("git");
   const node = pyWhich("node");
   const bun = findBunOnPath(env);
@@ -269,9 +296,9 @@ export async function quizsWorktreeArgs(hubRoot: string, workspace: string, turn
     "--job-limits", purePathStr(turnDir, QUIZS_JOB_FILE), ...limits.flat()], null, problem];
 }
 
-/** Resolve quizs command: QUIZS_CMD JSON array/path -> sibling quizs.exe -> repo quizs-cli/src/main.ts -> PATH quizs. */
+/** Resolve quizs command: THEMIS_QUIZS_CMD / QUIZS_CMD JSON array/path -> sibling quizs.exe -> repo quizs-cli/src/main.ts -> PATH quizs. */
 export function resolveQuizsCommand(): string[] {
-  const raw = process.env["QUIZS_CMD"];
+  const raw = process.env["THEMIS_QUIZS_CMD"] || process.env["QUIZS_CMD"];
   if (raw) {
     let value: PyValue;
     try {
@@ -281,7 +308,7 @@ export function resolveQuizsCommand(): string[] {
       value = [raw];
     }
     if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item !== "")) {
-      throw new DispatchError("QUIZS_CMD 要是非空的字符串列表（JSON）或可执行文件路径");
+      throw new DispatchError("THEMIS_QUIZS_CMD / QUIZS_CMD 要是非空的字符串列表（JSON）或可执行文件路径");
     }
     return value as string[];
   }
@@ -310,7 +337,7 @@ export async function buildQuizsRunnerProfiles(
   const { output, job } = QUIZS_PURPOSES[purpose] as QuizsPurpose;
   const bunBin = findBunOnPath(env);
   const nodeBin = pyWhich("node");
-  const pyBin = pyWhich("python");
+  const pyBin = pyWhich("python") ?? pyWhich("python3");
   const gitBin = pyWhich("git");
   return {
     pytest: {
@@ -379,14 +406,112 @@ export async function buildQuizsRunnerProfiles(
   };
 }
 
-/** Construct a V2ProviderBundle from mailbox live files (or QUIZS_PROVIDER_BUNDLE override in tests). */
+export interface QuizsBundleOptions {
+  readonly account?: string | null | undefined;
+  readonly model?: string | null | undefined;
+  readonly concurrencyLimit?: number | undefined;
+  readonly queueTimeoutMs?: number | undefined;
+  readonly loopbackEndpoint?: string | undefined;
+  readonly testMode?: boolean | undefined;
+}
+
+export function isSubscriptionRouteProvider(provider: string, account?: string | null): boolean {
+  return isSubscriptionProviderId(provider) || (typeof account === "string" && account.trim().length > 0);
+}
+
+function sha256Digest(label: string, value: string): string {
+  return `sha256:${createHash("sha256").update(`${label}:${value}`, "utf8").digest("hex")}`;
+}
+
+export function subscriptionPermitScope(provider: SubscriptionProviderId, accountId: string): string {
+  const route = SUBSCRIPTION_ROUTES[provider];
+  return providerPermitScope({
+    id: route.profileId,
+    concurrency_scope: route.concurrencyScope,
+    account_id: accountId,
+  });
+}
+
+/** Construct a V2ProviderBundle from mailbox live files or subscription account config. */
 export function buildQuizsProviderBundle(
   mailbox: string,
   provider: string,
   liveFiles?: ReadonlyMap<string, string> | null,
   turnPlanObj?: Record<string, unknown> | null,
+  options?: QuizsBundleOptions,
 ): V2ProviderBundle {
   const stateDir = purePathStr(mailbox, QUIZS_STATE_DIR);
+  const rawAccount = typeof options?.account === "string" && options.account.trim().length > 0 ? options.account.trim() : null;
+  if (isSubscriptionProviderId(provider) || rawAccount !== null) {
+    const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+    const route = SUBSCRIPTION_ROUTES[subProvider];
+    const accountId = rawAccount ?? `${subProvider}-default`;
+    const model =
+      (typeof options?.model === "string" && options.model.trim().length > 0 ? options.model.trim() : undefined) ??
+      (typeof turnPlanObj?.["model"] === "string" && turnPlanObj["model"].length > 0 ? turnPlanObj["model"] : undefined) ??
+      route.defaultModels[0]!;
+    const concurrencyLimit = resolveSubscriptionCapacity(options?.concurrencyLimit);
+    const providerProfile = makeSubscriptionProfile({
+      provider: subProvider,
+      accountId,
+      model,
+      concurrencyLimit,
+    });
+    const credentialRef = `quizs:account:${accountId}`;
+    const queueTimeoutMs = Math.max(
+      DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+      options?.queueTimeoutMs ??
+        (typeof turnPlanObj?.["queue_timeout_ms"] === "number" ? turnPlanObj["queue_timeout_ms"] : route.defaultQueueTimeoutMs),
+    );
+    const turnTimeoutMs =
+      typeof turnPlanObj?.["turn_timeout_ms"] === "number" && turnPlanObj["turn_timeout_ms"] > 0
+        ? turnPlanObj["turn_timeout_ms"]
+        : 1_800_000;
+    const planId =
+      typeof turnPlanObj?.["plan_id"] === "string" && turnPlanObj["plan_id"].length > 0
+        ? turnPlanObj["plan_id"]
+        : `sub.${subProvider}.${accountId}.${Date.now()}`;
+    const livePlan: Record<string, unknown> = {
+      ...(turnPlanObj ?? {}),
+      schema_version: "quizs.live-plan.v1",
+      plan_id: planId,
+      purpose: "qualified",
+      endpoint: route.endpoint,
+      model,
+      credential_ref: credentialRef,
+      account_partition: sha256Digest("account", accountId),
+      authorization_digest: sha256Digest("auth", `${subProvider}:${accountId}`),
+      expires_at_ms:
+        typeof turnPlanObj?.["expires_at_ms"] === "number" && turnPlanObj["expires_at_ms"] > Date.now()
+          ? turnPlanObj["expires_at_ms"]
+          : Date.now() + 86_400_000,
+      max_requests: typeof turnPlanObj?.["max_requests"] === "number" ? turnPlanObj["max_requests"] : 600,
+      max_attempts: typeof turnPlanObj?.["max_attempts"] === "number" ? turnPlanObj["max_attempts"] : 600,
+      cost_policy: "user_unbounded",
+      max_cost_microusd: null,
+      max_tool_calls: typeof turnPlanObj?.["max_tool_calls"] === "number" ? turnPlanObj["max_tool_calls"] : 512,
+      max_input_bytes: typeof turnPlanObj?.["max_input_bytes"] === "number" ? turnPlanObj["max_input_bytes"] : 4_194_304,
+      max_response_bytes: typeof turnPlanObj?.["max_response_bytes"] === "number" ? turnPlanObj["max_response_bytes"] : 8_388_608,
+      max_object_bytes: typeof turnPlanObj?.["max_object_bytes"] === "number" ? turnPlanObj["max_object_bytes"] : 8_388_608,
+      max_output_tokens: typeof turnPlanObj?.["max_output_tokens"] === "number" ? turnPlanObj["max_output_tokens"] : route.outputLimitTokens,
+      context_limit_tokens:
+        typeof turnPlanObj?.["context_limit_tokens"] === "number" ? turnPlanObj["context_limit_tokens"] : route.contextLimitTokens,
+      window_policy: "accept_unverified_window",
+      queue_timeout_ms: queueTimeoutMs,
+      turn_timeout_ms: turnTimeoutMs,
+      cache: { mode: "automatic_prefix", max_ttl_seconds: null, max_storage_microusd: "0" },
+    };
+    return {
+      mode: "subscription",
+      provider_state_dir: stateDir,
+      live_plan: livePlan,
+      provider_profile: providerProfile as unknown as Record<string, unknown>,
+      account_id: accountId,
+      subscription_mode: true,
+      ...(options?.loopbackEndpoint !== undefined ? { loopback_endpoint: options.loopbackEndpoint } : {}),
+      ...(options?.testMode !== undefined ? { test_mode: options.testMode } : {}),
+    };
+  }
   const files = liveFiles ?? quizsLiveFiles(mailbox, provider)[0];
   if (!files) {
     throw new DispatchError(`找不到提供方 ${provider} 的 live 文件（${QUIZS_LIVE_ROOT}/${provider}/）`);

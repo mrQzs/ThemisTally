@@ -199,6 +199,13 @@ async function detectThemisRuntime(options) {
     });
   }
   if (!opts.kitPath && !opts.serviceExe && !opts.themisExe) {
+    if (!opts.repoPath) {
+      const workspaceRoot = path.resolve(__dirname, "..", "..", "..");
+      const workspaceCandidates = themisCandidatesForTarget(workspaceRoot, bunExe);
+      if (workspaceCandidates.length > 0) {
+        searchSpecs.push({ source: "external", commands: workspaceCandidates, dir: workspaceRoot });
+      }
+    }
     const pathNames = process.platform === "win32" ? [["themis.exe"], ["themis"]] : [["themis"], ["themis.exe"]];
     searchSpecs.push({ source: "repo", commands: pathNames, dir: "" });
   }

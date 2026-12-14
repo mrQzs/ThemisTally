@@ -9,7 +9,7 @@ import { utcNow } from '@themis/base/clock';
 import { canonicalJson } from '@themis/base/jcs';
 import type { V2LaunchManifest } from '@themis/contracts/quizs/v2-launch-manifest';
 import { V2_TOOLS, type V2ToolResultEnvelope } from '@themis/contracts/quizs/v2-tools';
-import { BrokerAdjudicator } from '@themis/broker/adjudicator';
+import { BrokerAdjudicator, buildPosixSandboxCommand } from '@themis/broker/adjudicator';
 import { ControlDb, sha256Prefixed } from '@themis/broker/control-db';
 import { createBrokerIpcEndpoint } from '@themis/broker/ipc';
 import { issueLaunchTicket } from '@themis/broker/ticket';
@@ -985,5 +985,195 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
     } finally {
       await h.close();
     }
+  });
+
+  test('IT-05: fs_search searches with regex/literal/glob/context, prefixes logical roots, filters denied & secret files, and supports draft pure-TS walker', async () => {
+    const secretToken = 'secret_search_token_it05_778899';
+    const h = await createToolHarness({ knownSecrets: [secretToken] });
+    try {
+      mkdirSync(join(h.srcDir, 'sub'), { recursive: true });
+      mkdirSync(join(h.srcDir, '.git'), { recursive: true });
+      mkdirSync(join(h.srcDir, 'forbidden'), { recursive: true });
+
+      writeFileSync(join(h.srcDir, 'alpha.ts'), 'line1\nexport const ALPHA_KEY = 42;\nline3\n', 'utf8');
+      writeFileSync(join(h.srcDir, 'sub', 'beta.ts'), 'const helper = "alpha_key";\nexport function runBeta() {}\n', 'utf8');
+      writeFileSync(join(h.srcDir, 'sub', 'readme.md'), 'alpha_key docs\n', 'utf8');
+      writeFileSync(join(h.srcDir, '.git', 'config'), 'alpha_key in git\n', 'utf8');
+      writeFileSync(join(h.srcDir, 'forbidden', 'secret.ts'), 'alpha_key forbidden\n', 'utf8');
+      writeFileSync(join(h.srcDir, 'leak.ts'), `const alpha_key = "${secretToken}";\n`, 'utf8');
+      writeFileSync(join(h.draftDir, 'notes.md'), 'draft line 1\ndraft ALPHA_KEY match\ndraft line 3\n', 'utf8');
+
+      // 1. Case-insensitive search across src/ with glob filter and context
+      const resAll = await h.callTool('fs_search', {
+        path: 'src/',
+        pattern: 'alpha_key',
+        literal: true,
+        ignore_case: true,
+        glob: '**/*.ts',
+        context: 1,
+      });
+      assert.equal(resAll.ok, true);
+      const matches = resAll.data!['matches'] as Array<{
+        path: string;
+        line: number;
+        text: string;
+        before: Array<{ line: number; text: string }>;
+        after: Array<{ line: number; text: string }>;
+      }>;
+      const paths = matches.map((m) => m.path);
+      assert.deepEqual(paths, ['src/alpha.ts', 'src/sub/beta.ts']);
+      assert.equal(matches[0]!.line, 2);
+      assert.equal(matches[0]!.before.length, 1);
+      assert.equal(matches[0]!.after.length, 1);
+      // Denied (.git, forbidden), non-matching glob (readme.md), and secret-bearing (leak.ts) must never appear
+      assert.equal(paths.some((p) => p.includes('.git') || p.includes('forbidden') || p.includes('leak.ts') || p.includes('readme.md')), false);
+
+      // 2. Subdirectory target (src/sub) preserves logical root prefix src/sub/...
+      const resSub = await h.callTool('fs_search', {
+        path: 'src/sub',
+        pattern: 'runBeta',
+        literal: true,
+      });
+      assert.equal(resSub.ok, true);
+      const subMatches = resSub.data!['matches'] as Array<{ path: string; line: number }>;
+      assert.deepEqual(
+        subMatches.map((m) => ({ path: m.path, line: m.line })),
+        [{ path: 'src/sub/beta.ts', line: 2 }],
+      );
+
+      // 3. Direct search on secret-bearing file returns POLICY_DENIED (SECRET_DETECTED)
+      const directSecret = await h.callTool('fs_search', {
+        path: 'src/leak.ts',
+        pattern: 'alpha_key',
+        literal: true,
+      });
+      assert.equal(directSecret.ok, false);
+      assert.equal(directSecret.code, 'POLICY_DENIED');
+
+      // 4. Draft root exercises pure-TS walker deterministically
+      const draftRes = await h.callTool('fs_search', {
+        path: 'draft/',
+        pattern: 'ALPHA_[A-Z]+',
+        context: 1,
+      });
+      assert.equal(draftRes.ok, true);
+      const draftMatches = draftRes.data!['matches'] as Array<{ path: string; line: number; text: string }>;
+      assert.equal(draftMatches.length, 1);
+      assert.equal(draftMatches[0]!.path, 'draft/notes.md');
+      assert.equal(draftMatches[0]!.line, 2);
+
+      // 5. Invalid regex rejected cleanly with VALIDATION_REJECTED
+      const badRegex = await h.callTool('fs_search', {
+        path: 'src/',
+        pattern: '[unclosed',
+      });
+      assert.equal(badRegex.ok, false);
+      assert.equal(badRegex.code, 'VALIDATION_REJECTED');
+
+      // 6. Unauthorized root / deny rule rejected with POLICY_DENIED
+      const deniedDir = await h.callTool('fs_search', {
+        path: 'src/forbidden',
+        pattern: 'alpha_key',
+      });
+      assert.equal(deniedDir.ok, false);
+      assert.equal(deniedDir.code, 'POLICY_DENIED');
+
+      // 7. Persisted in tool_calls as READ_ONLY with tool_name='fs_search'
+      const searchRows = h.controlDb.listAttemptToolCalls(h.manifest.attempt_id).filter((r) => r.tool_name === 'fs_search');
+      assert.ok(searchRows.length >= 4);
+      assert.ok(searchRows.every((r) => r.effect_class === 'READ_ONLY'));
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('IT-04: buildPosixSandboxCommand integrates macOS Seatbelt, Linux bwrap, and honest unsandboxed telemetry fallback', () => {
+    const darwinSandboxed = buildPosixSandboxCommand({
+      platform: 'darwin',
+      executable: '/usr/local/bin/bun',
+      argv: ['test'],
+      cwd: '/tmp/wt/build',
+      srcDir: '/tmp/wt/src',
+      buildDir: '/tmp/wt/build',
+      tmpDir: '/tmp/wt/tmp',
+      cacheDir: '/tmp/wt/cache',
+      repoRoot: REPO_ROOT,
+      which: (cmd) => (cmd === 'sandbox-exec' ? '/usr/bin/sandbox-exec' : null),
+    });
+    assert.equal(darwinSandboxed.sandboxed, true);
+    assert.equal(darwinSandboxed.sandboxBackend, 'seatbelt');
+    assert.equal(darwinSandboxed.warning, null);
+    assert.equal(darwinSandboxed.executable, '/usr/bin/sandbox-exec');
+    assert.ok(darwinSandboxed.argv.includes('-f'));
+    assert.ok(darwinSandboxed.argv.some((a) => a.endsWith('seatbelt-worktree.sb')));
+    assert.ok(darwinSandboxed.argv.includes('WORKTREE_SRC=/tmp/wt/src'));
+
+    // P0 regression: macOS SBPL is last-match-wins; .agent denies must follow WORKTREE_SRC read-allow
+    // and precede WRITABLE_BUILD / WRITABLE_TMP / CACHE_DIR allows (which reside under .agent/)
+    const sbProfile = readFileSync(join(REPO_ROOT, 'native', 'macos', 'seatbelt-worktree.sb'), 'utf8');
+    const srcReadIdx = sbProfile.indexOf('(allow file-read* (subpath (param "WORKTREE_SRC")))');
+    const srcWriteDenyIdx = sbProfile.indexOf('(deny file-write* (subpath (param "WORKTREE_SRC")))');
+    const agentReadDenyIdx = sbProfile.indexOf('(deny file-read* (regex #"/\\.agent(/|$)"))');
+    const agentWriteDenyIdx = sbProfile.indexOf('(deny file-write* (regex #"/\\.agent(/|$)"))');
+    const buildWriteAllowIdx = sbProfile.indexOf('(allow file-write* (subpath (param "WRITABLE_BUILD")))');
+    const tmpWriteAllowIdx = sbProfile.indexOf('(allow file-write* (subpath (param "WRITABLE_TMP")))');
+    const cacheWriteAllowIdx = sbProfile.indexOf('(allow file-write* (subpath (param "CACHE_DIR")))');
+    assert.ok(srcReadIdx >= 0 && srcWriteDenyIdx > srcReadIdx);
+    assert.ok(agentReadDenyIdx > srcWriteDenyIdx && agentWriteDenyIdx > agentReadDenyIdx);
+    assert.ok(buildWriteAllowIdx > agentWriteDenyIdx);
+    assert.ok(tmpWriteAllowIdx > agentWriteDenyIdx);
+    assert.ok(cacheWriteAllowIdx > agentWriteDenyIdx);
+
+    const darwinFallback = buildPosixSandboxCommand({
+      platform: 'darwin',
+      executable: '/usr/local/bin/bun',
+      argv: ['test'],
+      cwd: '/tmp/wt/build',
+      srcDir: '/tmp/wt/src',
+      buildDir: '/tmp/wt/build',
+      tmpDir: '/tmp/wt/tmp',
+      repoRoot: REPO_ROOT,
+      which: () => null,
+      fileExists: () => false,
+    });
+    assert.equal(darwinFallback.sandboxed, false);
+    assert.equal(darwinFallback.sandboxBackend, 'none');
+    assert.ok(darwinFallback.warning !== null && darwinFallback.warning.includes('sandbox-exec'));
+
+    const linuxSandboxed = buildPosixSandboxCommand({
+      platform: 'linux',
+      executable: '/usr/local/bin/bun',
+      argv: ['test'],
+      cwd: '/tmp/wt/build',
+      srcDir: '/tmp/wt/src',
+      buildDir: '/tmp/wt/build',
+      tmpDir: '/tmp/wt/tmp',
+      cacheDir: '/tmp/wt/cache',
+      repoRoot: REPO_ROOT,
+      which: (cmd) => (cmd === 'bwrap' ? '/usr/bin/bwrap' : cmd === 'sh' ? '/bin/sh' : null),
+    });
+    assert.equal(linuxSandboxed.sandboxed, true);
+    assert.equal(linuxSandboxed.sandboxBackend, 'bwrap');
+    assert.equal(linuxSandboxed.warning, null);
+    assert.equal(linuxSandboxed.executable, '/bin/sh');
+    assert.ok(linuxSandboxed.argv[0]!.endsWith('bwrap-worktree.sh'));
+    assert.ok(linuxSandboxed.argv.includes('--src'));
+    assert.ok(linuxSandboxed.argv.includes('--'));
+
+    const linuxFallback = buildPosixSandboxCommand({
+      platform: 'linux',
+      executable: '/usr/local/bin/bun',
+      argv: ['test'],
+      cwd: '/tmp/wt/build',
+      srcDir: '/tmp/wt/src',
+      buildDir: '/tmp/wt/build',
+      tmpDir: '/tmp/wt/tmp',
+      repoRoot: REPO_ROOT,
+      which: () => null,
+      fileExists: () => false,
+    });
+    assert.equal(linuxFallback.sandboxed, false);
+    assert.equal(linuxFallback.sandboxBackend, 'none');
+    assert.ok(linuxFallback.warning !== null && linuxFallback.warning.includes('bwrap'));
   });
 });

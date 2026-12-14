@@ -348,3 +348,33 @@ describe('标题栏：夹具模式照旧', () => {
     expect(host.addRepo.mock.calls.length).toBe(0);
   });
 });
+
+describe('标题栏：切换到全局配置模式入口（IT-02）', () => {
+  it('真实仓库模式下菜单含「切换到全局配置模式」且不增加额外分割线，确认后调 switchRepo("__global__")', async () => {
+    const host = installHost(OK_LIST_TWO, OK_SWITCH, CANCELLED_ADD);
+    setLiveClientForTests(fakeClient);
+    const { container } = mount('live-repo');
+    openRepoMenu(container);
+    await settle();
+    expect(separators().length).toBe(1);
+    const switchGlobal = document.querySelector('[data-id="switch-global"]') as HTMLElement | null;
+    expect(switchGlobal).not.toBeNull();
+    expect((switchGlobal!.textContent || '').trim()).toBe('切换到全局配置模式');
+    fireEvent.click(switchGlobal!);
+    await settle();
+    expect(dlgTitle()).toBe('切换仓库');
+    fireEvent.click(dlgButton('切换')!);
+    await settle();
+    expect(host.switchRepo.mock.calls).toEqual([['__global__']]);
+    expect(dialog()).toBeNull();
+  });
+
+  it('当前已在全局配置模式时不显示「切换到全局配置模式」', async () => {
+    installHost(OK_LIST_TWO, OK_SWITCH, CANCELLED_ADD);
+    setLiveClientForTests(fakeClient);
+    const { container } = mount('全局配置模式');
+    openRepoMenu(container);
+    await settle();
+    expect(document.querySelector('[data-id="switch-global"]')).toBeNull();
+  });
+});

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, Dialog, SegmentedControl, Select, Tag, TextField, dispatchCommand } from '../components';
 import { XIcon } from '../icons';
-import { getQuizsProviders, getRuntimes, type WriteAction, type WriteArgs } from '../api';
+import { getQuizsProviders, getRuntimes, listAccounts, type AccountSummary, type WriteAction, type WriteArgs } from '../api';
 import { useWriteFlow, type WriteSpec } from './useWriteFlow';
 import { WriteFlow } from './WriteConfirmDialog';
 import { useLivePreview } from './useLivePreview';
@@ -71,6 +71,7 @@ interface FormInitial {
   model: string;
   thinking: string;
   creds: string[];
+  account: string;
 }
 
 function makeInitial(mode: 'new' | 'edit', profile?: LooseProfile): FormInitial {
@@ -83,9 +84,10 @@ function makeInitial(mode: 'new' | 'edit', profile?: LooseProfile): FormInitial 
       // thinking 原来缺省时界面显示 high（第六节）；没有就显示 high。
       thinking: profile.options?.thinking ?? 'high',
       creds: [...(profile.credential_env ?? [])],
+      account: (profile as { account?: string | null }).account ?? '',
     };
   }
-  return { id: '', runtime: '', model: '', thinking: 'high', creds: [] };
+  return { id: '', runtime: '', model: '', thinking: 'high', creds: [], account: '' };
 }
 
 function ProfileFormDialog({
@@ -108,6 +110,8 @@ function ProfileFormDialog({
   const [model, setModel] = useState(initial.model);
   const [thinking, setThinking] = useState(initial.thinking);
   const [creds, setCreds] = useState<string[]>(initial.creds);
+  const [account, setAccount] = useState(initial.account);
+  const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [envInput, setEnvInput] = useState('');
   const [envError, setEnvError] = useState<string | null>(null);
   const [runtimes, setRuntimes] = useState<RuntimeRow[]>([]);
@@ -131,6 +135,14 @@ function ProfileFormDialog({
       },
       () => {
         if (alive) setRuntimes([]);
+      },
+    );
+    listAccounts().then(
+      (env) => {
+        if (alive && env.ok && env.data && Array.isArray(env.data.accounts)) setAccounts(env.data.accounts);
+      },
+      () => {
+        if (alive) setAccounts([]);
       },
     );
     return () => {
@@ -189,6 +201,7 @@ function ProfileFormDialog({
     setModel(initial.model);
     setThinking(initial.thinking);
     setCreds([...initial.creds]);
+    setAccount(initial.account);
     setEnvInput('');
     setEnvError(null);
   };
@@ -209,7 +222,8 @@ function ProfileFormDialog({
   const runtimeChanged = mode === 'edit' && runtime !== initial.runtime;
   const modelChanged = mode === 'edit' && model !== initial.model;
   const thinkingChanged = thinking !== initial.thinking;
-  const hasChanges = mode === 'new' || runtimeChanged || modelChanged || thinkingChanged || credsChanged;
+  const accountChanged = account !== initial.account;
+  const hasChanges = mode === 'new' || runtimeChanged || modelChanged || thinkingChanged || credsChanged || accountChanged;
 
   // 档案三态转成控面：quizs 且读到有选项 → 模型从档案里选；其余（读取中、读不出、非 quizs）→ 手填文本框照旧。
   const archiveOptions = archive !== null && archive.kind === 'ready' ? archive.options : [];
@@ -251,6 +265,11 @@ function ProfileFormDialog({
     // quizs 分支：用户点过档位段就算改动（点回初值也照传 --thinking=），不把档案不认的档位悄悄交上去。
     if (quizs ? thinkingTouched || thinkingChanged : thinkingChanged) args.thinking = thinking;
     if (!quizs && creds.length > 0 && (mode === 'new' || credsChanged)) args.credential_env = creds;
+    if (mode === 'new') {
+      if (account !== '') args.account = account;
+    } else if (accountChanged) {
+      args.account = account;
+    }
     return args;
   };
 
@@ -290,6 +309,12 @@ function ProfileFormDialog({
   };
 
   const runtimeOptions = runtimes.map((r) => ({ value: r.id, label: r.id }));
+  const accountOptions = [
+    { value: '', label: '不使用订阅账号（使用环境变量或默认认证）' },
+    ...accounts.map((a) => ({ value: a.account_id, label: `${a.account_id}（${a.provider} · ${a.status}）` })),
+    ...(account && !accounts.some((a) => a.account_id === account) ? [{ value: account, label: account }] : []),
+  ];
+  const confirmDisabled = !confirmEnabled;
   const title = mode === 'new' ? '新建 profile' : `修改 profile ${initial.id}`;
 
   const renderBottom = (): ReactNode => {
@@ -323,7 +348,7 @@ function ProfileFormDialog({
         footer={
           <>
             <Button variant="secondary" onClick={onClose}>取消</Button>
-            <Button variant="primary" disabled={!confirmEnabled} onClick={onConfirm}>确认…</Button>
+            <Button variant="primary" disabled={confirmDisabled} onClick={onConfirm}>确认…</Button>
           </>
         }
       >
@@ -364,6 +389,13 @@ function ProfileFormDialog({
             <SegmentedControl aria-label="thinking" options={thinkingOptions} value={thinking} onChange={onThinkingChange} />
             {thinkingOutOfRange && <p className="pf-warn">{thinking} 不在这个档案允许的档位里</p>}
           </div>
+          <Select
+            label="订阅账号（可选）"
+            value={account}
+            onChange={(e) => setAccount(e.target.value)}
+            options={accountOptions}
+            help="与凭据变量互补；留空则使用环境变量或运行时默认认证"
+          />
           {quizs ? (
             <div className="pf-env" role="group" aria-label="凭据变量">
               <p className="pf-note">{QUIZS_CREDS_NOTE}</p>

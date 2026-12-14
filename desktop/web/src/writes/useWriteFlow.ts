@@ -4,7 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addProfile,
   addRuntime,
+  applyAllRoles,
+  applyMatch,
   editProfile,
+  getConfig,
   getHubRoles,
   getOperation,
   getPlugins,
@@ -18,6 +21,7 @@ import {
   removeRuntime,
   rollback,
   savePreset,
+  setDecisionsMode,
   setRoleBinding,
   setHubRole,
   setPluginEnabled,
@@ -32,12 +36,14 @@ import { dispatchCommand } from '../components';
 import { liveClient } from '../live/mode';
 import { writeScenario } from '../mock/writes';
 import {
+  decisionsSnapshot,
   hubSnapshot,
   pluginSnapshot,
   presetRemoveSnapshot,
   presetSnapshot,
   profileRemoveSnapshot,
   profileSnapshot,
+  roleMatchSnapshot,
   roleSnapshot,
   rollbackSnapshot,
   runtimeRemoveSnapshot,
@@ -62,8 +68,8 @@ export interface WriteSpec {
 }
 
 // profile.add / profile.edit 的写参数（键名与服务侧 WRITE_ACTIONS 一一对应）；spec.args 是 WriteArgs，这里按下标取出。
-type AddProfileArgs = { profile: string; runtime: string; model: string; thinking?: string; credential_env?: string[] };
-type EditProfileArgs = { profile: string; runtime?: string; model?: string; thinking?: string; credential_env?: string[] };
+type AddProfileArgs = { profile: string; runtime: string; model: string; thinking?: string; credential_env?: string[]; account?: string };
+type EditProfileArgs = { profile: string; runtime?: string; model?: string; thinking?: string; credential_env?: string[]; account?: string };
 type AddRuntimeArgs = { runtime: string; adapter: string; command?: string[] };
 type HubSetArgs = { post: string; profile: string; fallback?: string };
 type RoleSetArgs = { role: string; target: string; host?: string; cadence_seconds?: string };
@@ -98,6 +104,9 @@ function titleOf(action: WriteAction, args: WriteArgs): string {
   if (action === 'hub.set') return `改绑定 ${args.post}？`;
   if (action === 'hub.unset') return `恢复缺省 ${args.post}？`;
   if (action === 'role.set') return `改角色绑定 ${args.role}？`;
+  if (action === 'role.match') return '应用角色智能匹配？';
+  if (action === 'role.apply_all') return `将所有岗位统一绑定到 ${args.profile}？`;
+  if (action === 'config.decisions') return `更改决策端（JEV）模式为 ${args.mode}？`;
   if (action === 'preset.save') return `保存方案 ${args.name}？`;
   return `确认操作 ${action}？`;
 }
@@ -116,6 +125,9 @@ function successTextOf(action: WriteAction, args: WriteArgs): string {
   if (action === 'hub.set') return `已改绑定 ${args.post}`;
   if (action === 'hub.unset') return `已恢复缺省 ${args.post}`;
   if (action === 'role.set') return `已改角色绑定 ${args.role}`;
+  if (action === 'role.match') return '已应用角色智能匹配结果';
+  if (action === 'role.apply_all') return `已将所选岗位统一绑定到 ${args.profile}`;
+  if (action === 'config.decisions') return `已将决策端（JEV）模式改为 ${args.mode}`;
   if (action === 'preset.save') return `已保存方案 ${args.name}`;
   return `已回滚到 #${args.number} 之后`;
 }
@@ -152,9 +164,19 @@ function changeSummaryOf(action: WriteAction, args: WriteArgs): string | null {
     const withCommand = Array.isArray(args.command) && args.command.length > 0;
     return `已登记表里加上 ${args.runtime}（适配器 ${args.adapter}）${withCommand ? '；命令写进本机文件' : ''}`;
   }
+  if (action === 'role.match') {
+    const scope = typeof args.scope === 'string' && args.scope !== '' ? args.scope : 'all';
+    return `按推荐方案更新角色绑定（范围：${scope}）`;
+  }
+  if (action === 'role.apply_all') {
+    return `将 Hub 六端与执行角色统一绑定到 profile ${args.profile}`;
+  }
+  if (action === 'config.decisions') {
+    return `决策端（JEV）模式设为 ${args.mode}`;
+  }
   if (action === 'profile.edit') {
-    // 只列改动过的字段（args 里只放改动过的键），按 runtime、model、thinking、credential_env 的次序用「、」连接。
-    const order = ['runtime', 'model', 'thinking', 'credential_env'];
+    // 只列改动过的字段（args 里只放改动过的键），按 runtime、model、thinking、credential_env、account 的次序用「、」连接。
+    const order = ['runtime', 'model', 'thinking', 'credential_env', 'account'];
     const changed = order.filter((k) => args[k] !== undefined);
     return `profile ${args.profile} 改动：${changed.length > 0 ? changed.join('、') : '没有改动'}`;
   }
@@ -220,6 +242,16 @@ async function readSnapshot(action: WriteAction, isReread: boolean): Promise<Sna
       const roles = await getRoles();
       if (!roles.ok || !roles.data) return { ok: false };
       return { ok: true, snapshot: roleSnapshot(roles.data) };
+    }
+    if (action === 'role.match' || action === 'role.apply_all') {
+      const [roles, hub] = await Promise.all([getRoles(), getHubRoles()]);
+      if (!roles.ok || !hub.ok || !roles.data || !hub.data) return { ok: false };
+      return { ok: true, snapshot: roleMatchSnapshot(roles.data, hub.data) };
+    }
+    if (action === 'config.decisions') {
+      const config = await getConfig();
+      if (!config.ok || !config.data) return { ok: false };
+      return { ok: true, snapshot: decisionsSnapshot(config.data) };
     }
     if (action === 'config.rollback') {
       const [roles, presets, profiles, runtimes, plugins] = await Promise.all([
@@ -564,9 +596,28 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
                           ? unsetHubRole(sargs.post, confirmRef.current)
                           : spec.action === 'role.set'
                             ? setRoleBinding(spec.args as unknown as RoleSetArgs, confirmRef.current)
-                            : spec.action === 'preset.save'
-                              ? savePreset(spec.args as unknown as PresetSaveArgs, confirmRef.current)
-                              : setPluginEnabled(sargs.id, spec.action === 'plugin.enable', confirmRef.current);
+                            : spec.action === 'role.match'
+                              ? applyMatch(
+                                  {
+                                    answers: sargs.answers,
+                                    ...(sargs.scope ? { scope: sargs.scope as 'all' | 'hub' | 'dispatcher' } : {}),
+                                    ...(sargs.include_all_dispatcher === 'true' ? { include_all_dispatcher: true } : {}),
+                                  },
+                                  confirmRef.current,
+                                )
+                              : spec.action === 'role.apply_all'
+                                ? applyAllRoles(
+                                    {
+                                      profile: sargs.profile,
+                                      ...(sargs.include_all_dispatcher === 'true' ? { include_all_dispatcher: true } : {}),
+                                    },
+                                    confirmRef.current,
+                                  )
+                                : spec.action === 'config.decisions'
+                                  ? setDecisionsMode(sargs.mode as 'off' | 'shadow' | 'on', confirmRef.current)
+                                  : spec.action === 'preset.save'
+                                    ? savePreset(spec.args as unknown as PresetSaveArgs, confirmRef.current)
+                                    : setPluginEnabled(sargs.id, spec.action === 'plugin.enable', confirmRef.current);
     call.then(
       (reply) => {
         if (isCurrent(my)) proceed(classifyWrite(reply.status, reply.body), reply.body, my);

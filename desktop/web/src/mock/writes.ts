@@ -95,6 +95,20 @@ function baseArgv(action: WriteAction, args: WriteArgs): string[] {
     if (s.cadence_seconds) out.push('--cadence-seconds=' + s.cadence_seconds);
     return out;
   }
+  if (action === 'role.match') {
+    const out = ['config', 'role', 'match', '--answers=' + (s.answers ?? '{}'), '--scope=' + (s.scope || 'all')];
+    if (s.include_all_dispatcher === 'true') out.push('--include-all-dispatcher');
+    out.push('--apply');
+    return out;
+  }
+  if (action === 'role.apply_all') {
+    const out = ['config', 'role', 'apply-all', '--profile=' + s.profile];
+    if (s.include_all_dispatcher === 'true') out.push('--include-all-dispatcher');
+    return out;
+  }
+  if (action === 'config.decisions') {
+    return ['config', 'decisions', s.mode];
+  }
   if (action === 'hub.set') {
     const out = ['config', 'hub', 'set', s.post, s.profile];
     if (s.fallback) out.push('--fallback=' + s.fallback);
@@ -107,14 +121,16 @@ function baseArgv(action: WriteAction, args: WriteArgs): string[] {
     const out = ['config', 'profile', 'add', s.profile, '--runtime=' + s.runtime, '--model=' + s.model];
     if (s.thinking) out.push('--thinking=' + s.thinking);
     for (const name of asStringArray(args.credential_env)) out.push('--credential-env=' + name);
+    if (s.account) out.push('--account=' + s.account);
     return out;
   }
-  // profile.edit：runtime/model/thinking 传了才加对应的 --opt=值；--credential-env 一项一个，按数组顺序。
+  // profile.edit：runtime/model/thinking/account 传了才加对应的 --opt=值（account 允许空串用于解绑）；--credential-env 一项一个，按数组顺序。
   const out = ['config', 'profile', 'edit', s.profile];
   if (s.runtime) out.push('--runtime=' + s.runtime);
   if (s.model) out.push('--model=' + s.model);
   if (s.thinking) out.push('--thinking=' + s.thinking);
   for (const name of asStringArray(args.credential_env)) out.push('--credential-env=' + name);
+  if (s.account !== undefined) out.push('--account=' + s.account);
   return out;
 }
 
@@ -136,7 +152,22 @@ const opArgs = new Map<string, { action: string; args: WriteArgs }>();
 const opPolls = new Map<string, number>();
 
 // B 片四个删除/回滚加本片两个 profile 写动作与七端岗位两个：opArgs 记下它们的 (action, args)，供写函数核对确认号与参数（第二节）。
-const NEW_ACTIONS = new Set<string>(['preset.remove', 'profile.remove', 'runtime.remove', 'config.rollback', 'profile.add', 'profile.edit', 'hub.set', 'hub.unset', 'runtime.add', 'role.set', 'preset.save']);
+const NEW_ACTIONS = new Set<string>([
+  'preset.remove',
+  'profile.remove',
+  'runtime.remove',
+  'config.rollback',
+  'profile.add',
+  'profile.edit',
+  'hub.set',
+  'hub.unset',
+  'runtime.add',
+  'role.set',
+  'preset.save',
+  'role.match',
+  'role.apply_all',
+  'config.decisions',
+]);
 
 function newOpId(action: string, args: WriteArgs): string {
   opSeq += 1;
@@ -315,6 +346,49 @@ function previewData(action: WriteAction, args: WriteArgs, confirmation: string)
     return {
       binding_changes: from === s.target ? [] : [{ role: s.role, from, to: s.target }],
       resources: ['roles'],
+      notes: [],
+      warnings: [],
+      running_attempts: [],
+      needs_yes: false,
+      command,
+      confirmation,
+      hub_changes: [],
+      running_turns: [],
+    };
+  }
+  if (action === 'role.match') {
+    return {
+      binding_changes: [{ role: 'execution', from: 'step-high', to: profilesJson.profiles[0]?.id ?? 'step-high' }],
+      resources: ['roles', 'hub'],
+      notes: [],
+      warnings: [],
+      running_attempts: [],
+      needs_yes: false,
+      command,
+      confirmation,
+      hub_changes: [],
+      running_turns: [],
+    };
+  }
+  if (action === 'role.apply_all') {
+    const s = args as Record<string, string>;
+    return {
+      binding_changes: [{ role: 'execution', from: 'step-high', to: s.profile }],
+      resources: ['roles', 'hub'],
+      notes: [],
+      warnings: [],
+      running_attempts: [],
+      needs_yes: false,
+      command,
+      confirmation,
+      hub_changes: [],
+      running_turns: [],
+    };
+  }
+  if (action === 'config.decisions') {
+    return {
+      binding_changes: [],
+      resources: ['config'],
       notes: [],
       warnings: [],
       running_attempts: [],
@@ -585,24 +659,26 @@ function profileArgs(args: {
   model?: string;
   thinking?: string;
   credential_env?: string[];
+  account?: string;
 }): WriteArgs {
   const w: WriteArgs = { profile: args.profile };
   if (args.runtime !== undefined) w.runtime = args.runtime;
   if (args.model !== undefined) w.model = args.model;
   if (args.thinking !== undefined) w.thinking = args.thinking;
   if (args.credential_env && args.credential_env.length > 0) w.credential_env = args.credential_env;
+  if (args.account !== undefined) w.account = args.account;
   return w;
 }
 
 export function mockAddProfile(
-  args: { profile: string; runtime: string; model: string; thinking?: string; credential_env?: string[] },
+  args: { profile: string; runtime: string; model: string; thinking?: string; credential_env?: string[]; account?: string },
   confirmation: string,
 ): Promise<HttpReply<null>> {
   return confirmWrite('profile.add', profileArgs(args), confirmation);
 }
 
 export function mockEditProfile(
-  args: { profile: string; runtime?: string; model?: string; thinking?: string; credential_env?: string[] },
+  args: { profile: string; runtime?: string; model?: string; thinking?: string; credential_env?: string[]; account?: string },
   confirmation: string,
 ): Promise<HttpReply<null>> {
   return confirmWrite('profile.edit', profileArgs(args), confirmation);
@@ -631,6 +707,35 @@ export function mockSetRoleBinding(
   if (args.host !== undefined) w.host = args.host;
   if (args.cadence_seconds !== undefined) w.cadence_seconds = args.cadence_seconds;
   return confirmWrite('role.set', w, confirmation);
+}
+
+export function mockApplyMatch(
+  args: { answers: Record<string, string> | string; scope?: string; include_all_dispatcher?: boolean | string },
+  confirmation: string,
+): Promise<HttpReply<null>> {
+  const w: WriteArgs = {
+    answers: typeof args.answers === 'string' ? args.answers : JSON.stringify(args.answers),
+  };
+  if (args.scope !== undefined && args.scope !== '') w.scope = args.scope;
+  if (args.include_all_dispatcher === true || args.include_all_dispatcher === 'true') {
+    w.include_all_dispatcher = 'true';
+  }
+  return confirmWrite('role.match', w, confirmation);
+}
+
+export function mockApplyAllRoles(
+  args: { profile: string; include_all_dispatcher?: boolean | string },
+  confirmation: string,
+): Promise<HttpReply<null>> {
+  const w: WriteArgs = { profile: args.profile };
+  if (args.include_all_dispatcher === true || args.include_all_dispatcher === 'true') {
+    w.include_all_dispatcher = 'true';
+  }
+  return confirmWrite('role.apply_all', w, confirmation);
+}
+
+export function mockSetDecisionsMode(mode: 'off' | 'shadow' | 'on', confirmation: string): Promise<HttpReply<null>> {
+  return confirmWrite('config.decisions', { mode }, confirmation);
 }
 
 // 操作终态的信封：连接中断后由 getOperation 查到，照当时会跑完的信封给出（WARN/ERROR 照常显示）。

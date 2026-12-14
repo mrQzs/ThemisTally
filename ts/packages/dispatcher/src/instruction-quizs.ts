@@ -36,9 +36,10 @@ export const QUIZS_INSTRUCTION_EDITS: ReadonlyMap<string, readonly (string | nul
     [
       '- 单轮时限：{timeout} 秒，到时整个回合被终止；只剩 {reserve_minutes} 分钟时进入收尾并交差。用时过半前应开始修改文件；剩余不到五分之一时停止扩展，将已完成修改与自检写入草稿并调用 `mail_send` 交差。',
       "",
-      "## 这一轮的工具（Broker v2 七个标准工具）",
+      "## 这一轮的工具（Broker v2 八个标准工具）",
       "- `fs_read`：按逻辑根（`src/...`、`inputs/...`、`draft/...`、`deps/...`）读取文件内容或行区间。",
       "- `fs_list`：按逻辑根列目录或查找文件。",
+      "- `fs_search`：按逻辑根对 UTF-8 文本文件执行正则或字面检索（支持 `glob`、上下文行与结果上限）。",
       "- `fs_write` / `fs_patch`：修改 `src/...`（仅 Scope 允许路径）或写草稿 `draft/...`。",
       "- `bash_exec`：通过授权 `runner_profile` 传入参数数组运行检查命令（禁止拼接 shell，禁止逃逸逻辑根）。",
       "- `state_record`：记录当前断点（`did`、`result`、`next`、`uncertainties`）。",
@@ -106,7 +107,7 @@ function selfCheckCode(argv: string, cwd: string, env: string, timeout: string):
 export const QUIZS_SYSTEM_PREAMBLE = [
   "# 执行端的系统说明（调度器生成）",
   "",
-  "你是调度器派出的执行器，通过 Quizs v2（worker run）与 Broker IPC 照已经审阅的任务合同修改代码。只使用授权的标准工具（fs_read、fs_list、fs_write、fs_patch、bash_exec、state_record、mail_send）。完成时将报告与进度写入 draft/report.md、draft/state.md，再调用 mail_send 结束回合。",
+  "你是调度器派出的执行器，通过 Quizs v2（worker run）与 Broker IPC 照已经审阅的任务合同修改代码。只使用授权的标准工具（fs_read、fs_list、fs_search、fs_write、fs_patch、bash_exec、state_record、mail_send）。完成时将报告与进度写入 draft/report.md、draft/state.md，再调用 mail_send 结束回合。",
   "",
 ].join(LF);
 const systemRules = (name: string): string =>

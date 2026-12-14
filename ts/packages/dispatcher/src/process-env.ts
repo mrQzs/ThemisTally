@@ -13,6 +13,7 @@ const WIN = process.platform === "win32";
 export const FALLBACK_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** Credentials and git redirects that are not forwarded to worker or check subprocesses by default. */
 export const DEFAULT_ENV_REMOVE = [
+  "THEMIS_DECISIONS_API_KEY",
   "TYPESAFE_API_KEY",
   "GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN",
   "GL_TOKEN", "CI_JOB_TOKEN", "BITBUCKET_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN",
@@ -43,7 +44,7 @@ export function childEnv(config: PyDict, extra: ReadonlyMap<string, string> | nu
   const removed: string[] = [];
   for (const [name, value] of pyEnviron()) {
     const upper = name.toUpperCase();
-    if (upper === "TYPESAFE_API_KEY" || GIT_REDIRECT_VARS.has(upper) || (remove.has(upper) && !keep.has(upper))) {
+    if (upper === "TYPESAFE_API_KEY" || upper === "THEMIS_DECISIONS_API_KEY" || GIT_REDIRECT_VARS.has(upper) || (remove.has(upper) && !keep.has(upper))) {
       removed.push(name);
       continue;
     }
@@ -54,7 +55,7 @@ export function childEnv(config: PyDict, extra: ReadonlyMap<string, string> | nu
   if (!env.has("PYTHONDONTWRITEBYTECODE")) env.set("PYTHONDONTWRITEBYTECODE", "1");
   if (!env.has("PYTHONUTF8")) env.set("PYTHONUTF8", "1");
   for (const [name, value] of extra ?? []) {
-    if (name.toUpperCase() === "TYPESAFE_API_KEY") continue;
+    if (name.toUpperCase() === "TYPESAFE_API_KEY" || name.toUpperCase() === "THEMIS_DECISIONS_API_KEY") continue;
     env.set(name, value);
   }
   if (WIN) env.set(EXE_SEARCH_GUARD, "1");

@@ -21,6 +21,7 @@
     "./stepfun": "./src/stepfun.ts",
     "./stepfun-protocol": "./src/stepfun-protocol.ts",
     "./stepfun-provider": "./src/stepfun-provider.ts",
+    "./subscription-routes": "./src/subscription-routes.ts",
     "./usage-schema": "./src/usage-schema.ts"
   },
   "dependencies": {

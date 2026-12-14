@@ -1,6 +1,6 @@
 # Themis Tally 3.0：在界面里配置模型（Quizs 融入桌面端）
 
-> 状态：**草案第 1 版（2026-11-12）**，规划端起草，等用户看过。不走 2gate，照 r3 的做法边做边改；每做完一期在第 9 节记下提交与发现。
+> 状态：**3.0 现役实施规格（原 2026-11-12 草案；2026-12-14 已按第 ⑥ 步去 Python 化、Broker v2 全量切换及 R1–R4 改造同步修订）**。第 9 节保留历史里程碑 M0–M6 的逐期记录。
 
 ## 0. 用户决定
 
@@ -10,32 +10,27 @@
 | 2 | Quizs 不单做界面：融进 TT 的界面，在 TT 的界面里配置不同的 AI 模型 | “quizs融入到tt的界面里,通过tt的ui来配置不同的ai模型”（2026-11-12） |
 | 3 | Quizs 是为 TT 设计的，不是 pi 那样的通用 CLI：每个岗位的长处都要在 Quizs 里发挥到最大 | “记得每个角色的优点都要在quizs里发挥到最大出,不同于pi cli,我们的quizs设计就是服务于我们的TT的”（2026-11-13） |
 
-下面的设计是规划端照这三条定的，标了“规划端代定”的地方用户可以改。第 3 条落在第 4.1 节。
-
 ## 1. 目标与不做
 
-**目标**：用户在桌面端里能看到、能改“每个岗位用哪个运行时、哪个模型、什么思考档位”，Quizs 是其中一种运行时；改动经预览与确认，留历史与审计。
+**目标**：用户在桌面端与原生 CLI（`themis` / `quizs`）里能看到、能改“每个岗位用哪个运行时、哪个模型、哪个订阅账号、什么思考档位”，支持多角色单模型复用、5 维职责自动匹配与无仓库全局先配置；改动经预览与确认，留历史与审计。
 
 **不做**：
-- 不给 Quizs 单做界面（它的设计文档里 Q6 的交互终端不在本文）；
-- 不在界面里显示或编辑任何凭据的值；
-- 不让界面替用户做会花钱的事而不确认：资格认证要调模型，属于桌面端设计 §11 第 2 项的“花钱的操作”，每次单独确认（第 6 节）；
+- 不给 Quizs 单做独立 GUI（交互终端 TUI 归入后续演进）；
+- 不在界面或日志里显示或回显任何凭据/令牌明文；
+- 不让界面替用户做会花钱的事而不确认；
 - 岗位的工具白名单、时限、工作目录不开放配置：它们是安全边界，留在内核里。
 
-## 2. 现状（承重事实）
+## 2. 现状（承重事实，2026-12-14 核实）
 
 | 事实 | 出处 |
 |---|---|
-| 配置中心管四个角色（`planning_review`、`contract`、`execution`、`scheduler_agent`），绑定到 profile（运行时、模型、选项、凭据变量名），写入经配置锁、整份校验、历史与审计 | `scripts/kit_roles.py:29–58`；`docs/themis-tally-3.0-r2-角色绑定与配置中心.md` |
-| 适配器登记表只有 `pi`、`claude-code`、`codex`、`opencode`，没有 quizs | `scripts/kit_roles.py:45` |
-| 七端的名册写死在内核里：每个岗位的载体、提供方、模型、思考档位、工具、时限 | `scripts/kit_hub.py` 的 `ROSTER`；`ts/packages/hub/src/constants.ts` 的 `ROSTER` |
-| 名册“接进配置中心留待后续” | r3 §1 的“本轮不做” |
-| 协调人已经在 quizs 载体上；起不了时退回 pi（名册的 `fallback`） | `kit_hub.py` 的 `effective_spec`、`quizs_unready`（第 143、145 轮） |
-| quizs 回合要三份文件：live plan、提供方档案、资格证书；现在由环境变量 `QUIZS_LIVE_PLAN`、`QUIZS_PROVIDER_PROFILE`、`QUIZS_QUALIFICATION` 指给内核，全枢纽只有一套 | `kit_hub.py` 的 `QUIZS_LIVE_FILES` |
-| Quizs 的提供方只有 StepFun 与 DeepSeek 两个；凭据在系统凭据库里，按引用名取（例如 `quizs:provider:deepseek`） | Quizs 仓库 `ts/packages/quizs/providers/src/`；live plan 的 `credential_ref` |
-| 资格证书 24 小时有效，绑定构建；续期要跑一批真实请求（约 0.1 元） | Quizs 仓库 `scripts/renew-deepseek-worker.mjs`；r3 §10 第 137–153 轮 |
-| 桌面端“角色与模型”页显示配置中心的四个角色，七端的名册不在这一页 | `docs/themis-tally-3.0-桌面端.md` D11 |
-| AGENTS.md：换模型或思考级别要用户同意，改角色绑定也算 | AGENTS.md “必须遵守” |
+| 第 ⑥ 步已移除原 Python 运行时与对照脚本，配置中心与七端 Hub 全量运行于 TS 工作区（`@themis/config`、`@themis/hub`、`@themis/cli`、`@themis/ui`），原生入口为 `themis` 与 `quizs` | `ts/packages/config/src/roles-check.ts`、`ts/packages/hub/src/constants.ts` |
+| 配置中心管理四个调度角色（`planning_review`、`contract`、`execution`、`scheduler_agent`）与六个可配 Hub 岗位（`coordinator`、`planner`、`contract`、`gate`、`audit`、`exec`），写入经配置锁、整份校验、历史与审计；支持 `--global` 无仓库全局配置模式 | `ts/packages/config/src/{roles-check,roles-commands,global-store}.ts` |
+| 适配器登记表包含 `claude-code`、`codex`、`opencode`、`quizs`；其中全部 6 个 `HUB_POST_ADAPTERS` 岗位与无头调度角色均已收敛至 `quizs` + Broker v2，已下线 `pi` 适配器与 `hub_roles.<post>.fallback`（`checkHubRoles` 显式报错拦截 `fallback`） | `ts/packages/config/src/roles-check.ts`（`ADAPTERS`、`HUB_POST_ADAPTERS`、`checkHubRoles`） |
+| Hub 缺省模型（`HUB_DEFAULTS`）与内核 `ROSTER` 对齐：协调人/规划端 `deepseek/deepseek-flash`（high），合同端 `minimax/MiniMax-M3.1-Flash`（high），审核端 `minimax/MiniMax-M3.1-Flash`（max），门禁端/执行端 `stepfun/step-5`（high） | `ts/packages/config/src/roles-check.ts`（`HUB_DEFAULTS`）；`ts/packages/hub/src/constants.ts`（`ROSTER`） |
+| Quizs 已接通 4 家官方 API 路由（`stepfun`、`deepseek`、`minimax`、`glm`）与 2 家 Tier 1 直连订阅 OAuth 路由（`claude-sub`、`codex-sub`，另有 12 家 Tier 2 扩展槽位），凭据按 `quizs:provider:<name>` / `quizs:account:<id>` 隔离存放在 `CredentialVault` 中 | `ts/packages/quizs-providers/src/{registry,subscription-routes}.ts`、`ts/packages/quizs-auth/src/{account-registry,accounts,oauth,credentials}.ts` |
+| R2–R4 已落地单模型多岗复用（`themis config role apply-all` + 每岗独立 `thinking` 覆盖）、5 维职责权重自动匹配（`themis config role match`，含思考档位能力夹紧）及全局配置先配后绑仓库（`--global` / `--merge-global`） | `ts/packages/config/src/{matcher,global-store,roles-commands}.ts` |
+| AGENTS.md：换模型或思考级别要用户同意，改角色绑定也算 | `AGENTS.md` |
 
 ## 3. 设计
 
@@ -43,165 +38,135 @@
 
 名册分成两层：
 
-- **内核里的岗位定义**（不可配置）：岗位名、角色、工具白名单、时限、工作目录、流转方式，以及“这个岗位允许哪些适配器”。
-- **配置中心里的岗位绑定**（可配置）：`dispatch.config.json` 新增一段 `hub_roles`，键是岗位，值是 `{"profile": "<profile 的 id>", "fallback": "<profile 的 id>"}`（`fallback` 可省，只有 quizs 上的岗位用得上）。
+- **内核里的岗位定义**（不可配置）：岗位名、角色、Broker v2 工具白名单（含 `fs_search` 等 8 工具）、时限、工作目录、流转方式，以及“这个岗位允许哪些适配器”。
+- **配置中心里的岗位绑定**（可配置）：`dispatch.config.json` 的 `hub_roles` 段，键是岗位，值是 `{"profile": "<profile 的 id>", "thinking": "<可选每岗思考覆盖>"}`（`fallback` 已随去 `pi` 化下线，配置中写入 `fallback` 会被 `config validate` 拒绝）。Profile 本身支持可选 `account` 字段绑定订阅账号（R1）。
 
 ```json
 "hub_roles": {
-  "coordinator": {"profile": "quizs-deepseek-flash", "fallback": "pi-deepseek-flash"},
-  "planner": {"profile": "claude-opus-max"},
-  "contract": {"profile": "pi-minimax-flash"},
-  "gate": {"profile": "pi-glm"},
-  "audit": {"profile": "pi-minimax-flash-max"},
-  "exec": {"profile": "pi-step"}
+  "coordinator": { "profile": "quizs-deepseek-high" },
+  "planner": { "profile": "quizs-deepseek-high" },
+  "contract": { "profile": "quizs-minimax-high" },
+  "gate": { "profile": "quizs-step-high" },
+  "audit": { "profile": "quizs-minimax-max", "thinking": "max" },
+  "exec": { "profile": "quizs-step-high" }
 }
 ```
 
-- 岗位名用角色名（`coordinator`、`planner`、`contract`、`gate`、`audit`、`exec`），不用工人的名字（`womovie-c8`、`gate-sonnet` 这些名字是历史遗留，改名只改名册）。JEV 不在这里：它由决策插件的配置管（`decisions.*`）。
-- **没有 `hub_roles` 或缺某个岗位时，用内核里现在的缺省值**（就是今天 `ROSTER` 写的那些）。所以这一步落地之后行为不变，直到有人改配置。
-- 另开一段而不是往现有的 `roles` 里加（规划端代定）：现有四个角色有“模式”（交互宿主、手工、无头、关闭），七端的岗位全是无头的；两套语义放在一张表里，校验与界面都要到处分情况。方案（`presets`）之后可以同时带上两段。
-- **每个岗位允许的适配器**由内核定，配置校验时查：
+- 岗位名用角色名（`coordinator`、`planner`、`contract`、`gate`、`audit`、`exec`），不用工人历史代号（`womovie-c8`、`gate-sonnet` 等）。JEV 不在这里：由 `decisions.*` 与任务级 `--jev off|advisory|gating` 管理。
+- **没有 `hub_roles` 或缺某个岗位时，采用 `HUB_DEFAULTS` 缺省值**（与 `ROSTER` 逐项一致）。
+- **零唯一性限制（R2）**：允许任意数量乃至全部 6 个 `hub_roles.*` 与 `roles.execution` 复用同一个 `profile` / 模型 / 订阅账号；不同岗位仍可通过 `hub_roles.<post>.thinking` 保持各自独立的思考档位。`contract` 与 `audit` 共用同一模型或账号时仅输出非阻塞警告（“审核少一层独立性；照样生效”）。
+- **每个岗位允许的适配器**（`HUB_POST_ADAPTERS`）：
 
-| 岗位 | 现在允许的适配器 | 理由 |
+| 岗位 | 允许的适配器 | 说明 |
 |---|---|---|
-| coordinator | `quizs`、`pi` | 两个载体都实跑过（第 145 轮起在 quizs 上，起不了时退回 pi） |
-| planner | `claude-code` | 规划端的工具名与放行规则是按 claude 写的 |
-| contract、audit | `pi` | quizs 上还没验过这两个岗位（Quizs 的 P3），验过再放开 |
-| gate | `pi` | 要写测试、跑命令；quizs 的命令角色还没过验收 |
-| exec | `pi`（经调度器） | 合同的 executor 一行由它生成；以后与 `execution` 角色并轨 |
+| `coordinator`、`planner`、`contract`、`gate`、`audit`、`exec` | `quizs` | 全六岗已统一运行于 `quizs` + Broker v2 受控工具面；支持 API Key 路由与 Tier 1 订阅 OAuth 路由 |
 
-名册里的工具名是按载体写的：一个岗位换载体之前，要先有那个载体的工具映射并实测过，所以每个岗位只列已经跑过的载体。同一个载体里换模型、换档位现在就能配。
+### 3.2 原生 CLI 命令（`themis config` / `themis auth` / `themis hub`）
 
-- **适配器登记表加 `quizs`**；`claude-code` 的 profile 可以写档位。档位一律写在 `options.thinking`（界面上就是“思考档位”）：claude 的取值是 low、medium、high、xhigh、max，hub 把它传给 `claude --effort`；pi 与 quizs 照旧。
-- **缺省值另放一份**：`config hub show` 在没装 hub 的仓库里也要能显示，所以各岗位的缺省（适配器、提供方、模型、档位、替补）在配置层放一份，与 hub 名册的同名字段由测试逐项核对。
-
-### 3.2 命令
-
-照配置中心现有的写法，全部带 `--json`，写命令带 `--dry-run --json` 与 `--expect-state`：
+所有读命令均支持 `--json`，配置写命令支持 `--dry-run --json`、`--expect-state`、`--global` 与 `--repo <路径>`：
 
 | 命令 | 作用 |
 |---|---|
-| `config hub show --json` | 六个岗位的生效绑定：岗位、profile、适配器、提供方、模型、思考档位、来源（配置或内核缺省）、替补、允许的适配器；每个岗位一回合拿到的时限、工具面与 quizs 的预算（`turn`），最近一个跑完的回合实际的载体、模型、profile 与档位三值（`last_turn`，r3 第 168 轮） |
-| `config hub set <岗位> <profile> [--fallback <profile>]` | 改一个岗位的绑定 |
-| `config hub unset <岗位>` | 回到内核缺省 |
-
-`config doctor` 的就绪总览加上六个岗位。
+| `themis config hub show [--json]` | 查看六个岗位的生效绑定：profile、适配器、提供方、模型、思考档位、订阅账号、来源（config/default）、回合时限与 Broker v2 工具面（`turn`）、最近回合实际记录（`last_turn`） |
+| `themis config hub set <岗位> <profile> [--thinking <档位>]` | 修改单个岗位的绑定与可选岗级思考档位覆盖 |
+| `themis config hub unset <岗位>` | 取消该岗位覆盖，回到内核缺省 |
+| `themis config role apply-all --profile <id> [--include-all-dispatcher]` | 一键将全部 6 个 Hub 岗位及 `roles.execution` 统一绑定至指定 `quizs` Profile（保留各岗已有 `thinking` 覆盖） |
+| `themis config role match [--answers <json\|文件>] [--scope all\|hub\|dispatcher] [--include-all-dispatcher] [--apply]` | 基于 5 维能力矩阵与 8 题问卷（`Q1`–`Q8`）执行确定性角色模型匹配，自动按提供方支持档位夹紧 `thinking` |
+| `themis config profile add\|edit <id> --runtime <r> --model <provider/model> [--account <id>] [--thinking <档位>]` | 管理模型 Profile（支持绑定订阅账号 `account` 或环境变量 `credential_env`） |
+| `themis config doctor [--global] [--record <task>.v<N>] [--json]` | 角色与岗位就绪总览（校验模型列表、思考档位支持度、凭据/订阅账号状态与运行时可执行性） |
+| `themis auth providers\|login\|list\|usage\|refresh\|logout` | 管理多订阅账号（PKCE 环回 / Setup Token 登录、5h/7d 用量快照、刷新与注销；登录订阅路线前显示 `SUBSCRIPTION_OAUTH_RISK_WARNING`） |
+| `themis hub status\|task new\|run\|send\|take\|metrics\|exec-recheck` | 七端 Hub 主任务登记、调度运行、站主交互与核验 |
 
 ### 3.3 什么时候生效，记在哪里
 
-- hub 在**每个回合开始时**读一次生效绑定（现在 `effective_spec` 的位置），不缓存到进程里：改完配置，下一个回合就用新的。
-- 每个回合的 `result.json` 与账本的 `turn.finished` 已经记了要求的模型与档位；再加一项 `binding_source`（`config` 或 `default`）与 profile 的 id。
-- **执行端例外**：合同的 executor 一行在合同写出时定下，已派遣的合同版本不受后来的改动影响（与 r2 的“按版本记录”一致）。
-- 有回合正在跑的岗位被改绑定：不打断正在跑的回合；预览里列出“这个岗位此刻有回合在跑”，照 r2 的运行中切换规则要 `--yes`。r3 第 163 轮落地：信箱的回合目录 `.agent/mailbox/turns/<工人>/<回合>/` 里还没有 `result.json` 的就是在跑（kit_roles `hub_running_turns`，工人名在 `HUB_POST_AGENTS`，与 hub 名册有一条测试核对）；只查这次写入改到的岗位，执行端照上一条例外不查。预览的 `running_turns` 每个岗位一句，`needs_yes` 跟着算；写入不加 `--yes` 就拒绝；列不出来的记进 `unreadable`，同样要 `--yes`。
+- Hub 在**每个回合开始时**经 `ts/packages/hub/src/bindings.ts`（`boundSpec`）读取生效绑定并透传 `account` 与岗级 `thinking`；改动配置后下一回合即生效。
+- 每个回合的 `result.json` 与账本记录模型、档位三值、绑定来源（`config` 或 `default`）与 `profile` ID。
+- **执行端例外**：合同的 executor 在合同写出/初次 `prepare` 时锁定（`.agent/runs/<task>/binding-v<N>.json`，兼容可选 `account` 字段），已派遣合同版本不受后续改配置影响。
+- **运行中切换保护**：目标岗位有在途回合（`.agent/mailbox/turns/<工人>/<回合>/` 尚无 `result.json`）时，预览返回 `running_turns` 与 `needs_yes: true`，写入须显式确认（`--yes` 或桌面端确认框）。
 
 ### 3.4 授权
 
-- AGENTS.md 的规矩不变：代理改岗位绑定等于换模型，要用户同意。
-- 界面上的改动是用户本人做的：预览里显示命令与前后对比，确认后执行，审计记 `user-ui`。这就是用户同意的形式。
+- `AGENTS.md` 规矩不变：代理改岗位绑定等于换模型，必须先征得用户同意。
+- 界面上的改动是用户本人发起的：经双步预览（`--dry-run` + `confirmation` 令牌 + `--expect-state` 乐观锁）确认后落盘，审计记 `user-ui`。
 
 ## 4. Quizs 这一侧
 
-Quizs 是独立仓库，改动由规划端直接做（用户 2026-11-06 的决定），分支不推送。
+`quizs` 已融合进本仓库 `ts/packages/quizs-*`，编译产出 `dist/quizs.exe` 并随安装包与 `themis install` 一并分发。内核与桌面端只经 `quizs` CLI 拿事实：
 
-内核与界面只经 Quizs 的命令行拿事实，不读它的内部文件格式：
-
-| 命令（新增） | 作用 |
+| 现役命令 | 作用 |
 |---|---|
-| `quizs providers list --json` | 登记表里的提供方档案：id、模型、协议、政策状态、可用的思考档位、输入输出上限、计费方式 |
-| `quizs auth check --credential-ref <名> --json` | 凭据在不在（已有，补 `--json`）；不输出值 |
-| `quizs live status --live-dir <目录> --json` | 这一套 live 文件的状态：档案、模型、证书的状态与到期时刻、能力上限、与当前构建是否对得上 |
-| `quizs live renew --live-dir <目录> --policy <文件> --json` | 跑一批资格认证并换发证书（现在的 `scripts/renew-deepseek-worker.mjs` 收成正式命令，不再只认 DeepSeek） |
+| `quizs providers list [--json]` | 列出全部已登记的 API 提供方（`stepfun`、`deepseek`、`minimax`、`glm`）与订阅提供方（`claude-sub`、`codex-sub`）档案：模型、协议、可用思考档位、上下文/输出上限与计费方式 |
+| `quizs auth providers\|login\|list\|usage\|refresh\|logout [--json]` | 管理订阅账号生命周期（与 `themis auth ...` 共用 `@themis/quizs-auth` 实现，支持 PKCE 环回与 Setup Token，绝不读取外部 CLI 凭据） |
+| `quizs auth check --credential-ref <名> [--json]` | 检查指定凭据引用（`quizs:provider:<name>` 或 `quizs:account:<id>`）是否存在于 `CredentialVault`，不输出值 |
+| `quizs live status --live-dir <目录> [--json]` | 检查指定 live 目录（`.agent/mailbox/quizs-live/<提供方>/`）的 live plan、提供方档案与资格证书状态及到期时刻 |
+| `quizs doctor [--json]` | 检查运行时、SQLite 版本、提供方与原生辅助程序就绪状态 |
+| `quizs worker run --launch-fd <N>` | Broker v2 正式无头工人执行入口（经继承句柄兑换启动清单，8 工具全由 Broker 裁决） |
 
-- **live 目录按提供方分**（r3 第 156 轮）：信箱的 `quizs-live/<提供方>/`（Git 忽略）。内核按这一回合的提供方找目录；三份不全时退回三个环境变量给的那一套，那一套的档案认得出是别家的就不用。
-- **配置中心里 quizs 的 profile**：`runtime` 是 quizs 的运行时，`model` 写 `<提供方>/<模型>`（例如 `deepseek/deepseek-flash`；提供方与 Quizs 档案 id 的对应在 kit_hub.py 的 QUIZS_PROFILE_IDS），`options.thinking` 取档案允许的档位，`credential_env` 不用（凭据按引用名在系统凭据库里）。
-- **“不同的 AI 模型”要靠 Quizs 多接提供方**：现在只有 StepFun 与 DeepSeek。下一批按 hub 现在在用的来：智谱 GLM、MiniMax（都是 OpenAI 兼容的接口）。每接一个要过 Quizs 自己的资格流程，这是持续的工作，不卡界面：界面按登记表里有什么显示什么；pi 与 claude 上的模型照旧可选。
+> **关于资格续签的现状说明**：`quizs` CLI **没有** `quizs live renew` 子命令。订阅账号路由（`claude-sub`、`codex-sub`）无需静态 `qualification.json`，令牌过期通过 `themis auth refresh` / `quizs auth refresh` 或到期前 60 秒自动刷新完成；官方 API 路线的资格认证仍由 `quizs qualify turn` 配合外部续签流程管理。
 
 ### 4.1 按岗位定制：每个岗位的长处在 Quizs 里放到最大
 
-用户 2026-11-13 的决定（第 0 节第 3 条）。Quizs 的两份文档（`docs/quizs-cli-TT需求规格.md`、`docs/quizs-cli-设计文档.md`）本来就是这么定的：预算按角色给，工具面按角色给，提示前缀按角色稳定，档位记要求、映射、生效三个值、不静默降级，TT 模式下权限只来自内核。所以配置中心里“quizs”这个适配器不是“又一种通用运行时”：一个岗位绑到 Quizs 上，拿到的是为这个岗位配好的回合。
+全部 6 个可配岗位均已迁至 `quizs` + Broker v2，并按岗位职责赋予精确的工具面（`HUB_TURN_LIMITS` 与 `ROSTER` 均已对齐 Broker v2 8 工具集，含只读 `fs_search`）：
 
-下表的“这一批任务里看到的”取自 2026-11-12 至 13 日界面系列（T027–T034）的账本与来信，是规划端的归纳，不是用户的原话；“怎么放大”是待做的方向，逐条立项时再细化。
+| 岗位 | 工具面（Broker v2） | 回合时限 | 关键定制机制 |
+|---|---|---|---|
+| 协调人（`coordinator`） | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`state_record`、`mail_send` | 600 秒 | 内核代办例行流转，仅例外唤醒；每回合新会话防上下文膨胀 |
+| 规划端（`planner`） | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`state_record`、`mail_send` | 2400 秒 | 只读调查与概要拆解，支持 `--after` 跨任务上下文注入 |
+| 合同端（`contract`） | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`state_record`、`mail_send` | 2400 秒 | 内核自动 `derive-json` 与 `validate` 校验合同结构 |
+| 门禁端（`gate`） | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`bash_exec`、`state_record`、`mail_send` | 2400 秒 | 战前黑盒基准锁入 oracle、战后白盒测试 + 变异锚点/执行门禁 |
+| 审核端（`audit`） | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`state_record`、`mail_send` | 2400 秒 | 最高思考档位独立复核证据与等价变异，档位三值防静默降级 |
+| 执行端（`exec`） | 按合同授权（独立 worktree 隔离） | 按合同预算 | 句柄级写入边界拦截与 `check --fresh` 干净副本独立验证 |
 
-| 岗位 | 长处 | 这一批任务里看到的 | 在 Quizs 里怎么放大 | 状态 |
-|---|---|---|---|---|
-| 协调人 | 回合短、便宜；分诊、转述、催办 | 两次分诊出错都出在缺事实：把“基线全绿、候选红一条”判成候选引入（T030）；替站主设想了内核没有的路（T031） | 提示里附内核算好的事实，不让它猜：红的用例属于哪个包、候选改了哪些包、站主有哪些命令可用；回信超长时走附件 | 已在 Quizs 上（缺省，替补 pi） |
-| 规划端 | 深调查，把会被推翻的断言列全，列出仓库外事实 | 两份规划（T029、T030）点名读不到别的任务的规划报告；T030、T032、T033 共 14 条仓库外事实都要站主起真 Electron 去核 | 只读工具面里带上依赖任务的报告；仓库外事实照旧结构化交付。迁不迁到 Quizs 取决于 Claude 的合规路径（Quizs 设计文档第 7.2 节） | 在 claude-code 上 |
-| 合同端 | 把规划写成可验收、不自相矛盾的合同 | 两次合同矛盾（T027、T032）都是“合同要改的行为被范围外的测试钉着”；内核校验不过就整轮重交 | 回合里给它两样只读工具：内核的合同校验（交之前自己先跑），“谁在断言这个文件或这句话”的检索 | 下一个迁到 Quizs（先要接它用的提供方） |
-| 审核端 | 只读，最高档位，逐条核证据，不认自述 | 查出三处真缺陷（T027 读响应体失败会抛错、T028 三处偏离合同、T029 门禁两条会误报）。它的价值全靠最高档位真的生效 | 档位三值与实际模型逐次核对（pi 会静默降级）；证据文件走稳定前缀，吃得到缓存 | 与合同端一起迁 |
-| 门禁端 | 写基准测试与探针，在基线上跑出预期的红，诊断偶发 | 把偶发红的根因查得很准（探针的 5 秒超时、冷转换）；一次回合 2400 秒超时。它要跑命令 | 命令角色：命令执行前先授权，整棵进程树带时限与清理（需求 TQ-21、TQ-37）；基线检查做成回合里的工具，红绿当场看到 | 等 Quizs 的命令执行域（设计文档 Q5） |
-| 执行端 | 在范围内写代码，跑合同点名的自检 | 三次作废都不是它的错（T027、T032 是合同矛盾，T030 是无关的旧用例偶发红）；一小时约 14 万输出 token | 写入范围在工具层就拦，不等事后判越界；预算过半还没跑必需的检查时提醒一次（设计文档第 3.1 节）；自检命令做成工具 | 同上 |
+## 5. 本机服务的路由（`ts/packages/ui`）
 
-迁移顺序照 Quizs 设计文档第 10.3 节：协调人（已迁）→ 合同端、审核端 → 规划端 → 门禁端、执行端。每迁一个岗位，用一个完整切片对比迁移前后的交付质量、回合数、耗时、缓存命中率与费用。第 3.1 节“每个岗位现在只许换到已经实跑过的载体”是迁移的闸，不是终点：一个岗位在 Quizs 上实跑通过之后，才把 quizs 加进它允许的适配器。
-
-## 5. 本机服务的路由
-
-读路由（起内核子进程，照现有 19 条的规矩）：
-
-| 路由 | 命令 |
-|---|---|
-| `GET /api/v1/hub/roles` | `config hub show --json` |
-| `GET /api/v1/quizs/providers` | `config quizs providers --json`（内核跑 `quizs providers list`，核对形状之后交回提供方的列表） |
-| `GET /api/v1/quizs/live` | `config quizs live --json`（信箱 `quizs-live/` 下的每一套与环境变量给的那一套各跑 `quizs live status --live-dir`，一套一行；读不出的一套只记问题，不挡别的） |
-
-写路由（照现有 12 条的规矩：预览、确认号、`--expect-state`、操作终态）：
-
-| 路由 | 命令 |
-|---|---|
-| `POST /api/v1/hub/roles/<岗位>` | `config hub set <岗位> <profile> [--fallback <profile>]` |
-| `POST /api/v1/hub/roles/<岗位>/unset` | `config hub unset <岗位>` |
-
-作业：
-
-| 作业 | 命令 | 说明 |
-|---|---|---|
-| quizs 凭据录入 | 见第 6 节 | 值不经过界面 |
-| quizs 资格认证 | `quizs live renew …` | 会花钱；确认框写明这一批最多多少个请求；默认不开放，见第 6 节 |
+- **只读与查询路由**：
+  - `GET /api/v1/context`（当前运行模式 `repo` / `global`、`config_home` 与全局配置状态）
+  - `GET /api/v1/hub/roles`（`config hub show --json`）
+  - `GET /api/v1/quizs/providers`（`config quizs providers --json`）
+  - `GET /api/v1/quizs/live`（`config quizs live --json`）
+  - `GET /api/v1/accounts/providers`、`GET /api/v1/accounts`
+  - `GET /api/v1/match/questionnaire`、`POST /api/v1/match/recommend`
+- **双步预览确认写路由（`POST /api/v1/preview` → `confirmation` + `--expect-state` → `OperationTable`）**：
+  - `POST /api/v1/hub/roles/<岗位>`（`config hub set`）与 `POST /api/v1/hub/roles/<岗位>/unset`（`config hub unset`）
+  - `POST /api/v1/roles/apply-all`（`config role apply-all`）与 `POST /api/v1/match/apply`（`config role match --apply`）
+  - `POST /api/v1/accounts/bind-profile`（走 `profile.edit` 预览确认）
+  - `POST /api/v1/decisions`（`config decisions off|shadow|on`）
+- **账号与工作台作业路由**：
+  - `POST /api/v1/accounts/{login,refresh,usage,logout}`（PKCE 异步会话返回授权 URL 供外壳 `openExternal` 打开浏览器，并支持手动粘贴回调码）
+  - `POST /api/v1/hub/tasks`（`hub task new`）、`POST /api/v1/hub/run`（`hub run` 长作业）、`POST /api/v1/attempts/<task>/<attempt>/integrate`（正式集成，需显式二次目标确认）
 
 ## 6. 界面
 
-- **“角色与模型”页加一组“七端岗位”**：六行，每行是岗位、当前的运行时与模型、思考档位（要求与生效并列，照 D11 的规则）、来源（配置或缺省）、替补。点一行改绑定：从允许的 profile 里选，走现有的确认框。
-- **每个岗位拿到了什么要看得见**（第 4.1 节）：“七端岗位”每一行除了运行时与模型，还显示这个岗位在该运行时上的档位三值（要求、映射、生效）、回合预算与工具面；绑在 Quizs 上的岗位另显示证书状态。数据来自 `config hub show` 与 Quizs 的只读命令，缺的字段先由内核与 Quizs 补上再接界面。内核这一半已落地（r3 第 168 轮）：`config hub show` 的 `turn` 与 `last_turn`；证书状态按岗位的提供方对 `config quizs live` 的行。
-- **“CLI 运行时”页加 Quizs 一块**：
-  - 提供方档案列表（来自 `providers list`）；
-  - 每个 quizs profile 的证书状态：有效、快到期、过期、与当前构建对不上；能力上限；
-  - 凭据在不在（只显示在不在）。
-- **profile 的新增与编辑**（已有的表单）加上 quizs 运行时：模型从提供方档案里选，思考档位从档案允许的档位里选。
-- **凭据录入**（规划端代定，待用户确认）：Quizs 的凭据在系统凭据库里，录入要用户本人做。界面只给出要运行的命令与“复制”按钮，或者经外壳开一个一次性小窗口（照 D6 的凭据录入流程，值只进小窗口、不进界面）。先做前一种，简单且不新增攻击面。
-- **资格认证**（规划端代定，待用户确认）：第一步只显示状态，续期仍靠定时任务；“立即续期”按钮放到用户同意开放花钱操作之后。
+- **“角色与模型”页**：展示 4 个调度角色、6 个七端岗位（含档位三值、时限与 Broker v2 工具面、Quizs 预算、最近回合与证书/账号状态）、Profile 列表（含订阅账号选择），以及「一键全部复用」与「自动匹配模型（8 题问卷）」弹窗。
+- **“凭据”页**：包含 API Key 凭据录入（经独立凭据小窗口，值不经过主界面）与 `AccountsSection` 订阅账号管理卡片（PKCE / Setup Token 登录、显式风险提示、刷新、用量快照与注销）。
+- **“CLI 运行时”页**：展示已登记运行时、就绪检查（`config doctor`）与 Quizs 区块（API 与订阅提供方档案、live 证书与名额占用）。
+- **全局配置模式（`"__global__"`）**：未绑定仓库即可先登录订阅账号、配置 Profile 并执行角色自动匹配；绑定仓库时自动按 `--merge-global prefer-global` 合并入 `.agent/dispatch.config.json`，且支持从已绑定仓库一键切回全局模式。
 
-## 7. 分期
+## 7. 历史分期与演进对照
 
-| 期 | 内容 | 谁做 | 依赖 |
-|---|---|---|---|
-| M0 | 桌面端接真实服务、外壳页与设置（T027、T028 起的 D3 各片） | hub | 无 |
-| M1 | 内核：`hub_roles`、`config hub` 三条命令、适配器登记表加 quizs、hub 每回合读绑定；Python 与 TS 各一份，契约与变异 | 规划端（内核文件执行端碰不到） | 无 |
-| M2 | Quizs：`providers list`、`live status`、`auth check --json`；live 目录按 profile 分 | 规划端 | 无 |
-| M3 | 本机服务：第 5 节的读路由与写路由 | hub | M1、M2 |
-| M4 | 界面：第 6 节的“七端岗位”与 Quizs 一块 | hub | M0 的读数据层、M3 |
-| M5 | Quizs 按岗位定制（第 4.1 节）：先接合同端、审核端要用的提供方，把这两个岗位迁到 Quizs，各用一个完整切片对比迁移前后；`live renew` 收成正式命令；其余提供方随后 | 规划端 | M2；凭据由用户录入，付费的资格认证要用户同意 |
-| M6 | 界面里的凭据录入与资格认证作业 | hub | M4、M5；用户同意开放花钱操作 |
-
-M0 与 M1、M2 并行：M0 走 hub，M1、M2 由规划端在 hub 跑的间隙做（改内核照 r3 的规矩：隔离的 worktree 里做，经 `exclusive` 合入）。
-
-## 8. 风险与待定
-
-| # | 事项 | 现在的处理 |
+| 期 | 内容 | 现状 |
 |---|---|---|
-| 1 | 名册可配置之后，用户可能把岗位绑到没实测过的模型上，回合大量作废 | 校验只管“适配器允许不允许”；`config doctor` 报就绪；界面在确认框里提示“这个组合没有实测记录”。不拦 |
-| 2 | 合同端与审核端绑到同一个模型，少一层独立性 | 预览里给一条警告，不拦（现在的缺省就是同一个模型） |
-| 3 | hub 每回合读配置，多一次读文件 | 配置文件很小；与起一个模型回合相比可以忽略 |
-| 4 | 配置里新增 `hub_roles`，旧版 kit 读到会不会报错 | 做 M1 时核对：旧版对未知顶层键的行为；必要时提高配置的版本号 |
-| 5 | quizs 的 profile 没有可用的证书时，岗位怎么办 | 有 `fallback` 就退回，没有就这一回合不起、信扣住，与现在额度限制的处理一样 |
-| 6 | 凭据录入与资格认证放不放进界面 | 待用户定（第 6 节两处“规划端代定”） |
+| M0–M4 | 桌面端真实服务、外壳页、`hub_roles`、`config hub`、`quizs providers/live` 与界面接入 | 已于 1.0.0（T001–T105）全部落地 |
+| M5 | 全六岗迁入 `quizs` + Broker v2、去 Python 化（第 ⑥ 步）、MiniMax/GLM/StepFun/DeepSeek 全通 | 已于 `80e4d28c`～`3e9e1a2a` 完成（`pi` 与 `fallback` 已下线） |
+| R1–R4 + IT-01~IT-09 | 多订阅账号 OAuth/Setup-Token、单模型多岗复用、5 维职责自动匹配、无仓库全局配置、工作台闭环与能力校验闭环 | 已落地（详见 `docs/themis-tally-3.0-r0-r4-改造报告.md` 与 `CHANGELOG.md`） |
 
-## 9. 进度
+## 8. 风险与防护
+
+| # | 事项 | 现役处理 |
+|---|---|---|
+| 1 | 用户把岗位绑到模型不支持的思考档位或未登记模型 | `matcher.ts` 自动按提供方实际支持档位夹紧（`supportedThinkingForCandidate`）；`config doctor`（`roles-probe.ts`）校验 `model_listed` 与 `thinking_supported` |
+| 2 | 合同端与审核端绑到同一个模型或同一个订阅账号 | `hubWarnings` 在预览与执行时输出非阻塞警告（“审核少一层独立性；照样生效”），不拦截 |
+| 3 | 订阅 OAuth 路由上游限流或条款变动风险 | 登录前强制触发 `SUBSCRIPTION_OAUTH_RISK_WARNING`；OAuth 与推理请求均实施有界指数退避与 `Retry-After` 遵从；绝不采集其他 CLI 凭据 |
+| 4 | 写配置并发覆盖 | 桌面端与 CLI 配置写操作统一走配置锁、双步预览确认与 `--expect-state` 乐观并发检查 |
+
+## 9. 历史里程碑记录（2026-11-12 至 2026-12-14）
 
 | 期 | 状态 |
 |---|---|
-| M0 | T027、T028（2026-11-12），T030、T032、T033、T034（11-13）落地；T029 停掉、重登记为 T034。T035（服务意外退出与重启）、T036（实时状态）、T037（写操作接真实路由，片 1）11-13 落地；T039（服务状态页的“意外退出”说明）、T040（写操作的真实模式收尾）11-14 落地 |
-| M1 | 已落地（r3 第 154 轮）：`hub_roles` 的校验，`config hub` 的 show、set、unset 三条命令，适配器表加 quizs，hub 每回合读绑定；Python 与 TS 各一份，契约三边一致，变异 28 条全部抓住 |
-| M2 | 已合入 Quizs（2026-11-13，54f3438、d71b740）：`providers list`、`live status --live-dir`；`auth check` 原本就输出 JSON。live 目录按提供方分改在内核做（r3 第 156 轮：信箱的 `quizs-live/<提供方>/`，三份不全退回环境变量那一套） |
-| M3 | 七端岗位的读写路由已落地（T031，2026-11-13）。Quizs 两条读路由的内核一半已落地（r3 第 165 轮）：`config quizs providers`、`config quizs live`，quizs 的命令照 hub 取 QUIZS_CMD（缺省 PATH 里的 quizs），不认配置中心登记的 quizs 运行时；本机服务的两条路由已落地（T042，11-15，见 M4）。“七端”页读 hub 状态那条路由的内核一半已落地（r3 第 218 轮）：`config hub status [--json]` 只读信箱的 state.json 与各收件人的 new/，给主任务、九个阶段的状态与各收件人的未读（hub-status.v1，只放内核写的短字段），本机服务的路由另登记。读一个主任务信件往来那条路由的内核一半已落地（r3 第 222 轮）：`config hub letters --task <T> [--json]` 只读各收件人的 new/ 与 cur/，给头部 task-id 是这个主任务或它下面的（T072-5-exec）的信，每封十个键（头部五个键、投递时刻、未读与截到 16000 个码点的正文，hub-letters.v1），本机服务的路由另登记 |
-| M4 | T038（“七端岗位”一组的只读部分，11-14）、T041（CLI 运行时页手动登记运行时，11-14）、T042（本机服务的 Quizs 两条读路由，11-15）、T043（“CLI 运行时”页的 Quizs 一块）、T044（改绑定与恢复缺省的写流程）、T046（quizs profile 的表单）、T049（没登记运行时也显示 Quizs 一块，以上 11-15）、T045（改绑定的入口，11-16）、T047（每行显示岗位拿到了什么：档位三值、时限与工具、预算、最近一回合，§6 第二条的界面一半，11-17）、T048（证书一列，11-17）落地。r3 第 162 轮：预览给出岗位的前后（`hub_changes`，本机服务的白名单放行）与“合同端、审核端同一个模型”的警告（第 8 节第 2 条），给 B 片的确认框用；r3 第 163 轮：“岗位此刻有回合在跑”（§3.3，预览的 `running_turns`，本机服务的白名单放行）；r3 第 168 轮：`config hub show` 给每个岗位一回合拿到的（时限、工具面、quizs 的预算）与最近一回合实际的载体、模型、档位三值（§6 第二条的内核一半） |
-| M5 | Quizs 的 MiniMax 路线已合进 Quizs 主检出（容量 4，照用户的“放宽”），之后又合入：最后回答按调用方给的 JSON Schema 校验（`--final-schema`）、格式修正写明哪里坏了、MiniMax 过载（529）在回合里重发；r3 第 156 轮：合同端、审核端可以绑到 quizs（读整棵仓库的视图）。用户录了 key、资格认证已过，证书靠计划任务每 15 分钟续签（`live renew` 还没收成正式命令）。审核端已绑到 Quizs（`quizs-minimax-max`，替补 pi；用户同意“七端都走 quizs”）；合同端第五遍重放两回合都交上了，但都靠收尾预留逼着收尾，暂留 pi，等 Quizs 解决重审回合读得太多，另有思考档位的对照重放在排。GLM 路线（门禁端用）没合主检出；门禁端改走 Quizs 是二期，四条放宽等用户定 |
-| M6 | 未开始 |
+| M0 | T027–T040（2026-11-12 至 11-14）落地 |
+| M1 | 已落地（r3 第 154 轮）：`hub_roles` 校验、`config hub show\|set\|unset` 与 hub 每回合读绑定 |
+| M2 | 已合入 Quizs（2026-11-13）：`providers list`、`live status --live-dir`、`auth check`；信箱按提供方分 `quizs-live/<提供方>/` |
+| M3 | 七端岗位读写路由与 Quizs 读路由（T031、T042），`config hub status\|letters\|metrics\|turns\|reports` 全部落地 |
+| M4 | T038–T049（2026-11-14 至 11-17）界面全量落地，随后迭代至 1.0.0（T105） |
+| M5 | 第 ⑥ 步（`80e4d28c`，2026-12-08）完成全量去 Python 化、融合 `quizs` 与 Broker v2，全部六岗收敛至 `quizs` 并下线 `pi` 与 `fallback`；`497a6088` 与 `3e9e1a2a`（2026-12-09）补齐物理边界审计与一键自动接入 |
+| R1–R4 & IT-01~IT-09 | 2026-12-14 完成多订阅账号（`claude-sub`、`codex-sub`）、单模型多岗复用、5 维自动匹配、无仓库全局配置与桌面工作台闭环；详见 `CHANGELOG.md` 与 `docs/themis-tally-3.0-r0-r4-改造报告.md` |

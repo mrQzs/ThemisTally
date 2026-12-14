@@ -179,11 +179,14 @@ quizs CLI（worker turn、之后的 worker run、auth、registry、cache）
       ├ 工具层：工具注册表、事前授权（bash 规则）、参数校验、执行顺序、输出预算
       ├ Provider 层：统一消息模型、协议适配器、能力注册表、档位映射、模型核对
       │    适配器：anthropic（官方 SDK）、openai-responses/chat、anthropic-compatible、openai-compatible、
-      │            claude-code（驱动官方 claude 程序，Claude 订阅只走这条，见设计文档第 7.2 节）
+      │            claude-code（驱动官方 claude 程序，见设计文档第 7.2 节）、
+      │            subscription-routes（直连订阅 OAuth 路由：`claude-sub` / `codex-sub`，见下方 2026-12-14 修订）
       ├ 缓存层：前缀与断点、TTL、账号粘性、缓存账本
-      ├ 凭据：系统凭据库（Windows 凭据管理器经 bun:ffi）
+      ├ 凭据：系统凭据库（Windows 凭据管理器经 bun:ffi）与非 Windows 0o600 文件保险库
       └ 存储：SQLite（3.51.3 及以上，启动时读回版本）、内容寻址对象
 ```
+
+> **2026-12-14 架构修订说明（Decision A2，修订 §4 Provider 路线）**：正式采纳 **直连订阅 OAuth**（Tier 1：`claude-sub`、`codex-sub`，实现于 `@themis/quizs-auth` 与 `@themis/quizs-providers/subscription-routes`）作为 `quizs` 的受支持路线，与官方 API Key 路线并行。该路线必须严格满足三条约束：① **显式用户风险披露**（`riskTier: "subscription_oauth_unofficial"` + `SUBSCRIPTION_OAUTH_RISK_WARNING`，登录前强制触发 `onRiskWarning`）；② **零外部凭据采集**（禁止扫描或复用其他客户端的 `~/.claude` / `~/.codex` 凭据文件，仅支持显式 PKCE 环回授权或手动导入 Setup Token，密钥隔离存储于 `quizs:account:<id>` 命名空间且拒绝符号链接）；③ **有界 `429`/`529`/`5xx` 指数退避**（OAuth 与订阅推理请求均默认最多 3 次重试、优先遵从 `Retry-After`、封顶 15s、`HTTP 529` 归类为 `RATE_LIMIT` 并支持 `AbortSignal` 即时取消）。详见 [quizs-cli-设计文档.md](quizs-cli-设计文档.md) §7 修订说明。
 
 - **工作区**：放在 TT 的 `ts/` 工作区里，包名 `@quizs/core`、`@quizs/tools`、`@quizs/providers`、`@quizs/cache`、`@quizs/auth`、`@quizs/cli`。
 - **共用 TT 的基础包**：

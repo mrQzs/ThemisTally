@@ -273,10 +273,13 @@ function createShellApi(options) {
   }
 
   async function startService(repoId) {
+    const isGlobal = repoId === "__global__";
     const source = current();
-    const entry = source.repos.find((item) => item.id === repoId) || null;
+    const entry = isGlobal
+      ? { id: "__global__", path: "__global__", name: "全局配置模式" }
+      : (source.repos.find((item) => item.id === repoId) || null);
     if (entry === null) return { ok: false, reason: "unknown-repo" };
-    if (onboardRepo !== null && checkRepo(entry.path) === "no-agent") {
+    if (!isGlobal && onboardRepo !== null && checkRepo(entry.path) === "no-agent") {
       await onboardRepo(entry.path);
       dropCache();
     }
@@ -300,7 +303,7 @@ function createShellApi(options) {
     const customRuntime = typeof source.pythonPath === "string" ? source.pythonPath : "";
     const detected = await probe.detectThemisRuntime({
       kitPath: external,
-      repoPath: entry.path,
+      repoPath: isGlobal ? "" : entry.path,
       runtimePath: customRuntime,
       probeThemis: probe.probeThemis,
       probeQuizs: probe.probeQuizs,
@@ -347,6 +350,15 @@ function createShellApi(options) {
   async function selectRepo(id, runningId, at) {
     if (typeof id !== "string" || id.length === 0) return { ok: false, reason: "bad-args" };
     const source = current();
+    if (id === "__global__") {
+      if (runningId === "__global__") return { ok: false, reason: "current-repo" };
+      const next = cloneSettings(source);
+      next.currentRepo = null;
+      dropCache();
+      const written = await persist(next);
+      if (!written.ok) return { ok: false, reason: "write-failed" };
+      return { ok: true };
+    }
     if (!source.repos.some((entry) => entry.id === id)) return { ok: false, reason: "unknown-repo" };
     if (id === runningId) return { ok: false, reason: "current-repo" };
     const at2 = Number.isFinite(at) ? at : Date.now();

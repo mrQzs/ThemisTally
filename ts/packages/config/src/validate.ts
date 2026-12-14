@@ -43,6 +43,8 @@ export function kitAt(kitRoot: string): Kit {
 export interface RepoLike {
   readonly root: string;
   readonly agentDir: string;
+  readonly isGlobal?: boolean | undefined;
+  readonly configHome?: string | undefined;
 }
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;
@@ -135,10 +137,13 @@ function isDirectory(value: string): boolean {
   }
 }
 
-/** pi_dispatch.Repo.worktree_root：配置的 worktree_root 或 PI_DISPATCH_WORKTREE_ROOT，缺省是系统临时目录下的 pi-worktrees。 */
+/** pi_dispatch.Repo.worktree_root：配置的 worktree_root、THEMIS_WORKTREE_ROOT 或 PI_DISPATCH_WORKTREE_ROOT，缺省是系统临时目录下的 pi-worktrees。 */
 export function worktreeRoot(config: PyDict, repo: RepoLike): string {
   const configured = config.get("worktree_root");
-  const chosen = typeof configured === "string" && configured ? configured : (process.env["PI_DISPATCH_WORKTREE_ROOT"] ?? "");
+  const chosen =
+    typeof configured === "string" && configured
+      ? configured
+      : (process.env["THEMIS_WORKTREE_ROOT"] || process.env["PI_DISPATCH_WORKTREE_ROOT"] || "");
   const root = pyResolve(chosen ? expanduser(chosen) : path.join(gettempdir(), "pi-worktrees"));
   if (isWithin(root, repo.root)) throw new DispatchError(`worktree_root 不能位于仓库内部：${root}`, EXIT_USAGE);
   return root;
@@ -172,7 +177,7 @@ function checkAllowedExecutors(config: PyDict): void {
 function checkWorktreeRoot(config: PyDict, repo: RepoLike | null): void {
   const value = config.get("worktree_root") ?? null;
   if (value !== null && typeof value !== "string") throw new ConfigError("worktree_root 必须是路径字符串或 null");
-  if (repo === null) return;
+  if (repo === null || repo.isGlobal) return;
   try {
     worktreeRoot(config, repo);
   } catch (error) {
@@ -233,7 +238,7 @@ function checkRelease(config: PyDict): void {
 function checkDecisions(config: PyDict, repo: RepoLike | null, kit: Kit): void {
   let settings;
   try {
-    settings = settingsFromConfig(config, repo === null ? null : repo.agentDir, kit.decisionsDir);
+    settings = settingsFromConfig(config, repo === null || repo.isGlobal ? null : repo.agentDir, kit.decisionsDir);
   } catch (error) {
     if (error instanceof DecisionError) throw new ConfigError(`decisions 无效：${error.detail}`);
     throw error;

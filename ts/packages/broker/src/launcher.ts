@@ -36,7 +36,7 @@ import { BrokerAdjudicator, type AttemptRoots } from './adjudicator.ts';
 import { ControlDb, sha256Prefixed, type AttemptRow, type TaskRow } from './control-db.ts';
 import { createBrokerIpcEndpoint } from './ipc.ts';
 import { rebuildProjections } from './projections.ts';
-import { runStartupRecovery } from './recovery.ts';
+import { queryProcessStartId, runStartupRecovery } from './recovery.ts';
 import { issueLaunchTicket } from './ticket.ts';
 
 const STRIPPED_WORKER_ENV = new Set([
@@ -47,12 +47,34 @@ const STRIPPED_WORKER_ENV = new Set([
   'GLM_API_KEY',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
+  'CLAUDE_SETUP_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CODEX_OAUTH_TOKEN',
+  'OPENAI_ACCESS_TOKEN',
+  'OPENAI_REFRESH_TOKEN',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_OAUTH_TOKEN',
+  'THEMIS_SETUP_TOKEN',
+  'THEMIS_OAUTH_TOKEN',
   'CLAUDECODE',
   'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_CODE_SSE_PORT',
   'QUIZ_WORKER_TOKEN',
   'QUIZS_WORKER_TOKEN',
 ]);
+
+function isStrippedWorkerEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return (
+    STRIPPED_WORKER_ENV.has(upper) ||
+    upper.endsWith('_API_KEY') ||
+    upper.endsWith('_OAUTH_TOKEN') ||
+    upper.endsWith('_SETUP_TOKEN') ||
+    upper.endsWith('_ACCESS_TOKEN') ||
+    upper.endsWith('_REFRESH_TOKEN') ||
+    upper.endsWith('_AUTH_TOKEN')
+  );
+}
 
 const CREATE_SUSPENDED = 0x4;
 const CREATE_NEW_PROCESS_GROUP = 0x200;
@@ -68,6 +90,7 @@ export interface BrokerKernelOptions {
   readonly quizsCommand: readonly string[];
   readonly hubSchemasDir?: string;
   readonly importLegacy?: boolean;
+  readonly rebuildLegacyMailboxProjections?: boolean;
 }
 
 export interface LaunchWorkerRequest {
@@ -172,8 +195,7 @@ function collectKnownSecrets(extraSecrets?: readonly string[]): string[] {
   const out = new Set<string>();
   for (const [k, v] of Object.entries(process.env)) {
     if (!v || v.length < 6) continue;
-    const upper = k.toUpperCase();
-    if (STRIPPED_WORKER_ENV.has(upper) || upper.endsWith('_API_KEY')) {
+    if (isStrippedWorkerEnvName(k)) {
       out.add(v);
     }
   }
@@ -185,6 +207,11 @@ function collectKnownSecrets(extraSecrets?: readonly string[]): string[] {
   return [...out];
 }
 
+const LAUNCHER_OAUTH_TOKEN_RE_G =
+  /(?:\bBearer\s+[A-Za-z0-9._~+/=-]{12,}|\bsk-ant-(?:oat|api)[A-Za-z0-9._-]{8,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}|\b(?:themis_stub_(?:atok|rtok)|oauth_tok|setup_tok)_[A-Za-z0-9._-]{8,})/gi;
+const LAUNCHER_OAUTH_JSON_FIELD_RE_G =
+  /("(?:access_token|refresh_token|setup_token|id_token)"\s*:\s*")([^"]+)(")/gi;
+
 function redactSecretsInText(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const s of secrets) {
@@ -192,6 +219,8 @@ function redactSecretsInText(text: string, secrets: readonly string[]): string {
       out = out.split(s).join('[REDACTED]');
     }
   }
+  out = out.replace(LAUNCHER_OAUTH_JSON_FIELD_RE_G, '$1[REDACTED]$3');
+  out = out.replace(LAUNCHER_OAUTH_TOKEN_RE_G, '[REDACTED]');
   return out;
 }
 
@@ -206,7 +235,7 @@ function appendRedactedErrorToStderr(stderrLog: string, error: unknown, secrets:
 }
 
 function redactSecretsDeep<T>(value: T, secrets: readonly string[]): T {
-  if (secrets.length === 0 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
   if (typeof value === 'string') return redactSecretsInText(value, secrets) as unknown as T;
   if (Array.isArray(value)) return value.map((item) => redactSecretsDeep(item, secrets)) as unknown as T;
   if (typeof value === 'object') {
@@ -516,47 +545,41 @@ function buildSanitizedWorkerEnv(): Array<[string, string]> {
   const entries: Array<[string, string]> = [];
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    const upper = k.toUpperCase();
-    if (STRIPPED_WORKER_ENV.has(upper) || upper.endsWith('_API_KEY')) continue;
+    if (isStrippedWorkerEnvName(k)) continue;
     entries.push([k, v]);
   }
   return entries;
 }
 
-async function queryProcessStartId(pid: number): Promise<string> {
-  if (process.platform === 'win32' && typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
-    try {
-      const ffi = await import('bun:ffi');
-      const T = ffi.FFIType;
-      const k32 = ffi.dlopen('kernel32.dll', {
-        OpenProcess: { args: [T.u32, T.i32, T.u32], returns: T.i64 },
-        GetProcessTimes: { args: [T.i64, T.ptr, T.ptr, T.ptr, T.ptr], returns: T.i32 },
-        CloseHandle: { args: [T.i64], returns: T.i32 },
-      });
-      const sym = k32.symbols as unknown as {
-        OpenProcess(a: number, inh: number, pid: number): bigint;
-        GetProcessTimes(h: bigint, c: Uint32Array, e: Uint32Array, kt: Uint32Array, u: Uint32Array): number;
-        CloseHandle(h: bigint): number;
-      };
-      const h = sym.OpenProcess(0x1000, 0, pid);
-      if (h !== 0n && h !== -1n) {
-        try {
-          const c = new Uint32Array(2);
-          const e = new Uint32Array(2);
-          const kt = new Uint32Array(2);
-          const u = new Uint32Array(2);
-          if (sym.GetProcessTimes(h, c, e, kt, u)) {
-            return ((BigInt(c[1]!) << 32n) | BigInt(c[0]!)).toString();
-          }
-        } finally {
-          sym.CloseHandle(h);
-        }
-      }
-    } catch {
-      // fallback below
-    }
+async function trySetCloseOnExec(fd: number): Promise<void> {
+  if (process.platform === 'win32' || fd < 0 || typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
+    return;
   }
-  return `${pid}:${Date.now()}`;
+  try {
+    const ffi = await import('bun:ffi');
+    const T = ffi.FFIType;
+    const libs = process.platform === 'darwin' ? ['libc.dylib', 'libSystem.B.dylib'] : ['libc.so.6', 'libc.so'];
+    // FIOCLEX takes no variadic third argument, avoiding arm64 Darwin variadic ABI mismatch.
+    const fioclex = process.platform === 'darwin' ? 0x20006601n : 0x5451n;
+    for (const lib of libs) {
+      try {
+        const libc = ffi.dlopen(lib, {
+          ioctl: { args: [T.i32, T.i64], returns: T.i32 },
+        });
+        try {
+          const sym = libc.symbols as unknown as { ioctl(fd: number, req: bigint): number };
+          sym.ioctl(fd, fioclex);
+        } finally {
+          libc.close();
+        }
+        return;
+      } catch {
+        // try next libc name
+      }
+    }
+  } catch {
+    // best-effort
+  }
 }
 
 function defaultNativeBinary(name: string, repoRoot: string): string | undefined {
@@ -579,6 +602,7 @@ export class BrokerKernel {
   readonly adjudicator: BrokerAdjudicator;
   readonly #quizsCommand: readonly string[];
   readonly #brokerPipeExe: string | undefined;
+  readonly #rebuildLegacyMailboxProjections: boolean;
   readonly #lock: FileLock;
   #closed = false;
 
@@ -599,6 +623,7 @@ export class BrokerKernel {
     this.adjudicator = adjudicator;
     this.#quizsCommand = options.quizsCommand;
     this.#brokerPipeExe = brokerPipeExe;
+    this.#rebuildLegacyMailboxProjections = options.rebuildLegacyMailboxProjections ?? true;
   }
 
   static async open(options: BrokerKernelOptions): Promise<BrokerKernel> {
@@ -626,6 +651,7 @@ export class BrokerKernel {
       const recovery = await runStartupRecovery(controlDb, options.repoRoot, {
         lockPath: join(options.repoRoot, '.agent', 'control.lock'),
         rebuildFiles: true,
+        rebuildLegacyMailboxProjections: options.rebuildLegacyMailboxProjections ?? true,
       });
       const adjudicator = new BrokerAdjudicator({
         controlDb,
@@ -663,6 +689,17 @@ export class BrokerKernel {
       )
       .run(params.taskId, projectId, phase, policySha, binding, now, now);
     return this.controlDb.getTask(params.taskId) as TaskRow;
+  }
+
+  reopenTaskIfWaitingOrBlocked(taskId: string, actorPrincipal = 'broker_kernel'): TaskRow {
+    const { task } = this.controlDb.transitionTaskStatus({
+      taskId,
+      fromStatuses: ['WAITING_INPUT', 'BLOCKED'],
+      toStatus: 'READY',
+      actorPrincipal,
+      eventKind: 'task.reopened',
+    });
+    return task;
   }
 
   async launchWorker(req: LaunchWorkerRequest): Promise<LaunchWorkerOutcome> {
@@ -1175,7 +1212,9 @@ export class BrokerKernel {
     });
     finishTx.immediate();
 
-    rebuildProjections(this.controlDb, this.repoRoot);
+    rebuildProjections(this.controlDb, this.repoRoot, {
+      rebuildLegacyMailboxProjections: this.#rebuildLegacyMailboxProjections,
+    });
 
     const telemetry = parseTelemetryFromStdoutLog(
       stdoutLog,
@@ -1416,9 +1455,15 @@ export class BrokerKernel {
       outFd = openSync(stdoutLog, 'w');
       errFd = openSync(stderrLog, 'w');
       const readFd = Number(pipe.readHandle);
+      const writeFd = Number(pipe.writeHandle);
+      // Prevent parent write end (and original log FDs > 2) from leaking into child across exec
+      await trySetCloseOnExec(writeFd);
+      if (outFd > 2) await trySetCloseOnExec(outFd);
+      if (errFd > 2) await trySetCloseOnExec(errFd);
       const cleanEnv = Object.fromEntries(buildSanitizedWorkerEnv());
 
-      child = nodeSpawn(exe, [...baseArgs, 'worker', 'run', '--launch-fd', String(readFd)], {
+      // stdio[3] = readFd maps the pipe read end onto child FD 3 via dup2(readFd, 3)
+      child = nodeSpawn(exe, [...baseArgs, 'worker', 'run', '--launch-fd', '3'], {
         cwd: this.repoRoot,
         env: cleanEnv,
         stdio: ['ignore', outFd, errFd, readFd],
@@ -1508,7 +1553,7 @@ export class BrokerKernel {
                 `INSERT INTO process_observations(observation_id, attempt_id, kind, pid, process_start_id, raw_exit_code, raw_signal, exit_reason, cleanup_status, peak_memory_bytes, observed_at, detail_json)
                  VALUES(?, ?, 'STARTED', ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
               )
-              .run(`obs_${randomUUID()}`, attemptId, child!.pid, startId, utcNow(), JSON.stringify({ launch_fd: readFd }));
+              .run(`obs_${randomUUID()}`, attemptId, child!.pid, startId, utcNow(), JSON.stringify({ launch_fd: 3 }));
             this.controlDb.db
               .prepare(`UPDATE attempts SET status = 'STARTING' WHERE attempt_id = ? AND status = 'ALLOCATED'`)
               .run(attemptId);

@@ -12,6 +12,7 @@ import { pyLen } from "@themis/base/pyre";
 import { redactTokens } from "@themis/base/secrets";
 import { DispatchError, EXIT_OK, EXIT_FAIL, EXIT_USAGE, Repo } from "@themis/dispatcher/repo";
 import { DecisionError, batteryLinkProblem, joinPath, loadBatteries, settingsFromConfig, verifyBatteryLock } from "./decisions.ts";
+import { type ConfigTarget, GlobalStoreError, isGlobalRepo, resolveConfigTarget } from "./global-store.ts";
 import { STATE_WORDS, SECRET_SHOWN, auditPath, contentNote, entryBytes, findEntry, historyEntries, keyDiff } from "./history.ts";
 import { secretConfigError } from "./secret-config.ts";
 import { SecretError, checkName, describeSecret, removeSecret, source, storeSecret } from "./secret-store.ts";
@@ -51,6 +52,7 @@ const SOURCE_WORDS: Readonly<Record<string, string>> = { env: "环境变量已�
 export interface ConfigArgs {
   readonly command: readonly string[];
   readonly repo?: string | null;
+  readonly global?: boolean;
   readonly json?: boolean;
   readonly show?: string | null;
   readonly number?: bigint | number | null;
@@ -79,6 +81,18 @@ export function discoverRepo(path: string | null | undefined): Repo {
   }
 }
 
+export function resolveTargetForCommand(args: { readonly repo?: string | null | undefined; readonly global?: boolean | undefined }): ConfigTarget {
+  try {
+    return resolveConfigTarget({
+      ...(args.repo !== undefined ? { repo: args.repo } : {}),
+      ...(args.global !== undefined ? { global: args.global } : {}),
+    });
+  } catch (error) {
+    if (error instanceof GlobalStoreError) throw new ConfigError(error.message, error.code);
+    throw error;
+  }
+}
+
 function exists(path: string): boolean {
   try {
     statSync(path);
@@ -97,10 +111,10 @@ function isDir(path: string): boolean {
 }
 
 export function cmdValidate(args: ConfigArgs, kit: Kit, out: PyOut): number {
-  const repo = discoverRepo(args.repo);
+  const repo = resolveTargetForCommand(args).target;
   const errors = validateConfig(loadConfig(repo), repo, kit);
   if (args.json) {
-    out.print(indented(new Map<string, PyValue>([["valid", !errors.length], ["errors", errors], ["config_path", configPath(repo)]])));
+    out.print(indented(new Map<string, PyValue>([["valid", !errors.length], ["errors", errors], ["config_path", configPath(repo)], ["mode", isGlobalRepo(repo) ? "global" : "repo"]])));
     return errors.length ? EXIT_FAIL : EXIT_OK;
   }
   for (const error of errors) out.print(`ERROR ${error}`);
@@ -117,9 +131,10 @@ function effective(config: PyDict): PyDict[] {
     if (config.has(key)) {
       value = secretConfigError(config, key) !== null ? SECRET_SHOWN : (config.get(key) as PyValue);
       from = "config";
-    } else if (key === "worktree_root" && process.env["PI_DISPATCH_WORKTREE_ROOT"]) {
-      value = process.env["PI_DISPATCH_WORKTREE_ROOT"];
-      from = "env:PI_DISPATCH_WORKTREE_ROOT";
+    } else if (key === "worktree_root" && (process.env["THEMIS_WORKTREE_ROOT"] || process.env["PI_DISPATCH_WORKTREE_ROOT"])) {
+      const envName = process.env["THEMIS_WORKTREE_ROOT"] ? "THEMIS_WORKTREE_ROOT" : "PI_DISPATCH_WORKTREE_ROOT";
+      value = process.env[envName] as string;
+      from = `env:${envName}`;
     }
     return new Map<string, PyValue>([
       ["key", key],
@@ -139,7 +154,7 @@ async function decisionsSummary(config: PyDict, repo: RepoLike, kit: Kit): Promi
   const secret = secretConfigError(config, "decisions");
   if (secret !== null) return new Map([["error", secret]]);
   try {
-    const settings = settingsFromConfig(config, repo.agentDir, kit.decisionsDir);
+    const settings = settingsFromConfig(config, isGlobalRepo(repo) ? null : repo.agentDir, kit.decisionsDir);
     const link = batteryLinkProblem(kit.kitRoot, kit.decisionsDir);
     if (!process.env[settings.api_key_env]) await source(settings.api_key_env);
     let batteryLock: PyValue = null;
@@ -178,7 +193,7 @@ async function decisionsSummary(config: PyDict, repo: RepoLike, kit: Kit): Promi
 }
 
 export async function cmdShow(args: ConfigArgs, kit: Kit, out: PyOut): Promise<number> {
-  const repo = discoverRepo(args.repo);
+  const repo = resolveTargetForCommand(args).target;
   const config = loadConfig(repo);
   const errors = validateConfig(config, repo, kit);
   const rows = effective(config);
@@ -188,6 +203,7 @@ export async function cmdShow(args: ConfigArgs, kit: Kit, out: PyOut): Promise<n
     out.print(
       indented(
         new Map<string, PyValue>([
+          ["mode", isGlobalRepo(repo) ? "global" : "repo"],
           ["config_path", path],
           ["exists", exists(path)],
           ["errors", errors],
@@ -224,7 +240,7 @@ export async function cmdShow(args: ConfigArgs, kit: Kit, out: PyOut): Promise<n
 const stateWord = (state: PyValue): string => STATE_WORDS.get(state) ?? pyStrValue(state);
 
 export function cmdHistory(args: ConfigArgs, out: PyOut): number {
-  const repo = discoverRepo(args.repo);
+  const repo = resolveTargetForCommand(args).target;
   const { entries, broken, leadingExternal } = historyEntries(repo);
   if (args.number !== null && args.number !== undefined) return historyShow(repo, entries, BigInt(args.number), Boolean(args.json), out);
   const rows = entries.map((entry) => {

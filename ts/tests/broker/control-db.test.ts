@@ -4,8 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { utcNow } from '@themis/base/clock';
-import { ControlDb, sha256Prefixed } from '@themis/broker/control-db';
-import { runStartupRecovery } from '@themis/broker/recovery';
+import { openSqlite } from '@themis/base/sqlite';
+import { ControlDb, CORE_SCHEMA_DDL, CORE_SCHEMA_USER_VERSION, sha256Prefixed } from '@themis/broker/control-db';
+import { POSIX_SUN_PATH_SAFE_MAX_BYTES, resolvePosixSocketPath } from '@themis/broker/ipc';
+import { rebuildProjections } from '@themis/broker/projections';
+import { createPosixProcessProbe, runStartupRecovery } from '@themis/broker/recovery';
 import { issueLaunchTicket } from '@themis/broker/ticket';
 
 const EXPECTED_TABLES = [
@@ -45,7 +48,8 @@ describe('control.db Appendix B schema, triggers, import, and startup recovery',
       const dbPath = join(dir, '.agent', 'control.db');
       const controlDb = ControlDb.open(dbPath);
       try {
-        assert.equal(controlDb.db.pragma('user_version', { simple: true }), 200);
+        assert.equal(controlDb.db.pragma('user_version', { simple: true }), CORE_SCHEMA_USER_VERSION);
+        assert.equal(CORE_SCHEMA_USER_VERSION, 201);
         assert.equal(controlDb.db.pragma('journal_mode', { simple: true }), 'wal');
         assert.equal(controlDb.db.pragma('synchronous', { simple: true }), 2);
         assert.equal(controlDb.db.pragma('foreign_keys', { simple: true }), 1);
@@ -459,12 +463,236 @@ describe('control.db Appendix B schema, triggers, import, and startup recovery',
           const projected = JSON.parse(readFileSync(stateJsonPath, 'utf8')) as { tasks: Record<string, { v2_status: string }> };
           assert.equal(projected.tasks['t_dead']?.v2_status, 'READY');
           assert.equal(projected.tasks['t_live']?.v2_status, 'BLOCKED');
+
+          const brokerProjPath = join(dir, '.agent', 'broker', 'projections', 'state.json');
+          assert.equal(existsSync(brokerProjPath), true);
         } finally {
           recovery.lock.release();
         }
       } finally {
         controlDb.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('IT-03/IT-05: migrates v200 control.db to v201 preserving existing tool_calls and allowing fs_search', () => {
+    const dir = makeTempDir('themis-cdb-mig201-');
+    try {
+      const dbPath = join(dir, '.agent', 'control.db');
+      mkdirSync(join(dir, '.agent'), { recursive: true });
+      const rawDb = openSqlite(dbPath);
+      try {
+        const beginToken = 'BEGIN IMMEDIATE;';
+        const commitToken = 'COMMIT;';
+        const ddlBody = CORE_SCHEMA_DDL.slice(
+          CORE_SCHEMA_DDL.indexOf(beginToken) + beginToken.length,
+          CORE_SCHEMA_DDL.lastIndexOf(commitToken),
+        )
+          .replace("'fs_read','fs_list','fs_search','fs_write'", "'fs_read','fs_list','fs_write'")
+          .replace('PRAGMA user_version=201;', 'PRAGMA user_version=200;');
+        rawDb.transaction(() => {
+          rawDb.exec(ddlBody);
+        }).immediate();
+        assert.equal(rawDb.pragma('user_version', { simple: true }), 200);
+
+        const now = utcNow();
+        const sha = sha256Prefixed('mig');
+        rawDb
+          .prepare(
+            `INSERT INTO tasks(task_id, project_id, phase, status, stage_revision, state_version, fence, rework_count, policy_sha256, current_binding_json, created_at, updated_at)
+             VALUES('t_mig', 'proj_1', 'EXECUTE', 'ACTIVE', 1, 1, 1, 0, ?, '{}', ?, ?)`,
+          )
+          .run(sha, now, now);
+        rawDb.prepare("INSERT INTO sessions(session_id, task_id, role, created_at) VALUES('s_mig', 't_mig', 'executor', ?)").run(now);
+        rawDb
+          .prepare(
+            `INSERT INTO attempts(attempt_id, task_id, session_id, worker_id, role, phase, stage_revision, fence, kernel_epoch, lease_deadline_mono_ms, grant_manifest_sha256, workspace_generation, workspace_sha256, status, slot_released, created_at)
+             VALUES('att_mig', 't_mig', 's_mig', 'exec-step', 'executor', 'EXECUTE', 1, 1, 'ep_1', 99999, ?, 0, ?, 'ALLOCATED', 0, ?)`,
+          )
+          .run(sha, sha, now);
+        rawDb
+          .prepare(
+            `INSERT INTO tool_calls(attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at)
+             VALUES('att_mig', 'resp_1', 0, 'op_read', 'fs_read', ?, 'READ_ONLY', 'SUCCEEDED', '{"ok":true}', ?)`,
+          )
+          .run(sha, now);
+        // v200 rejects fs_search before migration
+        assert.throws(() => {
+          rawDb
+            .prepare(
+              `INSERT INTO tool_calls(attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at)
+               VALUES('att_mig', 'resp_1', 1, 'op_search', 'fs_search', ?, 'READ_ONLY', 'SUCCEEDED', '{"ok":true}', ?)`,
+            )
+            .run(sha, now);
+        });
+      } finally {
+        rawDb.close();
+      }
+
+      const migrated = ControlDb.open(dbPath);
+      try {
+        assert.equal(migrated.db.pragma('user_version', { simple: true }), 201);
+        assert.equal(migrated.countAttemptToolCalls('att_mig'), 1);
+        const now = utcNow();
+        const sha = sha256Prefixed('search');
+        migrated.db
+          .prepare(
+            `INSERT INTO tool_calls(attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at)
+             VALUES('att_mig', 'resp_1', 1, 'op_search', 'fs_search', ?, 'READ_ONLY', 'SUCCEEDED', '{"ok":true}', ?)`,
+          )
+          .run(sha, now);
+        assert.equal(migrated.countAttemptToolCalls('att_mig'), 2);
+        const rows = migrated.listAttemptToolCalls('att_mig');
+        assert.deepEqual(
+          rows.map((r) => r.tool_name),
+          ['fs_read', 'fs_search'],
+        );
+        assert.equal(migrated.db.pragma('integrity_check', { simple: true }), 'ok');
+        assert.deepEqual(migrated.db.pragma('foreign_key_check'), []);
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('IT-03: transitionTaskStatus, typed query helpers, summarizeAttemptAdjudication, and dual-source projection isolation', () => {
+    const dir = makeTempDir('themis-cdb-it03-');
+    try {
+      const controlDb = ControlDb.open(join(dir, '.agent', 'control.db'));
+      try {
+        seedTask(controlDb, 't_it03', 'BLOCKED', 'EXECUTE');
+        const noOp = controlDb.transitionTaskStatus({
+          taskId: 't_it03',
+          fromStatuses: ['WAITING_INPUT'],
+          toStatus: 'READY',
+          actorPrincipal: 'dispatcher',
+          eventKind: 'task.reopened',
+        });
+        assert.equal(noOp.transitioned, false);
+        assert.equal(noOp.task.state_version, 1);
+
+        const reopened = controlDb.transitionTaskStatus({
+          taskId: 't_it03',
+          fromStatuses: ['WAITING_INPUT', 'BLOCKED'],
+          toStatus: 'READY',
+          actorPrincipal: 'dispatcher',
+          eventKind: 'task.reopened',
+          payload: { reason: 'operator_retry' },
+        });
+        assert.equal(reopened.transitioned, true);
+        assert.equal(reopened.task.status, 'READY');
+        assert.equal(reopened.task.state_version, 2);
+
+        const ev = controlDb.db
+          .prepare("SELECT state_version_before, state_version_after, payload_json FROM events WHERE task_id = 't_it03' AND kind = 'task.reopened'")
+          .get() as { state_version_before: number; state_version_after: number; payload_json: string };
+        assert.equal(ev.state_version_before, 1);
+        assert.equal(ev.state_version_after, 2);
+        assert.equal((JSON.parse(ev.payload_json) as Record<string, unknown>)['reason'], 'operator_retry');
+
+        const now = utcNow();
+        const sha = sha256Prefixed('it03');
+        controlDb.db.prepare("INSERT INTO sessions(session_id, task_id, role, created_at) VALUES('s_it03', 't_it03', 'executor', ?)").run(now);
+        controlDb.db
+          .prepare(
+            `INSERT INTO attempts(attempt_id, task_id, session_id, worker_id, role, phase, stage_revision, fence, kernel_epoch, lease_deadline_mono_ms, grant_manifest_sha256, workspace_generation, workspace_sha256, status, slot_released, created_at)
+             VALUES('att_it03', 't_it03', 's_it03', 'exec-step', 'executor', 'EXECUTE', 1, 1, 'ep_1', 99999, ?, 0, ?, 'ALLOCATED', 0, ?)`,
+          )
+          .run(sha, sha, now);
+        controlDb.db
+          .prepare(
+            `INSERT INTO outbox(msg_id, task_id, attempt_id, sender_id, consumer_id, source_kind, message_type, is_terminal, disposition, body_json, body_sha256, delivery_status, created_at)
+             VALUES('m_term', 't_it03', 'att_it03', 'exec-step', 'womovie-c8', 'worker', 'DELIVERY', 1, 'DELIVERED', '{"summary":"done"}', ?, 'DELIVERED', ?)`,
+          )
+          .run(sha, now);
+        const termMsg = controlDb.getTerminalOutboxMessage('att_it03');
+        assert.equal(termMsg?.msg_id, 'm_term');
+        assert.equal(termMsg?.disposition, 'DELIVERED');
+
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.policy_denied', actorPrincipal: 'worker:exec-step', payload: { tool: 'bash_exec' } });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.fs_read.denied', actorPrincipal: 'worker:exec-step', payload: { reason: 'protected' } });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.validation_rejected', actorPrincipal: 'worker:exec-step', payload: { tool: 'fs_search' } });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.mail_send.rejected', actorPrincipal: 'worker:exec-step', payload: { reason: 'missing report' } });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.budget_exceeded', actorPrincipal: 'worker:exec-step', payload: { limit: 10 } });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.idempotency_conflict', actorPrincipal: 'worker:exec-step', payload: {} });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.result_unknown', actorPrincipal: 'worker:exec-step', payload: {} });
+        controlDb.appendEvent({ taskId: 't_it03', attemptId: 'att_it03', kind: 'tool.bash_exec.isolation_unrestored', actorPrincipal: 'worker:exec-step', payload: {} });
+
+        const summary = controlDb.summarizeAttemptAdjudication('att_it03');
+        assert.deepEqual(summary.rejectedCalls, { bash_exec: 1, fs_read: 1 });
+        assert.deepEqual(summary.schemaRejections, { fs_search: 1, mail_send: 1 });
+        assert.equal(summary.warnings.length, 4);
+
+        // Dual-source protection: rebuildProjections without rebuildLegacyMailboxProjections=true never overwrites .agent/mailbox/ledger/state.json
+        const legacyLedgerDir = join(dir, '.agent', 'mailbox', 'ledger');
+        mkdirSync(legacyLedgerDir, { recursive: true });
+        const sentinelState = '{"sentinel":"hub-owned"}\n';
+        writeFileSync(join(legacyLedgerDir, 'state.json'), sentinelState, 'utf8');
+
+        rebuildProjections(controlDb, dir, { rebuildLegacyMailboxProjections: false });
+        assert.equal(readFileSync(join(legacyLedgerDir, 'state.json'), 'utf8'), sentinelState);
+        assert.equal(existsSync(join(dir, '.agent', 'broker', 'projections', 'state.json')), true);
+        assert.equal(existsSync(join(dir, '.agent', 'broker', 'projections', 'events.jsonl')), true);
+      } finally {
+        controlDb.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('IT-04: resolvePosixSocketPath shortens paths > 96 bytes and POSIX process probe handles EPERM, startId mismatch, and -pid kill', async () => {
+    const dir = makeTempDir('themis-posix-ipc-');
+    try {
+      const deepStateDir = join(dir, 'a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40));
+      const shortTmp = join(dir, 't');
+      const sockPath = resolvePosixSocketPath(deepStateDir, 'att_very_long_attempt_identifier_1234567890', shortTmp);
+      assert.ok(
+        Buffer.byteLength(sockPath, 'utf8') <= POSIX_SUN_PATH_SAFE_MAX_BYTES ||
+          sockPath.startsWith(shortTmp),
+        `Expected shortened socket path, got: ${sockPath}`,
+      );
+
+      // POSIX probe: EPERM counts as alive; mismatched startId counts as dead (PID reused); terminate kills -pid
+      const signals: Array<{ pid: number; sig: number | NodeJS.Signals }> = [];
+      let alive = true;
+      const probe = createPosixProcessProbe({
+        kill(pid, sig) {
+          signals.push({ pid, sig });
+          if (sig === 0) {
+            if (!alive) {
+              const err = new Error('ESRCH') as NodeJS.ErrnoException;
+              err.code = 'ESRCH';
+              throw err;
+            }
+            if (pid === 7777) {
+              const err = new Error('EPERM') as NodeJS.ErrnoException;
+              err.code = 'EPERM';
+              throw err;
+            }
+            return;
+          }
+          if (pid === -8888 && sig === 'SIGKILL') {
+            alive = false;
+          }
+        },
+        readStartId(pid) {
+          if (pid === 8888) return 'linux-proc:8888:12345';
+          if (pid === 9999) return 'linux-proc:9999:99999';
+          return null;
+        },
+        sleepMs: async () => {},
+      });
+
+      assert.equal(await probe.isAlive(7777, null), true);
+      assert.equal(await probe.isAlive(9999, 'linux-proc:9999:11111'), false);
+      assert.equal(await probe.isAlive(8888, 'linux-proc:8888:12345'), true);
+      assert.equal(await probe.terminate(8888, 'linux-proc:8888:12345'), true);
+      assert.ok(signals.some((s) => s.pid === -8888 && s.sig === 'SIGKILL'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

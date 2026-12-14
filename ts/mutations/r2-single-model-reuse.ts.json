@@ -1,0 +1,71 @@
+{
+  "command": [
+    "bun",
+    "test",
+    "packages/config/test/matcher-and-global.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 180,
+  "mutations": [
+    {
+      "name": "R2-M01 hubBinding ignores per-post thinking override",
+      "file": "ts/packages/config/src/roles-check.ts",
+      "old": "    const thinking =\n      typeof postThinking === \"string\"\n        ? postThinking\n        : options.has(\"thinking\")\n          ? (options.get(\"thinking\") ?? null)\n          : \"high\";",
+      "new": "    const thinking = options.has(\"thinking\") ? (options.get(\"thinking\") ?? null) : \"high\";"
+    },
+    {
+      "name": "R2-M02 hubBinding does not pass postThinking into resolved profile",
+      "file": "ts/packages/config/src/roles-check.ts",
+      "old": "  const primary = resolved(binding.get(\"profile\"), postThinking);",
+      "new": "  const primary = resolved(binding.get(\"profile\"), undefined);"
+    },
+    {
+      "name": "R2-M03 hubBinding drops account field propagation",
+      "file": "ts/packages/config/src/roles-check.ts",
+      "old": "    const account = typeof accountValue === \"string\" ? accountValue : null;",
+      "new": "    const account = null;"
+    },
+    {
+      "name": "R2-M04 hubSet skips saving per-post thinking override",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  if (args.thinking != null) binding.set(\"thinking\", args.thinking);",
+      "new": "  if (args.thinking === \"\") binding.set(\"thinking\", args.thinking);"
+    },
+    {
+      "name": "R2-M05 hubWarnings skips audit post check",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  if (post !== \"contract\" && post !== \"audit\") return [];",
+      "new": "  if (post !== \"contract\") return [];"
+    },
+    {
+      "name": "R2-M06 hubWarnings suppresses non-blocking shared model/account warning",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  if (!sameModel && !sameAccount) return [];",
+      "new": "  if (sameModel || sameAccount) return [];"
+    },
+    {
+      "name": "R2-M07 hubWarnings omits shared account name from warning note",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "  const acctNote = sameAccount ? `、账号 ${String(contractAcct)}` : \"\";",
+      "new": "  const acctNote = \"\";"
+    },
+    {
+      "name": "R2-M08 roleApplyAll wipes existing per-post thinking override",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "      if (isDict(prev) && typeof prev.get(\"thinking\") === \"string\") {\n        next.set(\"thinking\", prev.get(\"thinking\") as PyValue);\n      }",
+      "new": "      if (isDict(prev) && typeof prev.get(\"thinking\") === \"number\") {\n        next.set(\"thinking\", prev.get(\"thinking\") as PyValue);\n      }"
+    },
+    {
+      "name": "R2-M09 roleApplyAll skips binding roles.execution",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "    roles.set(\"execution\", new Map<string, PyValue>([[\"mode\", \"headless\"], [\"profile\", profileId]]));\n    updatedTargets.push(\"roles.execution\");",
+      "new": "    void roles.get(\"execution\");"
+    },
+    {
+      "name": "R2-M10 roleApplyAll inverts includeAllDispatcher guard",
+      "file": "ts/packages/config/src/roles-commands.ts",
+      "old": "    if (includeAllDispatcher) {\n      for (const role of [\"planning_review\", \"contract\", \"scheduler_agent\"] as const) {",
+      "new": "    if (!includeAllDispatcher) {\n      for (const role of [\"planning_review\", \"contract\", \"scheduler_agent\"] as const) {"
+    }
+  ]
+}

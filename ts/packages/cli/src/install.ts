@@ -8,6 +8,7 @@ import { loads } from "@themis/base/pyjson";
 import { firstLinkComponent, isLinkOrJunction } from "@themis/base/pypath";
 import { secretLikePaths } from "@themis/base/secrets";
 import { TOOL_VERSION } from "@themis/dispatcher/prepare";
+import { hasGlobalCustomizations, mergeGlobalIntoRepo, type MergeGlobalMode } from "@themis/config/global-store";
 import { Hub } from "@themis/hub/mailbox";
 import { readAssetBytes, resolveLocalKitRoot } from "./assets.ts";
 import { EMBEDDED_ASSETS_BASE64, listEmbeddedAssets } from "./embedded-assets.ts";
@@ -311,9 +312,21 @@ function seedNonSecretLiveRoutes(target: string, localKitRoot: string | null): s
   return seeded.sort();
 }
 
-export function runInstallCommand(command: "check" | "install" | "update", targetArg: string, force: boolean, out: PyOut = new PyOut()): number {
+export interface InstallOptions {
+  readonly mergeGlobal?: MergeGlobalMode | undefined;
+  readonly syncGlobal?: boolean | undefined;
+  readonly configHome?: string | undefined;
+}
+
+export function runInstallCommand(
+  command: "check" | "install" | "update",
+  targetArg: string,
+  force: boolean,
+  out: PyOut = new PyOut(),
+  options: InstallOptions = {},
+): number {
   try {
-    return executeInstall(command, targetArg, force, out);
+    return executeInstall(command, targetArg, force, out, options);
   } catch (err) {
     if (err instanceof InstallError) {
       out.printErr(`ERROR: ${err.message}`);
@@ -324,7 +337,13 @@ export function runInstallCommand(command: "check" | "install" | "update", targe
   }
 }
 
-function executeInstall(command: "check" | "install" | "update", targetArg: string, force: boolean, out: PyOut): number {
+function executeInstall(
+  command: "check" | "install" | "update",
+  targetArg: string,
+  force: boolean,
+  out: PyOut,
+  options: InstallOptions = {},
+): number {
   if (command === "check" && force) {
     throw new InstallError("check 是只读的，不接受 --force");
   }
@@ -368,6 +387,25 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
   const recordPath = join(target, ...RECORD.split("/"));
   const record = isFile(recordPath) ? loadRecord(recordPath) : null;
   if (command === "install" && record !== null) {
+    if (options.syncGlobal) {
+      const mergeMode = options.mergeGlobal ?? "auto";
+      const merged = mergeGlobalIntoRepo(target, mergeMode, options.configHome);
+      const status: Status = merged.changed ? "UPDATE" : "SAME";
+      const detail = merged.changed
+        ? `同步全局配置（mode=${mergeMode}，键：${merged.mergedKeys.join("、")}）`
+        : `全局配置已是最新（mode=${mergeMode}）`;
+      out.print(`${status} ${CONFIG_NAME}  ${detail}`);
+      out.print(
+        JSON.stringify({
+          command: "sync-global",
+          target,
+          merge_global: mergeMode,
+          changed: merged.changed,
+          merged_keys: merged.mergedKeys,
+        }),
+      );
+      return EXIT_OK;
+    }
     throw new InstallError(`目标已有安装记录 ${RECORD}：改用 update（加 --force 才会覆盖本地改过的文件）`);
   }
   if (command === "update" && record === null) {
@@ -530,6 +568,16 @@ function executeInstall(command: "check" | "install" | "update", targetArg: stri
     hub.ensure();
     mkdirSync(join(target, ".agent", "broker"), { recursive: true });
     seedNonSecretLiveRoutes(target, localKitRoot);
+    const shouldMergeGlobal =
+      (command === "install" && (hasGlobalCustomizations(options.configHome) || options.syncGlobal)) ||
+      (command === "update" && (options.mergeGlobal !== undefined || options.syncGlobal));
+    if (shouldMergeGlobal && hasGlobalCustomizations(options.configHome)) {
+      const mergeMode = options.mergeGlobal ?? "auto";
+      const merged = mergeGlobalIntoRepo(target, mergeMode, options.configHome);
+      if (merged.changed) {
+        rows.push(["UPDATE", CONFIG_NAME, `合并全局配置（mode=${mergeMode}，${merged.mergedKeys.join("、")}）`]);
+      }
+    }
     const now = utcIsoNow();
     const installedAt = record && typeof record.installed_at === "string" && record.installed_at ? record.installed_at : now;
     const sortedFiles: Record<string, string> = {};

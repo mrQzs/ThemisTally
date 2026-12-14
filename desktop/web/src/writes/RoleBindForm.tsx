@@ -2,7 +2,7 @@
 // 确认与执行走既有的 useWriteFlow（预览 → 确认 → 执行 → 重读 → 终态）；本文件不跨层引 src/pages，角色中文名、
 // 允许的模式与 profile 候选都由入口文件（src/pages/readonly1/roles-logic.ts 的纯函数）算好当 prop 传进来。
 import { useState, type ReactNode } from 'react';
-import { Button, Dialog, Select, dispatchCommand, type SelectOption } from '../components';
+import { Banner, Button, Dialog, Select, dispatchCommand, type SelectOption } from '../components';
 import { DisabledAction } from '../shell/DisabledAction';
 import type { BindingChange, WriteArgs } from '../api';
 import { useWriteFlow, type WriteSpec } from './useWriteFlow';
@@ -140,6 +140,7 @@ function RoleBindFormDialog({
             options={candidates.map((id) => ({ value: id, label: id }))}
           />
         )}
+        <Banner tone="info">允许多个角色复用同一个 Profile 与订阅账号，无唯一性限制（并发受提供方配额管理约束）。</Banner>
         <div className="hb-bottom">{renderBottom()}</div>
       </div>
     </Dialog>

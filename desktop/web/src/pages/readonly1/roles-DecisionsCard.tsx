@@ -1,7 +1,10 @@
-// 角色与模型页的决策端只读卡：配置与凭据各自读取，慢的一条不阻塞另一条。
-import { useEffect, useState } from 'react';
+// 角色与模型页的决策端卡：配置与凭据各自读取，慢的一条不阻塞另一条；支持通过两步写确认更改模式。
+import { useCallback, useEffect, useState } from 'react';
 import { getConfig, listSecrets, type ConfigData, type Envelope, type SecretsData } from '../../api';
+import { Button, Dialog, Select } from '../../components';
 import { KeyValueList, type KeyValueItem } from '../../components/KeyValueList';
+import { useWriteFlow } from '../../writes/useWriteFlow';
+import { WriteFlow } from '../../writes/WriteConfirmDialog';
 import { Section } from './common-Section';
 import {
   decisionsConfigValue,
@@ -22,10 +25,38 @@ import {
 } from './roles-decisions-logic';
 
 type ReadState<T> = { kind: 'loading' } | { kind: 'error'; env: Envelope<T> } | { kind: 'ok'; data: T };
+type DecisionsMode = 'off' | 'shadow' | 'on';
+
+const MODE_OPTIONS: { value: DecisionsMode; label: string }[] = [
+  { value: 'off', label: 'off · 关闭（不调用决策模型）' },
+  { value: 'shadow', label: 'shadow · 影子（调用并记录，不改输出与退出码）' },
+  { value: 'on', label: 'on · 生效（答案进入提示位置）' },
+];
+
+function validMode(value: string | null | undefined): DecisionsMode {
+  return value === 'on' || value === 'shadow' || value === 'off' ? value : 'off';
+}
 
 export function DecisionsCard() {
   const [config, setConfig] = useState<ReadState<ConfigData>>({ kind: 'loading' });
   const [credentials, setCredentials] = useState<ReadState<SecretsData> | { kind: 'error' }>({ kind: 'loading' });
+  const [editOpen, setEditOpen] = useState(false);
+  const [selectedMode, setSelectedMode] = useState<DecisionsMode>('off');
+
+  const reloadConfig = useCallback(async () => {
+    try {
+      const env = await getConfig();
+      if (env.ok && env.data) setConfig({ kind: 'ok', data: env.data });
+      else setConfig({ kind: 'error', env });
+    } catch {
+      setConfig({
+        kind: 'error',
+        env: { ok: false, exit_code: null, data: null, output: [], messages: [], command: ['config', 'show', '--json'], elapsed_ms: 0 },
+      });
+    }
+  }, []);
+
+  const { start, flow } = useWriteFlow(reloadConfig);
 
   useEffect(() => {
     let alive = true;
@@ -63,6 +94,7 @@ export function DecisionsCard() {
   if (error !== null) return <Section title="决策端（JEV）"><p>{error}</p></Section>;
 
   const decisions = data.decisions;
+  const currentConfigured = validMode(decisions?.configured_mode ?? decisions?.mode);
   const secretData = credentials.kind === 'ok' ? credentials.data : null;
   const found = decisionsCredentialMatch(secretData, decisions?.env_var_name);
   const credentialStatus = decisionsCredentialReadStatus(credentials.kind, secretData, decisions?.env_var_name);
@@ -78,5 +110,54 @@ export function DecisionsCard() {
     { label: '预算', value: decisionsSecondsText(decisionsConfigValue(data, 'budget_seconds')) },
     { label: '决策点', value: decisionsPointsText(decisions?.points) },
   ];
-  return <Section title="决策端（JEV）"><KeyValueList items={items} /></Section>;
+
+  const onOpenEdit = () => {
+    setSelectedMode(currentConfigured);
+    setEditOpen(true);
+  };
+
+  const onSubmitMode = () => {
+    setEditOpen(false);
+    start({ action: 'config.decisions', args: { mode: selectedMode } });
+  };
+
+  return (
+    <>
+      <Section
+        title="决策端（JEV）"
+        action={
+          <Button variant="ghost" size="sm" onClick={onOpenEdit}>
+            更改…
+          </Button>
+        }
+      >
+        <KeyValueList items={items} />
+      </Section>
+      <Dialog
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title="更改决策端（JEV）模式"
+        footer={
+          <>
+            <Button variant="ghost" size="md" onClick={() => setEditOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" size="md" onClick={onSubmitMode}>
+              确认…
+            </Button>
+          </>
+        }
+      >
+        <div className="tt-decisions-modal">
+          <Select
+            label="决策端模式"
+            value={selectedMode}
+            options={MODE_OPTIONS}
+            onChange={(e) => setSelectedMode(validMode(e.target.value))}
+          />
+        </div>
+      </Dialog>
+      <WriteFlow flow={flow} />
+    </>
+  );
 }

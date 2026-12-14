@@ -2,7 +2,7 @@
 // 确认与执行走既有的 useWriteFlow（预览 → 确认 → 执行 → 重读 → 终态）；本文件不跨层引 src/pages，岗位中文名与
 // 主选/替补候选都由入口文件（src/pages/readonly1/roles-logic.ts 的纯函数）算好当 prop 传进来。
 import { useState, type ReactNode } from 'react';
-import { Button, Dialog, Select, dispatchCommand } from '../components';
+import { Banner, Button, Dialog, Select, dispatchCommand } from '../components';
 import { DisabledAction } from '../shell/DisabledAction';
 import type { HubChange, WriteArgs } from '../api';
 import { hubChangeLines } from './hubChangeLines';
@@ -136,6 +136,7 @@ function HubBindFormDialog({
           options={fbOptions}
           disabled={!fbEnabled}
         />
+        <Banner tone="info">允许多个岗位复用同一模型与账号，合同与审计复用同一模型时会提示注意隔离，但不会拦截绑定。</Banner>
         <div className="hb-bottom">{renderBottom()}</div>
       </div>
     </Dialog>

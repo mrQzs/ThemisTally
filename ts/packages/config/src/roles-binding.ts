@@ -35,7 +35,7 @@ export function effectiveBinding(config: PyDict, role: string): PyDict | null {
   return isDict(binding) ? new Map(binding) : null;
 }
 
-/** D8 的元组 (mode, profile, runtime, adapter, provider, model, thinking)；没有绑定时 null。 */
+/** D8 的元组 (mode, profile, runtime, adapter, provider, model, thinking, account)；没有绑定时 null。 */
 export function bindingTuple(config: PyDict, role: string): (string | null)[] | null {
   const binding = effectiveBinding(config, role);
   if (binding === null) return null;
@@ -47,7 +47,8 @@ export function bindingTuple(config: PyDict, role: string): (string | null)[] | 
   const options = isDict(profile.get("options")) ? (profile.get("options") as PyDict) : new Map();
   const runtime = text(profile.get("runtime"));
   const thinking = profile.size ? text(options.has("thinking") ? options.get("thinking") : DEFAULT_THINKING) : null;
-  return [text(binding.get("mode")), profileId, runtime, adapterOf(config, runtime), text(model.get("provider")), text(model.get("id")), thinking];
+  const account = profile.size ? text(profile.get("account")) : null;
+  return [text(binding.get("mode")), profileId, runtime, adapterOf(config, runtime), text(model.get("provider")), text(model.get("id")), thinking, account];
 }
 
 /** 两个元组相等（Python 的 ==：None 与字符串逐项比）。 */
@@ -423,7 +424,7 @@ export function resolveRoleExecutor(config: PyDict, role: PyValue): [PyDict | nu
     }
     return [null, { message: `按角色写的合同需要 ${role} 角色的 headless 绑定：config role set ${role} <profile>`, code: EXIT_USAGE }];
   }
-  const [, profileId, runtime, adapter, provider, model, thinking] = bindingTuple(config, role) as (string | null)[];
+  const [, profileId, runtime, adapter, provider, model, thinking, account] = bindingTuple(config, role) as (string | null)[];
   if (adapter == null || !provider || !model) {
     return [null, { message: `${role} 角色绑定的 profile ${shownValue(profileId ?? null)} 无效：先修好配置（config validate）`, code: EXIT_USAGE }];
   }
@@ -441,6 +442,7 @@ export function resolveRoleExecutor(config: PyDict, role: PyValue): [PyDict | nu
       ["provider", provider],
       ["model", model],
       ["thinking", thinking ?? null],
+      ["account", account ?? null],
     ]),
     null,
   ];

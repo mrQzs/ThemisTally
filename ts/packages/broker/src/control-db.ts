@@ -9,7 +9,33 @@ import { Database, openSqlite } from '@themis/base/sqlite';
 import type { V2Phase, V2Role } from '@themis/contracts/quizs/v2-launch-manifest';
 import type { V2Disposition } from '@themis/contracts/quizs/v2-tools';
 
-export const CORE_SCHEMA_USER_VERSION = 200;
+export const CORE_SCHEMA_USER_VERSION = 201;
+
+const MIGRATE_200_TO_201_SQL = `
+CREATE TABLE tool_calls_v201 (
+  attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+  accepted_response_id TEXT NOT NULL CHECK(length(accepted_response_id) BETWEEN 1 AND 128),
+  call_index INTEGER NOT NULL CHECK(call_index BETWEEN 0 AND 9007199254740991),
+  operation_key TEXT NOT NULL CHECK(length(operation_key) BETWEEN 1 AND 128),
+  tool_name TEXT NOT NULL CHECK(tool_name IN ('fs_read','fs_list','fs_search','fs_write','fs_patch',
+    'bash_exec','state_record','mail_send')),
+  args_sha256 TEXT NOT NULL CHECK(length(args_sha256)=71
+    AND substr(args_sha256,1,7)='sha256:' AND substr(args_sha256,8) NOT GLOB '*[^0-9a-f]*'),
+  effect_class TEXT NOT NULL CHECK(effect_class IN ('READ_ONLY','CONTENT_CAS','TRANSACTIONAL','EXTERNAL')),
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCEEDED','FAILED','UNKNOWN')),
+  result_json TEXT CHECK(result_json IS NULL OR (json_valid(result_json) AND json_type(result_json)='object')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(attempt_id,accepted_response_id,call_index),
+  UNIQUE(attempt_id,operation_key),
+  CHECK(status='RUNNING' OR result_json IS NOT NULL)
+) STRICT;
+INSERT INTO tool_calls_v201(attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at)
+SELECT attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at
+FROM tool_calls;
+DROP TABLE tool_calls;
+ALTER TABLE tool_calls_v201 RENAME TO tool_calls;
+PRAGMA user_version=201;
+`;
 
 export const CORE_SCHEMA_DDL = `-- Themis v2 core schema: a reusable constraint baseline, not a full product DB.
 -- Contract: one local project DB, one trusted kernel, SQLite with WAL-reset fix.
@@ -161,7 +187,7 @@ CREATE TABLE tool_calls (
   accepted_response_id TEXT NOT NULL CHECK(length(accepted_response_id) BETWEEN 1 AND 128),
   call_index INTEGER NOT NULL CHECK(call_index BETWEEN 0 AND 9007199254740991),
   operation_key TEXT NOT NULL CHECK(length(operation_key) BETWEEN 1 AND 128),
-  tool_name TEXT NOT NULL CHECK(tool_name IN ('fs_read','fs_list','fs_write','fs_patch',
+  tool_name TEXT NOT NULL CHECK(tool_name IN ('fs_read','fs_list','fs_search','fs_write','fs_patch',
     'bash_exec','state_record','mail_send')),
   args_sha256 TEXT NOT NULL CHECK(length(args_sha256)=71
     AND substr(args_sha256,1,7)='sha256:' AND substr(args_sha256,8) NOT GLOB '*[^0-9a-f]*'),
@@ -336,7 +362,7 @@ BEGIN
   SELECT RAISE(ABORT,'receipt bodies are immutable; append process observations instead');
 END;
 
-PRAGMA user_version=200;
+PRAGMA user_version=201;
 COMMIT;
 `;
 
@@ -444,6 +470,41 @@ export interface ExpireAttemptLeaseResult {
   readonly stateVersionAfter?: number;
 }
 
+export interface AttemptToolCallRow {
+  attempt_id: string;
+  accepted_response_id: string;
+  call_index: number;
+  operation_key: string;
+  tool_name: string;
+  args_sha256: string;
+  effect_class: 'READ_ONLY' | 'CONTENT_CAS' | 'TRANSACTIONAL' | 'EXTERNAL';
+  status: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
+  result_json: string | null;
+  created_at: string;
+}
+
+export interface OutboxMessageRow {
+  msg_id: string;
+  task_id: string;
+  attempt_id: string | null;
+  sender_id: string;
+  consumer_id: string;
+  source_kind: 'worker' | 'kernel';
+  message_type: string;
+  is_terminal: number;
+  disposition: V2Disposition | null;
+  body_json: string;
+  body_sha256: string;
+  delivery_status: 'PENDING' | 'DELIVERED' | 'DEAD';
+  created_at: string;
+}
+
+export interface AttemptAdjudicationSummary {
+  readonly rejectedCalls: Record<string, number>;
+  readonly schemaRejections: Record<string, number>;
+  readonly warnings: string[];
+}
+
 export class ControlDb {
   readonly db: Database;
   readonly dbPath: string;
@@ -477,6 +538,8 @@ export class ControlDb {
           const version = currentDb.pragma('user_version', { simple: true });
           if (version === 0) {
             currentDb.exec(ddlBody);
+          } else if (version === 200) {
+            currentDb.exec(MIGRATE_200_TO_201_SQL);
           } else if (version !== CORE_SCHEMA_USER_VERSION) {
             throw new Error(`Unsupported control.db user_version ${String(version)}; expected ${CORE_SCHEMA_USER_VERSION}`);
           }
@@ -594,6 +657,143 @@ export class ControlDb {
         now,
       );
     return Number(res.lastInsertRowid);
+  }
+
+  transitionTaskStatus(params: {
+    taskId: string;
+    fromStatuses: readonly TaskRow['status'][];
+    toStatus: TaskRow['status'];
+    actorPrincipal: string;
+    eventKind: string;
+    payload?: Record<string, unknown>;
+  }): { task: TaskRow; transitioned: boolean } {
+    const tx = this.db.transaction((): { task: TaskRow; transitioned: boolean } => {
+      const task = this.getTask(params.taskId);
+      if (!task) {
+        throw new Error(`Task not found: ${params.taskId}`);
+      }
+      if (!params.fromStatuses.includes(task.status)) {
+        return { task, transitioned: false };
+      }
+      const now = utcNow();
+      const nextVersion = task.state_version + 1;
+      const res = this.db
+        .prepare(
+          `UPDATE tasks
+           SET status = ?, state_version = ?, updated_at = ?
+           WHERE task_id = ? AND state_version = ?`,
+        )
+        .run(params.toStatus, nextVersion, now, task.task_id, task.state_version);
+      if (res.changes !== 1) {
+        throw new Error(`Task state_version conflict during status transition for ${task.task_id}`);
+      }
+      this.appendEvent({
+        taskId: task.task_id,
+        kind: params.eventKind,
+        actorPrincipal: params.actorPrincipal,
+        stateVersionBefore: task.state_version,
+        stateVersionAfter: nextVersion,
+        payload: {
+          from_status: task.status,
+          to_status: params.toStatus,
+          ...(params.payload ?? {}),
+        },
+        createdAt: now,
+      });
+      return { task: this.getTask(task.task_id) as TaskRow, transitioned: true };
+    });
+    return tx.immediate();
+  }
+
+  listAttemptToolCalls(attemptId: string): AttemptToolCallRow[] {
+    return this.db
+      .prepare(
+        `SELECT attempt_id, accepted_response_id, call_index, operation_key, tool_name, args_sha256, effect_class, status, result_json, created_at
+         FROM tool_calls
+         WHERE attempt_id = ?
+         ORDER BY created_at ASC, call_index ASC`,
+      )
+      .all(attemptId) as AttemptToolCallRow[];
+  }
+
+  countAttemptToolCalls(attemptId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM tool_calls WHERE attempt_id = ?')
+      .get(attemptId) as { cnt: number };
+    return row.cnt;
+  }
+
+  getTerminalOutboxMessage(attemptId: string): OutboxMessageRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT msg_id, task_id, attempt_id, sender_id, consumer_id, source_kind, message_type, is_terminal, disposition, body_json, body_sha256, delivery_status, created_at
+         FROM outbox
+         WHERE attempt_id = ? AND is_terminal = 1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      )
+      .get(attemptId) as OutboxMessageRow | undefined;
+  }
+
+  summarizeAttemptAdjudication(attemptId: string): AttemptAdjudicationSummary {
+    const rows = this.db
+      .prepare(
+        `SELECT kind, payload_json
+         FROM events
+         WHERE attempt_id = ?
+         ORDER BY event_seq ASC`,
+      )
+      .all(attemptId) as Array<{ kind: string; payload_json: string }>;
+
+    const rejectedCalls: Record<string, number> = {};
+    const schemaRejections: Record<string, number> = {};
+    const warnings: string[] = [];
+
+    const bump = (map: Record<string, number>, key: string): void => {
+      map[key] = (map[key] ?? 0) + 1;
+    };
+
+    for (const row of rows) {
+      let payload: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(row.payload_json) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          payload = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // ignore malformed payload
+      }
+
+      if (row.kind === 'tool.policy_denied') {
+        const tool = typeof payload['tool'] === 'string' && payload['tool'].length > 0 ? payload['tool'] : 'unknown';
+        bump(rejectedCalls, tool);
+      } else if (row.kind.startsWith('tool.') && row.kind.endsWith('.denied')) {
+        const tool = row.kind.slice('tool.'.length, -'.denied'.length) || 'unknown';
+        bump(rejectedCalls, tool);
+      } else if (row.kind === 'tool.validation_rejected') {
+        const tool = typeof payload['tool'] === 'string' && payload['tool'].length > 0 ? payload['tool'] : 'unknown';
+        bump(schemaRejections, tool);
+      } else if (row.kind === 'tool.mail_send.rejected') {
+        bump(schemaRejections, 'mail_send');
+      } else if (
+        row.kind === 'tool.budget_exceeded' ||
+        row.kind === 'tool.bash_exec.budget' ||
+        row.kind === 'tool.idempotency_conflict' ||
+        row.kind === 'tool.result_unknown' ||
+        row.kind === 'tool.bash_exec.isolation_unrestored' ||
+        row.kind === 'tool.bash_exec.unsandboxed'
+      ) {
+        const detail =
+          typeof payload['warning'] === 'string' && payload['warning'].length > 0
+            ? payload['warning']
+            : typeof payload['reason'] === 'string' && payload['reason'].length > 0
+              ? `${row.kind}: ${payload['reason']}`
+              : row.kind;
+        warnings.push(detail);
+      }
+    }
+
+    return { rejectedCalls, schemaRejections, warnings };
   }
 
   /**

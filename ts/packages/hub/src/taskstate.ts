@@ -7,7 +7,8 @@ import { purePathIsAbsolute, purePathRelativePosix, purePathStr } from "@themis/
 import { cmpCodePoints, codePoints, pyLower, pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
 import {
-  BUSY_GUARD, DEPENDS, HANDOFF_FIELD, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, RETURN_TARGETS, ROUTINE_NEXT, STAGE_ORDER, STAGE_WORKER, WORKERS,
+  BUSY_GUARD, DEPENDS, HANDOFF_FIELD, type JevMode, L1_ROUTINE_NEXT, L1_STAGE_ORDER, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, RETURN_TARGETS, ROUTINE_NEXT,
+  STAGE_ORDER, STAGE_WORKER, type TaskTier, WORKERS,
 } from "./constants.ts";
 import { type Meta, parseLetter, splitReturnNames, stageOf } from "./letters.ts";
 
@@ -45,6 +46,33 @@ export function newTaskState(task: string, slug: string, title: string, baseHead
     ["contract", dict()], ["oracle", dict()], ["audit_pre", dict(["fails", 0n])], ["exec", dict()], ["gate_post", dict()],
     ["jev", dict()], ["audit_post", dict()], ["workspaces", dict()], ["notes", []], ["coordinator_rejections", 0n],
   );
+}
+
+/** IT-06：读取任务档位（缺省为 L2，保持向后兼容）。 */
+export function tierOf(ts: PyDict): TaskTier {
+  return pyGet(ts, "tier") === "L1" ? "L1" : "L2";
+}
+
+/** IT-06：任务当前档位实际走的阶段列表。 */
+export function activeStagesFor(ts: PyDict): readonly string[] {
+  return tierOf(ts) === "L1" ? L1_STAGE_ORDER : STAGE_ORDER;
+}
+
+/** IT-06：读取 JEV 运行模式（off | advisory | gating；未显式配置时按 jev_enabled 回退）。 */
+export function jevModeOf(ts: PyDict): JevMode {
+  const mode = pyGet(ts, "jev_mode");
+  if (mode === "off" || mode === "advisory" || mode === "gating") return mode;
+  return pyTruthy(pyGet(ts, "jev_enabled")) ? "advisory" : "off";
+}
+
+/** IT-06：gating 模式下若对应 JEV 阶段触发了 action 阈值，返回拦截说明。 */
+function jevGatingBlock(ts: PyDict, stage: "3j-jev" | "6j-jev"): string | null {
+  if (jevModeOf(ts) !== "gating") return null;
+  const jevRecord = pyGet(pyItem(ts, "jev"), stage);
+  if (!pyTruthy(jevRecord) || !pyTruthy(pyGet(jevRecord, "gated_blocked"))) return null;
+  const flags = orList(pyGet(jevRecord, "action_flags"));
+  const detail = pyLenValue(flags) ? listOf(flags).map(str).join("、") : "触发了 action 级阈值";
+  return `JEV（gating 模式）拦下：${stage} 触发了 action 阈值（${detail}），请先处理或返工后再进入审核`;
 }
 
 const taskLower = (ts: PyDict): string => {
@@ -106,8 +134,11 @@ export function stageBusy(stage: PyValue): boolean {
 
 export function guardStart(ts: PyDict, suffix: string): string | null {
   if (stageBusy(stageAt(ts, suffix))) return `阶段 ${suffix} ${BUSY_GUARD}`;
+  const isL1 = tierOf(ts) === "L1";
+  if (isL1 && !L1_STAGE_ORDER.includes(suffix)) return `L1 轻量模式跳过阶段 ${suffix}（流程：${L1_STAGE_ORDER.join(" → ")}）`;
   if (suffix === "1-plan") return null;
   if (suffix === "2-contract") {
+    if (isL1) return null;
     if (!pyEq(pyItem(stageAt(ts, "1-plan"), "status"), "delivered")) return "规划端还没交付（1-plan）";
     const pending = pyGet(orDict(pyGet(ts, "external_facts")), "pending");
     if (pyTruthy(pending)) return `规划依赖 ${pyLenValue(pending)} 条未核实的仓库外事实，等站主核实（themis hub send --facts-checked）`;
@@ -118,9 +149,12 @@ export function guardStart(ts: PyDict, suffix: string): string | null {
   if (suffix === "4-audit-pre") {
     if (!pyTruthy(pyGet(pyItem(ts, "oracle"), "locked"))) return "基准测试还没锁定：要有基线提交、在基线上失败、合同的 base_sha 指向它并重新通过 validate";
     if (pyTruthy(pyGet(ts, "jev_enabled")) && !contains(pyItem(ts, "jev"), "3j-jev")) return "JEV 已启用，还没有合同概述的判断（3j-jev）";
+    const jevBlock = jevGatingBlock(ts, "3j-jev");
+    if (jevBlock !== null) return jevBlock;
     return null;
   }
   if (suffix === "5-exec") {
+    if (isL1) return pyTruthy(pyGet(pyItem(ts, "contract"), "validated")) ? null : "合同还没写进 .agent/plans/ 并通过 validate";
     const audit = pyItem(ts, "audit_pre");
     if (!pyEq(pyGet(audit, "verdict"), "通过")) return "一审还没有通过";
     if (!pyEq(pyGet(audit, "contract_sha256"), pyGet(pyItem(ts, "contract"), "sha256")) || !pyEq(pyGet(audit, "oracle_sha"), pyGet(pyItem(ts, "oracle"), "sha"))) {
@@ -134,7 +168,10 @@ export function guardStart(ts: PyDict, suffix: string): string | null {
   if (suffix === "6j-jev") return gatePostDone() ? null : "战后门禁还没全部通过";
   if (suffix === "7-audit-post") {
     if (!gatePostDone()) return "战后门禁还没全部通过";
+    if (isL1) return null;
     if (pyTruthy(pyGet(ts, "jev_enabled")) && !contains(pyItem(ts, "jev"), "6j-jev")) return "JEV 已启用，还没有执行概述的判断（6j-jev）";
+    const jevBlock = jevGatingBlock(ts, "6j-jev");
+    if (jevBlock !== null) return jevBlock;
     return null;
   }
   return `未知阶段 ${suffix}`;
@@ -152,6 +189,7 @@ export function hotfixReason(ts: PyDict): string | null {
 }
 
 function guardRework(ts: PyDict, suffix: string): string | null {
+  if (tierOf(ts) === "L1" && !L1_STAGE_ORDER.includes(suffix)) return `L1 轻量模式跳过阶段 ${suffix}（流程：${L1_STAGE_ORDER.join(" → ")}）`;
   const stage = stageAt(ts, suffix);
   const status = pyItem(stage, "status");
   if (stageBusy(stage)) return `阶段 ${suffix} 正在进行，不能返工`;
@@ -277,7 +315,7 @@ export function moveBase(ts: PyDict, headSha: string): PyValue {
 export function allowedMoves(ts: PyDict): string[] {
   const task = str(pyItem(ts, "task"));
   const moves: string[] = [];
-  for (const suffix of STAGE_ORDER) {
+  for (const suffix of activeStagesFor(ts)) {
     const worker = STAGE_WORKER[suffix] as string;
     for (const kind of ["开工", "返工"]) {
       const meta = new Map([["type", kind], ["to", worker], ["task-id", `${task}-${suffix}`]]);
@@ -294,7 +332,8 @@ export function allowedMoves(ts: PyDict): string[] {
  * 这批信是不是全是例行信、例行的下一步是什么：交回 [下一步, 不是例行时的原因]。每一步是
  * {reply_to, fields, from_task, type, suffix}（键序照 Python 的 dict(reply, type=…, suffix=…)）。
  */
-export function routineMoves(texts: readonly string[]): [PyDict[], string | null] {
+export function routineMoves(texts: readonly string[], ts?: PyDict): [PyDict[], string | null] {
+  const isL1 = ts !== undefined && tierOf(ts) === "L1";
   const moves: PyDict[] = [];
   for (const text of texts) {
     const [meta, fields] = parseLetter(text);
@@ -304,7 +343,7 @@ export function routineMoves(texts: readonly string[]): [PyDict[], string | null
     const move = (type: string, to: string): PyDict =>
       dict(["reply_to", meta.get("msg-id") || "none"], ["fields", new Map(fields)], ["from_task", meta.get("task-id") ?? ""], ["type", type], ["suffix", to]);
     if (sender === OWNER && kind === "任务") {
-      moves.push(move("开工", "1-plan"));
+      moves.push(move("开工", isL1 ? "2-contract" : "1-plan"));
       continue;
     }
     if (sender === "jev-judge") continue;
@@ -323,7 +362,7 @@ export function routineMoves(texts: readonly string[]): [PyDict[], string | null
     } else if (suffix === "4-audit-pre" || suffix === "7-audit-post") {
       moves.push(move(suffix === "4-audit-pre" ? "开工" : "通过", "5-exec"));
     } else {
-      const next = ROUTINE_NEXT[suffix];
+      const next = (isL1 ? L1_ROUTINE_NEXT : ROUTINE_NEXT)[suffix];
       if (next === undefined) throw new PyCrash("KeyError", `'${suffix}'`);
       moves.push(move("开工", next));
     }
@@ -357,7 +396,7 @@ export function renderRoutineBrief(repo: string, ts: PyDict, move: PyDict): stri
   const contract = pyItem(ts, "contract");
   const sources: Record<string, string[]> = {
     站主的任务书: [`${tasks}/${task}/brief.md`],
-    规划报告: [`${tasks}/${task}-1-plan/report.md`],
+    规划报告: tierOf(ts) === "L1" ? [] : [`${tasks}/${task}-1-plan/report.md`],
     合同: pyTruthy(pyGet(contract, "md")) ? [str(pyItem(contract, "md"))] : [],
     基准测试: listOf(orList(pyGet(pyItem(ts, "oracle"), "files"))).map(str),
     战前门禁的报告: [`${tasks}/${task}-3-gate-pre/report.md`],
@@ -435,8 +474,9 @@ function listOf(value: PyValue): PyValue[] {
 /** 阶段状态表加事实与“内核此刻允许的下一步”。 */
 export function stageStatusTable(ts: PyDict): string {
   const task = str(pyItem(ts, "task"));
+  const isL1 = tierOf(ts) === "L1";
   const rows = ["| 阶段 | 工人 | 状态 | 备注 |", "|---|---|---|---|"];
-  for (const suffix of STAGE_ORDER) {
+  for (const suffix of activeStagesFor(ts)) {
     const stage = stageAt(ts, suffix);
     const note = pyGet(stage, "note");
     const noteText = pyTruthy(note) ? note : "";
@@ -448,15 +488,22 @@ export function stageStatusTable(ts: PyDict): string {
   const execution = pyItem(ts, "exec");
   const gatePost = pyItem(ts, "gate_post");
   const contractKey = pyGet(contract, "key");
+  const jevMode = jevModeOf(ts);
+  const jevLabel = jevMode === "off" ? "未启用" : jevMode === "gating" ? "启用（gating 模式）" : "启用";
   const facts = [
+    ...(isL1 ? [`- 档位：L1（轻量模式：${L1_STAGE_ORDER.join(" → ")}）`] : []),
     `- 合同：${pyTruthy(contractKey) ? str(contractKey) : "无"}（validate ${pyTruthy(pyGet(contract, "validated")) ? "通过" : "未通过/未写"}）`,
     `- 基准测试：${pyTruthy(pyGet(oracle, "locked")) ? `已锁定 ${strHead(pyItem(oracle, "sha"), 10)}` : "未锁定"}`,
     `- 一审：${orText(pyGet(pyItem(ts, "audit_pre"), "verdict"), "无")}；终审：${orText(pyGet(pyItem(ts, "audit_post"), "verdict"), "无")}`,
     `- 执行：${pyTruthy(pyGet(execution, "run_dir")) ? (pyTruthy(pyGet(execution, "check_ok")) ? "check 通过" : "check 未通过") : "未开始"}`,
     `- 战后门禁：${!pyTruthy(pyGet(gatePost, "ran")) ? "未开始" : pyTruthy(pyGet(gatePost, "ok")) ? "通过"
       : pyTruthy(pyGet(gatePost, "defects")) ? `候选有 ${pyLenValue(pyItem(gatePost, "defects"))} 处缺陷（门禁端举证），待终审裁定` : "未通过"}`,
-    `- JEV：${pyTruthy(pyGet(ts, "jev_enabled")) ? "启用" : "未启用"}`,
+    `- JEV：${jevLabel}`,
   ];
+  for (const jevStage of ["3j-jev", "6j-jev"] as const) {
+    const block = jevGatingBlock(ts, jevStage);
+    if (block !== null) facts.push(`- ${block}`);
+  }
   if (pyTruthy(pyGet(orDict(pyGet(ts, "external_facts")), "pending"))) {
     facts.push(`- 仓库外事实：${pyLenValue(pyItem(pyItem(ts, "external_facts"), "pending"))} 条待站主核实，核实之前不能开工合同端`);
   }

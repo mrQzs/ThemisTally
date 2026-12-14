@@ -123,11 +123,12 @@ export function workerFileProblem(path: string): string | null {
   return null;
 }
 
-/** 工人进程的环境：调度器的过滤之外，再去掉 TYPESAFE_API_KEY 与宿主会话变量。 */
+/** 工人进程的环境：调度器的过滤之外，再去掉 TYPESAFE_API_KEY、THEMIS_DECISIONS_API_KEY 与宿主会话变量。 */
 export function workerEnv(config: PyDict | null = null): Map<string, string> {
   const [env] = childEnv(config ?? new Map());
   for (const name of [...env.keys()]) {
-    if (name.toUpperCase() === "TYPESAFE_API_KEY" || WORKER_ENV_DROP.includes(name.toUpperCase())) env.delete(name);
+    const upper = name.toUpperCase();
+    if (upper === "TYPESAFE_API_KEY" || upper === "THEMIS_DECISIONS_API_KEY" || WORKER_ENV_DROP.includes(upper)) env.delete(name);
   }
   return env;
 }

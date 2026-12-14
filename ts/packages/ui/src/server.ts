@@ -3,6 +3,7 @@
 // 两倍）→ 写 owner.json 再读回来核对 → 写握手行（stdout 只此一行）→ 起生命周期（stdin EOF、空闲时限、信号）→ 等
 // 关停。关停只做一次，另设 3 秒看门狗强制退出。
 import { pidAlive } from "@themis/base/process";
+import { resolveGlobalConfigHome } from "@themis/config/global-store";
 import { EXIT_ERROR, EXIT_OK, type UiArgs, type UiIo } from "./main.ts";
 import { createApp, type App } from "./app.ts";
 import { errorResponse } from "./envelope.ts";
@@ -19,8 +20,12 @@ import { jobRoutes } from "./jobroutes.ts";
 import { secretEntryRoutes } from "./secretentry.ts";
 import { smokeRoutes } from "./smokeroutes.ts";
 import { hubRecheckRoutes } from "./hubrecheckroutes.ts";
+import { hubWorkflowRoutes } from "./hubworkflowroutes.ts";
 import { integrateRoutes } from "./integrateroutes.ts";
 import { writeRoutes } from "./writeroutes.ts";
+import { accountRoutes, ACCOUNT_KERNEL_ROUTE_NAMES, PkceSessionTable } from "./accountroutes.ts";
+import { matchRoutes, MATCH_KERNEL_ROUTE_NAMES } from "./matchroutes.ts";
+import { globalRoutes } from "./globalroutes.ts";
 import { findRoute, type Route } from "./routes.ts";
 import { ConfirmationTable } from "./confirmations.ts";
 import { OperationTable } from "./operations.ts";
@@ -87,7 +92,8 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     io.stderr.write("ERROR: 本机服务只能在 Bun 下运行\n");
     return EXIT_ERROR;
   }
-  const acquired = await acquireUiLock(args.repo, { pid: process.pid, pidAlive });
+  const configHome = args.configHome ?? resolveGlobalConfigHome();
+  const acquired = await acquireUiLock(args.repo, { pid: process.pid, pidAlive, configHome });
   if (!("lock" in acquired)) {
     io.stderr.write(`ERROR: ${busyMessage(acquired.busy)}\n`);
     return EXIT_ERROR;
@@ -126,11 +132,12 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
   // 第 2 片：19 条只读数据路由各起一个内核子进程；执行器、句柄表与临时根目录都归服务所有，关停时收干净
   const runner = new KernelRunner({
     repo: args.repo,
+    configHome,
     ...(overrides.commandPrefix === undefined ? {} : { commandPrefix: overrides.commandPrefix }),
     ...(overrides.maxConcurrent === undefined ? {} : { maxConcurrent: overrides.maxConcurrent }),
     ...(overrides.maxQueue === undefined ? {} : { maxQueue: overrides.maxQueue }),
   });
-  const readState: ReadRoutesState = { repo: args.repo, runner, cursors: new CursorTable(), transcript: args.transcript };
+  const readState: ReadRoutesState<string | null> = { repo: args.repo, configHome, runner, cursors: new CursorTable(), transcript: args.transcript };
   // 第 3 片：SSE 广播中枢与作业表。订阅算活动、空闲判定看它们；关停时先 hub.close() 再 runner.shutdown()
   const hub = new EventHub({
     repo: args.repo,
@@ -149,25 +156,48 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     ...(overrides.confirmationTtlMs === undefined ? {} : { ttlMs: overrides.confirmationTtlMs }),
   });
   const operations = new OperationTable();
-  // 四批 extraRoutes 合成一批交给 createApp：19 条读路由 + SSE + 作业 + 写路由 + 凭据录入（新路由不并进 readRoutes()）
+  const pkceSessions = new PkceSessionTable();
+  const writeState = { runner, confirmations, operations };
+  const accountKernelSet = new Set<string>(ACCOUNT_KERNEL_ROUTE_NAMES);
+  const matchKernelSet = new Set<string>(MATCH_KERNEL_ROUTE_NAMES);
+  const rRoutes = readRoutes(readState, timeouts);
+  const eRoutes = eventRoutes(hub);
+  const jRoutes = jobRoutes(runner, jobs, timeouts);
+  const accRoutes = accountRoutes({ configHome, runner, writeState, pkceSessions, writeTimeout: timeouts["api.write"] });
+  const mRoutes = matchRoutes({ runner, writeState, writeTimeout: timeouts["api.write"] });
+  const gRoutes = globalRoutes({ repo: args.repo, configHome });
+  const wRoutes = writeRoutes(writeState, timeouts);
+  const secRoutes = secretEntryRoutes(runner, jobs, timeouts);
+  const smkRoutes = smokeRoutes(runner, jobs, timeouts);
+  const recheckRoutes = hubRecheckRoutes({ runner, confirmations, jobs }, timeouts);
+  const workflowRoutes = hubWorkflowRoutes({ repo: args.repo, runner, jobs }, timeouts);
+  const intRoutes = integrateRoutes(runner, jobs, timeouts);
+  // 合成全部路由交给 createApp（新路由不并进 readRoutes()）
   const extraRoutes = [
-    ...readRoutes(readState, timeouts),
-    ...eventRoutes(hub),
-    ...jobRoutes(runner, jobs, timeouts),
-    ...writeRoutes({ runner, confirmations, operations }, timeouts),
-    ...secretEntryRoutes(runner, jobs, timeouts),
-    ...smokeRoutes(runner, jobs, timeouts),
-    ...hubRecheckRoutes({ runner, confirmations, jobs }, timeouts),
-    ...integrateRoutes(runner, jobs, timeouts),
+    ...rRoutes,
+    ...eRoutes,
+    ...jRoutes,
+    ...accRoutes,
+    ...mRoutes,
+    ...gRoutes,
+    ...wRoutes,
+    ...secRoutes,
+    ...smkRoutes,
+    ...recheckRoutes,
+    ...workflowRoutes,
+    ...intRoutes,
   ];
-  // 读路由、写路由与凭据录入这三批由内核子进程应答、可能跑满路由时限：为它们放宽这一条连接的空闲超时（同一批路由再建一份只作判定用）
+  // 读路由、写路由、凭据录入与新增内核备份路由由内核子进程应答、可能跑满路由时限：为它们放宽这一条连接的空闲超时
   kernelAnsweredRoutes = [
-    ...readRoutes(readState, timeouts),
-    ...writeRoutes({ runner, confirmations, operations }, timeouts),
-    ...secretEntryRoutes(runner, jobs, timeouts),
-    ...smokeRoutes(runner, jobs, timeouts),
-    ...hubRecheckRoutes({ runner, confirmations, jobs }, timeouts),
-    ...integrateRoutes(runner, jobs, timeouts),
+    ...rRoutes,
+    ...wRoutes,
+    ...secRoutes,
+    ...smkRoutes,
+    ...recheckRoutes,
+    ...workflowRoutes,
+    ...intRoutes,
+    ...accRoutes.filter((route) => accountKernelSet.has(route.name)),
+    ...mRoutes.filter((route) => matchKernelSet.has(route.name)),
   ];
   const appOptions = {
     port: running.port,
@@ -178,8 +208,8 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     ...(overrides.nonceTtlMs === undefined ? {} : { nonceTtlMs: overrides.nonceTtlMs }),
   };
   const timer = new IdleTimer(idleMs(args.idle_timeout), () => {
-    // 空闲判定：inflight 为 0、hub 订阅者为 0、作业表里没有在等或在跑的作业、操作表里没有在跑或排队中的写，四者都满足才退出
-    if (app === null || app.inflight() > 0 || hub.subscribers > 0 || jobs.active() > 0 || operations.active() > 0) timer.touch();
+    // 空闲判定：inflight 为 0、hub 订阅者为 0、作业表里没有在等或在跑的作业、操作表里没有在跑或排队中的写、没有等待中的 PKCE 会话
+    if (app === null || app.inflight() > 0 || hub.subscribers > 0 || jobs.active() > 0 || operations.active() > 0 || pkceSessions.active() > 0) timer.touch();
     else shutdown(EXIT_OK);
   });
   app = createApp(appOptions);
@@ -240,8 +270,9 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     }
     timer.stop();
     stopStdin();
-    // 先关 hub（关全部流、清全部定时器、中止在跑的 status），再 runner.shutdown()（A12：空闲退出走同一条路）
+    // 先关 hub（关全部流、清全部定时器、中止在跑的 status），再关 PKCE 环回会话，再 runner.shutdown()（A12：空闲退出走同一条路）
     hub.close();
+    void pkceSessions.closeAll().catch(() => undefined);
     // 取消在跑的内核子进程、清空队列、删掉临时根目录（看门狗 3 秒兜底，不拖住外壳）
     void runner.shutdown().catch(() => undefined);
     lock.release();

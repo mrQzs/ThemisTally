@@ -82,17 +82,18 @@ export async function cmdSmoke(args: SmokeArgs, out: PyOut): Promise<number> {
   const results: PyDict[] = [];
   let allOk = true;
 
+  const isWin = process.platform === "win32";
   const preflightProblems: string[] = [];
   if (rtCode !== 0) preflightProblems.push(`quizs runtime 失败（退出码 ${rtCode}）：${runtimeText}`);
-  if (native === null) preflightProblems.push("找不到 worktree-runner.exe / worktree-fs.exe");
-  else if (native.brokerPipeExe === null) preflightProblems.push("找不到 broker-pipe.exe");
+  if (isWin && native === null) preflightProblems.push("找不到 worktree-runner.exe / worktree-fs.exe");
+  else if (isWin && native !== null && native.brokerPipeExe === null) preflightProblems.push("找不到 broker-pipe.exe");
   if (!Object.hasOwn(QUIZS_PROFILE_IDS, args.provider)) {
     preflightProblems.push(`Quizs 不支持提供方 ${args.provider}`);
   }
   const [live, liveErr] = quizsLiveFiles(mailbox, args.provider);
   if (live === null) preflightProblems.push(liveErr ?? `缺少 ${args.provider} 的 live 文件与凭据`);
 
-  if (preflightProblems.length > 0 || native === null || live === null) {
+  if (preflightProblems.length > 0 || (isWin && native === null) || live === null) {
     allOk = false;
     results.push(
       new Map<string, PyValue>([
@@ -124,9 +125,8 @@ export async function cmdSmoke(args: SmokeArgs, out: PyOut): Promise<number> {
       dbPath: purePathStr(workspace, "control.db"),
       stateDir: purePathStr(workspace, "broker"),
       quizsCommand: quizsCmd,
-      worktreeRunnerExe: native.worktreeRunnerExe,
-      worktreeFsExe: native.worktreeFsExe,
-      ...(native.brokerPipeExe ? { brokerPipeExe: native.brokerPipeExe } : {}),
+      ...(native ? { worktreeRunnerExe: native.worktreeRunnerExe, worktreeFsExe: native.worktreeFsExe } : {}),
+      ...(native?.brokerPipeExe ? { brokerPipeExe: native.brokerPipeExe } : {}),
       importLegacy: false,
     });
     try {

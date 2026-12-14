@@ -124,7 +124,8 @@ describe("读路由 GET /api/v1/hub/roles（fake-kernel.mjs 演 config hub show 
     // 合格的枚举、绑定名、ID 与 null 原样返回
     expect(posts[0]?.["post"]).toBe("coordinator");
     expect(posts[0]?.["adapter"]).toBe("quizs");
-    expect(posts[0]?.["allowed_adapters"]).toEqual(["quizs", "pi"]);
+    // IT-02: "pi" 已从 HUB_ADAPTER_ENUM 移除，白名单应将其遮成 <redacted>
+    expect(posts[0]?.["allowed_adapters"]).toEqual(["quizs", "<redacted>"]);
     expect(posts[0]?.["profile"]).toBeNull(); // 缺省行 profile 恒为 null
     expect(posts[0]?.["runtime"]).toBeNull();
     expect((posts[0]?.["fallback"] as Record<string, unknown>)["provider"]).toBe("dsf");

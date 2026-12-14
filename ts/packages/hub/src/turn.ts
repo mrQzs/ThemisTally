@@ -16,8 +16,10 @@ import { pyWinErrorMessage } from "@themis/base/supervise";
 import { pyEq } from "@themis/base/pyvalue";
 import { writeJson } from "@themis/dispatcher/evidence";
 import { configWithBytes } from "@themis/dispatcher/kernel-config";
-import { buildQuizsProviderBundle, buildQuizsRunnerProfiles, quizsNativeExecutables } from "@themis/dispatcher/quizs";
+import { buildQuizsProviderBundle, buildQuizsRunnerProfiles, isSubscriptionRouteProvider, quizsNativeExecutables } from "@themis/dispatcher/quizs";
 import { DispatchError, Repo } from "@themis/dispatcher/repo";
+import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS } from "@themis/quizs-base/permits";
+import { SUBSCRIPTION_ROUTES, type SubscriptionProviderId, isSubscriptionProviderId } from "@themis/quizs-providers/subscription-routes";
 import { sessionCutShort, turnCostUsd } from "./audit.ts";
 import { hubBindings } from "./bindings.ts";
 import {
@@ -667,24 +669,56 @@ export class TurnRunner {
       failBlocked(blocked);
     } else {
       const quizsCmd = resolveQuizsCommand();
+      const isWin32 = process.platform === "win32";
       const native = quizsNativeExecutables(quizsCmd);
-      if (native === null) {
+      if (isWin32 && native === null) {
         failBlocked("找不到 Quizs 原生组件（worktree-runner.exe、worktree-fs.exe）");
-      } else if (native.brokerPipeExe === null) {
+      } else if (isWin32 && native !== null && native.brokerPipeExe === null) {
         failBlocked("找不到 broker-pipe.exe，Broker IPC 无法启动");
       } else {
         const provider = spec.provider ?? "deepseek";
-        const [live, liveErr] = quizsLiveFiles(this.hub.root, provider);
-        if (live === null) {
-          failBlocked(liveErr ?? `找不到 ${provider} 的 live 文件`);
-        } else {
-          const startMs = Date.now();
-          const [plan, planErr] = quizsLivePlan(live.get("--live-plan") as string);
-          if (plan === null) throw new HubError(planErr ?? "", EXIT_BLOCKED);
+        const account = (spec as { readonly account?: string | undefined }).account ?? null;
+        const isSub = isSubscriptionRouteProvider(provider, account);
+        let turnPlanObj: Record<string, unknown> | null = null;
+        let providerBundle: ReturnType<typeof buildQuizsProviderBundle> | null = null;
+
+        if (isSub) {
+          const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+          const route = SUBSCRIPTION_ROUTES[subProvider];
+          const accountId = typeof account === "string" && account.trim().length > 0 ? account.trim() : `${subProvider}-default`;
           const turnPlanPath = join(turnDir, QUIZS_TURN_PLAN);
-          writeJson(turnPlanPath, new Map([...plan, ["plan_id", `${pyGet(plan, "plan_id") as string}.${purePathName(turnDir)}`]]));
-          const turnPlanObj = JSON.parse(readFileSync(turnPlanPath, "utf8")) as Record<string, unknown>;
-          const providerBundle = buildQuizsProviderBundle(this.hub.root, provider, live, turnPlanObj);
+          const turnPlanMap = new Map<string, PyValue>([
+            ["schema_version", "quizs.live-plan.v1"],
+            ["plan_id", `sub.${subProvider}.${accountId}.${purePathName(turnDir)}`],
+            ["purpose", "qualified"],
+            ["endpoint", route.endpoint],
+            ["model", spec.model ?? route.defaultModels[0]!],
+            ["credential_ref", `quizs:account:${accountId}`],
+            ["turn_timeout_ms", BigInt((spec.timeout ?? 1800) * 1000)],
+            ["queue_timeout_ms", BigInt(DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS)],
+          ]);
+          writeJson(turnPlanPath, turnPlanMap);
+          turnPlanObj = JSON.parse(readFileSync(turnPlanPath, "utf8")) as Record<string, unknown>;
+          providerBundle = buildQuizsProviderBundle(this.hub.root, subProvider, null, turnPlanObj, {
+            account: accountId,
+            model: spec.model ?? null,
+          });
+        } else {
+          const [live, liveErr] = quizsLiveFiles(this.hub.root, provider);
+          if (live === null) {
+            failBlocked(liveErr ?? `找不到 ${provider} 的 live 文件`);
+          } else {
+            const [plan, planErr] = quizsLivePlan(live.get("--live-plan") as string);
+            if (plan === null) throw new HubError(planErr ?? "", EXIT_BLOCKED);
+            const turnPlanPath = join(turnDir, QUIZS_TURN_PLAN);
+            writeJson(turnPlanPath, new Map([...plan, ["plan_id", `${pyGet(plan, "plan_id") as string}.${purePathName(turnDir)}`]]));
+            turnPlanObj = JSON.parse(readFileSync(turnPlanPath, "utf8")) as Record<string, unknown>;
+            providerBundle = buildQuizsProviderBundle(this.hub.root, provider, live, turnPlanObj);
+          }
+        }
+
+        if (providerBundle !== null) {
+          const startMs = Date.now();
           const draftDir = join(turnDir, "draft");
           const inputsDir = inputs ?? join(turnDir, "empty-inputs");
           const buildDir = join(turnDir, "build");
@@ -710,10 +744,16 @@ export class TurnRunner {
           const kernel = await BrokerKernel.open({
             repoRoot: this.hub.repo,
             quizsCommand: quizsCmd,
-            worktreeRunnerExe: native.worktreeRunnerExe,
-            worktreeFsExe: native.worktreeFsExe,
-            brokerPipeExe: native.brokerPipeExe,
+            ...(isWin32 && native !== null
+              ? {
+                  worktreeRunnerExe: native.worktreeRunnerExe,
+                  worktreeFsExe: native.worktreeFsExe,
+                  ...(native.brokerPipeExe !== null ? { brokerPipeExe: native.brokerPipeExe } : {}),
+                }
+              : {}),
             hubSchemasDir: SCHEMA_DIR,
+            importLegacy: false,
+            rebuildLegacyMailboxProjections: false,
           });
           let outcome: Awaited<ReturnType<BrokerKernel["launchWorker"]>> | null = null;
           let launchErr: string | null = null;
@@ -723,12 +763,8 @@ export class TurnRunner {
           let stdoutText = "";
           let stderrText = "";
           try {
-            const existingTask = kernel.ensureTask({ taskId: sessionKey, phase: mapped.phase });
-            if (existingTask.status === "WAITING_INPUT" || existingTask.status === "BLOCKED") {
-              kernel.controlDb.db
-                .prepare("UPDATE tasks SET status = 'READY', state_version = state_version + 1, updated_at = ? WHERE task_id = ? AND state_version = ?")
-                .run(utcNow(), sessionKey, existingTask.state_version);
-            }
+            kernel.ensureTask({ taskId: sessionKey, phase: mapped.phase });
+            kernel.reopenTaskIfWaitingOrBlocked(sessionKey, "hub-turn-runner");
             const depsDir = existsSync(join(where, "node_modules"))
               ? join(where, "node_modules")
               : existsSync(join(where, "ts", "node_modules"))
@@ -774,14 +810,13 @@ export class TurnRunner {
               copyFileSync(brokerStdout, outPath);
               stdoutText = readFileSync(brokerStdout, "utf8");
             }
-            const callRows = kernel.controlDb.db
-              .prepare("SELECT tool_name, COUNT(*) AS cnt FROM tool_calls WHERE attempt_id = ? GROUP BY tool_name")
-              .all(outcome.attemptId) as Array<{ tool_name: string; cnt: number }>;
-            for (const row of callRows) toolCalls.set(row.tool_name, BigInt(row.cnt));
+            const toolRows = kernel.controlDb.listAttemptToolCalls(outcome.attemptId);
+            for (const row of toolRows) {
+              const prev = (toolCalls.get(row.tool_name) as bigint | undefined) ?? 0n;
+              toolCalls.set(row.tool_name, prev + 1n);
+            }
             if (outcome.finalized) {
-              const outboxRow = kernel.controlDb.db
-                .prepare("SELECT body_json FROM outbox WHERE attempt_id = ? AND is_terminal = 1 ORDER BY created_at DESC LIMIT 1")
-                .get(outcome.attemptId) as { body_json: string } | undefined;
+              const outboxRow = kernel.controlDb.getTerminalOutboxMessage(outcome.attemptId);
               deliveredPayload = readDraftDeliverable(mapped.v2Role, draftDir, outboxRow?.body_json ?? null, where);
               if (mapped.v2Role === "auditor" && deliveredPayload === null) {
                 let isDeliveryMail = true;

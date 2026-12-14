@@ -165,7 +165,7 @@ export function createShellStub(scenario: string): ShellStub {
   };
 
   const startService = (repo: string): Promise<void> => {
-    if (!state.settings.repos.some((r) => r.id === repo)) {
+    if (repo !== '__global__' && !state.settings.repos.some((r) => r.id === repo)) {
       return Promise.reject(new Error('repo 不在列表里'));
     }
     const svc = state.service;

@@ -43,6 +43,27 @@ const V2_TOOL_DEFS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: 'fs_search',
+    effect: 'read',
+    description:
+      'Search UTF-8 text files under an authorized logical root (src/, inputs/, deps/, build/, tmp/, draft/) using regex or literal matching with optional glob filter and bounded context lines.',
+    schema: {
+      $schema: JSON_SCHEMA_DIALECT,
+      type: 'object',
+      additionalProperties: false,
+      required: ['pattern'],
+      properties: {
+        pattern: { type: 'string', minLength: 1, maxLength: 4096 },
+        path: { type: 'string', minLength: 1, maxLength: 1024 },
+        glob: { type: 'string', minLength: 1, maxLength: 256 },
+        literal: { type: 'boolean' },
+        ignore_case: { type: 'boolean' },
+        context: { type: 'integer', minimum: 0, maximum: 20 },
+        limit: { type: 'integer', minimum: 1, maximum: 1000 },
+      },
+    },
+  },
+  {
     name: 'fs_write',
     effect: 'write',
     description: 'Create, replace, or delete a regular file under an authorized writable logical root with SHA-256 and generation CAS.',

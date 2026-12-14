@@ -13,6 +13,9 @@ export const JOB_ID_RE = /^[A-Za-z0-9_-]{43}$/u;
 /** 六个作业 kind（A6/A7 的现成内核写法）。 */
 export type JobKind = "doctor" | "doctor-record" | "runtime-scan" | "runtime-probe" | "models" | "search";
 
+/** 作业表支持的全部 kind（含不并进 JOB_KINDS 四张表的扩展长作业）。 */
+export type ExtendedJobKind = JobKind | "secret-entry" | "smoke" | "hub-recheck" | "integrate-preview" | "hub-run" | "integrate";
+
 /** 作业状态：queued → running → 四种终态之一，每步只走一次。 */
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out";
 
@@ -30,8 +33,8 @@ export function isTerminal(state: JobState): boolean {
 /** 一条作业的内部记录（暴露给界面的只是 jobView 投影出的八键对象，controller 与 argv 不出去）。 */
 export interface JobRecord {
   readonly id: string;
-  /** 六个作业 kind，加上凭据录入作业（不并进 JOB_KINDS 四张表）。 */
-  readonly kind: JobKind | "secret-entry" | "smoke" | "hub-recheck" | "integrate-preview";
+  /** 六个作业 kind，加上扩展作业（不并进 JOB_KINDS 四张表）。 */
+  readonly kind: ExtendedJobKind;
   readonly argv: readonly string[];
   readonly timeoutSeconds: number;
   readonly created_ms: number;
@@ -78,7 +81,7 @@ export class JobTable {
    * 建一个作业（state=queued）。满了先淘汰最早结束的终态作业；没有可淘汰的终态作业时返回 null（调用方回 503 带
    * Retry-After）。实际上在等加在跑的作业最多只有执行器的 4 加 16 个，100 个满表时总有终态的可以淘汰。
    */
-  create(kind: JobKind | "secret-entry" | "smoke" | "hub-recheck" | "integrate-preview", argv: readonly string[], timeoutSeconds: number, now: number): JobRecord | null {
+  create(kind: ExtendedJobKind, argv: readonly string[], timeoutSeconds: number, now: number): JobRecord | null {
     if (this.records.size >= MAX_JOBS && !this.evictOldestTerminal()) return null;
     const id = newJobId();
     const record: JobRecord = {
@@ -106,7 +109,7 @@ export class JobTable {
   }
 
   /** 第一个同 kind 且未终态的作业；没有则 null。 */
-  findActive(kind: JobKind | "secret-entry" | "smoke"): JobRecord | null {
+  findActive(kind: ExtendedJobKind): JobRecord | null {
     for (const record of this.records.values()) {
       if (record.kind === kind && !TERMINAL.has(record.state)) return record;
     }
@@ -114,7 +117,7 @@ export class JobTable {
   }
 
   /** 第一个同 kind、未终态且 argv 含 --task=<task> 的作业；没有则 null。 */
-  findActiveTask(kind: JobKind | "secret-entry" | "smoke" | "hub-recheck", task: string): JobRecord | null {
+  findActiveTask(kind: ExtendedJobKind, task: string): JobRecord | null {
     for (const record of this.records.values()) {
       if (record.kind === kind && !TERMINAL.has(record.state) && record.argv.includes(`--task=${task}`)) return record;
     }
@@ -122,7 +125,7 @@ export class JobTable {
   }
 
   /** 第一个同 kind、未终态且 argv 含 <task>/<attempt> 的作业；没有则 null。 */
-  findActiveAttempt(kind: JobKind | "secret-entry" | "smoke" | "hub-recheck" | "integrate-preview", run: string): JobRecord | null {
+  findActiveAttempt(kind: ExtendedJobKind, run: string): JobRecord | null {
     for (const record of this.records.values()) {
       if (record.kind === kind && !TERMINAL.has(record.state) && record.argv.includes(run)) return record;
     }

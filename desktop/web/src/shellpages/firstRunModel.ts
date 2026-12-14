@@ -60,6 +60,7 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
   // 否则看 currentRepo 与 currentRepoCheck。
   let step1: StepModel;
   let repoToStart: string | null = null;
+  const isGlobalService = state.service.kind !== 'idle' && state.service.repo === '__global__';
   const repoPick = picks.repo;
   if (repoPick && repoPick.kind === 'saved') {
     step1 = { status: 'pass', value: repoPick.path, live: false, dimmed: false };
@@ -70,7 +71,10 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
   } else {
     const cur = state.settings.currentRepo;
     const curRepo = state.settings.repos.find((r) => r.id === cur);
-    if (!cur) {
+    if (!cur && isGlobalService) {
+      step1 = { status: 'pass', value: '全局配置模式（暂不绑定仓库）', live: false, dimmed: false, action: 'change' };
+      repoToStart = '__global__';
+    } else if (!cur) {
       step1 = { status: 'wait', value: '还没有选择仓库', live: false, dimmed: false, action: 'choose' };
     } else if (state.currentRepoCheck === 'ok') {
       step1 = { status: 'pass', value: curRepo?.path ?? '', live: false, dimmed: false, action: 'change' };
@@ -94,6 +98,8 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
     steps.push({ status: 'wait', value: '等待上一步', live: false, dimmed: true });
   } else if (state.python.status === 'ok') {
     steps.push({ status: 'pass', value: state.python.version, live: false, dimmed: false });
+  } else if (isGlobalService) {
+    steps.push({ status: 'pass', value: '全局模式就绪', live: false, dimmed: false });
   } else {
     const pyPick = picks.python;
     const path = pyPick && pyPick.kind === 'rejected' ? pyPick.path : undefined;
@@ -112,6 +118,8 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
   } else if (state.kit.status === 'ok') {
     const src = state.kit.source === 'repo' ? '仓库里装好的' : '外部目录';
     steps.push({ status: 'pass', value: `${state.kit.version}（${src}）`, live: false, dimmed: false });
+  } else if (isGlobalService) {
+    steps.push({ status: 'pass', value: '全局模式就绪', live: false, dimmed: false });
   } else {
     const kitPick = picks.kit;
     const path = kitPick && kitPick.kind === 'rejected' ? kitPick.path : undefined;

@@ -2,7 +2,7 @@
 // preset list|show|save|use|diff|remove。写入都经写入事务（配置锁、整份校验、D8 的确认、历史与审计）；读命令先整份校验，
 // 不合法就只报错误。输出照 Python 的 print 与 "%-Ns" 逐字。runtime scan|probe、models、doctor 在 roles-probe（第 ③d 片）。
 // 找仓库（kit_config._repo）放在 Python 调它的那一步：参数错与“不在 Git 仓库里”同时出现时，先报哪一个照 Python。
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { type PyOut, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyOSError, PyUnicodeDecodeError, pyDecodeUtf8, pyReadBytes } from "@themis/base/pyio";
 import { type PyDict, PyJsonError, type PyValue, dumps, loads } from "@themis/base/pyjson";
@@ -13,6 +13,17 @@ import { TASK_ID_RE, secretLikePaths } from "@themis/base/secrets";
 import { DEFAULT_THINKING, allowedExecutorCheck, executorClass, loadBindingRecord } from "@themis/dispatcher/executor";
 import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { joinPath } from "./decisions.ts";
+import { resolveTargetForCommand } from "./commands.ts";
+import { isGlobalRepo, resolveGlobalConfigHome } from "./global-store.ts";
+import {
+  DEFAULT_MATCH_ANSWERS,
+  MATCH_QUESTIONNAIRE,
+  type MatchAnswers,
+  applyMatchRecommendationsToConfig,
+  extractCandidateProfilesFromConfig,
+  parseMatchAnswers,
+  recommendModels,
+} from "./matcher.ts";
 import { HUB_TASK_RE, bindingTuple, effectiveBinding, hubLastTurn, hubStatusTasks, hubTaskLetters, hubUnread } from "./roles-binding.ts";
 import {
   ADAPTERS, HUB_BINDING_KEYS, HUB_DEFAULTS, HUB_POSTS, HUB_POST_ADAPTERS, HUB_RECIPIENTS, HUB_STAGES, HUB_TURN_LIMITS, QUIZS_TURN_BUDGETS, QUIZS_VIEW_BUDGETS, QUIZS_VIEW_POSTS,
@@ -28,6 +39,7 @@ import { ConfigError, loadConfig, validateConfig } from "./validate.ts";
 export interface RolesArgs {
   readonly command: readonly string[];
   readonly repo?: string | null;
+  readonly global?: boolean;
   readonly json?: boolean;
   readonly yes?: boolean;
   readonly force?: boolean;
@@ -39,8 +51,14 @@ export interface RolesArgs {
   readonly model?: string | null;
   readonly thinking?: string | null;
   readonly credential_env?: string[] | null;
+  readonly account?: string | null;
   readonly role?: string;
   readonly target?: string;
+  /** role match / role apply-all options */
+  readonly answers?: string | null;
+  readonly scope?: string | null;
+  readonly include_all_dispatcher?: boolean;
+  readonly apply?: boolean;
   /** hub set|unset 的岗位、profile 与替补 */
   readonly post?: string;
   readonly profile?: string;
@@ -234,7 +252,7 @@ function runtimeAdd(env: RolesEnv): number {
     out.print(`${changed ? "已登记" : "没有变化："} runtime ${runtimeId}（adapter ${adapter}）`);
     if (command !== null) {
       writeLocal(ctx.repo, open, runtimeId, command);
-      out.print(`命令写进了 ${LOCAL_REL}（本机文件，不进提交）`);
+      out.print(`命令写进了 ${isGlobalRepo(ctx.repo) ? LOCAL_NAME : LOCAL_REL}（本机文件，不进提交）`);
     }
   });
   return EXIT_OK;
@@ -259,15 +277,16 @@ function runtimeRemove(env: RolesEnv): number {
     txn.publish(config);
     out.print(`已删除 runtime ${runtimeId}`);
     let exists: boolean;
+    const localLabel = isGlobalRepo(ctx.repo) ? LOCAL_NAME : LOCAL_REL;
     try {
       exists = lexists(joinPath(ctx.repo.agentDir, LOCAL_NAME));
     } catch (error) {
-      throw new ConfigError(`${LOCAL_REL} 看不了（${pyLstatStrerror(error)}）：其中 ${runtimeId} 的命令没有删`);
+      throw new ConfigError(`${localLabel} 看不了（${pyLstatStrerror(error)}）：其中 ${runtimeId} 的命令没有删`);
     }
     if (!exists) return;
     const { commands, errors } = readLocal(ctx.repo, config);
     if (errors.length) throw new ConfigError(`${errors.join("；")}：其中 ${runtimeId} 的命令没有删`);
-    if (commands?.has(runtimeId) && writeLocal(ctx.repo, open, runtimeId, null)) out.print(`也删去了 ${LOCAL_REL} 里的命令`);
+    if (commands?.has(runtimeId) && writeLocal(ctx.repo, open, runtimeId, null)) out.print(`也删去了 ${localLabel} 里的命令`);
   });
   return EXIT_OK;
 }
@@ -299,6 +318,7 @@ function profileShow(env: RolesEnv): number {
       ["model", model.get("id") ?? null],
       ["options", options],
       ["credential_env", spec.has("credential_env") ? (spec.get("credential_env") as PyValue) : []],
+      ["account", spec.get("account") ?? null],
     ]);
   });
   if (env.args.json) return printJson(env.out, new Map([["profiles", rows]]));
@@ -308,9 +328,10 @@ function profileShow(env: RolesEnv): number {
     const adapter = row.get("adapter") as string | null;
     const thinking = options.has("thinking") ? (options.get("thinking") as PyValue) : adapter === "quizs" ? DEFAULT_THINKING : null;
     const credentials = (row.get("credential_env") as PyValue[]).map((name) => text(name)).join("、");
+    const account = row.get("account");
     env.out.print(
       `${padRight(text(row.get("id")), 16)} runtime ${text(row.get("runtime"))}（${adapter || "未登记"}）  ${text(row.get("provider"))}/${text(row.get("model"))}` +
-        `${pyTruthy(thinking) ? ` · thinking ${text(thinking)}` : ""}  凭据变量 ${credentials || "无"}`,
+        `${pyTruthy(thinking) ? ` · thinking ${text(thinking)}` : ""}${typeof account === "string" && account ? ` · 账号 ${account}` : ""}  凭据变量 ${credentials || "无"}`,
     );
   }
   return EXIT_OK;
@@ -332,6 +353,7 @@ function profileAdd(env: RolesEnv): number {
     ]);
     if (args.thinking != null) spec.set("options", new Map([["thinking", args.thinking]]));
     if (args.credential_env?.length) spec.set("credential_env", [...args.credential_env]);
+    if (args.account != null && args.account !== "") spec.set("account", args.account);
     profiles.set(profileId, spec);
     config.set("profiles", profiles);
     txn.publish(config); // 整份校验（D1）；不运行任何 CLI（M9）
@@ -342,8 +364,8 @@ function profileAdd(env: RolesEnv): number {
 
 function profileEdit(env: RolesEnv): number {
   const { args, out } = env;
-  if (args.model == null && args.thinking == null && args.credential_env == null && args.runtime == null) {
-    throw new ConfigError("profile edit 至少给一项：--model、--thinking、--credential-env 或 --runtime", EXIT_USAGE);
+  if (args.model == null && args.thinking == null && args.credential_env == null && args.runtime == null && args.account == null) {
+    throw new ConfigError("profile edit 至少给一项：--model、--thinking、--credential-env、--runtime 或 --account", EXIT_USAGE);
   }
   const ctx = env.open();
   const profileId = args.profile_id as string;
@@ -364,6 +386,10 @@ function profileEdit(env: RolesEnv): number {
       spec.set("options", options);
     }
     if (args.credential_env != null) spec.set("credential_env", [...args.credential_env]);
+    if (args.account !== undefined && args.account !== null) {
+      if (args.account === "") spec.delete("account");
+      else spec.set("account", args.account);
+    }
     profiles.set(profileId, spec);
     config.set("profiles", profiles);
     return txn.publish(config); // 非法的修改整份校验不过，不写（M4）；改变生效绑定时按 D8 要确认
@@ -433,13 +459,14 @@ export function roleRows(config: PyDict): PyDict[] {
       ["differs_from_preset", presetRoles.has(role) && !pyEq(presetRoles.get(role) ?? null, explicit.get(role) ?? null)],
     ]);
     if (binding !== null && binding.get("mode") === "headless") {
-      const [, profileId, runtime, adapter, provider, model, thinking] = bindingTuple(config, role) as (string | null)[];
+      const [, profileId, runtime, adapter, provider, model, thinking, account] = bindingTuple(config, role) as (string | null)[];
       row.set("profile", profileId ?? null);
       row.set("runtime", runtime ?? null);
       row.set("adapter", adapter ?? null);
       row.set("provider", provider ?? null);
       row.set("model", model ?? null);
       row.set("thinking", thinking ?? null);
+      row.set("account", account ?? null);
       row.set("connected", adapter != null && Boolean(ADAPTERS[adapter]?.headless_roles.includes(role)));
     }
     return row;
@@ -569,6 +596,7 @@ export function hubRows(config: PyDict, agentDir: string): PyDict[] {
       ]));
       row.set("profile", null);
       row.set("runtime", null);
+      row.set("account", null);
     }
     row.set("turn", hubTurn(post, row.get("adapter") ?? null));
     row.set("last_turn", hubLastTurn(agentDir, post));
@@ -614,7 +642,9 @@ const HUB_STATUS_SCHEMA = "hub-status.v1";
 
 /** kit_roles._hub_status（r3 第 218 轮）：hub 的主任务、各阶段与各收件人的未读；只读信箱的 state.json 与各 new/ 目录，不读配置、不拿锁。 */
 function hubStatus(env: RolesEnv): number {
-  const agentDir = env.open().repo.agentDir;
+  const ctx = env.open();
+  if (isGlobalRepo(ctx.repo)) throw new ConfigError("hub status 仅在 Git 仓库中可用（当前为全局配置模式）", EXIT_USAGE);
+  const agentDir = ctx.repo.agentDir;
   const [tasks, problem] = hubStatusTasks(agentDir);
   if (problem !== null) throw new ConfigError(problem);
   const unread = hubUnread(agentDir);
@@ -644,6 +674,7 @@ const HUB_LAST_RE = /^[0-9]+$/u;
  */
 function hubLetterList(env: RolesEnv): number {
   const { task, to, last } = hubLettersArgs(env.args);
+  if (resolveTargetForCommand(env.args).mode === "global") throw new ConfigError("hub letters 仅在 Git 仓库中可用（当前为全局配置模式）", EXIT_USAGE);
   const agentDir = env.open().repo.agentDir;
   if (to !== null) return hubInbox(env, agentDir, to, task, last);
   const letters = hubTaskLetters(agentDir, HUB_RECIPIENTS, task);
@@ -678,7 +709,9 @@ function hubInbox(env: RolesEnv, agentDir: string, to: string, task: string | nu
  * execMetrics，--json 交 hubMetrics 的汇总，文字照 printMetrics 的表，不另写一份；只读回合记录与账本，不读配置、不拿锁。
  */
 function hubMetrics(env: RolesEnv): number {
-  const root = env.open().repo.root;
+  const ctx = env.open();
+  if (isGlobalRepo(ctx.repo)) throw new ConfigError("hub metrics 仅在 Git 仓库中可用（当前为全局配置模式）", EXIT_USAGE);
+  const root = ctx.repo.root;
   if (env.hubMetrics === null) throw new ConfigError("内部错误：启动器没有交来 hub 的回合统计（config hub metrics）");
   if (env.args.json) return printJson(env.out, env.hubMetrics.summary(root));
   env.hubMetrics.table(root, env.out);
@@ -697,7 +730,9 @@ function hubTurns(env: RolesEnv): number {
   if (!HUB_TURNS_TASK_RE.test(task)) throw new ConfigError(`任务号要是 T 加 3 到 6 位数字，或者再接一个阶段（例如 T087-3-gate-pre）：${task}`, EXIT_USAGE);
   const last = env.args.last ?? null;
   const count = last === null ? null : hubLastArg(last);
-  const repoRoot = env.open().repo.root;
+  const ctx = env.open();
+  if (isGlobalRepo(ctx.repo)) throw new ConfigError("hub turns 仅在 Git 仓库中可用（当前为全局配置模式）", EXIT_USAGE);
+  const repoRoot = ctx.repo.root;
   if (env.hubMetrics === null) throw new ConfigError("内部错误：启动器没有交来 hub 的回合统计（config hub turns）");
   const payload = env.hubMetrics.turns(repoRoot, task, count);
   if (env.args.json) return printJson(env.out, payload);
@@ -715,7 +750,9 @@ function hubReportsCommand(env: RolesEnv): number {
   if (stage !== null && !hubReportStages(task).includes(stage)) {
     throw new ConfigError(`--stage 要是 ${task} 的一个阶段的全名，例如 ${task}-6-gate-post：${stage}`, EXIT_USAGE);
   }
-  const { repo } = env.open();
+  const ctx = env.open();
+  if (isGlobalRepo(ctx.repo)) throw new ConfigError("hub reports 仅在 Git 仓库中可用（当前为全局配置模式）", EXIT_USAGE);
+  const { repo } = ctx;
   if (!hubReportsExist(repo.agentDir, task)) throw new ConfigError(`信箱里没有主任务 ${task} 的目录（tasks/${task} 与它的九个阶段都不在）`, EXIT_USAGE);
   const payload = hubReports(repo.root, repo.agentDir, task, stage);
   if (env.args.json) return printJson(env.out, payload);
@@ -776,8 +813,13 @@ function hubWarnings(config: PyDict, post: string): string[] {
   if (post !== "contract" && post !== "audit") return [];
   const contract = hubSide(config, "contract");
   const audit = hubSide(config, "audit");
-  if (contract.get("provider") !== audit.get("provider") || contract.get("model") !== audit.get("model")) return [];
-  return [`合同端与审核端用的是同一个模型（${text(contract.get("provider"))}/${text(contract.get("model"))}）：审核少一层独立性；照样生效`];
+  const sameModel = contract.get("provider") === audit.get("provider") && contract.get("model") === audit.get("model");
+  const contractAcct = contract.get("account");
+  const auditAcct = audit.get("account");
+  const sameAccount = typeof contractAcct === "string" && contractAcct.length > 0 && contractAcct === auditAcct;
+  if (!sameModel && !sameAccount) return [];
+  const acctNote = sameAccount ? `、账号 ${String(contractAcct)}` : "";
+  return [`合同端与审核端用的是同一个模型（${text(contract.get("provider"))}/${text(contract.get("model"))}${acctNote}）：审核少一层独立性；照样生效`];
 }
 
 function hubSet(env: RolesEnv): number {
@@ -785,6 +827,7 @@ function hubSet(env: RolesEnv): number {
   const post = hubPost(args);
   const binding: PyDict = new Map<string, PyValue>([["profile", args.profile as string]]);
   if (args.fallback != null) binding.set("fallback", args.fallback);
+  if (args.thinking != null) binding.set("thinking", args.thinking);
   const ctx = env.open();
   let after: PyDict = new Map();
   const changed = withConfigTransaction(ctx, "hub.set", post, { confirm: Boolean(args.yes) }, (txn) => {
@@ -1006,6 +1049,234 @@ function presetRemove(env: RolesEnv): number {
   return EXIT_OK;
 }
 
+function readAccountReadyMap(): Map<string, boolean> {
+  const map = new Map<string, boolean>();
+  const indexPath = joinPath(resolveGlobalConfigHome(), "accounts", "index.json");
+  if (!existsSync(indexPath)) return map;
+  try {
+    const raw = JSON.parse(readFileSync(indexPath, "utf8")) as { accounts?: unknown };
+    if (!Array.isArray(raw.accounts)) return map;
+    const nowMs = Date.now();
+    for (const item of raw.accounts) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const id = rec["account_id"];
+      if (typeof id !== "string" || !id) continue;
+      const exp = rec["expires_at"];
+      const notExpired = typeof exp !== "string" || !Number.isFinite(Date.parse(exp)) || Date.parse(exp) > nowMs;
+      map.set(id, notExpired);
+    }
+  } catch {
+    // ignore unreadable account index
+  }
+  return map;
+}
+
+function parseAnswersArg(raw: string | null | undefined): MatchAnswers {
+  if (!raw || raw.trim() === "") return { ...DEFAULT_MATCH_ANSWERS };
+  const trimmed = raw.trim();
+  let parsed: unknown;
+  try {
+    if (trimmed.startsWith("{")) {
+      parsed = JSON.parse(trimmed);
+    } else {
+      parsed = JSON.parse(readFileSync(trimmed, "utf8"));
+    }
+    return parseMatchAnswers(parsed);
+  } catch (error) {
+    throw new ConfigError(`--answers 无效：${error instanceof Error ? error.message : String(error)}`, EXIT_USAGE);
+  }
+}
+
+function parseScopeArg(raw: string | null | undefined): "all" | "hub" | "dispatcher" {
+  const scope = (raw ?? "all").trim();
+  if (scope !== "all" && scope !== "hub" && scope !== "dispatcher") {
+    throw new ConfigError(`--scope 必须是 all、hub 或 dispatcher：${scope}`, EXIT_USAGE);
+  }
+  return scope;
+}
+
+function roleMatch(env: RolesEnv): number {
+  const { args, out } = env;
+  const answers = parseAnswersArg(args.answers);
+  const scope = parseScopeArg(args.scope);
+  const includeAllDispatcher = Boolean(args.include_all_dispatcher);
+  const readyMap = readAccountReadyMap();
+
+  if (args.apply) {
+    const ctx = env.open();
+    let appliedResult!: ReturnType<typeof recommendModels>;
+    let applyChanges: ReturnType<typeof applyMatchRecommendationsToConfig>["changes"] = [];
+    let configAfter: PyDict = new Map();
+    const changed = withConfigTransaction(ctx, "role.match", null, { confirm: Boolean(args.yes) }, (txn) => {
+      configAfter = txn.config;
+      const candidates = extractCandidateProfilesFromConfig(configAfter, readyMap);
+      if (candidates.length === 0) {
+        throw new ConfigError("还没有配置 profile：先运行 config profile add 添加模型配置", EXIT_USAGE);
+      }
+      appliedResult = recommendModels(candidates, answers, {
+        scope,
+        includeAllDispatcher,
+        currentConfig: configAfter,
+      });
+      const res = applyMatchRecommendationsToConfig(configAfter, appliedResult);
+      applyChanges = res.changes;
+      return txn.publish(configAfter);
+    });
+    const warnings = hubWarnings(configAfter, "contract");
+    if (args.json) {
+      out.print(
+        JSON.stringify(
+          {
+            ok: true,
+            status: "ok",
+            applied: true,
+            changed,
+            scope,
+            include_all_dispatcher: includeAllDispatcher,
+            exec_anchor_profile: appliedResult.execAnchorProfile,
+            answers,
+            recommendations: appliedResult.recommendations,
+            changes: applyChanges,
+            warnings,
+          },
+          null,
+          2,
+        ),
+      );
+      return EXIT_OK;
+    }
+    out.print(`${changed ? "已应用自动匹配推荐" : "配置无变化"}（scope=${scope}，exec 主力=${appliedResult.execAnchorProfile ?? "无"}）`);
+    for (const rec of appliedResult.recommendations) {
+      if (rec.preserved) {
+        out.print(`  ${padRight(rec.target, 24)} 保留现有默认模式`);
+      } else {
+        const top = rec.candidates[0];
+        out.print(`  ${padRight(rec.target, 24)} → ${rec.recommendedProfile ?? "无"}（thinking=${rec.recommendedThinking}，score=${top?.score ?? 0}）`);
+      }
+    }
+    for (const w of warnings) out.print(`WARN  ${w}`);
+    return EXIT_OK;
+  }
+
+  const { config } = openChecked(env);
+  const candidates = extractCandidateProfilesFromConfig(config, readyMap);
+  const result = recommendModels(candidates, answers, {
+    scope,
+    includeAllDispatcher,
+    currentConfig: config,
+  });
+  if (args.json) {
+    out.print(
+      JSON.stringify(
+        {
+          ok: true,
+          status: "ok",
+          applied: false,
+          scope,
+          include_all_dispatcher: includeAllDispatcher,
+          exec_anchor_profile: result.execAnchorProfile,
+          answers: result.answers,
+          questionnaire: MATCH_QUESTIONNAIRE,
+          recommendations: result.recommendations,
+        },
+        null,
+        2,
+      ),
+    );
+    return EXIT_OK;
+  }
+  out.print(`自动匹配推荐（scope=${scope}，exec 主力=${result.execAnchorProfile ?? "无"}）：`);
+  for (const rec of result.recommendations) {
+    if (rec.preserved) {
+      out.print(`  ${padRight(rec.target, 24)} 保留默认（加 --include-all-dispatcher 可切换为 headless）`);
+    } else {
+      const top = rec.candidates[0];
+      out.print(`  ${padRight(rec.target, 24)} ${rec.recommendedProfile ?? "无候选"}  thinking=${rec.recommendedThinking}  score=${top?.score ?? 0}`);
+    }
+  }
+  return EXIT_OK;
+}
+
+function roleApplyAll(env: RolesEnv): number {
+  const { args, out } = env;
+  const profileId = args.profile ?? args.target ?? "";
+  if (!profileId || !idOk(profileId)) {
+    throw new ConfigError(`--profile 必须是合法的 profile ID：${shownValue(profileId)}`, EXIT_USAGE);
+  }
+  const includeAllDispatcher = Boolean(args.include_all_dispatcher);
+  const ctx = env.open();
+  let configAfter: PyDict = new Map();
+  const updatedTargets: string[] = [];
+
+  const changed = withConfigTransaction(ctx, "role.apply_all", profileId, { confirm: Boolean(args.yes) }, (txn) => {
+    const config = txn.config;
+    configAfter = config;
+    const profiles = mapping(config, "profiles");
+    const spec = profiles.get(profileId);
+    if (!isDict(spec) || profileId.startsWith("_")) {
+      throw new ConfigError(`没有 profile ${shownValue(profileId)}`);
+    }
+    const adapter = adapterOf(config, spec.get("runtime"));
+    if (adapter !== "quizs") {
+      throw new ConfigError(`profile ${profileId} 的适配器是 ${adapter ?? "未知"}；Hub 岗位与 execution 需要 quizs 适配器`, EXIT_USAGE);
+    }
+
+    const hubRoles = new Map(mapping(config, "hub_roles"));
+    for (const post of HUB_POSTS) {
+      const prev = hubRoles.get(post);
+      const next = new Map<string, PyValue>([["profile", profileId]]);
+      if (isDict(prev) && typeof prev.get("thinking") === "string") {
+        next.set("thinking", prev.get("thinking") as PyValue);
+      }
+      hubRoles.set(post, next);
+      updatedTargets.push(`hub_roles.${post}`);
+    }
+    config.set("hub_roles", hubRoles);
+
+    const roles = new Map(mapping(config, "roles"));
+    roles.set("execution", new Map<string, PyValue>([["mode", "headless"], ["profile", profileId]]));
+    updatedTargets.push("roles.execution");
+
+    if (includeAllDispatcher) {
+      for (const role of ["planning_review", "contract", "scheduler_agent"] as const) {
+        const prev = roles.get(role);
+        const next = new Map<string, PyValue>([["mode", "headless"], ["profile", profileId]]);
+        if (role === "scheduler_agent" && isDict(prev) && prev.has("cadence_seconds")) {
+          next.set("cadence_seconds", prev.get("cadence_seconds") as PyValue);
+        }
+        roles.set(role, next);
+        updatedTargets.push(`roles.${role}`);
+      }
+    }
+    config.set("roles", roles);
+    return txn.publish(config);
+  });
+
+  const warnings = hubWarnings(configAfter, "contract");
+  if (args.json) {
+    out.print(
+      JSON.stringify(
+        {
+          ok: true,
+          status: "ok",
+          profile: profileId,
+          include_all_dispatcher: includeAllDispatcher,
+          changed,
+          updated_targets: updatedTargets,
+          warnings,
+        },
+        null,
+        2,
+      ),
+    );
+    return EXIT_OK;
+  }
+  out.print(`${changed ? "已将" : "保持"} ${updatedTargets.join("、")} 统一绑定到 profile ${profileId}`);
+  for (const warning of warnings) out.print(`WARN  ${warning}`);
+  return EXIT_OK;
+}
+
 const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "runtime list": runtimeList,
   "runtime add": runtimeAdd,
@@ -1016,6 +1287,8 @@ const HANDLERS: Readonly<Record<string, (env: RolesEnv) => number>> = {
   "profile remove": profileRemove,
   "role show": roleShow,
   "role set": roleSet,
+  "role match": roleMatch,
+  "role apply-all": roleApplyAll,
   "hub show": hubShow,
   "hub status": hubStatus,
   "hub letters": hubLetterList,

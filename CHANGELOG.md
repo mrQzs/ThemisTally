@@ -1,5 +1,34 @@
 # 变更记录
 
+## 3.0 演进：R0–R4 改造与 IT-01～IT-09 工程闭环（2026-12-14）
+
+设计梳理与交付记录见 [docs/themis-tally-3.0-r0-r4-改造报告.md](docs/themis-tally-3.0-r0-r4-改造报告.md) 与 [docs/themis-tally-功能缺口与迭代规划分析.md](docs/themis-tally-功能缺口与迭代规划分析.md)。在 `3e9e1a2a` 基线之上完成 R1–R4 四大核心改造，并一次性收口 P0/P1 迭代项 **IT-01～IT-09** 及内部评审裁决 **Decision A2 / A3**：
+
+- **R1 多订阅账号接入 & Decision A2 修订**：`@themis/quizs-auth` 与 `@themis/quizs-providers/subscription-routes` 实现 14 家提供方注册表（Tier 1 完整落地的 `claude-sub` / `codex-sub` 与 12 家 Tier 2 扩展槽位）、PKCE 环回授权与 Setup Token 导入、`quizs:account:<id>` 命名空间与跨平台 `0o600` 防符号链接保险库、`THEMIS_OAUTH_STUB=1` 受控桩、到期前 60 秒自动刷新及全链路环境变量/日志脱敏；依据 **Decision A2** 修订 `docs/quizs-cli-设计文档.md` §7 与 `docs/quizs-cli-TT需求规格.md` §4，正式采纳直连订阅 OAuth 路由并强制执行显式风险披露（`SUBSCRIPTION_OAUTH_RISK_WARNING`）、零外部凭据采集以及 `429`/`529`/`5xx` 有界指数退避（遵从 `Retry-After`，`HTTP 529` 规范化为 `RATE_LIMIT`）。
+- **R2 单模型多角色复用**：保持零唯一性限制，支持 `themis config role apply-all`（及桌面端「一键全部复用」）与 `hub_roles.<post>.thinking` 每岗独立思考覆盖；`providerPermitScope` 将 `account_id` 纳入并发桶哈希（`DEFAULT_SUBSCRIPTION_CONCURRENCY = 4`、`DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS = 60_000`）；`hubWarnings` 在合同端与审核端同模型或同账号时输出非阻塞告警。
+- **R3 角色职责导向 5 维自动匹配**：`ts/packages/config/src/matcher.ts` 实现 `Q1`–`Q8` 8 题问卷加权匹配引擎（+1.50 凭据池加成、+0.35 主力复用加成、3 级确定性平手决胜、默认保护非无头调度角色）；IT-07 进一步补齐 `supportedThinkingForCandidate` 真实思考档位夹紧、`isTargetCompatible` 严格适配器过滤、`gpt-4o`/`qwen3-coder-plus` 能力种子、Provider 双向别名解析（`deepseek` ↔ `deepseek-api` 等）以及 `roles-probe.ts` 在全局/订阅模式下的模型与思考档位就绪校验。
+- **R4 绑定仓库与模型配置顺序自由化**：`ts/packages/config/src/global-store.ts` 支持 `--global`（与 `--repo` 互斥）、非 Git 目录自动回退全局配置目录（`THEMIS_CONFIG_HOME` / `XDG_CONFIG_HOME` / `~/.config/themis`）及 `themis install|update --merge-global auto|prefer-global|prefer-repo` / `--sync-global`；桌面端以 `"__global__"` 哨兵支持未绑定仓库先配置、绑定仓库一键合并迁移及从仓库窗口一键切回 `"__global__"` 全局模式。
+- **IT-01 变异覆盖与回归底座**：新增 5 份 R1–R4 高信号变异清单（`ts/mutations/r1-oauth-subscription.ts.json`、`r2-single-model-reuse.ts.json`、`r3-matcher.ts.json`、`r4-global-store.ts.json`、`r1-r4-ui-routes.ts.json`，共 54 条变异），100% 通过 `mutation-specs.test.ts`、`source-hygiene.test.ts` 与实跑 `themis mutate` 击杀验证（54/54 全部抓住，0 逃逸）。
+- **IT-02 桌面端真实 PKCE 与写确认收口**：`accountroutes.ts` 接入 `onAuthorizeUrl` 异步会话以经 Electron `openExternal` 弹起系统浏览器并保留手动粘贴回调码兜底；`bind-profile`、`match/apply`、`roles/apply-all` 统一纳入双步预览确认与 `--expect-state` 并发保护；清理 `redaction.ts` 中已下线的 `"pi"` 枚举残余。
+- **IT-03 & IT-04 Broker 单写事务与跨平台隔离基础**：消除 `run-quizs.ts` 与 `hub/src/turn.ts` 中绕过 `BrokerKernel` 的裸 SQL `UPDATE tasks`，统一经控制库状态机事务递增 `state_version`；增补 `native/linux/` 与 `native/macos/` 隔离后端及 POSIX 进程存活校验基础。
+- **IT-05 & IT-06 Broker v2 8 工具面与 Hub 提效**：正式将 `worktree-fs` 原生 `grep` 能力作为第 8 个 Broker v2 受控工具 `fs_search` 接线暴露至契约、裁决器与 Hub 工具面，统一 `HUB_TURN_LIMITS` 与 `ROSTER`；Hub 引入 `L1`/`L2` 复杂度分层、连续返工 Clean Reboot、`--after` 跨任务上下文注入与 JEV `off | advisory | gating` 三档策略。
+- **IT-08 桌面工作台升级与全仓文档对齐**：桌面端开放 `hub task new`、`hub run` 长作业、带二次显式目标确认的正式 `integrate` 及 `config decisions`（JEV 策略编辑）；全面同步 `README.md`、`CHANGELOG.md`、`desktop/{installer,shell,web}/README.md`、`docs/themis-tally-3.0-模型配置.md` 及 R0–R4 报告，消除所有过时 Python / `themis-ui.exe` / `vitest` / `pi` 漂移描述。
+- **IT-09 命名去债务、包级单测与 Decision A3 归档边界**：环境变量优先支持 `THEMIS_*`（保留旧变量兼容回退）；现代化 `.claude/settings.example.json`（改用 `themis`/`quizs` 原生命令并继续禁止 `Bash(themis ui*)`）与 `.codex/config.example.toml`；为 7 个 `quizs-*` 包补齐包级单元测试目录；为 `ts/vitest.config.ts` 补写保留空壳说明注释（`bun test` 为唯一运行器）；依据 **Decision A3** 在文档中明确 `tests/test_gate_t*_baseline.py`（102 份冻结归档、不删除）、`quizs-shadow`、7 个 `offline-reference` 插件及 3 份 `REFERENCE_ONLY` 工作流的归档边界。
+
+## 3.0 开箱接入：新仓库一键自动接入与开箱即用配置（2026-12-09，`3e9e1a2a`）
+
+- **CLI 与桌面端一键接入（`onboardRepo`）**：`desktop/shell` 在选目录或启动服务检测到 Git 仓库缺少 `.agent/` 时弹窗引导一键执行 `themis install|update`，自动补齐 `.agent/`、四个技能、内置 `quizs.exe` 绑定、`AGENTS.md` / `.gitignore` 无损补齐与信箱初始化。
+- **开箱预置配置模板**：`.agent/dispatch.config.example.json` 预置 `runtimes.quizs`、5 个 API Profile 与全部 6 个 `hub_roles` 默认绑定，并随资产嵌包打包进 `themis.exe`。
+
+## 3.0 终审闭环修复：Broker 物理写边界、v2 审计与租约看门狗（2026-12-09，`497a6088`）
+
+- 封堵 Broker v2 物理写边界与工作区隔离路径缺口，补齐 v2 模型核对、思考档位三值、用量审计及租约看门狗（关闭终审清单 P0-1～P2-22）。
+
+## 3.0 第 ⑥ 步：融合 Quizs、升级 Broker v2 并全量移除 Python 运行时（2026-12-08，`80e4d28c`）
+
+- **全量去 Python 化**：移除原 Python 调度器/启动器/对照脚本，`themis.exe`、`quizs.exe` 与 Win32 原生辅助程序（`worktree-runner.exe`、`worktree-fs.exe`、`broker-pipe.exe`）构成完整的 5 可执行文件原生分发包；桌面端安装包（`desktop/installer`）改为打包该 5 个原生程序与 `build-meta.json` 并禁用历史 `themis-ui.exe` / `--pyargs-b64` / `pi_dispatch.py` 路径。
+- **Broker v2 主路径切换**：`dispatcher` 与 `hub` 全量切入 `BrokerKernel` + `quizs worker run --launch-fd`；全部 6 个 `HUB_POST_ADAPTERS` 收敛至 `quizs`，正式下线 `pi` 适配器与 `hub_roles.<post>.fallback`。
+
 ## 桌面端 1.0.0：3.0 桌面端——管理台（2026-10-19 至 12-06）
 
 设计说明 [docs/themis-tally-3.0-桌面端.md](docs/themis-tally-3.0-桌面端.md) 与 [docs/themis-tally-3.0-桌面端-UI设计.md](docs/themis-tally-3.0-桌面端-UI设计.md)。管理台由三部分组成：`desktop/web`（界面）、`ts/packages/ui`（本机服务，只绑 127.0.0.1）、`desktop/shell`（Electron 外壳）；`desktop/installer` 出 Windows 安装包。下面按片号各写一行，截至 T105。

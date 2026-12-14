@@ -1,6 +1,6 @@
 // 写操作的快照投影与比较（第五节）：预览阶段与重读阶段各读一次，投影只留参与比对的字段，
 // 会自己变的字段（时间、计数、运行中的 attempt、探测与核验字段、信封的 command/output/messages、整份 history）都不进来。
-import type { HubRolesData, PluginsData, PresetsData, ProfilesData, RolesData, RuntimesData } from '../api';
+import type { ConfigData, HubRolesData, PluginsData, PresetsData, ProfilesData, RolesData, RuntimesData } from '../api';
 
 export interface PresetSnapshot {
   active_preset: string;
@@ -35,6 +35,7 @@ export interface ProfileSnapshot {
     model: unknown;
     thinking: string | null;
     credential_env: unknown;
+    account: string | null;
   }>;
 }
 
@@ -57,6 +58,16 @@ export interface HubSnapshot {
     profile: string | null;
     fallback_profile: string | null;
   }>;
+}
+
+export interface RoleMatchSnapshot {
+  roles: RoleSnapshot['roles'];
+  posts: HubSnapshot['posts'];
+}
+
+export interface DecisionsSnapshot {
+  mode: string | null;
+  configured_mode: string | null;
 }
 
 function byKey<T extends Record<string, unknown>>(key: string) {
@@ -124,6 +135,9 @@ export function profileSnapshot(profiles: ProfilesData): ProfileSnapshot {
         model: p.model,
         thinking: p.options?.thinking ?? null,
         credential_env: p.credential_env,
+        account: typeof (p as unknown as { account?: unknown }).account === 'string'
+          ? (p as unknown as { account: string }).account
+          : null,
       }))
       .sort(byKey<{ id: string }>('id')),
   };
@@ -180,6 +194,22 @@ export function hubSnapshot(hub: HubRolesData): HubSnapshot {
         fallback_profile: row.fallback?.profile ?? null,
       }))
       .sort(byKey<{ post: string }>('post')),
+  };
+}
+
+/** role.match / role.apply_all 的快照：同时覆盖调度角色与七端岗位。 */
+export function roleMatchSnapshot(roles: RolesData, hub: HubRolesData): RoleMatchSnapshot {
+  return {
+    roles: roleSnapshot(roles).roles,
+    posts: hubSnapshot(hub).posts,
+  };
+}
+
+/** config.decisions 的快照：mode 与 configured_mode。 */
+export function decisionsSnapshot(config: ConfigData): DecisionsSnapshot {
+  return {
+    mode: typeof config.decisions?.mode === 'string' ? config.decisions.mode : null,
+    configured_mode: typeof config.decisions?.configured_mode === 'string' ? config.decisions.configured_mode : null,
   };
 }
 

@@ -367,11 +367,11 @@ describe('Challenger Gate 2 concurrency, crash recovery & SQLite contention regr
   test('REGRESSION: ControlDb.open concurrent cold-start initialization across processes does not fail schema DDL', async () => {
     const workerCode = `
       import { join } from 'node:path';
-      import { ControlDb } from '@themis/broker/control-db';
+      import { ControlDb, CORE_SCHEMA_USER_VERSION } from '@themis/broker/control-db';
       const dir = process.argv[1];
       const cdb = ControlDb.open(join(dir, '.agent', 'control.db'));
       try {
-        if (cdb.db.pragma('user_version', { simple: true }) !== 200) throw new Error('bad version');
+        if (cdb.db.pragma('user_version', { simple: true }) !== CORE_SCHEMA_USER_VERSION) throw new Error('bad version');
       } finally {
         cdb.close();
       }

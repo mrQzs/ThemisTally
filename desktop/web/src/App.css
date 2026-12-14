@@ -14,3 +14,276 @@
   display: flex;
   flex-direction: column;
 }
+.tt-global-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tt-space-3);
+  padding: var(--tt-space-2) var(--tt-space-4);
+  background: var(--tt-tone-attention-bg);
+  color: var(--tt-tone-attention-fg);
+  border-bottom: 1px solid var(--tt-border);
+  font: var(--tt-text-sm);
+}
+.tt-global-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--tt-space-2);
+}
+.tt-global-banner__notice {
+  font: var(--tt-text-caption);
+}
+.tt-global-gate {
+  margin: var(--tt-space-6) auto;
+  max-width: 640px;
+  padding: var(--tt-space-6);
+  background: var(--tt-surface-1);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+.tt-global-gate h2 {
+  margin: 0;
+  font: var(--tt-title-md);
+  color: var(--tt-text-1);
+}
+.tt-global-gate__desc {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+}
+.tt-global-gate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tt-space-2);
+}
+.tt-secrets-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-4);
+}
+.tt-accounts {
+  padding: 0 var(--tt-space-6) var(--tt-space-6);
+}
+.tt-accounts__head-actions {
+  display: flex;
+  gap: var(--tt-space-2);
+}
+.tt-accounts__hint {
+  margin: 0 0 var(--tt-space-3);
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+}
+.tt-accounts__notice {
+  margin-bottom: var(--tt-space-3);
+}
+.tt-accounts__empty {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+}
+.tt-accounts__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-2);
+}
+.tt-accounts__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tt-space-3);
+  padding: var(--tt-space-3);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+}
+.tt-accounts__meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+}
+.tt-accounts__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2);
+  font: var(--tt-text-sm-medium);
+  color: var(--tt-text-1);
+}
+.tt-accounts__label {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+.tt-accounts__sub {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+.tt-accounts__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tt-space-2);
+}
+.tt-accounts__tier2 {
+  margin-top: var(--tt-space-3);
+  padding-top: var(--tt-space-3);
+  border-top: 1px solid var(--tt-border);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+}
+.tt-accounts__tier2-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+}
+.tt-accounts__tier2-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2);
+  padding: var(--tt-space-1) var(--tt-space-2);
+  border-radius: var(--tt-radius-sm);
+  background: var(--tt-surface-2);
+  font: var(--tt-text-caption);
+}
+.tt-accounts__tier2-id {
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+}
+.tt-accounts__tier2-name {
+  color: var(--tt-text-2);
+}
+.tt-accounts__form,
+.tt-apply-all,
+.tt-matcher {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+.tt-apply-all__hint,
+.tt-apply-all__empty,
+.tt-matcher__empty {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+}
+.tt-matcher__controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-2);
+}
+.tt-matcher__questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-2);
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: var(--tt-space-1);
+}
+.tt-matcher__preview h4 {
+  margin: 0 0 var(--tt-space-2);
+  font: var(--tt-title-sm);
+  color: var(--tt-text-1);
+}
+.tt-matcher__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+}
+.tt-matcher__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tt-space-2);
+  padding: var(--tt-space-1) var(--tt-space-2);
+  border-radius: var(--tt-radius-sm);
+  background: var(--tt-surface-2);
+  font: var(--tt-text-caption);
+}
+.tt-matcher__target {
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+}
+.tt-matcher__rec {
+  color: var(--tt-text-2);
+}
+.tt-accounts__pkce,
+.tt-hub-wf,
+.tt-decisions-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+.tt-accounts__pkce-status {
+  margin: 0;
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+}
+.tt-accounts__pkce-url {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-2);
+  padding: var(--tt-space-2);
+  border-radius: var(--tt-radius-md);
+  border: 1px solid var(--tt-border);
+  background: var(--tt-surface-2);
+}
+.tt-accounts__pkce-code {
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.tt-accounts__pkce-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2);
+}
+.tt-accounts__pkce-copy {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+.tt-hub-wf__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--tt-space-2);
+}
+.tt-hub-wf__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+}
+.tt-hub-wf__label {
+  font: var(--tt-text-sm-medium);
+  color: var(--tt-text-1);
+}
+.tt-hub-wf__brief {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--tt-space-2);
+  border-radius: var(--tt-radius-md);
+  border: 1px solid var(--tt-border);
+  background: var(--tt-surface-1);
+  color: var(--tt-text-1);
+  font: var(--tt-mono-sm);
+  resize: vertical;
+}
+.tt-hub-wf__brief:focus {
+  outline: 2px solid var(--tt-focus);
+  outline-offset: 1px;
+}
+.tt-hub-run {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tt-space-2);
+}
+.tt-hub-run__error {
+  font: var(--tt-text-caption);
+  color: var(--tt-danger-text);
+}

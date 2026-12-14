@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initFileAttributes } from "@themis/base/native";
 import { BrokerKernel, type BrokerWorkerTelemetry, type LaunchWorkerOutcome, type LaunchWorkerRequest } from "@themis/broker/launcher";
+import { HUB_TURN_LIMITS } from "@themis/config/roles-check";
 import { ROSTER, STAGE_ORDER } from "../src/constants.ts";
 import { stageOf } from "../src/letters.ts";
 import { Hub } from "../src/mailbox.ts";
@@ -114,21 +115,35 @@ describe("Hub turn policy, role matrix, and prompt surface (P0-2, P1-3, P1-6, P2
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("P2-19: ROSTER enforces strict v2 tool matrix without fs_patch/bash_exec on read-only roles", () => {
-    expect(ROSTER["womovie-c8"]?.tools).toEqual(["fs_read", "fs_list", "fs_write", "state_record", "mail_send"]);
-    expect(ROSTER["planner-opus"]?.tools).toEqual(["fs_read", "fs_list", "fs_write", "state_record", "mail_send"]);
+  it("P2-19: ROSTER enforces strict v2 tool matrix (with fs_search) without fs_patch/bash_exec on read-only roles", () => {
+    expect(ROSTER["womovie-c8"]?.tools).toEqual(["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]);
+    expect(ROSTER["planner-opus"]?.tools).toEqual(["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]);
     expect(ROSTER["planner-opus"]?.allowed_rules).toBeUndefined();
-    expect(ROSTER["audit-sonnet"]?.tools).toEqual(["fs_read", "fs_list", "fs_write", "state_record", "mail_send"]);
-    expect(ROSTER["contract-glm"]?.tools).toEqual(["fs_read", "fs_list", "fs_write", "fs_patch", "state_record", "mail_send"]);
+    expect(ROSTER["audit-sonnet"]?.tools).toEqual(["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]);
+    expect(ROSTER["contract-glm"]?.tools).toEqual([
+      "fs_read",
+      "fs_list",
+      "fs_search",
+      "fs_write",
+      "fs_patch",
+      "state_record",
+      "mail_send",
+    ]);
     expect(ROSTER["gate-sonnet"]?.tools).toEqual([
       "fs_read",
       "fs_list",
+      "fs_search",
       "fs_write",
       "fs_patch",
       "bash_exec",
       "state_record",
       "mail_send",
     ]);
+    for (const post of ["womovie-c8", "planner-opus", "contract-glm", "gate-sonnet", "audit-sonnet"] as const) {
+      const spec = ROSTER[post]!;
+      expect(spec.tools).toContain("fs_search");
+      expect(spec.tools).toEqual([...HUB_TURN_LIMITS[spec.role]![1]]);
+    }
   });
 
   it("P2-22: turnPrompt renders exact v2 Broker tool surface for every role without legacy v1 tree/pi fallbacks", () => {
@@ -166,20 +181,24 @@ describe("Hub turn policy, role matrix, and prompt surface (P0-2, P1-3, P1-6, P2
     const plannerPrompt = turnPrompt(hub, tsMap, "planner-opus", "T001-1-plan", [], repo);
     expect(plannerPrompt).toContain("fs_read");
     expect(plannerPrompt).toContain("fs_list");
+    expect(plannerPrompt).toContain("fs_search");
     expect(plannerPrompt).toContain("fs_write");
     expect(plannerPrompt).toContain("state_record");
     expect(plannerPrompt).toContain("mail_send");
     expect(plannerPrompt).toContain("无 `fs_patch`，无 `bash_exec`");
 
     const auditPrompt = turnPrompt(hub, tsMap, "audit-sonnet", "T001-4-audit-pre", [], repo);
+    expect(auditPrompt).toContain("fs_search");
     expect(auditPrompt).toContain("无 `fs_patch`，无 `bash_exec`");
     expect(auditPrompt).toContain("draft/review.json");
 
     const coordPrompt = turnPrompt(hub, tsMap, "womovie-c8", "T001", [], repo);
+    expect(coordPrompt).toContain("fs_search");
     expect(coordPrompt).toContain("无 `fs_patch`，无 `bash_exec`");
     expect(coordPrompt).toContain("draft/coordinator-letters.json");
 
     const gatePrompt = turnPrompt(hub, tsMap, "gate-sonnet", "T001-3-gate-pre", [], repo);
+    expect(gatePrompt).toContain("fs_search");
     expect(gatePrompt).toContain("mail_send");
     expect(gatePrompt).toContain("draft/gate-pre.json");
   });

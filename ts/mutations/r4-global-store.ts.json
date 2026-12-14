@@ -1,0 +1,71 @@
+{
+  "command": [
+    "bun",
+    "test",
+    "packages/config/test/matcher-and-global.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 180,
+  "mutations": [
+    {
+      "name": "R4-M01 resolveConfigTarget disables --global and --repo mutual exclusion",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "  if (options.global && explicitRepo !== null) {\n    throw new GlobalStoreError(\"--global 与 --repo 不能同时使用\", EXIT_USAGE);\n  }",
+      "new": "  if (options.global && explicitRepo === \"\") {\n    throw new GlobalStoreError(\"--global 与 --repo 不能同时使用\", EXIT_USAGE);\n  }"
+    },
+    {
+      "name": "R4-M02 resolveConfigTarget ignores explicit --global inside a git repository",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "  if (options.global) {\n    return { mode: \"global\", configHome, repo: null, target: globalRepoLike(configHome) };\n  }",
+      "new": "  if (!options.global && explicitRepo === \"__never__\") {\n    return { mode: \"global\", configHome, repo: null, target: globalRepoLike(configHome) };\n  }"
+    },
+    {
+      "name": "R4-M03 resolveConfigTarget fails instead of falling back to global outside git repo",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "    if (error instanceof DispatchError) {\n      return { mode: \"global\", configHome, repo: null, target: globalRepoLike(configHome) };\n    }",
+      "new": "    if (error instanceof DispatchError) {\n      throw new GlobalStoreError(error.message, EXIT_USAGE);\n    }"
+    },
+    {
+      "name": "R4-M04 resolveGlobalConfigHome ignores THEMIS_CONFIG_HOME override",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "  if (themisHome) return resolve(themisHome);",
+      "new": "  if (!themisHome) return resolve(\".\");"
+    },
+    {
+      "name": "R4-M05 hasGlobalCustomizations returns false on populated global config",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "      if (hasNonEmptySection(globalCfg, key)) return true;",
+      "new": "      if (hasNonEmptySection(globalCfg, key)) return false;"
+    },
+    {
+      "name": "R4-M06 mergeGlobalConfigObjects inverts prefer-global overwrite for profiles/runtimes/presets",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "  for (const sectionName of [\"runtimes\", \"profiles\", \"presets\"] as const) {\n    const src = globalObj[sectionName];\n    if (!isPlainRecord(src)) continue;\n    const overwrite = mode === \"prefer-global\";",
+      "new": "  for (const sectionName of [\"runtimes\", \"profiles\", \"presets\"] as const) {\n    const src = globalObj[sectionName];\n    if (!isPlainRecord(src)) continue;\n    const overwrite = mode !== \"prefer-global\";"
+    },
+    {
+      "name": "R4-M07 mergeGlobalConfigObjects drops auto overwrite for roles and hub_roles",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "  for (const sectionName of [\"roles\", \"hub_roles\"] as const) {\n    const src = globalObj[sectionName];\n    if (!isPlainRecord(src)) continue;\n    const overwrite = mode === \"prefer-global\" || mode === \"auto\";",
+      "new": "  for (const sectionName of [\"roles\", \"hub_roles\"] as const) {\n    const src = globalObj[sectionName];\n    if (!isPlainRecord(src)) continue;\n    const overwrite = mode === \"prefer-global\";"
+    },
+    {
+      "name": "R4-M08 copySectionEntry inverts existing-key preservation when overwrite is false",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "    if (!overwrite && Object.hasOwn(dest, key)) return;",
+      "new": "    if (!overwrite && !Object.hasOwn(dest, key)) return;"
+    },
+    {
+      "name": "R4-M09 mergeGlobalIntoRepo omits global_empty_or_absent skippedReason",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "      skippedReason: \"global_empty_or_absent\",",
+      "new": "      skippedReason: undefined,"
+    },
+    {
+      "name": "R4-M10 mergeGlobalIntoRepo skips merging global local runtimes",
+      "file": "ts/packages/config/src/global-store.ts",
+      "old": "      const shouldWrite = mode === \"prefer-global\" ? runtimeId !== \"quizs\" || !Object.hasOwn(repoRuntimes, \"quizs\") : !Object.hasOwn(repoRuntimes, runtimeId);",
+      "new": "      const shouldWrite = false;"
+    }
+  ]
+}

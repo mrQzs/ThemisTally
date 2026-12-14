@@ -3,6 +3,24 @@ import type {BudgetLimits} from '@themis/quizs-base/spend-budget';
 import {QuizsError} from '@themis/quizs-contracts';
 import {closedObject,createSchemaValidator,digestSchema} from '@themis/quizs-contracts/schema';
 import {freezeJson} from './prepared.ts';
+import {isKnownSubscriptionModel, SUBSCRIPTION_ROUTES, subscriptionRouteByEndpoint} from './subscription-routes.ts';
+
+export const LIVE_API_MODELS: readonly string[] = Object.freeze([
+  'step-5',
+  'deepseek-flash',
+  'MiniMax-M3.1-Flash',
+  'glm-5.4',
+]);
+
+export function knownRegistryModels(): readonly string[] {
+  const models = new Set<string>(LIVE_API_MODELS);
+  for (const route of Object.values(SUBSCRIPTION_ROUTES)) {
+    for (const model of route.defaultModels) {
+      models.add(model);
+    }
+  }
+  return [...models];
+}
 
 export interface LivePlan {
   schema_version:'quizs.live-plan.v1';plan_id:string;purpose:'qualification'|'qualified';
@@ -20,7 +38,7 @@ const integer=(maximum:number,minimum=1)=>({type:'integer',minimum,maximum});
 const livePlanProperties={
   schema_version:{const:'quizs.live-plan.v1'},plan_id:{type:'string',pattern:'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'},
   purpose:{enum:['qualification','qualified']},endpoint:{type:'string',minLength:1,maxLength:2048},
-  model:{enum:['step-5','deepseek-flash','MiniMax-M3.1-Flash','glm-5.4']},credential_ref:{type:'string',pattern:'^quizs:provider:[a-z0-9][a-z0-9_.-]{0,95}$'},
+  model:{type:'string',minLength:1,maxLength:256},credential_ref:{type:'string',pattern:'^quizs:(?:provider|account):[a-z0-9][a-z0-9_.-]{0,95}$'},
   account_partition:digestSchema,authorization_digest:digestSchema,expires_at_ms:integer(8640000000000000),
   max_requests:integer(1000000),max_attempts:integer(1000000),
   cost_policy:{enum:['bounded_microusd','user_unbounded']},max_cost_microusd:{type:['string','null'],pattern:'^[1-9][0-9]{0,29}$'},
@@ -47,6 +65,12 @@ export function assertLivePlan(value:unknown,now=Date.now()):asserts value is Li
   try{copy=parseJson(canonicalJson(value));}catch{throw new QuizsError('LIVE_PLAN','Expected a pure JSON probe plan',2);}
   if(!validate(copy))throw new QuizsError('LIVE_PLAN','Invalid or incomplete approved probe plan',2);
   const plan=copy as LivePlan;httpsEndpoint(plan.endpoint);
+  if(plan.model.trim().length===0)throw new QuizsError('LIVE_PLAN','Approved probe plan requires a non-empty model',2);
+  const isAccountRef=plan.credential_ref.startsWith('quizs:account:');
+  const subRoute=subscriptionRouteByEndpoint(plan.endpoint);
+  if(!isAccountRef&&!subRoute&&!LIVE_API_MODELS.includes(plan.model)&&!isKnownSubscriptionModel(plan.model)){
+    throw new QuizsError('LIVE_PLAN','Model is not registered in the live provider registry',2);
+  }
   if((plan.cost_policy==='user_unbounded')!==(plan.max_cost_microusd===null))throw new QuizsError('LIVE_PLAN','Money policy and limit disagree',2);
   if(plan.max_attempts<plan.max_requests||plan.max_input_bytes>plan.max_object_bytes)throw new QuizsError('LIVE_PLAN','Inconsistent plan limits',2);
   if(plan.window_policy==='observe_qualification'&&plan.purpose!=='qualification')throw new QuizsError('LIVE_PLAN','Unverified token observation is restricted to explicit qualification probes',2);

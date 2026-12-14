@@ -13,7 +13,7 @@ import { firstRunHeadline } from './exitCodes';
 import { copyText, COPY_RESULT_TEXT, type CopyResult } from '../components';
 import './first-run.css';
 
-const STEP_NAMES = ['选择仓库', 'Python', 'kit', '本机服务'];
+const STEP_NAMES = ['选择仓库', '运行时', 'Themis 内核', '本机服务'];
 
 // 外壳调用的拒绝消息：取 Error.message；为空或不是字符串时用「操作失败」兜底。
 function messageOf(e: unknown): string {
@@ -108,6 +108,11 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
     if (model?.repoToStart) shell.startService(model.repoToStart).catch((e) => setShellError(messageOf(e)));
   }, [shell, model]);
 
+  const onEnterGlobal = useCallback(() => {
+    setShellError(null);
+    shell.startService('__global__').catch((e) => setShellError(messageOf(e)));
+  }, [shell]);
+
   const onCopy = useCallback(
     async (text: string) => {
       setCopyResult(await copyText(text));
@@ -155,24 +160,24 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
         )}
         {error.kind === 'no-python' && (
           <>
-            <span>找不到 Python 3.10 及以上。</span>
-            <span>安装后重试，或指定 python.exe。</span>
-            {error.path && <span>{`所选的 python.exe 不能用：${error.path}（要能运行，且是 3.10 及以上）`}</span>}
+            <span>找不到可用的运行时（Bun / Node）。</span>
+            <span>安装后重试，或手动指定运行时可执行文件。</span>
+            {error.path && <span>{`所选运行时不能用：${error.path}（要能正常运行）`}</span>}
             <div>
               <Button {...small} onClick={onPickPython}>
-                指定 python.exe…
+                指定运行时…
               </Button>
             </div>
           </>
         )}
         {error.kind === 'no-kit' && (
           <>
-            <span>找不到 Themis Tally 的 kit。</span>
-            <span>在仓库里用 kit_install 装好，或指定 kit 目录。</span>
-            {error.path && <span>{`所选目录里的 kit 不能用：${error.path}（要能运行 pi_dispatch.py --version）`}</span>}
+            <span>找不到 Themis 内核程序。</span>
+            <span>请安装 themis 或手动指定内核目录。</span>
+            {error.path && <span>{`所选目录里的 Themis 内核不能用：${error.path}（要能运行 themis --version）`}</span>}
             <div>
               <Button {...small} onClick={onPickKit}>
-                指定 kit 目录…
+                指定内核目录…
               </Button>
             </div>
           </>
@@ -190,7 +195,7 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
         {error.kind === 'exit-other' && (
           <>
             <span>{firstRunHeadline(error.code ?? 0)}</span>
-            <span>重新启动；反复出现时打开设置检查 Python 与 kit。</span>
+            <span>重新启动；反复出现时打开设置检查运行时与 Themis 内核。</span>
             <div>
               <Button {...small} onClick={onRestart}>
                 重新启动
@@ -251,6 +256,11 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
       {shellError && <div className="tt-fr__err" role="alert">{shellError}</div>}
       <div className="tt-fr__foot">
         <span className="tt-fr__note">{footNote}</span>
+        {!model?.allPass && (state?.service.kind === 'idle' || state?.service.kind === 'exited') && (
+          <Button variant="ghost" size="sm" onClick={onEnterGlobal}>
+            不绑定仓库，先配置账号与模型
+          </Button>
+        )}
         <Button variant="primary" size="lg" disabled={!model?.allPass} onClick={() => navigate('/overview')}>
           进入
           <ArrowRightIcon width={16} height={16} />

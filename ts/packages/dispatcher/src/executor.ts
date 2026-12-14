@@ -70,7 +70,12 @@ export function loadBindingRecord(root: string, taskId: string, version: bigint)
     if (name === null) throw error;
     throw new BindingRecordError(`版本记录无效（${rel}）：${name}；确认后删除它，或出新版本合同`, EXIT_DRIFT);
   }
-  if (!isDict(data) || RECORD_FIELDS.some((key) => typeof data.get(key) !== "string") || !NULLABLE_FIELDS.every((key) => data.has(key) && (data.get(key) === null || typeof data.get(key) === "string"))) {
+  if (
+    !isDict(data) ||
+    RECORD_FIELDS.some((key) => typeof data.get(key) !== "string") ||
+    !NULLABLE_FIELDS.every((key) => data.has(key) && (data.get(key) === null || typeof data.get(key) === "string")) ||
+    (data.has("account") && data.get("account") !== null && typeof data.get("account") !== "string")
+  ) {
     throw new BindingRecordError(`版本记录无效（${rel}）：字段不全或类型不对；确认后删除它，或出新版本合同`, EXIT_DRIFT);
   }
   const secret = secretLikePaths(data);

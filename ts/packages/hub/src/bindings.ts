@@ -61,6 +61,12 @@ export function boundSpec(agent: string, binding: PyDict | null | undefined): Ro
   spec["provider"] = binding.get("provider") ?? null;
   spec["thinking"] = binding.get("thinking") ?? null;
   spec["binding_profile"] = binding.get("profile") ?? null;
+  const account = binding.get("account");
+  if (typeof account === "string" && account.length > 0) {
+    spec["account"] = account;
+  } else {
+    delete spec["account"];
+  }
   return spec as unknown as RosterSpec;
 }
 

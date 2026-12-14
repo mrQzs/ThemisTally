@@ -3,6 +3,7 @@ import { createSchemaValidator, JSON_SCHEMA_DIALECT } from './schema.ts';
 export const V2_TOOLS = [
   'fs_read',
   'fs_list',
+  'fs_search',
   'fs_write',
   'fs_patch',
   'bash_exec',
@@ -52,6 +53,16 @@ export interface FsListArgs {
   max_depth?: number;
   limit?: number;
   cursor?: string | null;
+}
+
+export interface FsSearchArgs {
+  pattern: string;
+  path?: string;
+  glob?: string;
+  literal?: boolean;
+  ignore_case?: boolean;
+  context?: number;
+  limit?: number;
 }
 
 export interface FsWriteArgs {
@@ -106,6 +117,7 @@ export interface MailSendArgs {
 export type V2ToolCallInput =
   | { tool: 'fs_read'; arguments: FsReadArgs }
   | { tool: 'fs_list'; arguments: FsListArgs }
+  | { tool: 'fs_search'; arguments: FsSearchArgs }
   | { tool: 'fs_write'; arguments: FsWriteArgs }
   | { tool: 'fs_patch'; arguments: FsPatchArgs }
   | { tool: 'bash_exec'; arguments: BashExecArgs }
@@ -147,7 +159,7 @@ export interface V2ToolResultEnvelope<T = Record<string, unknown>> {
 export const V2_TOOLS_SCHEMA = {
   $schema: JSON_SCHEMA_DIALECT,
   $id: 'urn:themis:quizs:tool-input:2.0',
-  title: 'Themis quizs v2 七工具输入',
+  title: 'Themis quizs v2 八工具输入',
   type: 'object',
   properties: {
     tool: { enum: [...V2_TOOLS] },
@@ -155,6 +167,7 @@ export const V2_TOOLS_SCHEMA = {
       oneOf: [
         { $ref: '#/$defs/fs_read' },
         { $ref: '#/$defs/fs_list' },
+        { $ref: '#/$defs/fs_search' },
         { $ref: '#/$defs/fs_write' },
         { $ref: '#/$defs/fs_patch' },
         { $ref: '#/$defs/bash_exec' },
@@ -203,6 +216,20 @@ export const V2_TOOLS_SCHEMA = {
         cursor: { type: ['string', 'null'], default: null },
       },
       required: ['dir'],
+      additionalProperties: false,
+    },
+    fs_search: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', minLength: 1, maxLength: 4096 },
+        path: { $ref: '#/$defs/logicalPath', default: 'src/' },
+        glob: { type: 'string', minLength: 1, maxLength: 256 },
+        literal: { type: 'boolean', default: false },
+        ignore_case: { type: 'boolean', default: false },
+        context: { type: 'integer', minimum: 0, maximum: 20, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, default: 100 },
+      },
+      required: ['pattern'],
       additionalProperties: false,
     },
     fs_write: {
@@ -342,6 +369,8 @@ export const V2_MAX_TEXT_PAYLOAD_BYTES = 1048576; // 1 MiB
 export const V2_BASH_ARGV_ITEM_MAX_BYTES = 8192;
 export const V2_BASH_ARGV_TOTAL_MAX_BYTES = 65536;
 export const V2_BASH_SCRIPT_MAX_BYTES = 65536;
+export const V2_FS_SEARCH_PATTERN_MAX_BYTES = 4096;
+export const V2_FS_SEARCH_GLOB_MAX_BYTES = 256;
 
 export interface V2ToolValidationResult {
   readonly ok: boolean;
@@ -361,6 +390,12 @@ export function applyV2ToolDefaults(tool: V2ToolName, rawArgs: Record<string, un
     if (copy['max_depth'] === undefined) copy['max_depth'] = 3;
     if (copy['limit'] === undefined) copy['limit'] = 200;
     if (copy['cursor'] === undefined) copy['cursor'] = null;
+  } else if (tool === 'fs_search') {
+    if (copy['path'] === undefined) copy['path'] = 'src/';
+    if (copy['literal'] === undefined) copy['literal'] = false;
+    if (copy['ignore_case'] === undefined) copy['ignore_case'] = false;
+    if (copy['context'] === undefined) copy['context'] = 0;
+    if (copy['limit'] === undefined) copy['limit'] = 100;
   } else if (tool === 'bash_exec') {
     if (copy['cwd'] === undefined) copy['cwd'] = 'build/';
     if (copy['timeout_ms'] === undefined) copy['timeout_ms'] = 120000;
@@ -402,6 +437,15 @@ export function validateV2ToolInput(raw: unknown): V2ToolValidationResult {
 
 function checkV2ToolByteBounds(call: V2ToolCallInput): string | null {
   switch (call.tool) {
+    case 'fs_search': {
+      if (Buffer.byteLength(call.arguments.pattern, 'utf8') > V2_FS_SEARCH_PATTERN_MAX_BYTES) {
+        return 'fs_search pattern exceeds 4096 UTF-8 byte limit';
+      }
+      if (call.arguments.glob !== undefined && Buffer.byteLength(call.arguments.glob, 'utf8') > V2_FS_SEARCH_GLOB_MAX_BYTES) {
+        return 'fs_search glob exceeds 256 UTF-8 byte limit';
+      }
+      return null;
+    }
     case 'fs_write': {
       if (typeof call.arguments.content === 'string' && Buffer.byteLength(call.arguments.content, 'utf8') > V2_MAX_TEXT_PAYLOAD_BYTES) {
         return 'fs_write content exceeds 1 MiB UTF-8 byte limit';

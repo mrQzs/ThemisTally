@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { writeTextAtomic } from "@themis/base/fsutil";
+import { resolveGlobalConfigHome } from "@themis/config/global-store";
 import { randomToken } from "./localhttp/tokens.ts";
 
 /** 锁目录（相对仓库根）。 */
@@ -67,6 +68,8 @@ export interface AcquireOptions {
   readonly now?: (() => number) | undefined;
   /** 探端口（只给测试用）：缺省用 node:net 连 127.0.0.1，1 秒时限。 */
   readonly probePort?: ((port: number) => Promise<ProbeVerdict>) | undefined;
+  /** 全局配置目录（repo === null 时用 join(configHome, "ui-locks", ".ui.lock")）。 */
+  readonly configHome?: string | undefined;
 }
 
 /** 被占时的提示原文（调用方加 ERROR: 前缀写进 stderr）。 */
@@ -149,12 +152,12 @@ export function probePort(port: number): Promise<ProbeVerdict> {
 }
 
 /** 拿锁：拿到返回 lock，被占返回 busy（带原因，调用方照 busyMessage 报告）。 */
-export async function acquireUiLock(repo: string, options: AcquireOptions): Promise<AcquireResult> {
-  const agentDir = join(repo, ".agent");
-  const dir = join(agentDir, ".ui.lock");
+export async function acquireUiLock(repo: string | null, options: AcquireOptions): Promise<AcquireResult> {
+  const lockParent = repo === null ? join(options.configHome ?? resolveGlobalConfigHome(), "ui-locks") : join(repo, ".agent");
+  const dir = join(lockParent, ".ui.lock");
   const now = options.now ?? Date.now;
   const probe = options.probePort ?? probePort;
-  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(lockParent, { recursive: true });
   for (let attempt = 0; attempt < LOCK_TAKEOVER_ATTEMPTS; attempt += 1) {
     try {
       mkdirSync(dir);

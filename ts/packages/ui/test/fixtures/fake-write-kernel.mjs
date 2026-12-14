@@ -89,12 +89,15 @@ SUBACTIONS.hub.stop = "hub.stop";
 SUBACTIONS.hub.budget = "hub.budget";
 SUBACTIONS.hub.recheck = "hub.recheck";
 SUBACTIONS.hub.sweep = "hub.sweep";
+SUBACTIONS.role.match = "role.match";
+SUBACTIONS.role["apply-all"] = "role.apply_all";
 
-/** 由预览 argv 推导 action（plugins enable|disable → plugin.enable|disable；config rollback → config.rollback；其余查 SUBACTIONS）。 */
+/** 由预览 argv 推导 action（plugins enable|disable → plugin.enable|disable；config rollback|decisions → config.rollback|decisions；其余查 SUBACTIONS）。 */
 function deriveAction(items) {
   if (items[0] === "plugins") return `plugin.${items[1]}`;
   if (items[0] !== "config") return null;
   if (items[1] === "rollback") return "config.rollback";
+  if (items[1] === "decisions") return "config.decisions";
   return SUBACTIONS[items[1]]?.[items[2]] ?? null;
 }
 

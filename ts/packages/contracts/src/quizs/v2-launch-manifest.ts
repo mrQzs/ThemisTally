@@ -113,7 +113,7 @@ export interface V2LaunchManifest {
 }
 
 export interface V2ProviderBundle {
-  mode: 'live' | 'fake' | 'loopback-sse';
+  mode: 'live' | 'fake' | 'loopback-sse' | 'subscription';
   provider_state_dir: string;
   live_plan?: Record<string, unknown>;
   provider_profile?: Record<string, unknown>;
@@ -121,6 +121,8 @@ export interface V2ProviderBundle {
   fake_fixture?: Record<string, unknown>;
   loopback_endpoint?: string;
   test_mode?: boolean;
+  account_id?: string | undefined;
+  subscription_mode?: boolean | undefined;
 }
 
 export interface V2LaunchEnvelope {
@@ -221,7 +223,7 @@ export const V2_LAUNCH_MANIFEST_SCHEMA = {
     prompt_artifact_id: ID_SCHEMA,
     context_artifact_ids: { type: 'array', maxItems: 256, items: ID_SCHEMA },
     source_manifest_sha256: SHA256_SCHEMA,
-    role_tools: { type: 'array', maxItems: 7, uniqueItems: true, items: { enum: [...V2_TOOLS] } },
+    role_tools: { type: 'array', maxItems: V2_TOOLS.length, uniqueItems: true, items: { enum: [...V2_TOOLS] } },
     read_roots: { type: 'array', maxItems: 16, items: { enum: ['src', 'inputs', 'deps', 'build', 'tmp', 'draft'] } },
     write_rules: {
       type: 'array',
@@ -331,7 +333,7 @@ export const V2_LAUNCH_ENVELOPE_SCHEMA = {
       additionalProperties: false,
       required: ['mode', 'provider_state_dir'],
       properties: {
-        mode: { enum: ['live', 'fake', 'loopback-sse'] },
+        mode: { enum: ['live', 'fake', 'loopback-sse', 'subscription'] },
         provider_state_dir: { type: 'string', minLength: 1, maxLength: 1024 },
         live_plan: { type: 'object' },
         provider_profile: { type: 'object' },
@@ -339,6 +341,8 @@ export const V2_LAUNCH_ENVELOPE_SCHEMA = {
         fake_fixture: { type: 'object' },
         loopback_endpoint: { type: 'string', maxLength: 2048 },
         test_mode: { type: 'boolean' },
+        account_id: { type: 'string', minLength: 1, maxLength: 128 },
+        subscription_mode: { type: 'boolean' },
       },
     },
   },

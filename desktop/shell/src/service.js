@@ -11,10 +11,11 @@ function serviceCommand(options) {
     : cliMain
       ? [exe || "bun", cliMain]
       : [exe];
+  const targetArgs = repo === "__global__" ? ["--global"] : ["--repo", repo];
   const argv = [
     ...prefix,
     "ui",
-    "--repo", repo,
+    ...targetArgs,
     "--desktop",
     "--assets", assets,
   ];
@@ -25,13 +26,14 @@ function serviceCommand(options) {
 }
 
 // 打包态外壳直接起 resources/service/themis.exe：
-// themis.exe ui --repo <repo> --desktop --assets <assets> [--transcript ...]
+// themis.exe ui (--repo <repo> | --global) --desktop --assets <assets> [--transcript ...]
 function packagedServiceCommand(options) {
   const { exe, repo, assets, transcripts } = options;
+  const targetArgs = repo === "__global__" ? ["--global"] : ["--repo", repo];
   const argv = [
     exe,
     "ui",
-    "--repo", repo,
+    ...targetArgs,
     "--desktop",
     "--assets", assets,
   ];

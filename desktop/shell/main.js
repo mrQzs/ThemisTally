@@ -243,16 +243,38 @@ async function runShellPage() {
     tray.setToolTip(trayTooltip(name));
   }
 
+  async function resolveThemisCommand() {
+    if (bundledServiceExe.length > 0 && fs.existsSync(bundledServiceExe)) {
+      return [bundledServiceExe];
+    }
+    const curSettings = store.load().settings;
+    const devDistExe = path.resolve(__dirname, "..", "..", "dist", process.platform === "win32" ? "themis.exe" : "themis");
+    if (fs.existsSync(devDistExe)) {
+      return [devDistExe];
+    }
+    const detected = await detectThemisRuntime({
+      kitPath: typeof curSettings.kitPath === "string" ? curSettings.kitPath : path.resolve(__dirname, "..", ".."),
+      runtimePath: typeof curSettings.pythonPath === "string" ? curSettings.pythonPath : "",
+    });
+    if (detected && detected.themis && detected.themis.status === "ok" && Array.isArray(detected.themis.command) && detected.themis.command.length > 0) {
+      return detected.themis.command;
+    }
+    return null;
+  }
+
+  const recentOnboardedPaths = new Set();
+
   // 握手成功后开服务窗口：控制令牌只经 onRunning 的实参进 createHost 的闭包，不进状态、不进事件
   const flow = createServiceFlow({
     onRunning: async ({ origin, control, repo, bootstrap }) => {
       // createHost 要的是仓库路径，控制器那边只有仓库 id：路径按 id 从设置里查回来
+      const isGlobal = repo === "__global__";
       const settings = store.load().settings;
-      const entry = settings.repos.find((item) => item.id === repo) || null;
+      const entry = isGlobal ? null : (settings.repos.find((item) => item.id === repo) || null);
       const host = createHost({
         origin,
         control,
-        repo: entry === null ? repo : entry.path,
+        repo: isGlobal ? "" : (entry === null ? repo : entry.path),
         loadMain: async (url) => {
           if (serviceWindow === null || serviceWindow.isDestroyed()) return;
           await serviceWindow.webContents.loadURL(url);
@@ -284,6 +306,7 @@ async function runShellPage() {
           await shell.openExternal(url);
         },
         showItem: (fullPath) => {
+          if (isGlobal || !fullPath) return;
           shell.showItemInFolder(fullPath);
         },
         showNotification: ({ title, body }) => {
@@ -307,7 +330,23 @@ async function runShellPage() {
         addRepo: async () => {
           const result = await api.pickRepo();
           // 先拆外壳信封：成功回内层 value（四种形状交给 host.js 映射），失败原样回 {ok:false, reason}
-          if (result.ok === true) return result.value;
+          if (result.ok === true) {
+            if (isGlobal && result.value && result.value.kind === "saved" && result.value.id) {
+              const targetPath = result.value.path;
+              if (targetPath && !recentOnboardedPaths.has(targetPath)) {
+                const cmd = await resolveThemisCommand();
+                if (cmd !== null) {
+                  const subcmd = fs.existsSync(path.join(targetPath, ".agent", "kit-install.json")) ? "update" : "install";
+                  await runProcess(cmd[0], [...cmd.slice(1), subcmd, targetPath, "--merge-global", "prefer-global"], { timeoutMs: 60000 });
+                }
+              }
+              recentOnboardedPaths.delete(targetPath);
+              if (repoOps !== null) {
+                await switchRepoEntry(result.value.id, "__global__");
+              }
+            }
+            return result.value;
+          }
           return result;
         },
       });
@@ -350,7 +389,7 @@ async function runShellPage() {
       closedByShell = true;
       if (shellWin !== null && !shellWin.isDestroyed()) shellWin.close();
       // 托盘就位：全程一个，提示文字每次起服务都按本 run 的仓库名更新（取不到条目名就用仓库 id）
-      ensureTray(entry === null ? repo : entry.name);
+      ensureTray(isGlobal ? "全局配置模式" : (entry === null ? repo : entry.name));
 
       // 服务窗口真的关掉（退出收尾关的那一次，或被外壳自己关掉）才结束服务：
       // 以 0 退出才让应用以 0 退出（与带参数那条路同一套规则）
@@ -423,14 +462,34 @@ async function runShellPage() {
         // 收服务失败也继续收尾：不影响已经回给调用方的 {ok:true}
       }
       flow.reset();
-      try {
-        await openShellWindow(SHELL_START_URL);
-      } catch {
-        // 切换后首次启动页开不出来：写一行 ERROR 并以 1 退出
-        process.stderr.write("ERROR: 切换仓库后首次启动页开不出来\n");
-        if (tray !== null) tray.destroy();
-        app.exit(1);
-        return;
+      if (id === "__global__") {
+        let startedGlobal = false;
+        try {
+          const started = await api.startService("__global__");
+          startedGlobal = Boolean(started && started.ok === true);
+        } catch {
+          startedGlobal = false;
+        }
+        if (!startedGlobal) {
+          try {
+            await openShellWindow(SHELL_START_URL);
+          } catch {
+            process.stderr.write("ERROR: 切换全局配置模式后首次启动页开不出来\n");
+            if (tray !== null) tray.destroy();
+            app.exit(1);
+            return;
+          }
+        }
+      } else {
+        try {
+          await openShellWindow(SHELL_START_URL);
+        } catch {
+          // 切换后首次启动页开不出来：写一行 ERROR 并以 1 退出
+          process.stderr.write("ERROR: 切换仓库后首次启动页开不出来\n");
+          if (tray !== null) tray.destroy();
+          app.exit(1);
+          return;
+        }
       }
       if (settingsWin !== null && !settingsWin.isDestroyed()) settingsWin.close();
       if (previousServiceWindow !== null && !previousServiceWindow.isDestroyed()) previousServiceWindow.close();
@@ -483,24 +542,7 @@ async function runShellPage() {
         : await dialog.showMessageBox(owner, promptOpts);
       if (confirm.response !== 0) return { ok: false, declined: true };
 
-      let cmd = null;
-      if (bundledServiceExe.length > 0 && fs.existsSync(bundledServiceExe)) {
-        cmd = [bundledServiceExe];
-      } else {
-        const curSettings = store.load().settings;
-        const devDistExe = path.resolve(__dirname, "..", "..", "dist", process.platform === "win32" ? "themis.exe" : "themis");
-        if (fs.existsSync(devDistExe)) {
-          cmd = [devDistExe];
-        } else {
-          const detected = await detectThemisRuntime({
-            kitPath: typeof curSettings.kitPath === "string" ? curSettings.kitPath : path.resolve(__dirname, "..", ".."),
-            runtimePath: typeof curSettings.pythonPath === "string" ? curSettings.pythonPath : "",
-          });
-          if (detected && detected.themis && detected.themis.status === "ok" && Array.isArray(detected.themis.command) && detected.themis.command.length > 0) {
-            cmd = detected.themis.command;
-          }
-        }
-      }
+      let cmd = await resolveThemisCommand();
 
       if (!cmd) {
         const errOpts = {
@@ -516,7 +558,9 @@ async function runShellPage() {
       }
 
       const subcmd = fs.existsSync(path.join(chosenPath, ".agent", "kit-install.json")) ? "update" : "install";
-      const res = await runProcess(cmd[0], [...cmd.slice(1), subcmd, chosenPath], { timeoutMs: 60000 });
+      const curFlowState = flow.state();
+      const mergeMode = (curFlowState.repo === "__global__" || subcmd === "install") ? "prefer-global" : "auto";
+      const res = await runProcess(cmd[0], [...cmd.slice(1), subcmd, chosenPath, "--merge-global", mergeMode], { timeoutMs: 60000 });
       if (res.error !== undefined || res.timedOut || res.code !== 0) {
         const detail = (res.stderr || res.stdout || res.error || (res.timedOut ? "执行超时" : `退出码 ${res.code}`)).trim().slice(0, 800);
         const errOpts = {
@@ -531,6 +575,7 @@ async function runShellPage() {
         else await dialog.showMessageBox(owner, errOpts);
         return { ok: false };
       }
+      recentOnboardedPaths.add(chosenPath);
       return { ok: true };
     },
     // 外观变化：更新主进程持有的当前外观，并当场广播给还开着的窗口——服务窗口收宿主事件，

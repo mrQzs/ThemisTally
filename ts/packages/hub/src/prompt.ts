@@ -8,7 +8,7 @@ import { readText, sleepSync } from "@themis/base/fsutil";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyJoin, pyJoinStrings, pyLenValue, pyPercentD, pyPlus, pyRepr, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
 import { abspath, purePathName, purePathRelativePosix, purePathStr, relpath } from "@themis/base/pypath";
-import { cmpCodePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
+import { cmpCodePoints, codePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { FLAG_MULTILINE, compilePy } from "@themis/base/pyregex";
 import { pyEq } from "@themis/base/pyvalue";
 import { budgetUsage as dispatcherBudgetUsage } from "@themis/dispatcher/prepare";
@@ -16,19 +16,19 @@ import { Repo } from "@themis/dispatcher/repo";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths, stripChars } from "./audit.ts";
 import {
-  BUDGET_STOP_ADVICE, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_COMPAT_NOTE, GATE_PITFALLS, HANDOFF_FIELD,
-  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_CONTRACT_NOTE, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT,
+  BUDGET_STOP_ADVICE, CLEAN_REBOOT_REWORK_THRESHOLD, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_COMPAT_NOTE, GATE_PITFALLS, HANDOFF_FIELD,
+  INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_CONTRACT_NOTE, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT, STAGE_ORDER,
   TEMPLATE_READ_TRIES, VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, VITEST_WORKERS_NOTE,
 } from "./constants.ts";
 
-const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "read", "grep", "find", "ls"];
+const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "fs_search", "read", "grep", "find", "ls"];
 import { HubError } from "./errors.ts";
 import { KERNEL_ROOT, TEMPLATE_DIR, git, workspaceChanges } from "./kernel.ts";
 import { stageOf } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
 import { effectiveSpec } from "./quizs.ts";
-import { gateFile, gatePattern, stageStatusTable, upstreamNotes } from "./taskstate.ts";
+import { gateFile, gatePattern, stageStatusTable, tierOf, upstreamNotes } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
 const TAB = String.fromCharCode(9);
@@ -281,7 +281,7 @@ function budgetStopLines(ts: PyDict, suffix: string, spec: RosterSpec, workspace
   const lines = ["", "## 上一回合撞上预算中断（内核）", "",
     `- 上一回合（${pyStrValue(pyGet(stop, "turn"))}）${pyStrValue(pyGet(stop, "reason"))}，什么也没交出。`, `- 用量：${pyStrValue(pyGet(stop, "usage"))}。`];
   if ((spec.tools ?? []).every((tool) => READ_TOOL_NAMES.includes(tool))) {
-    lines.push("- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（用 fs_list 定位、再用 fs_read 按行区间读），读够了就写入 draft/ 并调用 mail_send 交差。");
+    lines.push("- 这个岗位不改文件：只读要用的文件与段落，不要重读整份大文件（用 fs_list / fs_search 定位、再用 fs_read 按行区间读），读够了就写入 draft/ 并调用 mail_send 交差。");
   } else {
     let skip = new Set<string>();
     if (suffix === "6-gate-post") { // 候选补丁带来的改动在 applyCandidate 记下的 baseline_status 里（取记录的写法同 whitebox_seeded）
@@ -290,14 +290,134 @@ function budgetStopLines(ts: PyDict, suffix: string, spec: RosterSpec, workspace
       skip = new Set(pyIter(or(pyGet(record, "baseline_status"), [])).map((item) => pyStrValue((item as PyValue[])[1] ?? null)));
     }
     lines.push(`- 工作区里已有的改动（相对 HEAD，含没跟踪的新文件）：${workspaceChanges(workspace, skip)}。`,
-      "- 先看工作区，已改好的不要重做；不要重读整份大文件（用 fs_list 定位、再用 fs_read 按行区间读），也不要整份重写文件（用 fs_patch 只改要改的几处）。");
+      "- 先看工作区，已改好的不要重做；不要重读整份大文件（用 fs_list / fs_search 定位、再用 fs_read 按行区间读），也不要整份重写文件（用 fs_patch 只改要改的几处）。");
   }
   return [...lines, pyGet(stop, "kind") === "output" ? BUDGET_STOP_ADVICE.output : BUDGET_STOP_ADVICE.timeout];
+}
+
+const AFTER_EXCERPT_LIMIT = 1500;
+
+function boundExcerpt(raw: string, limit = AFTER_EXCERPT_LIMIT): string {
+  const trimmed = pyStrip(raw);
+  if (!trimmed) return "";
+  const pts = codePoints(trimmed);
+  return pts.length <= limit ? trimmed : `${pts.slice(0, limit - 1).join("")}…`;
+}
+
+function loadHubTasksSafe(hub: Hub): PyDict {
+  try {
+    const stateData = hub.readState();
+    const rawTasks = pyGet(stateData, "tasks");
+    return rawTasks instanceof Map ? rawTasks : new Map();
+  } catch {
+    return new Map();
+  }
+}
+
+/** IT-06：收集 --after 前置依赖任务的标题、状态、合同键、下游须知与最终报告有界摘要（<= 1500 字符）。 */
+export function afterTaskSummaries(hub: Hub, ts: PyDict, tasks: PyDict): string[] {
+  const rawDeps = pyTruthy(pyGet(ts, "after_deps")) ? pyGet(ts, "after_deps") : pyGet(ts, "after");
+  if (!pyTruthy(rawDeps)) return [];
+  const depIds = [...new Set(pyIter(rawDeps).map(pyStrValue).filter(Boolean))];
+  if (!depIds.length) return [];
+  const lines: string[] = [];
+  for (const depId of depIds) {
+    const depTs = tasks instanceof Map ? tasks.get(depId) : undefined;
+    if (!(depTs instanceof Map)) {
+      lines.push(`### ${depId}（未在主任务状态中找到记录）`);
+      continue;
+    }
+    const title = pyStrValue(or(pyGet(depTs, "title"), "（无标题）"));
+    const status = pyStrValue(or(pyGet(depTs, "status"), "unknown"));
+    const contractKey = pyGet(or(pyGet(depTs, "contract"), new Map()), "key");
+    const depNotes: string[] = [];
+    const depStages = pyGet(depTs, "stages");
+    if (depStages instanceof Map) {
+      for (const s of STAGE_ORDER) {
+        const rec = depStages.get(s);
+        if (!(rec instanceof Map)) continue;
+        const fields = pyGet(rec, "fields");
+        const handoff = fields instanceof Map ? pyGet(fields, HANDOFF_FIELD) : null;
+        const handoffText = pyStrip(pyTruthy(handoff) ? pyStrValue(handoff) : "");
+        if (handoffText && handoffText !== "无" && handoffText !== "无。") {
+          depNotes.push(`${s}：${handoffText}`);
+        }
+      }
+    }
+    const rawTaskNotes = pyGet(depTs, "notes");
+    if (Array.isArray(rawTaskNotes)) {
+      for (const entry of rawTaskNotes) {
+        const noteText = entry instanceof Map
+          ? pyStrip(pyStrValue(or(pyGet(entry, "text"), "")))
+          : typeof entry === "string"
+            ? pyStrip(entry)
+            : "";
+        if (noteText && noteText !== "无" && noteText !== "无。") depNotes.push(noteText);
+      }
+    }
+    let excerpt = "";
+    let excerptSource = "";
+    const auditPostReport = readText(purePathStr(hub.taskDir(`${depId}-7-audit-post`), "report.md"));
+    if (pyStrip(auditPostReport)) {
+      excerpt = boundExcerpt(auditPostReport);
+      excerptSource = `${depId}-7-audit-post/report.md`;
+    }
+    if (!excerpt) {
+      const execRunDir = pyGet(or(pyGet(depTs, "exec"), new Map()), "run_dir");
+      if (typeof execRunDir === "string" && execRunDir) {
+        const execSummary = readText(purePathStr(execRunDir, "summary.md"));
+        if (pyStrip(execSummary)) {
+          excerpt = boundExcerpt(execSummary);
+          excerptSource = "5-exec/summary.md";
+        }
+      }
+    }
+    if (!excerpt && depStages instanceof Map) {
+      const execStage = depStages.get("5-exec");
+      const execFields = execStage instanceof Map ? pyGet(execStage, "fields") : null;
+      const execFieldSummary = execFields instanceof Map ? pyStrValue(or(pyGet(execFields, "摘要"), "")) : "";
+      if (pyStrip(execFieldSummary) && pyStrip(execFieldSummary) !== "无") {
+        excerpt = boundExcerpt(execFieldSummary);
+        excerptSource = `${depId}-5-exec 摘要`;
+      }
+    }
+    if (!excerpt) {
+      const planReport = readText(purePathStr(hub.taskDir(`${depId}-1-plan`), "report.md"));
+      if (pyStrip(planReport)) {
+        excerpt = boundExcerpt(planReport);
+        excerptSource = `${depId}-1-plan/report.md`;
+      }
+    }
+    if (!excerpt) {
+      const closedNote = readText(purePathStr(hub.taskDir(depId), "closed-by-owner.md"));
+      if (pyStrip(closedNote)) {
+        excerpt = boundExcerpt(closedNote);
+        excerptSource = `${depId}/closed-by-owner.md`;
+      }
+    }
+    lines.push(`### ${depId}：${title}（状态：${status}）`);
+    lines.push(`- 合同：${pyTruthy(contractKey) ? pyStrValue(contractKey) : "无"}`);
+    if (depNotes.length > 0) lines.push(`- 下游须知：${depNotes.join("；")}`);
+    if (excerpt) lines.push(`- 最终报告摘要（${excerptSource}，≤ ${AFTER_EXCERPT_LIMIT} 字符）：`, "", excerpt);
+  }
+  return lines;
+}
+
+function cleanRebootSection(reworks: bigint): string[] {
+  return [
+    "",
+    "## 干净重启（Clean Reboot，内核注入）",
+    "",
+    `- 本阶段已连续返工 ${reworks} 次，内核已将旧的 \`state.md\` 归档并为你开启全新上下文。`,
+    "- 请忽略先前失败尝试中的错误假设与局部修补路径，直接以当前合同、任务书与本封返工信的要求为准，从头干净完成本阶段工作。",
+    "- 交付前逐条核对返工信与合同约束，避免沿用前几轮失败的思路。",
+  ];
 }
 
 export function turnPrompt(
   hub: Hub, ts: PyDict, agent: string, taskId: string, letters: readonly PyValue[], workspace: string,
   error: PyValue = null, inputs: string | null = null, resume: PyValue = null, routingNote: PyValue = null, limit: number | null = null,
+  cleanReboot?: boolean,
 ): string {
   rosterSpec(agent);
   const [listed] = effectiveSpec(agent, Math.floor(Date.now() / 1000), hub.root, hubBindings(hub.repo));
@@ -313,8 +433,8 @@ export function turnPrompt(
     `- 本回合的任务：${taskId}`,
     `- 工作目录：${purePathStr(workspace)}`, // 照 str(Path)：调用方传的路径没规整也一样
     inputs !== null
-      ? `- 只读输入目录：内核这一回合复制的信箱、合同与执行证据，照相对仓库的原样摆放在 \`inputs/\` 下。用 \`fs_read\` / \`fs_list\` 读 \`inputs/<相对仓库路径>\`（例如 \`inputs/.agent/...\`），不能修改；工作区文件用 \`fs_read\` / \`fs_list\` 读 \`src/<相对路径>\`（依赖目录 ${DEPENDENCY_DIRS.map((dep) => purePathStr(hub.repo, dep)).join("、")} 只读），草稿产物写入 \`draft/<文件名>\``
-      : `- 仓库主工作区（只读参考）：${hub.repo}（工作区文件用 \`fs_read\` / \`fs_list\` 读 \`src/<相对路径>\`，草稿产物写入 \`draft/<文件名>\`）`,
+      ? `- 只读输入目录：内核这一回合复制的信箱、合同与执行证据，照相对仓库的原样摆放在 \`inputs/\` 下。用 \`fs_read\` / \`fs_list\` / \`fs_search\` 读或检索 \`inputs/<相对仓库路径>\`（例如 \`inputs/.agent/...\`），不能修改；工作区文件用 \`fs_read\` / \`fs_list\` / \`fs_search\` 读或检索 \`src/<相对路径>\`（依赖目录 ${DEPENDENCY_DIRS.map((dep) => purePathStr(hub.repo, dep)).join("、")} 只读），草稿产物写入 \`draft/<文件名>\``
+      : `- 仓库主工作区（只读参考）：${hub.repo}（工作区文件用 \`fs_read\` / \`fs_list\` / \`fs_search\` 读或检索 \`src/<相对路径>\`，草稿产物写入 \`draft/<文件名>\`）`,
     `- 你的 state.md：${shown(purePathStr(taskDir, "state.md"))}`,
     `- 你的 report.md：${shown(purePathStr(taskDir, "report.md"))}（内核按你的输出写）`];
   if (spec.timeout) {
@@ -377,6 +497,20 @@ export function turnPrompt(
     "- 然后调用 `mail_send`（`to=\"womovie-c8\"` 等有效收信人，`kind=\"DELIVERY\"` / `disposition=\"DELIVERED\"` 等）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。",
     "- 交差以 `draft/` 产物与 `mail_send` 为准，不在正文中输出孤立 JSON 代码块。", "");
   if (Object.hasOwn(ROLE_EXTRA_OUTPUT, role)) parts.push(ROLE_EXTRA_OUTPUT[role] as string);
+  if (suffix === "1-plan" || suffix === "2-contract") {
+    const afterLines = afterTaskSummaries(hub, ts, loadHubTasksSafe(hub));
+    if (afterLines.length > 0) parts.push("", "## 前置依赖任务摘要（--after，内核注入）", "", ...afterLines);
+  }
+  const reworksMap = pyGet(ts, "reworks");
+  const stageReworks = suffix !== null && reworksMap instanceof Map ? pyIntOf(pyGet(reworksMap, suffix, 0n)) : 0n;
+  const autoCleanReboot = role !== "coordinator"
+    && suffix !== null
+    && !pyTruthy(pyGet(ts, "hotfix"))
+    && stageReworks >= BigInt(CLEAN_REBOOT_REWORK_THRESHOLD)
+    && letters.some((letter) => pyStrValue(letter).includes(`${LF}type: 返工${LF}`));
+  if (cleanReboot === true || (cleanReboot === undefined && autoCleanReboot)) {
+    parts.push(...cleanRebootSection(stageReworks > 0n ? stageReworks : BigInt(CLEAN_REBOOT_REWORK_THRESHOLD)));
+  }
   return `${pyJoinStrings(LF, parts)}${LF}`;
 }
 
@@ -398,13 +532,13 @@ function roleToolNote(role: string, spec?: RosterSpec): string[] {
   if (role === "gate") return [...QUIZS_WORKTREE_NOTE];
   if (role === "contract") return [...QUIZS_CONTRACT_NOTE];
   const resolved = spec ?? Object.values(ROSTER).find((entry) => entry.role === role);
-  const tools = (resolved?.tools ?? ["fs_read", "fs_list", "fs_write", "state_record", "mail_send"]).map((tool) => `\`${tool}\``).join("、");
+  const tools = (resolved?.tools ?? ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]).map((tool) => `\`${tool}\``).join("、");
   return [
     "",
     "## 这一回合的工具（Quizs Broker v2）",
     "",
     `- 可用工具：${tools}（无 \`fs_patch\`，无 \`bash_exec\`）。`,
-    "- 看文件用 `fs_read`、`fs_list`（工作区用 `src/<路径>`，只读输入用 `inputs/<路径>`，依赖目录用 `deps/<路径>`）；写产物用 `fs_write` 写入 `draft/<文件名>`，`src/` 一律只读不改。",
+    "- 看文件用 `fs_read`、`fs_list`、`fs_search`（工作区用 `src/<路径>`，只读输入用 `inputs/<路径>`，依赖目录用 `deps/<路径>`；`fs_search` 支持按正则或字面量检索文本与行号，优先用于快速定位）；写产物用 `fs_write` 写入 `draft/<文件名>`，`src/` 一律只读不改。",
     "- 可用 `state_record` 记录进度断点；交差时写入 `draft/` 产物并调用 `mail_send`。",
   ];
 }
@@ -412,8 +546,8 @@ function roleToolNote(role: string, spec?: RosterSpec): string[] {
 /** 工作区的只读输入目录清单（Quizs Broker v2），后接本角色的工具说明。 */
 function liveManifest(listing: PyValue, files: PyValue[], role = "gate"): string[] {
   const lines = ["", "## 只读输入目录里的文件（内核）", "",
-    `- 一共 ${files.length} 个文件${files.length <= SNAPSHOT_MANIFEST_LIMIT ? "，都列在下面" : `，下面列前 ${SNAPSHOT_MANIFEST_LIMIT} 个，别的用 fs_list 看 \`inputs/\``}：`
-      + "`fs_read` 用 `inputs/<路径>` 读；工作区自己的文件用 `src/<路径>` 读。",
+    `- 一共 ${files.length} 个文件${files.length <= SNAPSHOT_MANIFEST_LIMIT ? "，都列在下面" : `，下面列前 ${SNAPSHOT_MANIFEST_LIMIT} 个，别的用 fs_list / fs_search 看 \`inputs/\``}：`
+      + "`fs_read` / `fs_search` 用 `inputs/<路径>` 读或检索；工作区自己的文件用 `src/<路径>`。",
     "- 互不依赖的读取放在同一条回复里一起发，不要一条回复只读一个文件。",
     ...files.slice(0, SNAPSHOT_MANIFEST_LIMIT).map((item) => `- inputs/${pyStrValue(pyItem(item, "path"))}（${pyPercentD(pyItem(item, "bytes"))} 字节）`)];
   const skipped = pyItem(listing, "skipped");
@@ -525,6 +659,9 @@ function contractParts(hub: Hub, ts: PyDict, parts: PyValue[]): void {
     + `已用掉 ${pyPercentD(used.attempts_started)} 次、${pyPercentD(used.wall_seconds_used)} 秒。总数要把它们算进去，给这一版至少留 ${MIN_ATTEMPTS_LEFT} 次 attempt 与 ${MIN_ATTEMPTS_LEFT} 倍单次时限。`,
   "- 格式照 .agents/skills/plan-task/contract-template.md 与 contract-guide.md（在工作目录里，先读）。");
   parts.push(GATE_COMPAT_NOTE); // 第 237 轮（候选 #121②）
+  if (tierOf(ts) === "L1") {
+    parts.push("- 本任务为 L1 轻量模式（2-contract → 5-exec → 6-gate-post → 7-audit-post）：跳过规划、战前门禁、一审与 JEV，合同通过后直接进入执行端并由战后门禁与终审把关。");
+  }
 }
 
 function gateParts(ts: PyDict, taskId: string, parts: PyValue[], shown: (path: PyValue) => string): void {

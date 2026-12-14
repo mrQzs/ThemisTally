@@ -83,6 +83,26 @@ export const ROUTINE_NEXT: Readonly<Record<string, string>> = {
   "5-exec": "6-gate-post",
   "6-gate-post": "7-audit-post",
 };
+/** IT-06：任务档位（L2 为完整七端流水线，L1 为轻量 4 阶段：2-contract → 5-exec → 6-gate-post → 7-audit-post）。 */
+export const TASK_TIERS = ["L1", "L2"] as const;
+export type TaskTier = (typeof TASK_TIERS)[number];
+export const L1_STAGE_ORDER: readonly string[] = ["2-contract", "5-exec", "6-gate-post", "7-audit-post"];
+export const L1_DEPENDS: Readonly<Record<string, readonly string[]>> = {
+  "2-contract": [],
+  "5-exec": ["2-contract"],
+  "6-gate-post": ["5-exec"],
+  "7-audit-post": ["6-gate-post"],
+};
+export const L1_ROUTINE_NEXT: Readonly<Record<string, string>> = {
+  "2-contract": "5-exec",
+  "5-exec": "6-gate-post",
+  "6-gate-post": "7-audit-post",
+};
+/** IT-06：JEV 模式（off 关闭、advisory 仅参考、gating 触发 action 阈值时拦截进入审核）。 */
+export const JEV_MODES = ["off", "advisory", "gating"] as const;
+export type JevMode = (typeof JEV_MODES)[number];
+/** IT-06：同一阶段连续返工达到此次数时触发 Clean Reboot（归档旧 state.md 并注入干净重启说明）。 */
+export const CLEAN_REBOOT_REWORK_THRESHOLD = 2;
 
 export interface RosterSpec {
   readonly role: string;
@@ -105,23 +125,23 @@ export interface RosterSpec {
 export const ROSTER: Readonly<Record<string, RosterSpec>> = {
   [COORDINATOR]: {
     role: "coordinator", label: "调度代理端（协调人）", adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high",
-    tools: ["fs_read", "fs_list", "fs_write", "state_record", "mail_send"], timeout: 600, workspace: "base", routing: "kernel",
+    tools: ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"], timeout: 600, workspace: "base", routing: "kernel",
   },
   "planner-opus": {
     role: "planner", label: "规划端", adapter: "quizs", provider: "deepseek", model: "deepseek-flash", thinking: "high",
-    tools: ["fs_read", "fs_list", "fs_write", "state_record", "mail_send"], timeout: 2400, workspace: "base",
+    tools: ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"], timeout: 2400, workspace: "base",
   },
   "contract-glm": {
     role: "contract", label: "合同端", adapter: "quizs", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "high",
-    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "state_record", "mail_send"], timeout: 2400, workspace: "base",
+    tools: ["fs_read", "fs_list", "fs_search", "fs_write", "fs_patch", "state_record", "mail_send"], timeout: 2400, workspace: "base",
   },
   "gate-sonnet": {
     role: "gate", label: "门禁端", adapter: "quizs", provider: "stepfun", model: "step-5", thinking: "high",
-    tools: ["fs_read", "fs_list", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"], timeout: 2400, workspace: "stage",
+    tools: ["fs_read", "fs_list", "fs_search", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"], timeout: 2400, workspace: "stage",
   },
   "audit-sonnet": {
     role: "audit", label: "审核端", adapter: "quizs", provider: "minimax", model: "MiniMax-M3.1-Flash", thinking: "max",
-    tools: ["fs_read", "fs_list", "fs_write", "state_record", "mail_send"], timeout: 2400, workspace: "stage",
+    tools: ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"], timeout: 2400, workspace: "stage",
   },
   "exec-step": { role: "exec", label: "执行端", adapter: "dispatcher", provider: "stepfun", model: "step-5", thinking: "high" },
   "jev-judge": { role: "jev", label: "JEV 端", adapter: "jev" },
@@ -151,8 +171,9 @@ export const DEPENDENCY_DIRS: readonly string[] = ["ts/node_modules", "desktop/w
 export const MAX_INLINE_PROMPT = 20000;
 /** 只有内核调决策 API 时需要它；工人与调度器子进程一律拿不到。 */
 export const DECISIONS_KEY_ENV = "TYPESAFE_API_KEY";
+export const THEMIS_DECISIONS_KEY_ENV = "THEMIS_DECISIONS_API_KEY";
 /** 工人进程不继承的会话变量：让 hub 无论从哪里启动，工人的行为都一样。 */
-export const WORKER_ENV_DROP: readonly string[] = [DECISIONS_KEY_ENV, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
+export const WORKER_ENV_DROP: readonly string[] = [DECISIONS_KEY_ENV, THEMIS_DECISIONS_KEY_ENV, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
 /** 模板读到空文件时再读几次（合入内核时文件正被替换，第 26 轮）。 */
 export const TEMPLATE_READ_TRIES = 5;
 /** 回合的只读输入目录（第 88 轮）：worktree 根目录下的 <仓库名>-hub-inputs/<键>；%s 是仓库名。 */
@@ -328,9 +349,9 @@ export const QUIZS_PREPARE_TIMEOUT = 300;
 /** 第 198 轮：门禁在 quizs v2 上的工具说明。 */
 export const QUIZS_WORKTREE_NOTE: readonly string[] = [
   "", "## 这一回合的工具（Quizs Broker v2）", "",
-  "- 可用工具：`fs_read`、`fs_list`、`fs_write`、`fs_patch`、`bash_exec`、`state_record`、`mail_send`。",
+  "- 可用工具：`fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`bash_exec`、`state_record`、`mail_send`。",
   "- `bash_exec` 只收白名单前缀/参数，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令；`cwd` 仅限 `build/` 或 `tmp/`（不可设为 `src/`），可通过参数引用 `src/` 文件。"
-    + "看文件用 `fs_read`、`fs_list`；改文件用 `fs_write`、`fs_patch`（按阶段规则写入授权的 `src/...` 与 `draft/...`）。",
+    + "看文件用 `fs_read`、`fs_list`、`fs_search`（`fs_search` 支持在 `src/`、`inputs/`、`deps/` 中按正则或字面量检索文本与行号）；改文件用 `fs_write`、`fs_patch`（按阶段规则写入授权的 `src/...` 与 `draft/...`）。",
   "- `bash_exec` 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、`node 文件.mjs …`、`bun test …`、`npm view` 与只读 git（status、log、diff、show、rev-parse、ls-files）。",
   "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
   "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。",
@@ -340,8 +361,8 @@ export const QUIZS_CONTRACT_NOTE: readonly string[] = [
   "",
   "## 这一回合的工具（Quizs Broker v2）",
   "",
-  "- 可用工具：`fs_read`、`fs_list`、`fs_write`、`fs_patch`、`state_record`、`mail_send`（没有 `bash_exec`）。",
-  "- 看文件用 `fs_read`、`fs_list`（工作区用 `src/<路径>`，只读输入用 `inputs/<路径>`）；`fs_write`、`fs_patch` 只用来写 `draft/` 产物（`draft/report.md`、`draft/state.md`、`draft/contract.md`、可选 `draft/contract-meta.json`），`src/` 一律不写。",
+  "- 可用工具：`fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`state_record`、`mail_send`（没有 `bash_exec`）。",
+  "- 看文件用 `fs_read`、`fs_list`、`fs_search`（工作区用 `src/<路径>`，只读输入用 `inputs/<路径>`；`fs_search` 支持按正则或字面量检索文本与行号）；`fs_write`、`fs_patch` 只用来写 `draft/` 产物（`draft/report.md`、`draft/state.md`、`draft/contract.md`、可选 `draft/contract-meta.json`），`src/` 一律不写。",
   "- 合同长时可用 `fs_write` 先写 `draft/contract.md` 第一段，再用 `fs_patch` 分段追加，最后调用 `mail_send` 交差。",
 ];
 /** 第 156 轮：算工作目录的树时用的临时索引（回合目录里，用完就删）。 */

@@ -84,7 +84,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
         setState(r.state);
         clearBanner('runtime');
       } else if (r.kind === 'rejected') {
-        setBannerFor('runtime', `没能保存：所选的 python.exe 不能用：${r.path}`);
+        setBannerFor('runtime', `没能保存：所选运行时不能用：${r.path}`);
       }
     });
   const onResetPython = () =>
@@ -103,7 +103,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
         setState(r.state);
         clearBanner('runtime');
       } else if (r.kind === 'rejected') {
-        setBannerFor('runtime', `没能保存：所选目录里的 kit 不能用：${r.path}`);
+        setBannerFor('runtime', `没能保存：所选目录里的 Themis 内核不能用：${r.path}`);
       }
     });
   const onResetKit = () =>
@@ -171,11 +171,11 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
 
   const pythonCaption =
     python.status === 'missing'
-      ? '找不到 Python 3.10 及以上'
+      ? '找不到可用的运行时'
       : `${python.source === 'custom' ? '手动指定' : '自动检测'} · ${python.version}`;
   const kitCaption =
     kit.status === 'missing'
-      ? '找不到 Themis Tally 的 kit。'
+      ? '找不到 Themis 内核。'
       : `${kit.source === 'external' ? '外部目录' : '仓库里装好的'} · ${kit.version}`;
 
   const GroupBanner = ({ group }: { group: string }) =>
@@ -258,7 +258,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
         <GroupBanner group="runtime" />
         <h2 className="tt-st__h2">运行环境</h2>
         <div className="tt-st__row tt-stack-narrow">
-          <span className="tt-st__label">Python</span>
+          <span className="tt-st__label">运行时</span>
           <div className="tt-st__value">
             <code className="tt-st__mono tt-st__path">{python.path || '—'}</code>
             <span className={`tt-st__caption${python.status === 'missing' ? ' tt-st__caption--bad' : ''}`}>{pythonCaption}</span>
@@ -273,7 +273,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
           )}
         </div>
         <div className="tt-st__row tt-stack-narrow">
-          <span className="tt-st__label">kit 位置</span>
+          <span className="tt-st__label">Themis 内核位置</span>
           <div className="tt-st__value">
             <code className="tt-st__mono tt-st__path">{kit.path || '—'}</code>
             <span className={`tt-st__caption${kit.status === 'missing' ? ' tt-st__caption--bad' : ''}`}>{kitCaption}</span>
@@ -292,12 +292,12 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
           <KeyValueList
             items={[
               { label: '桌面端', value: app.version, mono: true },
-              { label: 'kit', value: kit.status === 'ok' ? kit.version : '—', mono: true },
-              { label: 'Python', value: python.status === 'ok' ? python.version : '—', mono: true },
+              { label: '内核', value: kit.status === 'ok' ? kit.version : '—', mono: true },
+              { label: '运行时', value: python.status === 'ok' ? python.version : '—', mono: true },
             ]}
           />
         </div>
-        <p className="tt-st__group-note">改了 Python、kit 或会话记录目录，保存后外壳会重启本机服务。</p>
+        <p className="tt-st__group-note">改了运行时、Themis 内核或会话记录目录，保存后外壳会重启本机服务。</p>
       </section>
 
       {/* 规划端用量 */}

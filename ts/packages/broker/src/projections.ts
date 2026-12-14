@@ -45,14 +45,21 @@ export function writeCheckpointStateMd(mailboxDir: string, workerName: string, a
   return target;
 }
 
-export function rebuildProjections(controlDb: ControlDb, repoRoot: string): {
+export interface RebuildProjectionsOptions {
+  readonly rebuildLegacyMailboxProjections?: boolean;
+}
+
+export function rebuildProjections(
+  controlDb: ControlDb,
+  repoRoot: string,
+  options: RebuildProjectionsOptions = {},
+): {
   tasksProjected: number;
   eventsProjected: number;
   attemptsProjected: number;
 } {
-  const mailboxDir = join(repoRoot, '.agent', 'mailbox');
-  const ledgerDir = join(mailboxDir, 'ledger');
-  mkdirSync(ledgerDir, { recursive: true });
+  const brokerProjDir = join(repoRoot, '.agent', 'broker', 'projections');
+  mkdirSync(brokerProjDir, { recursive: true });
 
   const tasks = controlDb.db.prepare('SELECT * FROM tasks ORDER BY created_at ASC').all() as TaskRow[];
   const attempts = controlDb.db.prepare('SELECT * FROM attempts ORDER BY created_at ASC').all() as AttemptRow[];
@@ -99,7 +106,8 @@ export function rebuildProjections(controlDb: ControlDb, repoRoot: string): {
     updated_at: utcNow(),
     tasks: taskMap,
   };
-  atomicReplace(join(ledgerDir, 'state.json'), JSON.stringify(statePayload, null, 2) + '\n');
+  const stateJsonText = JSON.stringify(statePayload, null, 2) + '\n';
+  atomicReplace(join(brokerProjDir, 'state.json'), stateJsonText);
 
   const eventLines = events.map((ev) =>
     encodeJsonl({
@@ -114,7 +122,15 @@ export function rebuildProjections(controlDb: ControlDb, repoRoot: string): {
       payload: JSON.parse(ev.payload_json) as Record<string, unknown>,
     }),
   );
-  atomicReplace(join(ledgerDir, 'events.jsonl'), eventLines.join(''));
+  const eventsJsonlText = eventLines.join('');
+  atomicReplace(join(brokerProjDir, 'events.jsonl'), eventsJsonlText);
+
+  if (options.rebuildLegacyMailboxProjections === true) {
+    const ledgerDir = join(repoRoot, '.agent', 'mailbox', 'ledger');
+    mkdirSync(ledgerDir, { recursive: true });
+    atomicReplace(join(ledgerDir, 'state.json'), stateJsonText);
+    atomicReplace(join(ledgerDir, 'events.jsonl'), eventsJsonlText);
+  }
 
   let attemptsProjected = 0;
   for (const att of attempts) {

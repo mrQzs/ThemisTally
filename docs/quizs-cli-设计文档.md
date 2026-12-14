@@ -349,6 +349,11 @@ quizs 自身不是沙箱。命令执行的隔离按上位规范第 11 章由执�
 
 ## 7. 订阅接入与合规
 
+> **2026-12-14 架构修订说明（Decision A2，修订 §7.1–§7.3）**：经内部评审正式裁决，自 ThemisTally 3.0 R1 起，**直连订阅 OAuth 路由**（Tier 1：`claude-sub` 经 `https://api.anthropic.com/v1/messages` + `anthropic-beta: oauth-2025-04-20`；`codex-sub` 经 `https://chatgpt.com/backend-api/codex/responses` 保持 `store: false, stream: true`）作为正式受支持路线并入 `quizs`（与官方 API Key 路线并行）。下述 §7.1–§7.3 保留 2026-10-21 原文作为历史条款背景与风险依据；直连订阅 OAuth 路线必须在代码与产品层强制满足以下三条硬性护栏：
+> 1. **显式风险披露（`SUBSCRIPTION_OAUTH_RISK_WARNING`）**：在 `ts/packages/quizs-auth/src/account-registry.ts` 中将订阅类提供方明确标注为 `riskTier: "subscription_oauth_unofficial"` 并附带 `oauthRiskWarning`；`loginAccount`（CLI 与桌面端）在发起登录前强制触发 `onRiskWarning` 风险提示，告知用户上游限流、会话失效及账号条款限制风险，并建议高合规场景使用官方 API Key。
+> 2. **零外部凭据采集（Zero External Credential Harvesting）**：继续严格遵守 §7.1 第 3 条红线——绝不扫描、读取、导入或中转 `~/.claude/.credentials.json`、`~/.codex/auth.json` 等任何外部 CLI 或宿主应用的登录态，仅接受用户显式发起的 PKCE 环回授权或手动粘贴的 Setup Token，且以独立命名空间（`quizs:account:<id>`）隔离存入受保护的 `CredentialVault`（私钥文件强制 `0o600` 权限并拒绝符号链接/junction）。
+> 3. **有界退避与 `Retry-After` 遵从**：OAuth 令牌/用量请求（`fetchWithBackoff`，覆盖 `429`/`502`/`503`/`504`）与订阅推理请求（`SubscriptionProvider`，覆盖 `429`/`529`/`502`/`503`，并将 `HTTP 529` 明确归类为 `RATE_LIMIT`）均强制实施有界指数退避（默认最多 3 次重试、基础退避 500ms、封顶 15s）、优先遵从上游 `Retry-After`（秒数或 HTTP-date），并在 `AbortSignal` 取消时立即中止退避等待。
+
 ### 7.1 原则
 
 1. 只走 provider 官方允许的接入方式。每种方式在注册表里登记官方依据与核验日期；没有核实的默认关闭。

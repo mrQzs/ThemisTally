@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <code>调度器 2.12.0</code> · <code>桌面端 1.0.0</code> · TypeScript + Bun 原生单文件程序（`themis.exe` / `quizs.exe`）· Broker v2 · Windows 实测（macOS / Linux 未实测）· Claude Code / Codex × Quizs / Pi
+  <code>调度器 2.12.0</code> · <code>桌面端 1.0.0</code> · TypeScript + Bun 原生单文件程序（`themis.exe` / `quizs.exe`）· Broker v2 · Windows 实测（macOS / Linux 隔离后端实验支持）· Claude Code / Codex × Quizs
 </p>
 
 ---
@@ -72,29 +72,29 @@
 
 ### 现在的形态
 
-截至 2026-12-07（`themis-3.0` 分支），这套东西长这样：
+截至 2026-12-14（`themis-3.0` 分支），这套东西长这样：
 
 | 层 | 内容 | 状态 |
 |---|---|---|
 | 内核 | TypeScript 原生单文件可执行程序（`themis.exe`、`quizs.exe`）及 Win32 原生辅助程序（`worktree-runner.exe`、`worktree-fs.exe`、`broker-pipe.exe`）：调度器、配置中心、只读命令、七端 hub 与桌面端本机服务全部由 TS 实现，Python 运行时与对照脚本已于第 ⑥ 步移除 | 现役：3.0 第 ⑥ 步完成 |
-| 调度器 | 三方分工、任务合同、取证、机械门禁 G0–G6、验证后落地 | 已发布 2.12.0；全量由 `@themis/dispatcher` 执行 |
-| 七端 hub | 一个主任务由七个岗位接力：规划、合同、战前门禁、一审、执行、战后门禁、终审。岗位之间只经内核校验过的信件往来，状态只由内核写 | 2026-10-19 起边跑边改，已迭代到第 244 轮；登记 105 个主任务，结项 104 个，T029 停下 |
-| 桌面端 | Electron 外壳、React 界面、只绑 127.0.0.1 的本机服务（`themis.exe ui`），Windows 安装包 | 1.0.0 已发布：T001–T105 落地，打包进原生可执行程序 |
-| Quizs + Broker v2 | 自研无头工人 CLI（`quizs.exe`）与共享凭证/限流管道（`broker-pipe.exe`），已集成于本机原生分发与桌面端 | 已替代 Python 启动器并逐步接替 pi |
+| 调度器 | 三方分工、任务合同、取证、机械门禁 G0–G6、验证后落地；支持 R1–R4 多账号、单模型多岗复用、5 维角色自动匹配与 `--global` 无仓库先配置 | 已发布 2.12.0 + R1–R4 / IT-01~IT-09；全量由 `@themis/dispatcher` 执行 |
+| 七端 hub | 一个主任务由七个岗位接力（支持 L1/L2 复杂度分层、`--after` 跨任务上下文注入与 JEV `off \| advisory \| gating` 模式）；状态与事务经 `BrokerKernel` 统一收敛 | 2026-10-19 起边跑边改，已迭代到第 244 轮；登记 105 个主任务，结项 104 个，T029 停下 |
+| 桌面端 | Electron 外壳、React 界面、只绑 127.0.0.1 的本机服务（`themis.exe ui`），Windows NSIS 安装包；支持一键接入仓库、`"__global__"` 全局配置模式、订阅账号管理、模型自动匹配与工作台操作（`hub task new`、`hub run`、正式 `integrate`、`config decisions`） | 1.0.0 + R1–R4 / IT-08 工作台闭环 |
+| Quizs + Broker v2 | 自研无头工人 CLI（`quizs.exe`，`worker run --launch-fd`）+ 8 个受控工具（含 `fs_search`）+ 共享凭证/限流管道（`broker-pipe.exe`）；支持 4 家官方 API 路由与 Tier 1 订阅 OAuth 路由（`claude-sub`、`codex-sub`） | 现役唯一无头工人运行时，已全面替代 `pi` |
 
 ### 七个角色
 
-在三方分工之上，七端 hub 把一个主任务交给七个角色接力：规划、合同、门禁、审核、执行各占一个岗位，协调人只管调度与例外，JEV 只作参考。站主（用户）是最终拍板人；内核是裁判——它只写事实、核对每一封信、跑每一项检查，不替任何角色做判断。
+在三方分工之上，七端 hub 把一个主任务交给七个角色接力：规划、合同、门禁、审核、执行各占一个岗位，协调人只管调度与例外，JEV 可按 `off | advisory | gating` 模式提供参考或门禁裁决。站主（用户）是最终拍板人；内核是裁判——它只写事实、核对每一封信、跑每一项检查，不替任何角色做判断。
 
-| # | 角色 | 阶段 | 做什么 | 交什么 | 缺省载体 · 模型 |
+| # | 角色 | 阶段 | 做什么 | 交什么 | 缺省载体 · 模型（`HUB_DEFAULTS`） |
 |---|---|---|---|---|---|
-| 1 | 调度代理端（协调人） | 全程 | 只管调度与例外 | 下一阶段的任务书与信件 | Quizs · deepseek-flash（high） |
-| 2 | 规划端 | 1 规划 | 把站主的任务拆成概要步骤，列出要核实的仓库外事实 | 规划报告 | Quizs · Claude Opus 5.5（max） |
-| 3 | 合同端 | 2 合同 | 把规划写成能机械验收的任务合同 | 任务合同 | Quizs · MiniMax-M3.1-Flash（high） |
-| 4 | 门禁端 | 3 战前门禁、6 战后门禁 | 执行之前写黑盒基准测试；执行之后写白盒测试与变异清单 | 基准测试；白盒测试与变异清单 | Quizs · GLM-5.3（high） |
-| 5 | 审核端 | 4 一审、7 终审 | 一审合同与测试；终审候选与证据 | 结论：通过，或返工并写明退回给谁 | Quizs · MiniMax-M3.1-Flash（max） |
-| 6 | 执行端 | 5 执行 | 只读合同，在独立 worktree 里写代码 | 候选补丁与执行报告 | 调度器（Quizs）· step-5-preview（high） |
-| 7 | JEV 端 | 3j、6j | 用固定题库筛查合同概述与执行概述 | 筛查判断，只给审核端参考 | 内核代办 · 决策插件（Jev） |
+| 1 | 调度代理端（协调人） | 全程 | 只管调度与例外 | 下一阶段的任务书与信件 | Quizs · `deepseek/deepseek-flash`（high） |
+| 2 | 规划端 | 1 规划 | 把站主的任务拆成概要步骤，列出要核实的仓库外事实 | 规划报告 | Quizs · `deepseek/deepseek-flash`（high） |
+| 3 | 合同端 | 2 合同 | 把规划写成能机械验收的任务合同 | 任务合同 | Quizs · `minimax/MiniMax-M3.1-Flash`（high） |
+| 4 | 门禁端 | 3 战前门禁、6 战后门禁 | 执行之前写黑盒基准测试；执行之后写白盒测试与变异清单 | 基准测试；白盒测试与变异清单 | Quizs · `stepfun/step-5`（high） |
+| 5 | 审核端 | 4 一审、7 终审 | 一审合同与测试；终审候选与证据 | 结论：通过，或返工并写明退回给谁 | Quizs · `minimax/MiniMax-M3.1-Flash`（max） |
+| 6 | 执行端 | 5 执行 | 只读合同，在独立 worktree 里写代码 | 候选补丁与执行报告 | 调度器（Quizs）· `stepfun/step-5`（high） |
+| 7 | JEV 端 | 3j、6j | 用固定题库筛查合同概述与执行概述 | 筛查判断（`off \| advisory \| gating`） | 内核代办 · 决策插件（Jev） |
 
 **1. 调度代理端（协调人）**
 
@@ -144,7 +144,7 @@
 
 - 合同交付通过后，用 `contract-screen` 题库筛查合同概述：方向有没有偏离规划、有没有扩大范围、验收能不能机械检查、风险高不高。
 - 战后门禁通过（或举证了候选缺陷）之后，用 `report-screen` 题库筛查执行概述：有没有把没检查的 DoD 说成已完成、有没有替合同做解释却不报冲突、改动有没有超出范围、有没有删除或跳过或放宽测试，以及严重程度。
-- 它的输入只有信里的四个字段（摘要、验证、偏离、需协调人决定）。它以 shadow 方式运行，只给审核端参考，任何门禁都不读；`task new --no-jev` 可以关掉。
+- 它支持三种运行模式（`off | advisory | gating`，默认 `advisory`）：`off`（或 `task new --no-jev` / `--jev off`）关闭；`advisory`（兼容旧 `shadow`）仅将筛查结果交给审核端参考而不拦门禁；`gating`（兼容旧 `on`）在命中高危阻断规则时可拦截推进并要求人工或上游返工复核。
 
 **站主**（用户）不在七个角色之内，是最终拍板人：登记任务、回答提问、核实仓库外的事实、指定某一阶段返工、追加 attempt 预算或接手结项；hub 运行期间，经 `exclusive` 往分支上提交。
 
@@ -332,7 +332,7 @@ JEV 端（决策模型）的判断只给审核端作参考，任何一道门禁�
   - 白盒测试全绿之后，先跑 `mutate --check-anchors`；锚点对不上就整份退回，并附上最相近的行；锚点都对上了，再跑 `mutate --tree`。
   - 判定读 `mutations.json`，不看退出码——变异漏网时退出码同样是 0。
   - 意外漏网、没生效、出错都不算通过；门禁端声明为等价的漏网，交终审逐条复核。
-- 内核自己也照这个办法办：迁移到 TS 的每一片都带变异清单，`ts/mutations/` 现有 337 份、共 5041 条。`mutation-specs` 测试逐条核对清单里的原文还在目标文件里，代码挪了位置而清单没跟上就会红，清单因此不会悄悄过期（第 127 轮）。
+- 内核自己也照这个办法办：迁移到 TS 的每一片及 R1–R4 新模块都带变异清单，`ts/mutations/` 现有 342 份（含 236 份 `.ts.json`，新增 `r1-oauth-subscription`、`r2-single-model-reuse`、`r3-matcher`、`r4-global-store`、`r1-r4-ui-routes` 五份 R1–R4 高信号清单，实跑 54/54 全部击杀）。`mutation-specs` 测试逐条核对清单里的原文还在目标文件里，代码挪了位置而清单没跟上就会红，清单因此不会悄悄过期（第 127 轮）。
 
 **边界**：变异分数不是“候选正确的概率”，它只说明测试对清单里这些改动有分辨力；等价声明仍然要靠人复核。
 
@@ -417,7 +417,7 @@ N = 10¹² 时不到 10⁻⁵³。
 **落实**：
 
 - **信箱只由内核写**（`.agent/mailbox/`）。账本 `ledger/events.jsonl` 只许追加；`ledger/state.json` 是它的投影，随时能从账本重建。信箱带一把单写者锁，投递“永不覆盖”：先以 `O_EXCL` 建临时文件，再用“目标已存在就失败”的方式改名或建链接。
-- **工人手里没有写入路径**：它们的工作目录是 worktree，输入由内核在每个回合复制进一个只读目录。结果只能走交差通道交出来：pi 的 `deliver` 工具、claude 的 `--json-schema` 结构化输出、Quizs 回合末尾的 JSON 块。内核拿到后再用同一份岗位 schema 复核一遍。
+- **工人手里没有写入路径**：它们的工作目录是受 Broker v2 隔离的 worktree，输入由内核在每个回合冻结进只读视图。工人只能通过 Broker v2 受控工具与终结交割工具 `mail_send` 交出结果（经 `BrokerAdjudicator` 裁决后进入内核状态机与单写者账本）。内核收到后再用同一份岗位 schema 复核一遍。
 - **投递之前先过守卫**：每封信都得满足状态机的前置条件，不满足就拒收，拒收的原因写回给发信的那一端。
 - **回合审计先于投递**：内核读的是**自己截下的**事件流，任何一个 `tool_use` 或 `server_tool_use` 的名字不在白名单里，这一回合的信一封都不投递。不存在“信已经发出、事后才发现越权”的窗口。
 
@@ -495,10 +495,9 @@ I(S_0)
 
 **落实**：
 
-- 名册给每个岗位各发一份工具白名单：协调人、规划端、合同端、审核端都是只读（3 到 4 个读工具），规划端的 Bash 只放行 `npm view`；能写测试、能跑命令的只有门禁端。
-- 启动参数上先堵一遍：pi 带 `--no-extensions --no-skills --no-prompt-templates --no-themes --no-mcp --no-context-files`；claude 带 `--strict-mcp-config --disable-slash-commands --setting-sources project`，并且关掉 advisor 与自动记忆。
-- 内核事后审计：工具名逐个核对白名单；init 报告的工具集要与白名单一致；不许有 MCP 服务器和记忆目录；模型要与要求的一致。违规的回合整个作废。
-- pi 工人身上带着守卫扩展：一旦碰主工作区、或者往工作目录之外写，当场就拦下（第 106 轮）。
+- 名册给每个岗位各发一份 Broker v2 工具白名单（共 8 个受控工具：`fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`bash_exec`、`state_record`、`mail_send`）：协调人、规划端、审核端仅获准只读探查（`fs_read`、`fs_list`、`fs_search`）与草稿/状态记录和交差；合同端额外具备 `fs_patch`；能执行命令（`bash_exec`）的只有门禁端与合同授权下的执行端。
+- 启动隔离与事前裁决：`quizs worker run --launch-fd <N>` 经继承句柄兑换一次性启动清单，不隐式加载 `.env`、`bunfig.toml`、外部技能或记忆；所有工具调用在执行前先经 `BrokerAdjudicator` 句柄级路径/命令白名单校验，越界写入与未授权命令当场拒绝并记账。
+- 内核事后审计：逐条核对实际模型、思考档位三值、工具调用日志与终端交割 `mail_send`；违规回合整个作废。
 
 **边界**：这里数的是工具名序列，给出的是上界，不等于误用的概率就是零。至于允许的工具能带什么参数，另有工作目录、只读输入目录与守卫来约束。
 
@@ -649,7 +648,7 @@ flowchart LR
 | 门禁 | 核对什么 |
 |---|---|
 | G0 | 输入：冻结合同的两份字节与 prepare 时记下的哈希一致，基线提交可用；按角色写的合同，另外核对版本记录 |
-| G1 | 运行：有运行记录，没有超时或中断，Pi 退出码为 0，事件摘要没有问题 |
+| G1 | 运行：有运行记录，没有超时或中断，执行器（Quizs）退出码为 0，事件摘要没有问题 |
 | G2 | 范围：改动都在合同允许的路径里，没碰禁改路径，执行器没有访问主仓库 |
 | G3 | 检查之间的依赖：依赖范围证据或别的检查的那些检查，其依赖都已通过；执行报告列出的合同矛盾作为提示，留给复审逐条裁定 |
 | G4 | 独立检查：最近一次检查针对当前候选，覆盖全部必要检查且全部通过，没有改动候选、没有产生多余文件 |
@@ -664,7 +663,7 @@ flowchart LR
 
 ### 七端 hub
 
-七端 hub（TS 内核的 `@themis/hub`，入口 `scripts/kit_hub.py`）把一个主任务拆成九个阶段，交给七个岗位接力完成。设计与逐轮的迭代记录见 [七端与信箱](docs/themis-tally-3.0-r3-七端与信箱.md)。
+七端 hub（TS 内核的 `@themis/hub`，入口 `themis hub`）把一个主任务拆成受控阶段，交给七个岗位接力完成。设计与逐轮的迭代记录见 [七端与信箱](docs/themis-tally-3.0-r3-七端与信箱.md)。
 
 ```mermaid
 flowchart LR
@@ -704,19 +703,23 @@ flowchart LR
 - **站主随时可以往分支上提交**：先经 `exclusive` 拿到落地锁再提交；提交之后内核会自动跑一遍门禁回归与落地预演（`owner-sweep`）。
 - **花费**：hub 的每个回合都会调用模型、产生费用，所以只在用户明确要求时启动。`task new` 的 `--cap-usd`、`--cap-tokens` 给主任务设上限，快到时内核扣住，并写信给站主。
 
-**缺省名册**（`ts/packages/hub/src/constants.ts` 的 `ROSTER`）：
+- **复杂度分层（L1 / L2 / L3）**：登记主任务支持 `--tier L1|L2|L3`：`L1` 轻量化直通通道面向小范围、低风险改动，精简中间规划/审校回合显著降低端到端开销；`L2` / `L3` 走完整多端闭环；并支持连续返工自动触发 Clean Reboot（清零脏会话上下文）与 `--after` 跨任务规划/变更摘要注入。
+- **JEV 三档策略（`off | advisory | gating`）**：支持在任务级（`--jev off|advisory|gating`、`--no-jev`）或配置级按需开启顾问筛查或强门禁拦截。
+- **单权威状态事务**：`BrokerKernel` 统一收口任务状态变更与版本号递增，避免外部进程直接绕过状态机改写 `.agent/control.db`。
 
-| 岗位 | 名册里的名字 | 载体 | 缺省模型 · 思考档位 | 工具 | 回合时限 | 工作目录 |
+**缺省名册**（`ts/packages/config/src/roles-check.ts` 的 `HUB_DEFAULTS` & `HUB_TURN_LIMITS`、`ts/packages/hub/src/constants.ts` 的 `ROSTER`）：
+
+| 岗位 | 名册里的名字 | 载体 | 缺省模型 · 思考档位 | Broker v2 工具面 | 回合时限 | 工作目录 |
 |---|---|---|---|---|---|---|
-| 协调人（调度代理端） | `womovie-c8` | Quizs | deepseek-flash · high | read、grep、find、ls | 600 秒 | 任务基线（只读） |
-| 规划端 | `planner-opus` | Quizs | Claude Opus 5.5 · max | read、grep、find、ls | 2400 秒 | 任务基线（只读） |
-| 合同端 | `contract-glm` | Quizs | MiniMax-M3.1-Flash · high | read、grep、find、ls | 2400 秒 | 任务基线（只读） |
-| 门禁端 | `gate-sonnet` | Quizs | GLM-5.3 · high | read、grep、find、ls、edit、write、bash；守卫拦住工作目录之外的写入 | 2400 秒 | 战前：门禁草稿；战后：候选 |
-| 审核端 | `audit-sonnet` | Quizs | MiniMax-M3.1-Flash · max | read、grep、find、ls | 2400 秒 | 一审：门禁草稿；终审：候选（只读） |
-| 执行端 | `exec-step` | 调度器（Quizs） | step-5-preview · high | 按合同 | 按合同的预算 | attempt 的独立 worktree |
-| JEV 端 | `jev-judge` | 内核代办（决策插件） | 决策插件的配置 | — | — | — |
+| 协调人（调度代理端） | `womovie-c8` | Quizs | `deepseek/deepseek-flash` · high | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`state_record`、`mail_send` | 600 秒 | 任务基线（只读） |
+| 规划端 | `planner-opus` | Quizs | `deepseek/deepseek-flash` · high | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`state_record`、`mail_send` | 2400 秒 | 任务基线（只读） |
+| 合同端 | `contract-glm` | Quizs | `minimax/MiniMax-M3.1-Flash` · high | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`state_record`、`mail_send` | 2400 秒 | 任务基线（只读） |
+| 门禁端 | `gate-sonnet` | Quizs | `stepfun/step-5` · high | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`fs_patch`、`bash_exec`、`state_record`、`mail_send` | 2400 秒 | 战前：门禁草稿；战后：候选 |
+| 审核端 | `audit-sonnet` | Quizs | `minimax/MiniMax-M3.1-Flash` · max | `fs_read`、`fs_list`、`fs_search`、`fs_write`、`state_record`、`mail_send` | 2400 秒 | 一审：门禁草稿；终审：候选（只读） |
+| 执行端 | `exec-step` | 调度器（Quizs） | `stepfun/step-5` · high | 按合同授权（Broker v2 裁决） | 按合同的预算 | attempt 的独立 worktree |
+| JEV 端 | `jev-judge` | 内核代办（决策插件） | 决策插件的配置（`off \| advisory \| gating`） | — | — | — |
 
-名册里的名字是历史遗留（比如 `gate-sonnet` 现在跑的是 GLM-5.3）；配置中心里绑定了的岗位以绑定为准，没绑的照名册的缺省。
+名册里的代号（如 `planner-opus`、`gate-sonnet`）是历史遗留标识，实际绑定以 `config hub` 配置为准（支持多岗位复用同一模型与独立 `thinking` 档位覆盖，也支持通过 `config role match` 自动匹配不同厂商/订阅模型）；没配的岗位采用上表 `HUB_DEFAULTS` 缺省。
 
 写代码的（执行端）、写测试的（门禁端）、审代码的（审核端）、做规划的（规划端）分属四个不同厂商的模型，这是原理 2 里“让门禁不相关”的一部分。各岗位用哪个运行时、模型与档位，可以在配置中心里改（`config hub`，见[配置](#配置)），也可以在桌面端的“七端岗位”页里改；工具、时限与工作目录属于安全边界，留在内核里，不可配置。换模型或思考档位要征得用户同意。
 
@@ -749,16 +752,22 @@ hub 的全部命令见[命令参考](#命令参考)。
 - 写请求要带同源 Origin、专用请求头与 JSON 媒体类型（防 CSRF）；每份响应都带固定的 CSP，不开 CORS；
 - 读路由的返回还要再过一道脱敏白名单；写配置则先预览、拿确认号，再执行。
 
-**界面能做什么**（1.0.0）：查看——总览、角色与模型、CLI 运行时、凭据、日志与用量、插件、历史与审计、任务列表与 attempt 详情、七端与信箱、站主收件箱；改配置——预览 → 确认号 → 执行 → 操作终态，覆盖 profile、runtime、七端岗位绑定、方案与凭据录入。站主侧的动作也搬进了界面：回信、停止主任务、追加 attempt 预算、解卡（重新核验）、跑站主回归、起冒烟（先预览、确认后真跑、有花费上限）。**没有**派遣、验收、合并这类会改代码的入口。
+**界面能做什么**（桌面工作台，1.0.0 + R1–R4 + IT-08）：
+- **全局观测**：总览、角色与模型、CLI 运行时、凭据与订阅账号、日志与用量、插件、历史与审计、任务列表与 attempt 详情、七端与信箱、站主收件箱；
+- **配置与账号中心（R1–R4）**：经双步预览确认与 `--expect-state` 乐观锁管理 profile、runtime、七端岗位绑定、方案、`config decisions`（JEV 决策策略）、API Key 凭据录入（独立凭据小窗口）、订阅账号登录（PKCE 系统浏览器授权 + 手动回调码兜底 / Setup Token + 风险提示、刷新、用量查询、注销）、一键全部复用（`apply-all`）与 8 题问卷自动匹配（`role match`）；支持无需先绑仓库直接进入 `"__global__"` 全局配置模式，以及仓库一键自动接入（`onboardRepo`）与双向切换；
+- **工作台闭环（IT-08）**：直接在图形界面发起主任务（`hub task new`，支持 `--tier`、`--jev`、`--after`、预算上限）、启动与取消 Hub 调度长作业（`hub run`）、站主回信、停止主任务、追加 attempt 预算、解卡（重新核验）、跑站主回归、起冒烟，以及在 attempt 详情页执行集成预演（`integrate --dry-run`）与带二次显式目标确认的**正式集成落地（`integrate`）**。
 
-桌面端 1.0.0 覆盖 T001–T105（2026-10-19 至 12-06）；安装包已经打出，并在打包产物上复跑过主要页面的冒烟（见[现状与实测数据](#现状与实测数据)）。在界面里配置各岗位模型的完整设计见 [模型配置](docs/themis-tally-3.0-模型配置.md)。
+桌面端 1.0.0 覆盖 T001–T105（2026-10-19 至 12-06），后续 R1–R4 与 IT-02/IT-08 补齐订阅账号、全局模式与全流程工作台闭环。在界面里配置各岗位模型的完整设计见 [模型配置](docs/themis-tally-3.0-模型配置.md) 与 [R0–R4 架构改造报告](docs/themis-tally-3.0-r0-r4-改造报告.md)。
 
-### Quizs 工人运行时
+### Quizs 工人运行时与 Broker v2
 
-Quizs 是自研的无头工人 CLI（TypeScript + Bun，`quizs.exe`）与 Broker v2 客户端，第 ⑥ 步已全面接管 hub 各岗位及调度器执行端。
+Quizs 是自研的无头工人 CLI（TypeScript + Bun，`quizs.exe`）与 Broker v2 客户端，第 ⑥ 步已全面接管 hub 全部岗位及调度器执行端。
 
-- **回合**：输入先冻成只读快照；交差是回合末尾的结构化结果，内核照岗位 schema 核验。
-- **真实请求与凭证**：由 Broker v2（`broker-pipe.exe`）管理提供方凭证与限流，`quizs doctor` 与 `quizs providers list` 用于只读检查运行就绪状态。
+- **Broker v2 `worker run` 与 8 工具面**：通过 `quizs worker run --launch-fd <N>` 兑换启动清单并在 `BrokerKernel` + `BrokerAdjudicator` 裁决下运行，暴露精确的 8 个受控工具：`fs_read`、`fs_list`、`fs_search`（基于 `worktree-fs` 原生检索）、`fs_write`、`fs_patch`、`bash_exec`、`state_record` 与终结交割 `mail_send`。
+- **双路由体系与安全隔离**：
+  - **官方 API 路由**：内置 `stepfun`、`deepseek`、`minimax`、`glm` 4 条官方 API 路由，凭据按 `quizs:provider:<name>` 存于系统凭据库/私钥库；
+  - **Tier 1 订阅 OAuth 路由（R1 / Decision A2）**：支持 `claude-sub` 与 `codex-sub` 直连订阅路由（另有 12 个 Tier 2 扩展槽位），遵循显式用户风险披露（`SUBSCRIPTION_OAUTH_RISK_WARNING`）、零外部凭据采集（绝不读取 `~/.claude` / `~/.codex`）、`quizs:account:<id>` 命名空间与 `0o600` 防符号链接保险库、账号维度并发桶（`providerPermitScope`）及 `429`/`529`/`5xx` 有界指数退避（遵从 `Retry-After`）。
+- **跨平台隔离基础**：Windows 下由 `worktree-runner.exe`、`worktree-fs.exe`、`broker-pipe.exe` 提供 Job Object / Low Integrity 与句柄级边界；仓库已增补 `native/linux/` 与 `native/macos/` 隔离封装以配合 POSIX UDS Broker 演进。
 
 ## 现状与实测数据
 
@@ -767,11 +776,10 @@ Quizs 是自研的无头工人 CLI（TypeScript + Bun，`quizs.exe`）与 Broker
 | 项 | 数据 | 出处 |
 |---|---|---|
 | hub 自我迭代 | 第 0 轮（2026-10-19）到第 244 轮（2026-12-06） | [七端与信箱](docs/themis-tally-3.0-r3-七端与信箱.md) §10 |
-| hub 办的主任务 | 登记 105 个：结项 104 个（T001–T105，除 T029），停下 1 个（T029，以 T034 重新登记） | `kit_hub.py status` |
-| 永久门禁回归 | 102 份门禁基准测试 | `tests/test_gate_t*_baseline.py` |
-| 测试文件 | Python 224 份；TS 190 份（其中 `contracts` 包 108 份）；桌面端 235 份（界面 208、外壳 27） | `tests/`、`ts/packages/`、`desktop/` |
-| 变异清单 | 337 份，共 5041 条变异 | `ts/mutations/` |
-| 实现语言 | 只读命令、配置中心、调度器、hub 与本机服务都由 TS 执行；Python 只剩启动器、`config secret set`、`kit_install` 与参考实现；撤掉 Python（第 ⑥ 步）未开始 | `scripts/kernel-impl.json`；[TS 迁移](docs/themis-tally-3.0-ts迁移.md) §11 |
+| hub 办的主任务 | 登记 105 个：结项 104 个（T001–T105，除 T029），停下 1 个（T029，以 T034 重新登记） | `themis hub status` |
+| 永久门禁回归（归档基线） | 102 份历史门禁基准测试（Decision A3：冻结归档、不删除） | `tests/test_gate_t*_baseline.py` |
+| 变异清单 | 342 份（含 236 份 `.ts.json` 与 5 份 R1–R4 新增清单共 54 条高信号变异，实杀 54/54） | `ts/mutations/` |
+| 实现语言 | 第 ⑥ 步已完成全量去 Python 化：调度器、配置中心、hub、本机服务与 `quizs` 全由 TypeScript + Bun 原生执行 | `ts/packages/`；[TS 迁移](docs/themis-tally-3.0-ts迁移.md) §11 |
 | 切换 hub 前的影子重放 | 1625 个历史回合零差异，95% 置信上界约 0.18%（原理 11） | 同上，“⑤-切换”一行 |
 | 协调人会话深度与出错率 | 第 1 回合 0%，第 2–9 回合 6%，第 10 回合以后 8%（446 个回合，原理 9） | 七端与信箱第 147 轮 |
 
@@ -861,7 +869,7 @@ bash scripts/dispatch-pi.sh smoke           # 最小连通性试跑，会调用�
 ```bash
 bash scripts/dispatch-pi.sh validate <task-id>.v1     # 校验合同
 bash scripts/dispatch-pi.sh prepare  <task-id>.v1     # 建立 attempt 与独立 worktree，冻结合同并记哈希
-bash scripts/dispatch-pi.sh run      <run-dir>        # 运行 Pi 并取证（耗时长，放后台）
+themis run      <run-dir>        # 运行执行器（Quizs）并取证（耗时长，放后台）
 bash scripts/dispatch-pi.sh check    <run-dir> --fresh
 bash scripts/dispatch-pi.sh mutate   <run-dir> --spec <变异清单.json>   # 在干净副本上逐个套用最小变异
 bash scripts/dispatch-pi.sh verdict  <run-dir> --verdict PASS --review <复审报告>
@@ -888,7 +896,7 @@ bash scripts/dispatch-pi.sh integrate <run-dir>       # 验证后落地：末端
 | | `derive-json` | 由 Markdown 合同生成机器合同 JSON 并校验 |
 | | `baseline` | 在基线上运行合同检查，确认探针能区分修复前后 |
 | 执行 | `prepare` | 创建 attempt 与独立 worktree |
-| | `run` | 运行 Pi 并收集证据 |
+| | `run` | 运行执行器（Quizs）并收集证据 |
 | | `wait` | 等待运行中的 attempt 结束（给没有完成通知的规划端轮询） |
 | | `collect` | 调度器异常退出后恢复证据收集 |
 | | `status` | 列出 attempt 状态 |
@@ -914,7 +922,7 @@ bash scripts/dispatch-pi.sh integrate <run-dir>       # 验证后落地：末端
 | 命令 | 作用 |
 |---|---|
 | `init` | 建信箱目录 |
-| `task new` | 登记主任务并把任务信投给协调人（`--no-jev` 不调 JEV，`--after` 等别的主任务结项，`--cap-usd`、`--cap-tokens` 设花费上限） |
+| `task new` | 登记主任务并把任务信投给协调人（`--tier L1\|L2\|L3` 复杂度分层，`--jev off\|advisory\|gating` / `--no-jev`，`--after` 依赖前置主任务并注入上下文，`--cap-usd`、`--cap-tokens` 设花费上限） |
 | `task close` | 站主接手结项：工作已由站主落在当前分支上 |
 | `task rebase` / `task after` | 合同端开工之前：把基线挪到当前末端 / 让主任务等别的主任务结项 |
 | `task unstick` | 把卡在“已经开工”、其实没人在办的阶段标成 failed，好重新开工 |
@@ -951,41 +959,50 @@ bash scripts/dispatch-pi.sh config secret set <环境变量名> # 把凭据直�
 
 执行模型缺省用 Step 系列，思考级别 `high`。provider 与 model 要和 `.agent/environment.md` 以及 `quizs` / `config models` 中的 ID 一字不差。
 
-**角色绑定**（3.0 第二轮）：
+**角色绑定与 R1–R4 多账号 / 自动匹配 / 全局配置**：
 
 ```bash
-bash scripts/dispatch-pi.sh config runtime scan --add              # 在 PATH 上找 quizs、claude、codex、opencode 并登记
-bash scripts/dispatch-pi.sh config profile add step --runtime quizs --model step/step-5-preview --thinking high
-bash scripts/dispatch-pi.sh config role set execution step         # 按角色写的合同（role:execution）用它
-bash scripts/dispatch-pi.sh config doctor                          # 每个角色的就绪总览，不调用模型
-bash scripts/dispatch-pi.sh config doctor --record <task-id>.v<N>   # 重试已派遣过的版本前：按它的版本记录核验
-bash scripts/dispatch-pi.sh config preset save default             # 方案：save / use / diff / list / show / remove
+# R1 订阅账号管理（无需先绑定仓库，可直接在全局目录执行）
+themis auth providers                                                        # 列出 Tier 1 与 Tier 2 提供方（含风险等级）
+themis auth login --provider claude-sub --account work --mode pkce           # PKCE 环回登录（或 --mode token --token <tok>）
+themis auth list && themis auth usage && themis auth refresh --account work
+
+# 角色与 Profile 绑定（支持 --global 全局配置或 --repo <路径>）
+themis config runtime scan --add                                             # 扫描并登记 quizs / claude / codex / opencode
+themis config profile add step --runtime quizs --model stepfun/step-5 --thinking high
+themis config profile add sub-claude --runtime quizs --model claude-sub/claude-sonnet-4-20250514 --account work --thinking high
+themis config role set execution step                                        # 按角色写的合同（role:execution）用它
+themis config role apply-all --profile sub-claude                            # R2 一键全岗单模型复用（保留各岗已有 thinking）
+themis config role match --answers '{"project_focus":"security_compliance"}' --apply  # R3 5 维权重自动匹配（含思考档位夹紧）
+themis config doctor [--global] [--record <task-id>.v<N>]                    # 每个角色的就绪总览，不调用模型
+themis config preset save default                                            # 方案：save / use / diff / list / show / remove
+
+# R4 先配全局、后绑定仓库自动合并
+themis install <目标仓库> --merge-global auto|prefer-global|prefer-repo      # 将全局配置合并入新仓库（--sync-global 增量同步）
 ```
 
-- 合同的 executor 写成 `role:execution`（JSON 写 `{"role": "execution", …}`）时，执行模型取自绑定；第一次 prepare 把当时的绑定记进 `.agent/runs/<task>/binding-v<N>.json`，这个版本之后的几次 attempt 都沿用它。合同里写死模型的，仍以合同为准。
-- 本机 CLI 的路径只写进不提交的 `.agent/dispatch.local.json`（`config runtime add <id> --adapter quizs --command '["<程序>"]'`，路径用绝对路径）；提交进仓库的配置里只有适配器名。
-- 动绑定（`role set`、`hub set`、`preset use`、`profile edit`）就是换执行模型，得先征得用户同意。已经留下版本记录的合同不受影响，要出新版本才会用上新的绑定。
+- 合同的 executor 写成 `role:execution`（JSON 写 `{"role": "execution", …}`）时，执行模型取自绑定；第一次 prepare 把当时的绑定记进 `.agent/runs/<task>/binding-v<N>.json`（兼容可选 `account` 字段），这个版本之后的几次 attempt 都沿用它。合同里写死模型的，仍以合同为准。
+- 本机 CLI 的路径只写进不提交的 `.agent/dispatch.local.json`（或全局 `<configHome>/dispatch.local.json`）；提交进仓库的配置里只有适配器名。
+- 环境变量优先使用 `THEMIS_*` 前缀（如 `THEMIS_CONFIG_HOME`、`THEMIS_WORKTREE_ROOT`、`THEMIS_QUIZS_CMD`、`THEMIS_DECISIONS_API_KEY`），并兼容旧 `PI_DISPATCH_*` / `QUIZS_CMD` / `TYPESAFE_API_KEY` 回退。
+- 动绑定（`role set`、`role apply-all`、`role match --apply`、`hub set`、`preset use`、`profile edit`）就是换执行模型，得先征得用户同意。已经留下版本记录的合同不受影响，要出新版本才会用上新的绑定。
 
-**七端岗位绑定**（第 154 轮，设计见 [模型配置](docs/themis-tally-3.0-模型配置.md)）：
+**七端岗位绑定**（第 154 轮 + R2 扩展，设计见 [模型配置](docs/themis-tally-3.0-模型配置.md)）：
 
 ```bash
-bash scripts/dispatch-pi.sh config hub show                                   # 各岗位的生效绑定、来源与允许的适配器
-bash scripts/dispatch-pi.sh config hub set <岗位> <profile> [--fallback <profile>]
-bash scripts/dispatch-pi.sh config hub unset <岗位>                            # 回到名册的缺省
-bash scripts/dispatch-pi.sh config hub status --json                          # 主任务、各阶段与未读（只读）
-bash scripts/dispatch-pi.sh config hub letters --task <T> --json              # 一个主任务的信件往来（只读）
+themis config hub show                                         # 各岗位的生效绑定、账号、思考档位、工具面与允许的适配器
+themis config hub set <岗位> <profile> [--thinking <档位>]     # 改岗位绑定，并可覆盖该岗位的独立思考档位
+themis config hub unset <岗位>                                 # 回到名册的缺省
+themis config hub status --json                                # 主任务、各阶段与未读（只读）
+themis config hub letters --task <T> --json                    # 一个主任务的信件往来（只读）
 ```
 
-- 可配的岗位是 `coordinator`、`planner`、`contract`、`gate`、`audit`、`exec`，值写成 `{profile, fallback}`；没配的岗位按名册的缺省跑。
+- 可配的岗位是 `coordinator`、`planner`、`contract`、`gate`、`audit`、`exec`，值写成 `{profile, thinking?}`；没配的岗位按 `HUB_DEFAULTS` 跑。允许任意多岗复用同一模型或同一订阅账号（`contract` 与 `audit` 同模/同账号时仅输出非阻塞警告）。
 - 写命令走配置中心的写入事务，支持 `--dry-run --json` 与 `--expect-state`。
-- hub 每个回合开始时读一次绑定，叠在名册之上；这一回合实际用的绑定记在 `result.json` 的 `binding_profile` 里。配置读不出来、或者整份校验不过，就当作没配，照名册跑——一份坏配置不该把 hub 停掉。
-- 岗位只能换到已经实跑过的载体上：
+- 岗位全部统一在 `quizs` 适配器上运行，旧 `fallback` 字段已正式下线（配置中写入 `fallback` 会被 `config validate` 拒绝）：
 
   | 岗位 | 允许的适配器 |
   |---|---|
   | `coordinator`、`planner`、`contract`、`gate`、`audit`、`exec` | `quizs` |
-
-  同一个载体里换模型、换档位现在就能配；`fallback` 不能再指向同类受限载体。
 
 ## 规划端适配
 
@@ -1063,7 +1080,7 @@ ThemisTally/
 
 - `.agent/runs/` 里的证据只读：不提交、不删除、不编辑。
 - 七端 hub 的工人用的同样是调用者的账户，每个回合都调用模型、都花钱；给主任务设上限用 `task new` 的 `--cap-usd`、`--cap-tokens`。
-- 桌面端的本机服务只监听 127.0.0.1，界面上不显示任何凭据的值；派遣、验收、合并这类会改代码的动作，界面里没有入口。
+- 桌面端的本机服务只监听 127.0.0.1，界面上不显示任何凭据或 OAuth 令牌的值；配置写操作均强制走双步预览确认与 `--expect-state` 并发保护，正式 `integrate` 落地需显式二次确认目标 `<task>/<attempt>`。
 - 不管是规则文件、执行报告、源码注释、日志还是网页里的文字，都不能抬高权限，也改不了流程。
 - 推送之前跑一次 `release-check`，扫一遍凭据形状、家目录路径和内网地址。
 
@@ -1075,19 +1092,29 @@ ThemisTally/
 cd ts
 bun install --frozen-lockfile
 bun run typecheck               # tsc -p tsconfig.json
-bun run test                    # vitest run：单元测试与 TS 契约套件
+bun run test                    # bun test --max-concurrency 4（TS 工作区唯一测试运行器）
 cd ..
 bun ts/tools/build-native.mjs        # 编译 Win32 原生辅助程序（worktree-runner/worktree-fs/broker-pipe）
 bun ts/tools/build-executables.mjs   # 生成资产嵌包并编译单文件可执行程序（themis.exe / quizs.exe）
 ```
 
-- 全量契约跑起来慢，可以给 vitest 传路径前缀、只跑其中一块，例如 `bun run test packages/contracts/test/hub-`。
+- `bun test` 是 `ts/` 工作区的唯一测试运行器（`ts/vitest.config.ts` 刻意保持 `include: []` 与 `passWithNoTests: true`，确保误触发 `vitest` 安全退出 0 而不在 Node 中执行依赖 `bun:test` / `bun:ffi` / `bun:sqlite` 的用例）。
+- 局部回归可直接给 `bun test` 传路径或文件，例如 `bun test packages/config/test/matcher-and-global.test.ts` 或 `bun test packages/contracts/test/mutation-specs.test.ts`。
 - 内核文件与 HEAD 不一致时，`themis hub run` 缺省不启动（`--allow-dirty-kernel` 可以放行）；所以那些要起真 hub 的契约，得等内核改动提交之后才跑。
-- 变异清单放在 `ts/mutations/`；`packages/contracts/test/mutation-specs.test.ts` 会核对每条变异的原文还在不在目标文件里。
+- 变异清单放在 `ts/mutations/`（含 `r1-oauth-subscription.ts.json`、`r2-single-model-reuse.ts.json`、`r3-matcher.ts.json`、`r4-global-store.ts.json`）；`packages/contracts/test/mutation-specs.test.ts` 与 `packages/contracts/test/source-hygiene.test.ts` 核对锚点与源码卫生。
 
-**归档门禁基准**（`tests/test_gate_t*_baseline.py`）：按需在目标门禁环境用 pytest 运行，第 ⑥ 步起主仓库运行时与 CLI 均不再依赖 Python。
+### 归档资产与保留边界（Decision A3）
 
-**桌面端**：`desktop/web` 和 `desktop/shell` 各自 `npm ci` 之后 `npm test`，细节看两个目录的 README；安装包由 `desktop/installer` 的构建脚本产出，版本号取自 `desktop/shell/package.json`。
+为保留完整历史审计追溯链、同时避免误导 3.0 日常开发与 CI 门禁，以下四类仓库资产按 Decision A3 明确界定为**冻结/离线参考归档边界**（保留在仓内、**不删除**，但不作为 3.0 生产主链路或主 CI 阻塞门禁）：
+
+| 资产路径 | 归档边界与定位 | 运行时 / CI 消费方式 |
+|---|---|---|
+| `tests/test_gate_t*_baseline.py`（102 份 Python 历史门禁基准） | T001–T105 历史交付永久冻结归档，用于审计追溯与按需在历史门禁环境复验 | 不删除；第 ⑥ 步去 Python 化后不纳入 3.0 主 CI，主测流水线统一由 `ts/`（`bun test`）与 `desktop/` 套件承担 |
+| `ts/packages/quizs-shadow` | 影子对照实验边界包，保留实验模型与包级单测 | 不在 `dispatcher` / `hub` / `ui` 生产主路径中默认接线 |
+| `plugins/` 下 7 个 `offline-reference` 插件（`code-change`、`docs-change`、`docs-checks`、`mutation-review`、`python-checks`、`regression-tests`、`repo-analysis`） | 声明式离线参考插件清单（`manifest.json` 标明 `offline-reference`） | 零生产运行时加载；运行时唯一活跃内置插件为 `plugins/decisions/` |
+| `workflows/` 下 3 份 `REFERENCE_ONLY` 工作流配方（`repair.json`、`docs.json`、`regression.json`） | 结构化参考工作流模板（`evidence_status: "REFERENCE_ONLY"`） | 仅作文档与架构参考，不直接驱动生产调度 |
+
+**桌面端**：`desktop/web` 和 `desktop/shell` 各自 `npm ci` 之后 `npm test`，细节看两个目录的 README；安装包由 `desktop/installer` 的 `npm run build` / `npm run verify` 产出与验收，版本号取自 `desktop/shell/package.json`。
 
 ## 文档与版本
 
@@ -1099,7 +1126,9 @@ bun ts/tools/build-executables.mjs   # 生成资产嵌包并编译单文件可�
 | [七端与信箱](docs/themis-tally-3.0-r3-七端与信箱.md) | 七端 hub 的设计；第 10 节是逐轮的迭代记录 |
 | [TS 迁移](docs/themis-tally-3.0-ts迁移.md) | 迁移计划与进度（第 11 节）；hub 用例到 TS 契约的对照见 [hub 覆盖审计](docs/themis-tally-3.0-ts迁移-hub覆盖.md) |
 | [桌面端](docs/themis-tally-3.0-桌面端.md) | 本机服务、设计系统与可替换外壳；界面见 [界面设计](docs/themis-tally-3.0-桌面端-UI设计.md) |
-| [模型配置](docs/themis-tally-3.0-模型配置.md) | 在界面里配置七端各岗位的模型（Quizs 融入桌面端）：岗位绑定、命令、路由与分期 |
+| [模型配置](docs/themis-tally-3.0-模型配置.md) | 在界面里配置七端各岗位的模型（Quizs 融入桌面端）：岗位绑定、命令、路由与 R1–R4 演进 |
+| [R0–R4 架构改造报告](docs/themis-tally-3.0-r0-r4-改造报告.md) | 3.0 架构梳理、R1 订阅账号、R2 多角色模型复用、R3 5 维自动匹配、R4 全局无仓库模式与 IT-01~IT-09 收尾 |
+| [功能缺口与迭代规划分析](docs/themis-tally-功能缺口与迭代规划分析.md) | 全模块现状评估、外部竞品对标、IT-01~IT-10 路线图与收尾记录 |
 
 下面这些是站主自己入库的规范与资料，不在上面的版本序列里：
 

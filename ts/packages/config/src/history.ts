@@ -2,6 +2,7 @@
 // 审计记录 .agent/audit/management.jsonl 每行一个 JSON；快照 .agent/config-history/<sha256>.json 按内容寻址。
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PyOSError, PyUnicodeDecodeError, pyDecodeUtf8, pyReadBytes } from "@themis/base/pyio";
 import { type PyDict, PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
 import { pyTruthy } from "@themis/base/pyfmt";
@@ -9,6 +10,7 @@ import { cmpCodePoints } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
 import { redactSecrets, secretLikePaths } from "@themis/base/secrets";
 import { joinPath } from "./decisions.ts";
+import { GLOBAL_AUDIT_REL, isGlobalRepo, resolveGlobalConfigHome } from "./global-store.ts";
 import { ConfigError, type RepoLike } from "./validate.ts";
 
 export const HISTORY_DIR = "config-history";
@@ -26,8 +28,11 @@ export const STATE_WORDS: ReadonlyMap<PyValue, string> = new Map<PyValue, string
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;
 
-export function auditPath(repo: RepoLike): string {
-  return joinPath(repo.agentDir, AUDIT_DIR, AUDIT_NAME);
+export function auditPath(repo: RepoLike | null): string {
+  if (isGlobalRepo(repo)) {
+    return join(repo?.agentDir ?? resolveGlobalConfigHome(), GLOBAL_AUDIT_REL);
+  }
+  return joinPath((repo as RepoLike).agentDir, AUDIT_DIR, AUDIT_NAME);
 }
 
 function validRef(ref: PyValue | undefined): boolean {
@@ -50,7 +55,7 @@ function validRecord(record: PyValue): record is PyDict {
 const blankBytes = (raw: Buffer): boolean => raw.every((byte) => byte === 0x20 || (byte >= 0x09 && byte <= 0x0d));
 
 /** 审计记录（文件顺序）与损坏行的行号（从 1 起，空行也计数）。末尾的半行、解析不了的、结构不对的都记为损坏。 */
-export function readAudit(repo: RepoLike): { records: PyDict[]; broken: number[] } {
+export function readAudit(repo: RepoLike | null): { records: PyDict[]; broken: number[] } {
   const file = auditPath(repo);
   let data: Buffer;
   try {
@@ -111,7 +116,7 @@ function shownTarget(target: PyValue): PyValue {
 const field = (record: PyDict, key: string): PyValue => (record.has(key) ? (record.get(key) as PyValue) : null);
 
 /** 按 intent 在日志里的次序编号（两种资源共用一套编号），每条带终结状态；observed 记在它前面那一条上。 */
-export function historyEntries(repo: RepoLike): { entries: HistoryEntry[]; broken: number[]; leadingExternal: number } {
+export function historyEntries(repo: RepoLike | null): { entries: HistoryEntry[]; broken: number[]; leadingExternal: number } {
   const { records, broken } = readAudit(repo);
   const entries: HistoryEntry[] = [];
   const byTxn = new Map<string, HistoryEntry>();
@@ -155,12 +160,13 @@ export function historyEntries(repo: RepoLike): { entries: HistoryEntry[]; broke
 const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
 /** 快照文件的字节（引用说已存、文件在、哈希相符）；否则 null。 */
-function storedSnapshot(repo: RepoLike, ref: PyValue): Buffer | null {
+function storedSnapshot(repo: RepoLike | null, ref: PyValue): Buffer | null {
   if (!isDict(ref) || !pyTruthy(ref.get("stored") ?? null) || typeof ref.get("sha256") !== "string") return null;
   const hash = ref.get("sha256") as string;
+  const agentDir = repo?.agentDir ?? resolveGlobalConfigHome();
   let data: Buffer;
   try {
-    data = readFileSync(joinPath(repo.agentDir, HISTORY_DIR, `${hash}.json`));
+    data = readFileSync(joinPath(agentDir, HISTORY_DIR, `${hash}.json`));
   } catch {
     return null;
   }
@@ -182,7 +188,7 @@ export function secretReason(data: Uint8Array): string | null {
 }
 
 /** 可以显示、可以回滚的快照字节：按现在的规则再查一次凭据。 */
-export function snapshotBytes(repo: RepoLike, ref: PyValue): Buffer | null {
+export function snapshotBytes(repo: RepoLike | null, ref: PyValue): Buffer | null {
   const data = storedSnapshot(repo, ref);
   return data !== null && secretReason(data) === null ? data : null;
 }
@@ -233,7 +239,7 @@ export function contentNote(resource: PyValue, ref: PyValue, repo: RepoLike | nu
 const EMPTY_OBJECT = Buffer.from("{}");
 
 /** 一条写入的前后内容：before 缺省（资源原本不存在）时当作 {}。 */
-export function entryBytes(repo: RepoLike, entry: HistoryEntry): [Buffer | null, Buffer | null] {
+export function entryBytes(repo: RepoLike | null, entry: HistoryEntry): [Buffer | null, Buffer | null] {
   return [pyTruthy(entry.beforeRef) ? snapshotBytes(repo, entry.beforeRef) : EMPTY_OBJECT, snapshotBytes(repo, entry.afterRef)];
 }
 

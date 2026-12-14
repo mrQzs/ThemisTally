@@ -1,7 +1,9 @@
 // 服务起的每一个内核子进程的环境（Step ⑥）：去掉 TYPESAFE_API_KEY 与 Python 注入环境变量，
 // 设 CODEKIT_ACTOR=user-ui，Windows 上补 NoDefaultCurrentDirectoryInExePath=1。
-/** 决策 API 的 key：名字大写后等于这个的一律去掉（与路由无关）。 */
+/** 决策 API 的 key：名字大写后等于这两项之一的一律去掉（与路由无关）。 */
 export const DECISION_API_KEY = "TYPESAFE_API_KEY";
+export const THEMIS_DECISIONS_API_KEY = "THEMIS_DECISIONS_API_KEY";
+const DECISION_API_KEYS = new Set([DECISION_API_KEY, THEMIS_DECISIONS_API_KEY]);
 /** 服务起的子进程自报的身份（内核的 actor）。 */
 export const KERNEL_ACTOR = "user-ui";
 /** Windows 上 PATH 查找不碰当前目录（内核的 kernel_env 也保留它）。 */
@@ -12,7 +14,7 @@ const PYTHON_ENV_EXACT = new Set(["VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 function isStrippedEnv(name: string): boolean {
   const upper = name.toUpperCase();
-  if (upper === DECISION_API_KEY) return true;
+  if (DECISION_API_KEYS.has(upper)) return true;
   if (PYTHON_ENV_EXACT.has(upper)) return true;
   return PYTHON_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }

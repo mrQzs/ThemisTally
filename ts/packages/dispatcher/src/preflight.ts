@@ -11,9 +11,9 @@ import { readJsonOr } from "./repo.ts";
 
 const CONTEXT_FILE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 
-/** pi_agent_dir: PI_CODING_AGENT_DIR or ~/.pi/agent (for legacy context_evidence compatibility). */
+/** pi_agent_dir: THEMIS_AGENT_DIR, PI_CODING_AGENT_DIR, or ~/.pi/agent (for legacy context_evidence compatibility). */
 export function piAgentDir(): string {
-  const configured = process.env["PI_CODING_AGENT_DIR"];
+  const configured = process.env["THEMIS_AGENT_DIR"] || process.env["PI_CODING_AGENT_DIR"];
   return configured ? purePathStr(expanduser(configured)) : purePathStr(expanduser("~"), ".pi", "agent");
 }
 

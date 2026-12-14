@@ -11,15 +11,18 @@ import { redactSecrets, secretLikePaths } from "@themis/base/secrets";
 import { resolveQuizsCommand } from "@themis/dispatcher/quizs";
 import { DispatchError, git } from "@themis/dispatcher/repo";
 import { joinPath } from "./decisions.ts";
+import { isGlobalRepo, resolveGlobalConfigHome } from "./global-store.ts";
 import { ADAPTERS, adapterOf, entries, extraKeys, idOk, shownValue } from "./roles-check.ts";
 
 export const LOCAL_NAME = "dispatch.local.json";
 export const LOCAL_REL = `.agent/${LOCAL_NAME}`;
+export const GLOBAL_MODE_SKIP_GIT_NOTE = "global_mode_skip_git_check";
 const LOCAL_SHAPE = '只接受 {"runtimes": {"<id>": {"command": ["<程序>", "<参数>", …]}}}';
 
 export interface LocalRepo {
   readonly root: string;
   readonly agentDir: string;
+  readonly isGlobal?: boolean | undefined;
 }
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;
@@ -36,16 +39,23 @@ export function lexists(path: string): boolean {
   }
 }
 
-/** 本机文件能不能用：从仓库根到它的每一级都不是链接、不被 Git 跟踪、已被忽略。返回问题，空表示可用。 */
-export function checkLocal(repo: LocalRepo): string[] {
+/** 本机文件能不能用：从仓库根到它的每一级都不是链接、不被 Git 跟踪、已被忽略。全局模式跳过 Git 检查。返回问题，空表示可用。 */
+export function checkLocal(repo: LocalRepo | null): string[] {
+  if (isGlobalRepo(repo)) {
+    const baseDir = repo?.agentDir ?? resolveGlobalConfigHome();
+    const link = firstLinkComponent(baseDir, LOCAL_NAME);
+    if (link !== null) return [`${LOCAL_NAME} 经过链接或 junction（${link}），不使用`];
+    return [];
+  }
+  const realRepo = repo as LocalRepo;
   try {
-    const link = firstLinkComponent(repo.root, LOCAL_REL);
+    const link = firstLinkComponent(realRepo.root, LOCAL_REL);
     if (link !== null) return [`${LOCAL_REL} 经过链接或 junction（${link}），不使用`];
     const problems: string[] = [];
-    if (git(["ls-files", "--error-unmatch", "--", LOCAL_REL], repo.root).status === 0) {
+    if (git(["ls-files", "--error-unmatch", "--", LOCAL_REL], realRepo.root).status === 0) {
       problems.push(`${LOCAL_REL} 被 Git 跟踪，不使用：本机文件不进提交（git rm --cached ${LOCAL_REL}）`);
     }
-    if (git(["check-ignore", "-q", "--", LOCAL_REL], repo.root).status !== 0) {
+    if (git(["check-ignore", "-q", "--", LOCAL_REL], realRepo.root).status !== 0) {
       problems.push(`${LOCAL_REL} 没有被 .gitignore 忽略，不使用：运行 kit_install update 补上 kit 的忽略规则`);
     }
     return problems;
@@ -81,41 +91,57 @@ export interface LocalRead {
   readonly commands: Map<string, string[]> | null;
   readonly errors: string[];
   readonly warnings: string[];
+  readonly notes?: readonly string[] | undefined;
 }
 
 /** 读本机文件。不存在时命令表为空；疑似凭据同样是错误；提交的配置里没有登记的 runtime ID 是警告。 */
-export function readLocal(repo: LocalRepo, config: PyDict): LocalRead {
-  const path = joinPath(repo.agentDir, LOCAL_NAME);
+export function readLocal(repo: LocalRepo | null, config: PyDict): LocalRead {
+  const globalMode = isGlobalRepo(repo);
+  const agentDir = repo?.agentDir ?? resolveGlobalConfigHome();
+  const relLabel = globalMode ? LOCAL_NAME : LOCAL_REL;
+  const path = joinPath(agentDir, LOCAL_NAME);
+  const globalNotes = globalMode ? [GLOBAL_MODE_SKIP_GIT_NOTE] : undefined;
   try {
-    if (!lexists(path)) return { commands: new Map(), errors: [], warnings: [] };
+    if (!lexists(path)) {
+      return { commands: new Map(), errors: [], warnings: [], ...(globalNotes ? { notes: globalNotes } : {}) };
+    }
   } catch (error) {
-    return { commands: null, errors: [`${LOCAL_REL} 看不了（${pyLstatStrerror(error)}），不使用`], warnings: [] };
+    return {
+      commands: null,
+      errors: [`${relLabel} 看不了（${pyLstatStrerror(error)}），不使用`],
+      warnings: [],
+      ...(globalNotes ? { notes: globalNotes } : {}),
+    };
   }
   const problems = checkLocal(repo);
-  if (problems.length) return { commands: null, errors: problems, warnings: [] };
+  if (problems.length) return { commands: null, errors: problems, warnings: [], ...(globalNotes ? { notes: globalNotes } : {}) };
   let data: PyValue;
   try {
     data = loads(pyDecodeUtf8(pyReadBytes(path)));
   } catch (error) {
     const name = error instanceof PyOSError ? pyOSErrorType(error) : error instanceof PyUnicodeDecodeError || error instanceof PyJsonError ? error.name : null;
     if (name === null) throw error;
-    return { commands: null, errors: [`${LOCAL_REL} 读不出来（${name}），不使用`], warnings: [] };
+    return { commands: null, errors: [`${relLabel} 读不出来（${name}），不使用`], warnings: [], ...(globalNotes ? { notes: globalNotes } : {}) };
   }
   const errors = localErrors(data);
-  if (errors.length) return { commands: null, errors, warnings: [] };
+  if (errors.length) return { commands: null, errors, warnings: [], ...(globalNotes ? { notes: globalNotes } : {}) };
   const runtimes = (data as PyDict).get("runtimes");
   const commands = new Map<string, string[]>(
     entries(isDict(runtimes) ? runtimes : new Map()).map(([runtimeId, spec]) => [runtimeId, [...((spec as PyDict).get("command") as string[])]]),
   );
   const registered = isDict(config.get("runtimes")) ? (config.get("runtimes") as PyDict) : new Map();
-  const warnings = [...commands.keys()].filter((runtimeId) => !registered.has(runtimeId)).map((runtimeId) => `${LOCAL_REL} 的 runtime ${shownValue(runtimeId)} 没有在配置的 runtimes 里登记`);
-  return { commands, errors: [], warnings };
+  const warnings = [...commands.keys()].filter((runtimeId) => !registered.has(runtimeId)).map((runtimeId) => `${relLabel} 的 runtime ${shownValue(runtimeId)} 没有在配置的 runtimes 里登记`);
+  return { commands, errors: [], warnings, ...(globalNotes ? { notes: globalNotes } : {}) };
 }
 
 /** runtime 在本机文件里的命令与要打印的提示行（“ERROR …”“WARN  …”）；没有这一项、或本机文件不可用时命令为 null。 */
-export function localCommand(repo: LocalRepo, config: PyDict, runtime: string): { command: string[] | null; lines: string[] } {
-  const { commands, errors, warnings } = readLocal(repo, config);
-  const lines = [...errors.map((message) => `ERROR ${message}`), ...warnings.map((message) => `WARN  ${message}`)];
+export function localCommand(repo: LocalRepo | null, config: PyDict, runtime: string): { command: string[] | null; lines: string[] } {
+  const { commands, errors, warnings, notes } = readLocal(repo, config);
+  const lines = [
+    ...errors.map((message) => `ERROR ${message}`),
+    ...warnings.map((message) => `WARN  ${message}`),
+    ...(notes ?? []).map((note) => `NOTE  ${note}`),
+  ];
   return { command: commands?.get(runtime) ?? null, lines };
 }
 
@@ -126,17 +152,33 @@ export interface RuntimeCommand {
   readonly lines: string[];
 }
 
+function parseQuizsCmdEnv(raw: string, envName: string): string[] {
+  let value: PyValue;
+  try {
+    value = loads(raw);
+  } catch (error) {
+    if (!(error instanceof PyJsonError) || error.kind === "RecursionError") throw error;
+    value = [raw];
+  }
+  if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item !== "")) {
+    throw new DispatchError(`${envName} 要是非空的字符串列表（JSON）或可执行文件路径`);
+  }
+  return value as string[];
+}
+
 /**
- * runtime 的命令、来源与提示行，按解析顺序：QUIZS_CMD（对 quizs 适配器）→ 本机文件 → PATH。只读，不运行命令。
+ * runtime 的命令、来源与提示行，按解析顺序：THEMIS_QUIZS_CMD / QUIZS_CMD（对 quizs 适配器）→ 本机文件 → PATH。只读，不运行命令。
  */
-export function runtimeCommand(repo: LocalRepo, config: PyDict, runtimeId: PyValue, adapter: string | null = null): RuntimeCommand {
+export function runtimeCommand(repo: LocalRepo | null, config: PyDict, runtimeId: PyValue, adapter: string | null = null): RuntimeCommand {
   const resolved = adapter !== null && Object.hasOwn(ADAPTERS, adapter) ? adapter : adapterOf(config, runtimeId);
   if (resolved === null) return { command: null, source: "missing", lines: [`ERROR runtime ${shownValue(runtimeId)} 没有登记（或它的 adapter 无效）`] };
   let lines: string[] = [];
   try {
-    if (resolved === "quizs" && process.env["QUIZS_CMD"]) {
+    const themisCmd = process.env["THEMIS_QUIZS_CMD"];
+    if (resolved === "quizs" && (themisCmd || process.env["QUIZS_CMD"])) {
       try {
-        return { command: resolveQuizsCommand(), source: "env", lines };
+        const command = themisCmd ? parseQuizsCmdEnv(themisCmd, "THEMIS_QUIZS_CMD") : resolveQuizsCommand();
+        return { command, source: "env", lines };
       } catch (error) {
         if (!(error instanceof PyJsonError) || error.kind === "RecursionError") throw error;
         return { command: null, source: "missing", lines: [...lines, `ERROR ${error.message}`] };

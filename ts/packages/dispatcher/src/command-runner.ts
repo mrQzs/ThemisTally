@@ -64,10 +64,12 @@ export function nextNumber(directory: string): bigint {
   return (pyIntParse(digits.slice(0, end).join("")) as bigint) + 1n;
 }
 
-/** Repo.worktree_root：配置或 PI_DISPATCH_WORKTREE_ROOT，缺省是系统临时目录下的 pi-worktrees；不能在仓库里面。 */
+/** Repo.worktree_root：配置、THEMIS_WORKTREE_ROOT 或 PI_DISPATCH_WORKTREE_ROOT，缺省是系统临时目录下的 pi-worktrees；不能在仓库里面。 */
 export function worktreeRoot(repo: Repo, config: PyDict): string {
   const fromConfig = config.get("worktree_root") ?? null;
-  const configured = pyTruthy(fromConfig) ? fromConfig : process.env["PI_DISPATCH_WORKTREE_ROOT"] || null;
+  const configured = pyTruthy(fromConfig)
+    ? fromConfig
+    : process.env["THEMIS_WORKTREE_ROOT"] || process.env["PI_DISPATCH_WORKTREE_ROOT"] || null;
   const root = pyResolve(configured ? purePathStr(expanduser(pyStrValue(configured as PyValue))) : purePathStr(pyGettempdir(), "pi-worktrees"));
   if (isWithin(root, repo.root)) throw new DispatchError(`worktree_root 不能位于仓库内部：${root}`, EXIT_USAGE);
   return root;

@@ -6,3 +6,6 @@
 .integrate-result ul { margin: var(--tt-space-1) 0; padding-left: var(--tt-space-4); }
 .integrate-result__checks { width: 100%; border-collapse: collapse; margin-top: var(--tt-space-3); }
 .integrate-result__checks th, .integrate-result__checks td { text-align: left; border-bottom: 1px solid var(--tt-border); padding: var(--tt-space-1) var(--tt-space-2); }
+.integrate-formal { display: flex; flex-direction: column; gap: var(--tt-space-3); }
+.integrate-formal__status { display: flex; flex-direction: column; gap: var(--tt-space-2); }
+.integrate-formal__output { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: var(--tt-space-2); border-radius: var(--tt-radius-md); background: var(--tt-surface-2); font: var(--tt-mono-sm); color: var(--tt-text-1); }

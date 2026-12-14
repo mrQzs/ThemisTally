@@ -6,6 +6,17 @@ import { join, resolve } from 'node:path';
 import { QuizsError } from '@themis/quizs-contracts';
 import { ProviderFailure } from '@themis/quizs-contracts/provider';
 
+export const DEFAULT_SUBSCRIPTION_CONCURRENCY = 4;
+export const MIN_SUBSCRIPTION_CONCURRENCY = 2;
+export const DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS = 60_000;
+
+export function resolveSubscriptionCapacity(requested?: number): number {
+  if (requested === undefined || !Number.isSafeInteger(requested)) {
+    return DEFAULT_SUBSCRIPTION_CONCURRENCY;
+  }
+  return Math.max(MIN_SUBSCRIPTION_CONCURRENCY, Math.min(1024, requested));
+}
+
 type PermitState='queued'|'held'|'dispatched'|'unknown_remote'|'not_sent'|'complete';
 export type PermitOutcome='unknown_remote'|'not_sent'|'complete';
 export interface Permit {

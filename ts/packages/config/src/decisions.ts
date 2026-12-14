@@ -13,7 +13,13 @@ import { PluginError, validateLock } from "./plugin-records.ts";
 
 export const DEFAULT_BASE_URL = "https://api.typesafe.ai";
 export const DEFAULT_MODEL = "jev-1.13.0";
+export const THEMIS_API_KEY_ENV = "THEMIS_DECISIONS_API_KEY";
 export const DEFAULT_API_KEY_ENV = "TYPESAFE_API_KEY";
+
+/** 决策 API Key 环境变量名：已设置 THEMIS_DECISIONS_API_KEY 时优先采用，否则回退 TYPESAFE_API_KEY。 */
+export function defaultDecisionsApiKeyEnv(env: NodeJS.ProcessEnv = process.env): string {
+  return env[THEMIS_API_KEY_ENV] ? THEMIS_API_KEY_ENV : DEFAULT_API_KEY_ENV;
+}
 const DEFAULT_TIMEOUT_SECONDS = 4.0;
 const DEFAULT_BUDGET_SECONDS = 20.0;
 const DEFAULT_MAX_STATE_CHARS = 20000n;
@@ -410,11 +416,12 @@ function checkBaseUrl(value: string): string {
  * 插件目录没有 questions/ → off（plugin_missing）；否则就是配置的模式。
  */
 export function settingsFromConfig(config: PyValue, agentDir: string | null = null, pluginDir: string | null = null): Settings {
+  const defaultEnvName = defaultDecisionsApiKeyEnv();
   const settings: Settings = {
     mode: "off",
     configured_mode: "off",
     reason: "not_configured",
-    api_key_env: DEFAULT_API_KEY_ENV,
+    api_key_env: defaultEnvName,
     base_url: DEFAULT_BASE_URL,
     model: DEFAULT_MODEL,
     timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
@@ -434,15 +441,22 @@ export function settingsFromConfig(config: PyValue, agentDir: string | null = nu
   const mode = get("mode", "off");
   if (typeof mode !== "string" || !MODES.includes(mode)) throw new DecisionError("config", `decisions.mode must be one of ${MODES.join(", ")}`);
   settings.configured_mode = mode;
-  const envName = get("api_key_env", DEFAULT_API_KEY_ENV);
+  const envName = get("api_key_env", defaultEnvName);
   if (typeof envName !== "string" || !ENV_NAME_RE.test(envName)) throw new DecisionError("config", "decisions.api_key_env must be an environment variable name");
   settings.api_key_env = envName;
   const base = get("base_url", DEFAULT_BASE_URL);
   if (typeof base !== "string") throw new DecisionError("config", "decisions.base_url must be a string");
   settings.base_url = checkBaseUrl(base);
   // 自定义端点不得收到官方凭据；不区分大小写：Windows 的环境变量与默认 NTFS 上的凭据文件都不区分
-  if (!settingsOfficial(settings) && settings.api_key_env.toUpperCase() === DEFAULT_API_KEY_ENV) {
-    throw new DecisionError("config", `a custom decisions.base_url needs its own decisions.api_key_env (never the official ${DEFAULT_API_KEY_ENV})`);
+  if (
+    !settingsOfficial(settings) &&
+    (settings.api_key_env.toUpperCase() === DEFAULT_API_KEY_ENV ||
+      settings.api_key_env.toUpperCase() === THEMIS_API_KEY_ENV)
+  ) {
+    throw new DecisionError(
+      "config",
+      `a custom decisions.base_url needs its own decisions.api_key_env (never the official ${settings.api_key_env.toUpperCase()})`,
+    );
   }
   const model = get("model", DEFAULT_MODEL);
   if (typeof model !== "string" || !MODEL_RE.test(model)) throw new DecisionError("config", "decisions.model is not a model id");

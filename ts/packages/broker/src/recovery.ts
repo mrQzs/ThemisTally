@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { utcNow } from '@themis/base/clock';
 import { canonicalJson } from '@themis/base/jcs';
 import { acquireFileLock, type FileLock } from '@themis/base/native';
@@ -22,6 +24,141 @@ const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const PROCESS_TERMINATE = 0x0001;
 const SYNCHRONIZE = 0x00100000;
 const STILL_ACTIVE = 259;
+
+export function readLinuxProcessStartId(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rparen = stat.lastIndexOf(')');
+    if (rparen === -1) return null;
+    const fields = stat.slice(rparen + 2).trim().split(/\s+/);
+    // Field 1-2 are pid & comm; field 3 is state (fields[0]); field 22 is starttime (fields[19]).
+    const startTicks = fields[19];
+    return startTicks && /^[0-9]+$/.test(startTicks) ? `linux-proc:${pid}:${startTicks}` : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readDarwinProcessStartId(pid: number): string | null {
+  try {
+    const res = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 3000,
+    });
+    if (res.status !== 0) return null;
+    const trimmed = (res.stdout ?? '').trim().replace(/\s+/g, ' ');
+    return trimmed.length > 0 ? `darwin-lstart:${pid}:${trimmed}` : null;
+  } catch {
+    return null;
+  }
+}
+
+export function queryPosixProcessStartId(pid: number): string | null {
+  if (process.platform === 'linux') return readLinuxProcessStartId(pid);
+  if (process.platform === 'darwin') return readDarwinProcessStartId(pid);
+  return null;
+}
+
+export async function queryProcessStartId(pid: number): Promise<string> {
+  if (process.platform === 'win32' && typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
+    try {
+      const ffi = await import('bun:ffi');
+      const T = ffi.FFIType;
+      const k32 = ffi.dlopen('kernel32.dll', {
+        OpenProcess: { args: [T.u32, T.i32, T.u32], returns: T.i64 },
+        GetProcessTimes: { args: [T.i64, T.ptr, T.ptr, T.ptr, T.ptr], returns: T.i32 },
+        CloseHandle: { args: [T.i64], returns: T.i32 },
+      });
+      const sym = k32.symbols as unknown as {
+        OpenProcess(a: number, inh: number, pid: number): bigint;
+        GetProcessTimes(h: bigint, c: Uint32Array, e: Uint32Array, kt: Uint32Array, u: Uint32Array): number;
+        CloseHandle(h: bigint): number;
+      };
+      const h = sym.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+      if (h !== 0n && h !== -1n) {
+        try {
+          const c = new Uint32Array(2);
+          const e = new Uint32Array(2);
+          const kt = new Uint32Array(2);
+          const u = new Uint32Array(2);
+          if (sym.GetProcessTimes(h, c, e, kt, u)) {
+            return ((BigInt(c[1]!) << 32n) | BigInt(c[0]!)).toString();
+          }
+        } finally {
+          sym.CloseHandle(h);
+        }
+      }
+    } catch {
+      // fallback below
+    }
+  } else {
+    const posixStart = queryPosixProcessStartId(pid);
+    if (posixStart !== null) return posixStart;
+  }
+  return `${pid}:${Date.now()}`;
+}
+
+export interface PosixProcessProbeDeps {
+  readonly kill?: (pid: number, signal: number | NodeJS.Signals) => void;
+  readonly readStartId?: (pid: number) => Promise<string | null> | string | null;
+  readonly sleepMs?: (ms: number) => Promise<void>;
+}
+
+export function createPosixProcessProbe(deps: PosixProcessProbeDeps = {}): ProcessHandleProbe {
+  const killFn = deps.kill ?? ((pid: number, signal: number | NodeJS.Signals) => {
+    process.kill(pid, signal);
+  });
+  const readStartIdFn = deps.readStartId ?? ((pid: number) => queryPosixProcessStartId(pid));
+  const sleepFn = deps.sleepMs ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  const isAliveImpl = async (pid: number, expectedStartId: string | null): Promise<boolean> => {
+    try {
+      killFn(pid, 0);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'EPERM') return false;
+    }
+    if (expectedStartId !== null) {
+      const actual = await readStartIdFn(pid);
+      if (actual !== null && actual !== expectedStartId) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  return {
+    isAlive: isAliveImpl,
+    async terminate(pid: number, expectedStartId: string | null): Promise<boolean> {
+      if (!(await isAliveImpl(pid, expectedStartId))) return true;
+      let signalled = false;
+      try {
+        killFn(-pid, 'SIGKILL');
+        signalled = true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ESRCH' || code === 'EPERM') {
+          try {
+            killFn(pid, 'SIGKILL');
+            signalled = true;
+          } catch (err2) {
+            const code2 = (err2 as NodeJS.ErrnoException | null)?.code;
+            if (code2 === 'ESRCH') return true;
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
+      if (!signalled) return false;
+      for (let i = 0; i < 20; i++) {
+        if (!(await isAliveImpl(pid, expectedStartId))) return true;
+        await sleepFn(50);
+      }
+      return !(await isAliveImpl(pid, expectedStartId));
+    },
+  };
+}
 
 async function createDefaultProcessProbe(): Promise<ProcessHandleProbe> {
   if (process.platform === 'win32' && typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
@@ -91,24 +228,7 @@ async function createDefaultProcessProbe(): Promise<ProcessHandleProbe> {
     };
   }
 
-  return {
-    isAlive(pid) {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    terminate(pid) {
-      try {
-        process.kill(pid, 'SIGKILL');
-        return true;
-      } catch {
-        return true;
-      }
-    },
-  };
+  return createPosixProcessProbe();
 }
 
 export interface RecoveryReport {
@@ -128,6 +248,7 @@ export async function runStartupRecovery(
     readonly lockPath?: string;
     readonly processProbe?: ProcessHandleProbe;
     readonly rebuildFiles?: boolean;
+    readonly rebuildLegacyMailboxProjections?: boolean;
   } = {},
 ): Promise<RecoveryReport> {
   const lockPath = options.lockPath ?? join(repoRoot, '.agent', 'control.lock');
@@ -388,7 +509,9 @@ export async function runStartupRecovery(
     }
 
     if (options.rebuildFiles !== false) {
-      rebuildProjections(controlDb, repoRoot);
+      rebuildProjections(controlDb, repoRoot, {
+        rebuildLegacyMailboxProjections: options.rebuildLegacyMailboxProjections ?? true,
+      });
     }
 
     return {

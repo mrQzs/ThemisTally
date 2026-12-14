@@ -30,7 +30,7 @@ import { checksSeconds, regressionCheckIds, regressionFloors } from "./heavy.ts"
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { argText, attemptContract, execMarks, runGit, runMerged, writeReview } from "./runexec.ts";
-import { gateFile } from "./taskstate.ts";
+import { gateFile, tierOf } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -327,7 +327,10 @@ export function onBranch(hub: Hub, sha: PyValue, where: string | null = null): b
 export function landingChain(hub: Hub, ts: PyDict, runDir: string | null): PyValue[] {
   const chain = or(pyGet(ts, "rework_chain"), []);
   if (runDir === null) return [...pyIter(chain)];
-  const base = attemptBase(ts, runDir);
+  const oracleSha = pyGet(pyItem(ts, "oracle"), "sha");
+  const base = tierOf(ts) === "L1" && !pyTruthy(oracleSha)
+    ? (pyGet(loads(readText(purePathStr(runDir, "meta.json")) || "{}"), "base_sha") || pyItem(ts, "base_head"))
+    : attemptBase(ts, runDir);
   return pyIter(chain).filter((link) => runGit(["merge-base", "--is-ancestor", argText(pyItem(link, "commit")), argText(base)], hub.repo, "ignore").status !== 1);
 }
 
@@ -422,6 +425,7 @@ function bringOnto(hub: Hub, sha: string): ["ff" | "cherry-pick", null] | [null,
  * 能 ff 就 ff；任务进行期间分支前进了，就把它挑到末端（它只新增门禁测试文件），这样任务期间也能往分支上提交。
  */
 export async function landOracle(hub: Hub, ts: PyDict): Promise<string | null> {
+  if (tierOf(ts) === "L1") return null;
   const oracle = pyGet(pyItem(ts, "oracle"), "sha");
   if (!pyTruthy(oracle) || onBranch(hub, oracle)) return null;
   const files = or(pyGet(pyItem(ts, "oracle"), "files"), []);

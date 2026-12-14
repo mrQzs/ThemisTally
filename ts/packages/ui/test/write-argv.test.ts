@@ -5,11 +5,11 @@ import {
   buildWriteArgv, NOT_OPEN_WRITE_COMMANDS, OPEN_WRITE_COMMAND_PATHS, PENDING_WRITE_COMMAND_PATHS, validateWriteArgs, WRITE_ACTIONS, WRITE_ARGV,
 } from "../src/writeroutes.ts";
 
-describe("W2：开放集合 = 19 条；不开放名单与之不相交", () => {
-  it("OPEN_WRITE_COMMAND_PATHS 恰好 19 条，与 PENDING_WRITE_COMMAND_PATHS 不相交", () => {
+describe("W2：开放集合 = 22 条；不开放名单与之不相交", () => {
+  it("OPEN_WRITE_COMMAND_PATHS 恰好 22 条，与 PENDING_WRITE_COMMAND_PATHS 不相交", () => {
     const open = [...OPEN_WRITE_COMMAND_PATHS].sort();
     const known = [...OPEN_WRITE_COMMAND_PATHS, ...PENDING_WRITE_COMMAND_PATHS].sort();
-    expect(open).toHaveLength(19);
+    expect(open).toHaveLength(22);
     expect(new Set(known).size, "开放的与还没做路由的不相交").toBe(known.length);
   });
 
@@ -32,14 +32,17 @@ describe("W3：七条基础 argv 不含 --dry-run/--json/--expect-state/--yes", 
     }
     const examples: Record<string, Record<string, unknown>> = {
       "role.set": { role: "execution", target: "manual" },
+      "role.match": { answers: { reuse_preference: "allow_single_model" }, scope: "all", include_all_dispatcher: false },
+      "role.apply_all": { profile: "demo-profile", include_all_dispatcher: true },
       "preset.use": { name: "demo-preset" },
       "preset.save": { name: "demo-preset" },
       "preset.remove": { name: "demo-preset" },
       "config.rollback": { number: 1 },
+      "config.decisions": { mode: "shadow" },
       "plugin.enable": { id: "example-plugin" },
       "plugin.disable": { id: "example-plugin" },
-      "profile.add": { profile: "demo-profile", runtime: "demo-runtime", model: "demo-provider/demo-model", thinking: "high", credential_env: ["DEMO_API_KEY", "OTHER_KEY"] },
-      "profile.edit": { profile: "demo-profile", model: "demo-provider/demo-model", credential_env: ["DEMO_API_KEY"] },
+      "profile.add": { profile: "demo-profile", runtime: "demo-runtime", model: "demo-provider/demo-model", thinking: "high", credential_env: ["DEMO_API_KEY", "OTHER_KEY"], account: "claude-default" },
+      "profile.edit": { profile: "demo-profile", model: "demo-provider/demo-model", credential_env: ["DEMO_API_KEY"], account: "" },
       "profile.remove": { profile: "demo-profile" },
       "runtime.add": { runtime: "demo-runtime", adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"], force: true },
       "runtime.remove": { runtime: "demo-runtime" },
@@ -83,8 +86,9 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
       bad(name, {}, "action 不合法");
     }
     expect(Object.keys(WRITE_ACTIONS).sort()).toEqual([
-      "config.rollback", "hub.budget", "hub.recheck", "hub.reply", "hub.set", "hub.stop", "hub.sweep", "hub.unset", "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
-      "profile.add", "profile.edit", "profile.remove", "role.set", "runtime.add", "runtime.remove",
+      "config.decisions", "config.rollback", "hub.budget", "hub.recheck", "hub.reply", "hub.set", "hub.stop", "hub.sweep", "hub.unset",
+      "plugin.disable", "plugin.enable", "preset.remove", "preset.save", "preset.use",
+      "profile.add", "profile.edit", "profile.remove", "role.apply_all", "role.match", "role.set", "runtime.add", "runtime.remove",
     ]);
   });
 
@@ -166,6 +170,24 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
     ok("runtime.add", { runtime: "r", adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"] });
     bad("runtime.add", { runtime: "r", adapter: "quizs", force: false }, "force 不合法");
     ok("runtime.add", { runtime: "r", adapter: "quizs", force: true });
+    // profile.add / profile.edit account 参数（IT-02：edit 允许空串用于解绑，add 必须合法账号 ID）
+    ok("profile.add", { profile: "p", runtime: "r", model: "a/b", account: "work.prod_1" });
+    bad("profile.add", { profile: "p", runtime: "r", model: "a/b", account: "" }, "account 不合法");
+    bad("profile.add", { profile: "p", runtime: "r", model: "a/b", account: "Bad Account" }, "account 不合法");
+    ok("profile.edit", { profile: "p", account: "work.prod_1" });
+    ok("profile.edit", { profile: "p", account: "" });
+    bad("profile.edit", { profile: "p", account: "Bad Account" }, "account 不合法");
+    // role.match / role.apply_all / config.decisions
+    ok("role.match", { answers: { reuse_preference: "allow_single_model" }, scope: "hub", include_all_dispatcher: true });
+    ok("role.match", { answers: JSON.stringify({ reuse_preference: "allow_single_model" }), scope: "all" });
+    bad("role.match", { answers: "not-json" }, "answers 不合法");
+    bad("role.match", { answers: {}, scope: "invalid" }, "scope 不合法");
+    ok("role.apply_all", { profile: "demo-profile", include_all_dispatcher: false });
+    bad("role.apply_all", { profile: "Bad_Profile" }, "profile 不合法");
+    ok("config.decisions", { mode: "off" });
+    ok("config.decisions", { mode: "shadow" });
+    ok("config.decisions", { mode: "on" });
+    bad("config.decisions", { mode: "auto" }, "mode 不合法");
   });
 
   it("buildWriteArgv 拼出的基础 argv 与登记表逐条一致", () => {
@@ -183,9 +205,16 @@ describe("W4：validateWriteArgs 的每一类不合格（先合法基线，再�
     expect(buildWriteArgv("profile.add", { profile: "demo-profile", runtime: "demo-runtime", model: "demo-provider/demo-model", thinking: "high", credential_env: ["DEMO_API_KEY", "OTHER_KEY"] })).toEqual([
       "config", "profile", "add", "demo-profile", "--runtime=demo-runtime", "--model=demo-provider/demo-model", "--thinking=high", "--credential-env=DEMO_API_KEY", "--credential-env=OTHER_KEY",
     ]);
-    expect(buildWriteArgv("profile.edit", { profile: "demo-profile", model: "demo-provider/demo-model", credential_env: ["DEMO_API_KEY"] })).toEqual([
-      "config", "profile", "edit", "demo-profile", "--model=demo-provider/demo-model", "--credential-env=DEMO_API_KEY",
+    expect(buildWriteArgv("profile.edit", { profile: "demo-profile", model: "demo-provider/demo-model", credential_env: ["DEMO_API_KEY"], account: "" })).toEqual([
+      "config", "profile", "edit", "demo-profile", "--model=demo-provider/demo-model", "--credential-env=DEMO_API_KEY", "--account=",
     ]);
+    expect(buildWriteArgv("profile.add", { profile: "demo-profile", runtime: "demo-runtime", model: "demo-provider/demo-model", account: "work.prod_1" })).toEqual([
+      "config", "profile", "add", "demo-profile", "--runtime=demo-runtime", "--model=demo-provider/demo-model", "--account=work.prod_1",
+    ]);
+    expect(buildWriteArgv("role.apply_all", { profile: "demo-profile", include_all_dispatcher: true })).toEqual([
+      "config", "role", "apply-all", "--profile=demo-profile", "--include-all-dispatcher",
+    ]);
+    expect(buildWriteArgv("config.decisions", { mode: "shadow" })).toEqual(["config", "decisions", "shadow"]);
     expect(buildWriteArgv("profile.remove", { profile: "demo-profile" })).toEqual(["config", "profile", "remove", "demo-profile"]);
     expect(buildWriteArgv("runtime.add", { runtime: "demo-runtime", adapter: "quizs", command: ["C:/tools/quizs.exe", "--flag"], force: true })).toEqual([
       "config", "runtime", "add", "demo-runtime", "--adapter=quizs", "--command=[\"C:/tools/quizs.exe\",\"--flag\"]", "--force",

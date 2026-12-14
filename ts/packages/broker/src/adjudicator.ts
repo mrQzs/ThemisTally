@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import { utcNow } from '@themis/base/clock';
 import { canonicalJson, decodeUtf8, parseJson } from '@themis/base/jcs';
 import { pyWhich } from '@themis/base/pyshutil';
@@ -32,6 +33,7 @@ import {
   type FsListArgs,
   type FsPatchArgs,
   type FsReadArgs,
+  type FsSearchArgs,
   type FsWriteArgs,
   type MailSendArgs,
   type StateRecordArgs,
@@ -52,6 +54,9 @@ import { consumeLaunchTicket } from './ticket.ts';
 
 const MAX_READ_FILE_BYTES = 8 * 1024 * 1024; // 8 MiB per §10.2
 const MAX_READ_SLICE_BYTES = 32 * 1024; // 32 KiB per §10.2
+const MAX_SEARCH_OUTPUT_BYTES = 768 * 1024; // 768 KiB per §10.10 / IPC headroom
+const MAX_SEARCH_LINE_BYTES = 2048;
+const MAX_SEARCH_CONTEXT_BYTES = 1024;
 const MAX_BASH_SUMMARY_BYTES = 32 * 1024; // 32 KiB per §10.7
 const DEFAULT_PROTECTED_PREFIXES = [
   '.agent/control.db',
@@ -125,6 +130,15 @@ const SECRET_ENV_NAMES = new Set([
   'GLM_API_KEY',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
+  'CLAUDE_SETUP_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CODEX_OAUTH_TOKEN',
+  'OPENAI_ACCESS_TOKEN',
+  'OPENAI_REFRESH_TOKEN',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_OAUTH_TOKEN',
+  'THEMIS_SETUP_TOKEN',
+  'THEMIS_OAUTH_TOKEN',
   'CLAUDECODE',
   'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_CODE_SSE_PORT',
@@ -146,9 +160,22 @@ const STRIPPED_CHILD_ENV_NAMES = new Set([
   'DYLD_LIBRARY_PATH',
 ]);
 
+function isSecretEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return (
+    SECRET_ENV_NAMES.has(upper) ||
+    upper.endsWith('_API_KEY') ||
+    upper.endsWith('_OAUTH_TOKEN') ||
+    upper.endsWith('_SETUP_TOKEN') ||
+    upper.endsWith('_ACCESS_TOKEN') ||
+    upper.endsWith('_REFRESH_TOKEN') ||
+    upper.endsWith('_AUTH_TOKEN')
+  );
+}
+
 function isForbiddenChildEnvName(name: string): boolean {
   const upper = name.toUpperCase();
-  return STRIPPED_CHILD_ENV_NAMES.has(upper) || upper.endsWith('_API_KEY');
+  return STRIPPED_CHILD_ENV_NAMES.has(upper) || isSecretEnvName(upper);
 }
 
 const MAIL_SEND_ALLOWED_RECIPIENTS: Readonly<Record<V2Role, readonly string[]>> = {
@@ -414,10 +441,137 @@ function clipUtf8Prefix(buf: Buffer, maxBytes: number): Buffer {
   return buf.subarray(0, cut);
 }
 
+function clipUtf8Text(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.byteLength <= maxBytes) return text;
+  return clipUtf8Prefix(buf, maxBytes).toString('utf8');
+}
+
+export interface PosixSandboxCommandInput {
+  readonly platform?: NodeJS.Platform;
+  readonly executable: string;
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly srcDir: string;
+  readonly buildDir: string;
+  readonly tmpDir: string;
+  readonly cacheDir?: string | null;
+  readonly repoRoot: string;
+  readonly which?: (cmd: string) => string | null;
+  readonly fileExists?: (filePath: string) => boolean;
+}
+
+export interface PosixSandboxCommandResult {
+  readonly executable: string;
+  readonly argv: string[];
+  readonly sandboxBackend: 'seatbelt' | 'bwrap' | 'none';
+  readonly sandboxed: boolean;
+  readonly warning: string | null;
+}
+
+export function buildPosixSandboxCommand(input: PosixSandboxCommandInput): PosixSandboxCommandResult {
+  const platform = input.platform ?? process.platform;
+  const which = input.which ?? ((cmd: string) => pyWhich(cmd));
+  const fileExists = input.fileExists ?? existsSync;
+
+  const findNativeAsset = (subdir: string, filename: string): string | null => {
+    const candidates = [
+      join(input.repoRoot, 'native', subdir, filename),
+      resolve(fileURLToPath(new URL(`../../../../native/${subdir}/${filename}`, import.meta.url))),
+    ];
+    return candidates.find((p) => fileExists(p)) ?? null;
+  };
+
+  if (platform === 'darwin') {
+    const sandboxExec = which('sandbox-exec') ?? (fileExists('/usr/bin/sandbox-exec') ? '/usr/bin/sandbox-exec' : null);
+    const profilePath = findNativeAsset('macos', 'seatbelt-worktree.sb');
+    if (sandboxExec && profilePath) {
+      const cacheDir = input.cacheDir || input.tmpDir;
+      return {
+        executable: sandboxExec,
+        argv: [
+          '-f',
+          profilePath,
+          '-D',
+          `WORKTREE_SRC=${input.srcDir}`,
+          '-D',
+          `WRITABLE_BUILD=${input.buildDir}`,
+          '-D',
+          `WRITABLE_TMP=${input.tmpDir}`,
+          '-D',
+          `CACHE_DIR=${cacheDir}`,
+          input.executable,
+          ...input.argv,
+        ],
+        sandboxBackend: 'seatbelt',
+        sandboxed: true,
+        warning: null,
+      };
+    }
+    return {
+      executable: input.executable,
+      argv: [...input.argv],
+      sandboxBackend: 'none',
+      sandboxed: false,
+      warning: 'POSIX bash_exec running without OS sandbox (macOS sandbox-exec or native/macos/seatbelt-worktree.sb unavailable)',
+    };
+  }
+
+  if (platform === 'linux') {
+    const bwrapBin = which('bwrap');
+    const wrapperPath = findNativeAsset('linux', 'bwrap-worktree.sh');
+    if (bwrapBin && wrapperPath) {
+      const shBin = which('sh') ?? '/bin/sh';
+      return {
+        executable: shBin,
+        argv: [
+          wrapperPath,
+          '--src',
+          input.srcDir,
+          '--build',
+          input.buildDir,
+          '--tmp',
+          input.tmpDir,
+          '--cwd',
+          input.cwd,
+          ...(input.cacheDir ? ['--cache', input.cacheDir] : []),
+          '--',
+          input.executable,
+          ...input.argv,
+        ],
+        sandboxBackend: 'bwrap',
+        sandboxed: true,
+        warning: null,
+      };
+    }
+    return {
+      executable: input.executable,
+      argv: [...input.argv],
+      sandboxBackend: 'none',
+      sandboxed: false,
+      warning: 'POSIX bash_exec running without OS sandbox (Linux bwrap or native/linux/bwrap-worktree.sh unavailable)',
+    };
+  }
+
+  return {
+    executable: input.executable,
+    argv: [...input.argv],
+    sandboxBackend: 'none',
+    sandboxed: false,
+    warning: `POSIX bash_exec running without OS sandbox (unsupported platform ${platform})`,
+  };
+}
+
+const INLINE_OAUTH_TOKEN_RE =
+  /(?:\bBearer\s+[A-Za-z0-9._~+/=-]{12,}|\bsk-ant-(?:oat|api)[A-Za-z0-9._-]{8,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}|\b(?:themis_stub_(?:atok|rtok)|oauth_tok|setup_tok)_[A-Za-z0-9._-]{8,})/i;
+const INLINE_OAUTH_TOKEN_RE_G =
+  /(?:\bBearer\s+[A-Za-z0-9._~+/=-]{12,}|\bsk-ant-(?:oat|api)[A-Za-z0-9._-]{8,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}|\b(?:themis_stub_(?:atok|rtok)|oauth_tok|setup_tok)_[A-Za-z0-9._-]{8,})/gi;
+const OAUTH_JSON_FIELD_RE_G =
+  /("(?:access_token|refresh_token|setup_token|id_token)"\s*:\s*")([^"]+)(")/gi;
+
 function containsSecret(text: string, knownSecrets: readonly string[]): boolean {
-  for (const name of SECRET_ENV_NAMES) {
-    const envVal = process.env[name];
-    if (envVal && envVal.length >= 6 && text.includes(envVal)) {
+  for (const [name, envVal] of Object.entries(process.env)) {
+    if (isSecretEnvName(name) && envVal && envVal.length >= 6 && text.includes(envVal)) {
       return true;
     }
   }
@@ -426,14 +580,13 @@ function containsSecret(text: string, knownSecrets: readonly string[]): boolean 
       return true;
     }
   }
-  return false;
+  return INLINE_OAUTH_TOKEN_RE.test(text);
 }
 
 function stripSecrets(text: string, knownSecrets: readonly string[]): string {
   let out = text;
-  for (const name of SECRET_ENV_NAMES) {
-    const envVal = process.env[name];
-    if (envVal && envVal.length >= 6) {
+  for (const [name, envVal] of Object.entries(process.env)) {
+    if (isSecretEnvName(name) && envVal && envVal.length >= 6) {
       out = out.split(envVal).join('[REDACTED]');
     }
   }
@@ -442,6 +595,8 @@ function stripSecrets(text: string, knownSecrets: readonly string[]): string {
       out = out.split(sec).join('[REDACTED]');
     }
   }
+  out = out.replace(OAUTH_JSON_FIELD_RE_G, '$1[REDACTED]$3');
+  out = out.replace(INLINE_OAUTH_TOKEN_RE_G, '[REDACTED]');
   return out;
 }
 
@@ -961,6 +1116,9 @@ export class BrokerAdjudicator {
       case 'fs_list':
         envelope = await this.executeFsList(ctx, attempt, callId, call.arguments);
         break;
+      case 'fs_search':
+        envelope = await this.executeFsSearch(ctx, attempt, callId, call.arguments);
+        break;
       case 'fs_write':
         envelope = await this.executeFsWrite(ctx, attempt, callId, call.arguments);
         break;
@@ -988,7 +1146,7 @@ export class BrokerAdjudicator {
 
     // Persist tool_calls row for non-bash, non-mail tools
     const effectClass =
-      call.tool === 'fs_read' || call.tool === 'fs_list'
+      call.tool === 'fs_read' || call.tool === 'fs_list' || call.tool === 'fs_search'
         ? 'READ_ONLY'
         : call.tool === 'fs_write' || call.tool === 'fs_patch'
           ? 'CONTENT_CAS'
@@ -1042,7 +1200,12 @@ export class BrokerAdjudicator {
     }
   }
 
-  private isDenied(ctx: AttemptContext, normalizedLogicalPath: string, relPath: string): string | null {
+  private isDenied(
+    ctx: AttemptContext,
+    normalizedLogicalPath: string,
+    relPath: string,
+    _access: 'read' | 'write' = 'read',
+  ): string | null {
     const lowerNorm = normalizedLogicalPath.toLowerCase();
     const lowerRel = relPath.toLowerCase();
     for (const prefix of DEFAULT_PROTECTED_PREFIXES) {
@@ -1614,6 +1777,534 @@ export class BrokerAdjudicator {
         entries: page,
         next_cursor: nextCursor,
         snapshot_sha256: snapshotSha,
+      },
+      seq,
+    );
+  }
+
+  private async executeFsSearch(
+    ctx: RegisteredAttemptContext,
+    attempt: AttemptRow,
+    callId: string,
+    args: FsSearchArgs,
+  ): Promise<V2ToolResultEnvelope> {
+    const rawPath = args.path ?? 'src/';
+    const parsed = parseLogicalPath(rawPath, true);
+    if (!parsed.ok) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.fs_search.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, path: rawPath, reason: parsed.reason },
+      });
+      return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, parsed.reason, seq);
+    }
+
+    if (!ctx.manifest.read_roots.includes(parsed.root)) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.fs_search.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, path: rawPath, root: parsed.root },
+      });
+      return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `Read root "${parsed.root}" is not authorized`, seq);
+    }
+
+    const denied = this.isDenied(ctx, parsed.normalized, parsed.relPath, 'read');
+    if (denied !== null) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.fs_search.denied',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, path: rawPath, reason: denied },
+      });
+      return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, denied, seq);
+    }
+
+    const glob = args.glob;
+    if (glob !== undefined) {
+      if (
+        glob.includes('\0') ||
+        glob.includes('\\') ||
+        glob.startsWith('/') ||
+        glob.includes(':') ||
+        glob.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+      ) {
+        const seq = this.#controlDb.appendEvent({
+          taskId: attempt.task_id,
+          attemptId: attempt.attempt_id,
+          kind: 'tool.fs_search.denied',
+          actorPrincipal: `worker:${attempt.worker_id}`,
+          payload: { call_id: callId, path: parsed.normalized, glob, reason: 'Unsafe glob form' },
+        });
+        return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `Unsafe glob form "${glob}"`, seq);
+      }
+    }
+
+    const literal = args.literal ?? false;
+    const ignoreCase = args.ignore_case ?? false;
+    const context = args.context ?? 0;
+    const limit = args.limit ?? 100;
+
+    let regex: RegExp | null = null;
+    if (!literal) {
+      try {
+        regex = new RegExp(args.pattern, ignoreCase ? 'iu' : 'u');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid regular expression';
+        const seq = this.#controlDb.appendEvent({
+          taskId: attempt.task_id,
+          attemptId: attempt.attempt_id,
+          kind: 'tool.validation_rejected',
+          actorPrincipal: `worker:${attempt.worker_id}`,
+          payload: { call_id: callId, tool: 'fs_search', error: msg },
+        });
+        return this.makeErrorEnvelope(callId, 'VALIDATION_REJECTED', true, `Invalid fs_search regex: ${msg}`, seq);
+      }
+    }
+
+    const rootDir = this.resolveRootDirectory(ctx, parsed.root);
+    if (!rootDir || !existsSync(rootDir)) {
+      const seq = this.#controlDb.appendEvent({
+        taskId: attempt.task_id,
+        attemptId: attempt.attempt_id,
+        kind: 'tool.fs_search.error',
+        actorPrincipal: `worker:${attempt.worker_id}`,
+        payload: { call_id: callId, path: rawPath, reason: 'Root missing' },
+      });
+      return this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, `Logical root "${parsed.root}" does not exist`, seq);
+    }
+
+    const knownSecrets = ctx.knownSecrets ?? [];
+    interface FsSearchMatch {
+      path: string;
+      line: number;
+      text: string;
+      before: Array<{ line: number; text: string }>;
+      after: Array<{ line: number; text: string }>;
+    }
+
+    const keptMatches: FsSearchMatch[] = [];
+    let outBytes = 0;
+    let scanned = 0;
+    let truncated = false;
+    const skipped = { binary: 0, oversize: 0, link: 0, open: 0 };
+
+    const useNativeGrep = process.platform === 'win32' && this.#worktreeFs !== null && parsed.root !== 'draft';
+    if (useNativeGrep && this.#worktreeFs) {
+      let grepRoot = rootDir;
+      let grepPath = parsed.relPath || '.';
+      let subPrefix = '';
+      let isDirectFileTarget = false;
+
+      if (parsed.relPath !== '') {
+        const safeCheck = assertSafeLocalPath(rootDir, parsed.relPath, true);
+        if (!safeCheck.ok) {
+          const isMissing = safeCheck.reason.startsWith('Path does not exist:');
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: isMissing ? 'tool.fs_search.failed' : 'tool.fs_search.denied',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, reason: safeCheck.reason },
+          });
+          return this.makeErrorEnvelope(callId, isMissing ? 'TOOL_ERROR' : 'POLICY_DENIED', false, safeCheck.reason, seq);
+        }
+        const st = lstatSync(safeCheck.fullPath);
+        if (st.isDirectory()) {
+          grepRoot = safeCheck.fullPath;
+          grepPath = '.';
+          subPrefix = parsed.relPath;
+        } else {
+          isDirectFileTarget = true;
+        }
+      }
+
+      try {
+        const nativeLimit = Math.min(2000, Math.max(limit * 4, 200));
+        const res = await this.#worktreeFs.run(
+          {
+            operation: 'grep',
+            root: grepRoot,
+            path: grepPath,
+            pattern: args.pattern,
+            ...(glob !== undefined ? { glob } : {}),
+            literal,
+            ignoreCase,
+            context,
+            limit: nativeLimit,
+          },
+          {
+            signal: ctx.abortController.signal,
+            deadlineMonotonicMs: Math.min(ctx.turnDeadlineMonoMs, performance.now() + 30_000),
+          },
+        );
+
+        const rawMatches = Array.isArray(res['matches']) ? (res['matches'] as Array<Record<string, unknown>>) : [];
+        const rawSkipped =
+          res['skipped'] && typeof res['skipped'] === 'object' && !Array.isArray(res['skipped'])
+            ? (res['skipped'] as Record<string, unknown>)
+            : {};
+        skipped.binary = typeof rawSkipped['binary'] === 'number' ? rawSkipped['binary'] : 0;
+        skipped.oversize = typeof rawSkipped['oversize'] === 'number' ? rawSkipped['oversize'] : 0;
+        skipped.link = typeof rawSkipped['link'] === 'number' ? rawSkipped['link'] : 0;
+        skipped.open = typeof rawSkipped['open'] === 'number' ? rawSkipped['open'] : 0;
+        scanned = typeof res['scanned'] === 'number' ? res['scanned'] : 0;
+        if (res['truncated'] === true) truncated = true;
+
+        const fileSecretCache = new Map<string, boolean>();
+        const fileContainsSecret = (fullRel: string): boolean => {
+          const cached = fileSecretCache.get(fullRel);
+          if (cached !== undefined) return cached;
+          let hasSec = false;
+          try {
+            const safeFile = assertSafeLocalPath(rootDir, fullRel, true);
+            if (safeFile.ok) {
+              const st = statSync(safeFile.fullPath);
+              if (st.isFile() && st.size <= MAX_READ_FILE_BYTES) {
+                const fileText = readFileSync(safeFile.fullPath, 'utf8');
+                hasSec = containsSecret(fileText, knownSecrets);
+              }
+            }
+          } catch {
+            hasSec = false;
+          }
+          fileSecretCache.set(fullRel, hasSec);
+          return hasSec;
+        };
+
+        if (isDirectFileTarget && fileContainsSecret(parsed.relPath)) {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.fs_search.denied',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, reason: 'SECRET_DETECTED' },
+          });
+          return this.makeErrorEnvelope(
+            callId,
+            'POLICY_DENIED',
+            false,
+            'SECRET_DETECTED: File content contains a protected secret',
+            seq,
+            { reason: 'SECRET_DETECTED' },
+          );
+        }
+
+        const deniedFilesSeen = new Set<string>();
+        const secretFilesSeen = new Set<string>();
+        for (const rawMatch of rawMatches) {
+          const rawMatchPath = typeof rawMatch['path'] === 'string' ? rawMatch['path'].split('\\').join('/') : '';
+          if (!rawMatchPath) continue;
+          const fullRel = subPrefix ? `${subPrefix}/${rawMatchPath}` : rawMatchPath;
+          const logicalPath = `${parsed.root}/${fullRel}`;
+
+          if (this.isDenied(ctx, logicalPath, fullRel, 'read') !== null) {
+            deniedFilesSeen.add(fullRel);
+            continue;
+          }
+
+          const rawText = typeof rawMatch['text'] === 'string' ? rawMatch['text'] : '';
+          const rawBefore = Array.isArray(rawMatch['before'])
+            ? (rawMatch['before'] as Array<Record<string, unknown>>)
+                .filter((b) => typeof b['line'] === 'number' && typeof b['text'] === 'string')
+                .map((b) => ({ line: b['line'] as number, text: clipUtf8Text(b['text'] as string, MAX_SEARCH_CONTEXT_BYTES) }))
+            : [];
+          const rawAfter = Array.isArray(rawMatch['after'])
+            ? (rawMatch['after'] as Array<Record<string, unknown>>)
+                .filter((a) => typeof a['line'] === 'number' && typeof a['text'] === 'string')
+                .map((a) => ({ line: a['line'] as number, text: clipUtf8Text(a['text'] as string, MAX_SEARCH_CONTEXT_BYTES) }))
+            : [];
+
+          if (
+            containsSecret(rawText, knownSecrets) ||
+            rawBefore.some((b) => containsSecret(b.text, knownSecrets)) ||
+            rawAfter.some((a) => containsSecret(a.text, knownSecrets)) ||
+            fileContainsSecret(fullRel)
+          ) {
+            secretFilesSeen.add(fullRel);
+            continue;
+          }
+
+          const entry: FsSearchMatch = {
+            path: logicalPath,
+            line: typeof rawMatch['line'] === 'number' ? rawMatch['line'] : 1,
+            text: clipUtf8Text(rawText, MAX_SEARCH_LINE_BYTES),
+            before: rawBefore,
+            after: rawAfter,
+          };
+          const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1;
+          if (keptMatches.length >= limit || outBytes + entryBytes > MAX_SEARCH_OUTPUT_BYTES) {
+            truncated = true;
+            break;
+          }
+          keptMatches.push(entry);
+          outBytes += entryBytes;
+        }
+        // Never leak denied or secret-bearing file presence via scanned counts (§10.10)
+        scanned = Math.max(0, scanned - deniedFilesSeen.size - secretFilesSeen.size);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'worktree-fs grep failed';
+        const details = (err as { details?: { reason?: string } })?.details;
+        const reason = details?.reason ?? '';
+        const code: V2ToolResultCode = ['PATH', 'REPARSE_POINT', 'HARD_LINK', 'ALIAS'].includes(reason)
+          ? 'POLICY_DENIED'
+          : reason === 'INVALID_REGEX'
+            ? 'VALIDATION_REJECTED'
+            : reason === 'SIZE'
+              ? 'PAYLOAD_TOO_LARGE'
+              : 'TOOL_ERROR';
+        const seq = this.#controlDb.appendEvent({
+          taskId: attempt.task_id,
+          attemptId: attempt.attempt_id,
+          kind: code === 'POLICY_DENIED' ? 'tool.fs_search.denied' : 'tool.fs_search.failed',
+          actorPrincipal: `worker:${attempt.worker_id}`,
+          payload: { call_id: callId, path: parsed.normalized, code, reason },
+        });
+        return this.makeErrorEnvelope(callId, code, code === 'VALIDATION_REJECTED', `${msg}${reason ? ` (${reason})` : ''}`, seq);
+      }
+    } else {
+      // Pure-TS deterministic walker (POSIX / draft root / test harness without worktree-fs.exe)
+      const safeTarget = assertSafeLocalPath(rootDir, parsed.relPath, true);
+      if (!safeTarget.ok) {
+        const isMissing = safeTarget.reason.startsWith('Path does not exist:');
+        const seq = this.#controlDb.appendEvent({
+          taskId: attempt.task_id,
+          attemptId: attempt.attempt_id,
+          kind: isMissing ? 'tool.fs_search.failed' : 'tool.fs_search.denied',
+          actorPrincipal: `worker:${attempt.worker_id}`,
+          payload: { call_id: callId, path: parsed.normalized, reason: safeTarget.reason },
+        });
+        return this.makeErrorEnvelope(callId, isMissing ? 'TOOL_ERROR' : 'POLICY_DENIED', false, safeTarget.reason, seq);
+      }
+
+      const targetStat = lstatSync(safeTarget.fullPath);
+      const needleLower = ignoreCase ? args.pattern.toLowerCase() : args.pattern;
+      const lineMatches = (line: string): boolean => {
+        if (literal) {
+          return ignoreCase ? line.toLowerCase().includes(needleLower) : line.includes(args.pattern);
+        }
+        return regex !== null && regex.test(line);
+      };
+
+      const scanTextIntoMatches = (logicalPath: string, fullText: string): boolean => {
+        const rawLines = fullText.replace(/\r\n/g, '\n').split('\n');
+        if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+          rawLines.pop();
+        }
+        for (let i = 0; i < rawLines.length; i++) {
+          const lineText = rawLines[i] ?? '';
+          if (!lineMatches(lineText)) continue;
+          const before: Array<{ line: number; text: string }> = [];
+          const beforeStart = Math.max(0, i - context);
+          for (let b = beforeStart; b < i; b++) {
+            before.push({ line: b + 1, text: clipUtf8Text(rawLines[b] ?? '', MAX_SEARCH_CONTEXT_BYTES) });
+          }
+          const after: Array<{ line: number; text: string }> = [];
+          const afterEnd = Math.min(rawLines.length, i + 1 + context);
+          for (let a = i + 1; a < afterEnd; a++) {
+            after.push({ line: a + 1, text: clipUtf8Text(rawLines[a] ?? '', MAX_SEARCH_CONTEXT_BYTES) });
+          }
+          const entry: FsSearchMatch = {
+            path: logicalPath,
+            line: i + 1,
+            text: clipUtf8Text(lineText, MAX_SEARCH_LINE_BYTES),
+            before,
+            after,
+          };
+          const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1;
+          if (keptMatches.length >= limit || outBytes + entryBytes > MAX_SEARCH_OUTPUT_BYTES) {
+            truncated = true;
+            return false;
+          }
+          keptMatches.push(entry);
+          outBytes += entryBytes;
+        }
+        return true;
+      };
+
+      if (targetStat.isFile()) {
+        if (targetStat.nlink > 1) {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.fs_search.denied',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, reason: 'Hard link rejected' },
+          });
+          return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, 'Hard link rejected', seq);
+        }
+        if (targetStat.size > MAX_READ_FILE_BYTES) {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.fs_search.failed',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, code: 'PAYLOAD_TOO_LARGE' },
+          });
+          return this.makeErrorEnvelope(callId, 'PAYLOAD_TOO_LARGE', false, 'File exceeds 8 MiB limit', seq);
+        }
+        const bytes = readFileSync(safeTarget.fullPath);
+        if (bytes.includes(0)) {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.fs_search.failed',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, reason: 'BINARY_FILE' },
+          });
+          return this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, 'Binary file cannot be searched as UTF-8', seq);
+        }
+        let fullText: string;
+        try {
+          fullText = decodeUtf8(bytes);
+        } catch {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.fs_search.failed',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, reason: 'INVALID_UTF8' },
+          });
+          return this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, 'File contains invalid UTF-8 sequences', seq);
+        }
+        if (containsSecret(fullText, knownSecrets)) {
+          const seq = this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.fs_search.denied',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: { call_id: callId, path: parsed.normalized, reason: 'SECRET_DETECTED' },
+          });
+          return this.makeErrorEnvelope(
+            callId,
+            'POLICY_DENIED',
+            false,
+            'SECRET_DETECTED: File content contains a protected secret',
+            seq,
+            { reason: 'SECRET_DETECTED' },
+          );
+        }
+        scanned = 1;
+        scanTextIntoMatches(parsed.normalized, fullText);
+      } else if (targetStat.isDirectory()) {
+        const candidates: Array<{ absPath: string; logicalPath: string }> = [];
+        const walk = (absDir: string, relFromTarget: string): void => {
+          let dirents;
+          try {
+            dirents = readdirSync(absDir, { withFileTypes: true });
+          } catch {
+            skipped.open++;
+            return;
+          }
+          for (const entry of dirents) {
+            if (entry.isSymbolicLink()) {
+              skipped.link++;
+              continue;
+            }
+            const childFromTarget = relFromTarget ? `${relFromTarget}/${entry.name}` : entry.name;
+            const fullRel = parsed.relPath ? `${parsed.relPath}/${childFromTarget}` : childFromTarget;
+            const logicalFull = `${parsed.root}/${fullRel}`;
+            if (this.isDenied(ctx, logicalFull, fullRel, 'read') !== null) {
+              continue;
+            }
+            const fullPath = join(absDir, entry.name);
+            if (entry.isDirectory()) {
+              walk(fullPath, childFromTarget);
+            } else if (entry.isFile()) {
+              if (glob !== undefined && !matchPosixGlob(glob, childFromTarget)) {
+                continue;
+              }
+              candidates.push({ absPath: fullPath, logicalPath: logicalFull });
+            }
+          }
+        };
+        walk(safeTarget.fullPath, '');
+
+        candidates.sort((a, b) => Buffer.compare(Buffer.from(a.logicalPath, 'utf8'), Buffer.from(b.logicalPath, 'utf8')));
+
+        for (const candidate of candidates) {
+          let st;
+          try {
+            st = lstatSync(candidate.absPath);
+          } catch {
+            skipped.open++;
+            continue;
+          }
+          if (st.isSymbolicLink() || st.nlink > 1) {
+            skipped.link++;
+            continue;
+          }
+          if (st.size > MAX_READ_FILE_BYTES) {
+            skipped.oversize++;
+            continue;
+          }
+          let bytes: Buffer;
+          try {
+            bytes = readFileSync(candidate.absPath);
+          } catch {
+            skipped.open++;
+            continue;
+          }
+          if (bytes.includes(0)) {
+            skipped.binary++;
+            continue;
+          }
+          let fullText: string;
+          try {
+            fullText = decodeUtf8(bytes);
+          } catch {
+            skipped.binary++;
+            continue;
+          }
+          // Skip secret-bearing files silently without leaking counts (§10.10)
+          if (containsSecret(fullText, knownSecrets)) {
+            continue;
+          }
+          scanned++;
+          if (!scanTextIntoMatches(candidate.logicalPath, fullText)) {
+            break;
+          }
+        }
+      } else {
+        const seq = this.#controlDb.appendEvent({
+          taskId: attempt.task_id,
+          attemptId: attempt.attempt_id,
+          kind: 'tool.fs_search.failed',
+          actorPrincipal: `worker:${attempt.worker_id}`,
+          payload: { call_id: callId, path: parsed.normalized, reason: 'UNSUPPORTED_FILE_TYPE' },
+        });
+        return this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, 'Target is neither a regular file nor a directory', seq);
+      }
+    }
+
+    const seq = this.#controlDb.appendEvent({
+      taskId: attempt.task_id,
+      attemptId: attempt.attempt_id,
+      kind: 'tool.fs_search.ok',
+      actorPrincipal: `worker:${attempt.worker_id}`,
+      payload: {
+        call_id: callId,
+        path: parsed.normalized,
+        matches: keptMatches.length,
+        scanned,
+        truncated,
+      },
+    });
+
+    return this.makeOkEnvelope(
+      callId,
+      {
+        path: parsed.normalized,
+        pattern: args.pattern,
+        matches: keptMatches,
+        total_matches: keptMatches.length,
+        scanned,
+        skipped,
+        truncated,
       },
       seq,
     );
@@ -2410,7 +3101,11 @@ export class BrokerAdjudicator {
 
     const profileEnv: Record<string, string> = {};
     if (parsedProfile.pathEntries.length > 0) {
-      profileEnv['PATH'] = parsedProfile.pathEntries.join(delimiter);
+      const entries =
+        process.platform === 'win32'
+          ? parsedProfile.pathEntries
+          : [...new Set([...parsedProfile.pathEntries, '/usr/local/bin', '/usr/bin', '/bin'])];
+      profileEnv['PATH'] = entries.join(delimiter);
     }
     if (parsedProfile.cacheRoot !== null) {
       profileEnv['npm_config_cache'] = join(parsedProfile.cacheRoot, 'npm');
@@ -2458,6 +3153,9 @@ export class BrokerAdjudicator {
     let logComplete = true;
     let isolationUnrestored = false;
     let unknownOutcome = false;
+    let sandboxBackend: 'win32-mic' | 'seatbelt' | 'bwrap' | 'none' = 'none';
+    let sandboxed = false;
+    let sandboxWarning: string | null = null;
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let totalBytes = 0;
@@ -2477,6 +3175,8 @@ export class BrokerAdjudicator {
 
     try {
       if (useNativeRunner && this.#worktreeRunnerExe) {
+        sandboxBackend = 'win32-mic';
+        sandboxed = true;
         const absExe = this.resolveAbsoluteWindowsExe(resolvedCmd.executable);
         if (!absExe) {
           const seq = this.#controlDb.appendEvent({
@@ -2566,31 +3266,75 @@ export class BrokerAdjudicator {
           if (outcome.started) unknownOutcome = true;
         }
       } else {
+        let spawnExe = resolvedCmd.executable;
+        let spawnArgv = resolvedCmd.argv;
+        const isPosix = process.platform !== 'win32';
+
+        if (isPosix) {
+          const sandboxRes = buildPosixSandboxCommand({
+            executable: resolvedCmd.executable,
+            argv: resolvedCmd.argv,
+            cwd: safeCwd.fullPath,
+            srcDir: existsSync(ctx.roots.src) ? realpathSync(ctx.roots.src) : resolve(ctx.roots.src),
+            buildDir: existsSync(ctx.roots.build) ? realpathSync(ctx.roots.build) : resolve(ctx.roots.build),
+            tmpDir: existsSync(ctx.roots.tmp) ? realpathSync(ctx.roots.tmp) : resolve(ctx.roots.tmp),
+            cacheDir: parsedProfile.cacheRoot,
+            repoRoot: this.#repoRoot,
+          });
+          spawnExe = sandboxRes.executable;
+          spawnArgv = sandboxRes.argv;
+          sandboxBackend = sandboxRes.sandboxBackend;
+          sandboxed = sandboxRes.sandboxed;
+          sandboxWarning = sandboxRes.warning;
+          if (!sandboxRes.sandboxed && sandboxRes.warning) {
+            this.#controlDb.appendEvent({
+              taskId: attempt.task_id,
+              attemptId: attempt.attempt_id,
+              kind: 'tool.bash_exec.unsandboxed',
+              actorPrincipal: `worker:${attempt.worker_id}`,
+              payload: {
+                call_id: callId,
+                command_run_id: commandRunId,
+                sandbox_backend: sandboxRes.sandboxBackend,
+                warning: sandboxRes.warning,
+              },
+            });
+          }
+        }
+
         await new Promise<void>((resolveDone) => {
-          const child = spawn(resolvedCmd.executable, resolvedCmd.argv, {
+          const child = spawn(spawnExe, spawnArgv, {
             cwd: safeCwd.fullPath,
             env: cleanEnv,
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
+            ...(isPosix ? { detached: true } : {}),
           });
-          let settled = false;
-          const timer = setTimeout(() => {
-            timedOut = true;
+          const killTree = (sig: NodeJS.Signals) => {
+            if (isPosix && child.pid) {
+              try {
+                process.kill(-child.pid, sig);
+                return;
+              } catch {
+                // fallback to direct child signal
+              }
+            }
             try {
-              child.kill('SIGKILL');
+              child.kill(sig);
             } catch {
               // ignore
             }
+          };
+          let settled = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            killTree('SIGKILL');
           }, effectiveTimeout);
 
           const onCmdAbort = () => {
             if (settled) return;
             signalName = 'SIGKILL';
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // ignore
-            }
+            killTree('SIGKILL');
           };
           if (cmdAbort.signal.aborted) {
             onCmdAbort();
@@ -2604,11 +3348,7 @@ export class BrokerAdjudicator {
               const room = Math.max(0, maxLogBytes - totalBytes);
               if (room > 0) target.push(Buffer.from(chunk.subarray(0, room)));
               totalBytes = maxLogBytes;
-              try {
-                child.kill('SIGKILL');
-              } catch {
-                // ignore
-              }
+              killTree('SIGKILL');
               return;
             }
             totalBytes += chunk.byteLength;
@@ -2704,6 +3444,8 @@ export class BrokerAdjudicator {
         raw_exit_code: rawExitCode,
         normalized_status: normalizedStatus,
         duration_ms: durationMs,
+        sandbox_backend: sandboxBackend,
+        sandboxed,
       },
     });
 
@@ -2721,6 +3463,9 @@ export class BrokerAdjudicator {
       log_artifact_ids: [logArt.artifact_id],
       log_complete: logComplete,
       exported_artifacts: [] as string[],
+      sandbox_backend: sandboxBackend,
+      sandboxed,
+      ...(sandboxWarning !== null ? { sandbox_warning: sandboxWarning } : {}),
     };
 
     const envelope = this.makeOkEnvelope(callId, data, seq, [logArt.artifact_id]);
@@ -2798,19 +3543,22 @@ export class BrokerAdjudicator {
     args: BashExecArgs,
     gitConfig: ReadonlyArray<readonly [string, string]>,
   ): { ok: true; executable: string; argv: string[]; isGit: boolean } | { ok: false; reason: string } {
-    const exe = profile.executable ?? (
+    let exe = profile.executable ?? (
       profile.kind === 'bun'
         ? process.execPath
         : profile.kind === 'node'
           ? 'node'
           : profile.kind === 'python' || profile.kind === 'pytest'
-            ? 'python'
+            ? (pyWhich('python') ?? pyWhich('python3') ?? (process.platform === 'win32' ? 'python' : 'python3'))
             : profile.kind === 'git-ro'
               ? 'git'
               : profile.kind === 'powershell-clean'
                 ? 'powershell.exe'
                 : 'sh'
     );
+    if (process.platform !== 'win32' && exe === 'python' && !pyWhich('python')) {
+      exe = pyWhich('python3') ?? 'python3';
+    }
     const exeBase = basename(exe).toLowerCase();
     const isGit = profile.kind === 'git-ro' || exeBase === 'git' || exeBase === 'git.exe';
     const gitConfigArgv = isGit ? gitConfig.flatMap(([k, v]) => ['-c', `${k}=${v}`]) : [];

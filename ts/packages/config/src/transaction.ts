@@ -15,6 +15,7 @@ import { PyWinError, pathMkdir, pyPublishNew, pyReplace } from "@themis/base/pyo
 import { secretLikePaths } from "@themis/base/secrets";
 import { git } from "@themis/dispatcher/repo";
 import { joinPath } from "./decisions.ts";
+import { globalRepoLike, isGlobalRepo } from "./global-store.ts";
 import { HISTORY_DIR, SECRET_SHOWN, auditPath, keyDiff, readAudit, secretReason } from "./history.ts";
 import { bindingSwitchInFlight, bindingTuple, hubRunningTurns, sameBinding } from "./roles-binding.ts";
 import { ROLES, V3_KEYS, hubChanges } from "./roles-check.ts";
@@ -30,17 +31,21 @@ const ACTOR_RE = pyRegex(`^(?:user|user-ui|agent:[a-z][a-z_]{0,31})${PY_END}`);
 export const EXIT_STALE = 4;
 const EXIT_USAGE = 2;
 const STATE_RE = pyRegex(`^v1(?:;(?:config|local)=(?:[0-9a-f]{64}|absent))+${PY_END}`);
-const BINDING_FIELDS = ["mode", "profile", "runtime", "adapter", "provider", "model", "thinking"];
+const BINDING_FIELDS = ["mode", "profile", "runtime", "adapter", "provider", "model", "thinking", "account"];
 
 /** 已经替换了配置、commit 却没写进审计：退出 1，下一次写入同一资源时补判。 */
 export class AuditIncomplete extends ConfigError {}
 
-/** 一条写命令的运行环境：仓库、kit、等配置锁的秒数（后两样来自启动器的 context）与输出。 */
+/** 一条写命令的运行环境：仓库（或全局配置主目录）、kit、等配置锁的秒数与输出。 */
 export interface WriteContext {
   readonly repo: RepoLike & { readonly runsDir: string };
   readonly kit: Kit;
   readonly lockWaitSeconds: number;
   readonly out: PyOut;
+}
+
+function effectiveRepo(repo: (RepoLike & { readonly runsDir: string }) | null | undefined): RepoLike & { readonly runsDir: string } {
+  return repo ?? globalRepoLike();
 }
 
 const sha256 = (data: Uint8Array | null): string | null => (data === null ? null : createHash("sha256").update(data).digest("hex"));
@@ -98,7 +103,8 @@ export function stateToken(snapshot: ReadonlyMap<string, Buffer | null>): string
   return ["v1", ...parts].join(";");
 }
 
-const resourceFiles = (names: readonly string[]): string => names.map((name) => `.agent/${RESOURCES[name] as string}`).join("、");
+const resourceFiles = (names: readonly string[], repo?: RepoLike | null): string =>
+  names.map((name) => `${isGlobalRepo(repo) ? "" : ".agent/"}${RESOURCES[name] as string}`).join("、");
 
 function readResource(repo: RepoLike, resource: string): Buffer | null {
   const path = joinPath(repo.agentDir, RESOURCES[resource] as string);
@@ -122,7 +128,7 @@ function checkState(repo: RepoLike, token: string, resources: readonly string[])
   const wanted = [...resources].sort(cmpCodePoints);
   if (names.length !== wanted.length || names.some((name, index) => name !== wanted[index])) {
     throw new ConfigError(
-      `--expect-state 的令牌是预览写 ${resourceFiles(names)} 的命令时给的，这条命令要写 ${resourceFiles(wanted)}：什么也没写，按这条命令重新预览`,
+      `--expect-state 的令牌是预览写 ${resourceFiles(names, repo)} 的命令时给的，这条命令要写 ${resourceFiles(wanted, repo)}：什么也没写，按这条命令重新预览`,
       EXIT_STALE,
     );
   }
@@ -180,7 +186,7 @@ export function appendHubAudit(ctx: WriteContext, action: string, fields: readon
   const record = new Map<string, PyValue>([
     ["record_type", "hub-audit"], ["schema_version", 1n], ["action", action], ["audit_id", id], ["at", utcNow()], ["actor", actor(ctx)], ...fields,
   ]);
-  appendLine(joinPath(ctx.repo.agentDir, AUDIT_DIR, HUB_AUDIT_NAME), record);
+  appendLine(joinPath(effectiveRepo(ctx.repo).agentDir, AUDIT_DIR, HUB_AUDIT_NAME), record);
   return id;
 }
 
@@ -239,8 +245,9 @@ function ledgerOf(records: readonly PyDict[], resource: string): Ledger {
   return { intents, pending: order.filter((txn) => !terminal.has(txn)), lastKnown };
 }
 
-/** 历史与审计目录没被忽略时提示：它们会作为未跟踪文件出现，运行期间写配置会进复审关注。 */
+/** 历史与审计目录没被忽略时提示：它们会作为未跟踪文件出现，运行期间写配置会进复审关注。全局模式跳过 Git 检查。 */
 function warnUnignored(ctx: WriteContext): void {
+  if (isGlobalRepo(ctx.repo)) return;
   for (const name of [HISTORY_DIR, AUDIT_DIR]) {
     if (git(["check-ignore", "-q", `.agent/${name}/probe`], ctx.repo.root).status !== 0) {
       ctx.out.printErr(`WARN  .agent/${name}/ 没有被 .gitignore 忽略：运行 kit_install update 补上 kit 的忽略规则`);
@@ -269,7 +276,7 @@ const postsOf = (changes: PyValue[]): string[] => changes.map((change) => (chang
  * --yes（模型配置 §3.3，r3 第 163 轮）：在跑的回合照旧用原来的绑定，下一个回合起用新的。
  */
 function bindingSwitchConfirmation(ctx: WriteContext, oldConfig: PyDict, newConfig: PyDict, confirm: boolean): string {
-  if (!hasV3([oldConfig, newConfig])) return "none";
+  if (!hasV3([oldConfig, newConfig]) || isGlobalRepo(ctx.repo)) return "none";
   const [inFlight, unreadable] = bindingSwitchInFlight(ctx.repo.runsDir, oldConfig, newConfig);
   const [turns, turnsUnreadable] = hubRunningTurns(ctx.repo.agentDir, postsOf(hubChanges(oldConfig, newConfig)));
   if (!inFlight.length && !unreadable.length && !turns.length && !turnsUnreadable.length) return "none";
@@ -303,8 +310,11 @@ function switchPreview(ctx: WriteContext, oldConfig: PyDict, newConfig: PyDict):
       changes.push(new Map<string, PyValue>([["role", role], ["before", asDict(before)], ["after", asDict(after)]]));
     }
   }
-  const [inFlight, unreadable] = bindingSwitchInFlight(ctx.repo.runsDir, oldConfig, newConfig);
   const hub = hubChanges(oldConfig, newConfig);
+  if (isGlobalRepo(ctx.repo)) {
+    return [["binding_changes", changes], ["hub_changes", hub], ["running_attempts", []], ["running_turns", []], ["unreadable", []]];
+  }
+  const [inFlight, unreadable] = bindingSwitchInFlight(ctx.repo.runsDir, oldConfig, newConfig);
   const [turns, turnsUnreadable] = hubRunningTurns(ctx.repo.agentDir, postsOf(hub));
   return [["binding_changes", changes], ["hub_changes", hub], ["running_attempts", inFlight], ["running_turns", turns], ["unreadable", [...unreadable, ...turnsUnreadable]]];
 }
@@ -328,7 +338,8 @@ export class ConfigTransaction {
   published = false;
 
   constructor(ctx: WriteContext, lock: ConfigLock | null, resource: string, action: string, target: string | null, confirm: boolean, before: Buffer | null, preview: PyDict[] | null) {
-    this.ctx = ctx;
+    const repo = effectiveRepo(ctx.repo);
+    this.ctx = repo === ctx.repo ? ctx : { ...ctx, repo };
     this.lock = lock;
     this.resource = resource;
     this.action = action;
@@ -336,7 +347,7 @@ export class ConfigTransaction {
     this.confirm = confirm;
     this.before = before;
     this.preview = preview;
-    this.path = joinPath(ctx.repo.agentDir, RESOURCES[resource] as string);
+    this.path = joinPath(repo.agentDir, RESOURCES[resource] as string);
     this.original = before === null ? new Map() : parseObject(this.path, before);
     this.config = before === null ? new Map() : parseObject(this.path, before);
   }
@@ -446,7 +457,7 @@ export class ConfigTransaction {
 }
 
 function acquireLock(ctx: WriteContext): ConfigLock {
-  const lock = new ConfigLock(ctx.repo.agentDir, ctx.lockWaitSeconds);
+  const lock = new ConfigLock(effectiveRepo(ctx.repo).agentDir, ctx.lockWaitSeconds);
   try {
     return lock.acquire();
   } catch (error) {
@@ -464,15 +475,16 @@ export interface TransactionOptions {
 export function withConfigTransaction<T>(ctx: WriteContext, action: string, target: string | null, options: TransactionOptions, body: (txn: ConfigTransaction) => T): T {
   const resource = options.resource ?? "config";
   const confirm = options.confirm ?? false;
+  const repo = effectiveRepo(ctx.repo);
   const mode = enterWriteMode(action);
   if (mode !== null && mode.dryRun) {
-    const before = readResource(ctx.repo, resource);
+    const before = readResource(repo, resource);
     mode.snapshot.set(resource, before);
     return body(new ConfigTransaction(ctx, null, resource, action, target, confirm, before, mode.preview));
   }
   const lock = acquireLock(ctx);
   try {
-    const before = mode !== null ? (checkState(ctx.repo, String(mode.expectState), [resource]).get(resource) ?? null) : readResource(ctx.repo, resource);
+    const before = mode !== null ? (checkState(repo, String(mode.expectState), [resource]).get(resource) ?? null) : readResource(repo, resource);
     return body(new ConfigTransaction(ctx, lock, resource, action, target, confirm, before, null));
   } finally {
     lock.release();
@@ -492,19 +504,20 @@ export function withConfigTransactions<T>(
 ): T {
   const confirm = options.confirm ?? false;
   const resources = options.resources ?? ["config", "local"];
+  const repo = effectiveRepo(ctx.repo);
   const mode = enterWriteMode(action);
   const declared = (snapshot: ReadonlyMap<string, Buffer | null>, resource: string): Buffer | null => {
     if (!snapshot.has(resource)) throw new ConfigError(`内部错误：${action} 写了没有声明的资源 ${resource}`); // 令牌没有覆盖它：写了就绕过了比对
     return snapshot.get(resource) ?? null;
   };
   if (mode !== null && mode.dryRun) {
-    for (const name of resources) mode.snapshot.set(name, readResource(ctx.repo, name));
+    for (const name of resources) mode.snapshot.set(name, readResource(repo, name));
     return body((resource) => new ConfigTransaction(ctx, null, resource, action, target, confirm, declared(mode.snapshot, resource), mode.preview));
   }
   const lock = acquireLock(ctx);
   try {
-    if (mode === null) return body((resource) => new ConfigTransaction(ctx, lock, resource, action, target, confirm, readResource(ctx.repo, resource), null));
-    const snapshot = checkState(ctx.repo, String(mode.expectState), resources);
+    if (mode === null) return body((resource) => new ConfigTransaction(ctx, lock, resource, action, target, confirm, readResource(repo, resource), null));
+    const snapshot = checkState(repo, String(mode.expectState), resources);
     return body((resource) => new ConfigTransaction(ctx, lock, resource, action, target, confirm, declared(snapshot, resource), null));
   } finally {
     lock.release();

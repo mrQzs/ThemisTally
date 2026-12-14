@@ -83,9 +83,10 @@ export const FOLLOW_VALUE_MESSAGE = "follow 参数不合格（只接受 1）";
 /** 非 JSONL 的跟随的 400 提示原文（普通文本不悄悄退化成从头读）。 */
 export const FOLLOW_JSONL_MESSAGE = "只有 JSONL 文件支持跟随";
 
-/** 读路由共用的状态：仓库、执行器、句柄表与用量路由的会话记录。 */
-export interface ReadRoutesState {
-  readonly repo: string;
+/** 读路由共用的状态：仓库（全局模式下为 null）、执行器、句柄表与用量路由的会话记录。 */
+export interface ReadRoutesState<TRepo extends string | null = string> {
+  readonly repo: TRepo;
+  readonly configHome?: string | undefined;
   readonly runner: RunKernel;
   readonly cursors: CursorTable;
   readonly transcript: readonly string[];
@@ -202,7 +203,7 @@ function validPath(path: string): boolean {
 
 /** 一条普通的 --json 路由：跑完照信封回（退出非 0 也回 200）。 */
 async function jsonRoute(
-  state: ReadRoutesState,
+  state: ReadRoutesState<string | null>,
   argv: readonly string[],
   timeoutSeconds: number,
   input: RouteInput,
@@ -255,7 +256,7 @@ function secretCheckResponse(argv: readonly string[], outcome: Extract<RunOutcom
 /** 合成 /secrets 用的收集命令：跑完给出解析后的 data，或直接给出该回的响应。 */
 type Collected = { readonly ok: true; readonly data: PyValue } | { readonly ok: false; readonly response: Response };
 
-async function collect(state: ReadRoutesState, argv: readonly string[], signal: AbortSignal): Promise<Collected> {
+async function collect(state: ReadRoutesState<string | null>, argv: readonly string[], signal: AbortSignal): Promise<Collected> {
   const outcome = await state.runner.run(argv, SECRET_ITEM_TIMEOUT, signal);
   if (outcome.kind !== "completed") return { ok: false, response: runResponse(argv, outcome, SECRET_ITEM_TIMEOUT) };
   const parsed = parseJsonData(outcome.stdout);
@@ -277,7 +278,7 @@ async function collect(state: ReadRoutesState, argv: readonly string[], signal: 
 }
 
 /** 合成 /secrets：先收名单（decisions 在前，再按 profile 次序），再逐条串行跑 config secret check。 */
-async function secretsListRoute(state: ReadRoutesState, input: RouteInput): Promise<Response> {
+async function secretsListRoute(state: ReadRoutesState<string | null>, input: RouteInput): Promise<Response> {
   const signal = input.request.signal;
   const started = Date.now();
   const deadline = started + SECRETS_TOTAL_TIMEOUT * 1000;
@@ -377,15 +378,27 @@ async function secretsListRoute(state: ReadRoutesState, input: RouteInput): Prom
 /** 服务的启动时刻（ISO 8601 秒级）：模块加载时记一次，meta 路由原样带给前端（连接胶囊的「启动于」）。 */
 const SERVICE_STARTED_AT = new Date().toISOString().replace(/\.\d{3}Z$/u, "Z");
 
+function globalEmptyResponse(argv: readonly string[], synthetic: PyValue): Response {
+  return completedResponse({
+    argv,
+    exitCode: 0,
+    wallSeconds: 0,
+    stdout: "",
+    stderr: "",
+    json: false,
+    synthetic,
+  });
+}
+
 /** meta 的 data 由服务合成：{version, repo_name, pid, started_at}（后两个是服务进程自己的两样）。 */
-async function metaRoute(state: ReadRoutesState, timeoutSeconds: number, input: RouteInput): Promise<Response> {
+async function metaRoute(state: ReadRoutesState<string | null>, timeoutSeconds: number, input: RouteInput): Promise<Response> {
   const argv = ["--version"];
   const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
   if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
   const version = outcome.stdout.replace(/\r?\n$/u, "");
   const data = new Map<string, PyValue>([
     ["version", version],
-    ["repo_name", basename(state.repo)],
+    ["repo_name", state.repo === null ? "全局配置" : basename(state.repo)],
     ["pid", process.pid],
     ["started_at", SERVICE_STARTED_AT],
   ]);
@@ -401,7 +414,7 @@ async function metaRoute(state: ReadRoutesState, timeoutSeconds: number, input: 
 }
 
 /** file 路由：证据分页；next_cursor 换成句柄，内核游标只在服务内存里。follow=1 是跟随（只认字面 1）。 */
-async function fileRoute(state: ReadRoutesState, timeoutSeconds: number, params: readonly string[], input: RouteInput): Promise<Response> {
+async function fileRoute(state: ReadRoutesState<string | null>, timeoutSeconds: number, params: readonly string[], input: RouteInput): Promise<Response> {
   const task = params[0] ?? "";
   const attempt = params[1] ?? "";
   const url = new URL(input.request.url);
@@ -474,7 +487,7 @@ function emptyPage(page: PyValue): boolean {
 }
 
 /** 跟随的 next_cursor：内核给了非空游标就发句柄（不看 done，末尾也要能继续要新行）；空页且请求带了句柄时原样回那个句柄（不发新句柄，表项数不变）。 */
-function followCursor(state: ReadRoutesState, task: string, attempt: string, path: string, page: PyValue, requested: string | null): string | null {
+function followCursor(state: ReadRoutesState<string | null>, task: string, attempt: string, path: string, page: PyValue, requested: string | null): string | null {
   const next = page instanceof Map ? page.get("next_cursor") : undefined;
   if (typeof next !== "string" || next === "") return requested; // 内核没给可接续的游标：界面拿不回比请求更旧的位置
   if (requested !== null && emptyPage(page)) return requested;
@@ -482,7 +495,7 @@ function followCursor(state: ReadRoutesState, task: string, attempt: string, pat
 }
 
 /** 一页证据：next_cursor 换成句柄（没有下一页时是 null），其余字段原样；跟随时末尾追加 poll_after_ms。 */
-function withHandle(state: ReadRoutesState, task: string, attempt: string, path: string, page: PyValue, follow: { readonly handle: string | null } | null): PyValue {
+function withHandle(state: ReadRoutesState<string | null>, task: string, attempt: string, path: string, page: PyValue, follow: { readonly handle: string | null } | null): PyValue {
   if (!(page instanceof Map)) return page;
   const out = new Map<string, PyValue>();
   for (const [key, value] of page) out.set(typeof key === "string" ? key : String(key), value);
@@ -502,7 +515,7 @@ function withHandle(state: ReadRoutesState, task: string, attempt: string, path:
  * 建 29 条读路由（server.ts 把它们接进 createApp 的 extraRoutes）。timeouts 是测试入口的时限覆盖
  * （路由名 → 秒），CLI 与环境变量碰不到。
  */
-export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
+export function readRoutes(state: ReadRoutesState<string | null>, timeouts: Readonly<Record<string, number>> = {}): readonly Route[] {
   const at = (name: string, fallback: number): number => timeouts[name] ?? fallback;
   return [
     {
@@ -527,6 +540,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
           if (!TASK_ID_RE.test(task)) return badParam("任务 ID 不合法");
           if (!ATTEMPT_RE.test(attempt)) return badParam("attempt 编号不合法");
           const argv = ["status", `${task}/${attempt}`, "--json", "--assess"];
+          if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["ok", false], ["mode", "global"]]));
           const timeoutSeconds = at("api.status.assess", STATUS_ASSESS_TIMEOUT);
           const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
           if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
@@ -545,6 +559,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         }
         if (values.length > 1) return badParam("判断参数不合格（只接受 task/attempt 一个）");
         const argv = ["status", "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, []);
         const timeoutSeconds = at("api.status.get", DEFAULT_TIMEOUT);
         const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
         if (outcome.kind === "completed") {
@@ -566,6 +581,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         const task = new URL(input.request.url).searchParams.get("task");
         if (task !== null && !TASK_ID_RE.test(task)) return badParam("任务 ID 不合法");
         const argv = ["logs", "list", "--json", ...(task === null ? [] : [`--task=${task}`])];
+        if (state.repo === null) return globalEmptyResponse(argv, []);
         return jsonRoute(state, argv, at("api.attempts.list", DEFAULT_TIMEOUT), input, undefined);
       },
     },
@@ -579,6 +595,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         if (!TASK_ID_RE.test(task)) return badParam("任务 ID 不合法");
         if (!ATTEMPT_RE.test(attempt)) return badParam("attempt 编号不合法");
         const argv = ["logs", "show", `${task}/${attempt}`, "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["mode", "global"], ["evidence", []], ["summary", null]]));
         return jsonRoute(state, argv, at("api.attempts.show", DEFAULT_TIMEOUT), input, undefined);
       },
     },
@@ -586,7 +603,9 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       name: "api.attempts.file",
       method: "GET",
       pattern: /^\/api\/v1\/attempts\/([^/]+)\/([^/]+)\/file$/u,
-      handle: (_state, params, input) => fileRoute(state, at("api.attempts.file", FILE_TIMEOUT), params, input),
+      handle: (_state, params, input) => state.repo === null
+        ? globalEmptyResponse(["logs", "cat"], new Map<string, PyValue>([["lines", []], ["next_cursor", null], ["done", true]]))
+        : fileRoute(state, at("api.attempts.file", FILE_TIMEOUT), params, input),
     },
     {
       name: "api.usage.get",
@@ -594,6 +613,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       pattern: exact("/api/v1/usage"),
       handle: (_state, _params, input) => {
         const argv = ["logs", "usage", "--json", ...state.transcript.map((item) => `--transcript=${item}`)];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["mode", "global"], ["totals", new Map()], ["entries", []]]));
         return jsonRoute(state, argv, at("api.usage.get", USAGE_TIMEOUT), input, undefined);
       },
     },
@@ -630,7 +650,9 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       name: "api.config.history.list",
       method: "GET",
       pattern: exact("/api/v1/config/history"),
-      handle: (_state, _params, input) => jsonRoute(state, ["config", "history", "--json"], at("api.config.history.list", DEFAULT_TIMEOUT), input, undefined),
+      handle: (_state, _params, input) => state.repo === null
+        ? globalEmptyResponse(["config", "history", "--json"], [])
+        : jsonRoute(state, ["config", "history", "--json"], at("api.config.history.list", DEFAULT_TIMEOUT), input, undefined),
     },
     {
       name: "api.config.history.show",
@@ -640,6 +662,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         const n = params[0] ?? "";
         if (!HISTORY_N_RE.test(n)) return badParam("历史编号不合法");
         const argv = ["config", "history", "show", n, "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["mode", "global"], ["entry", null]]));
         return jsonRoute(state, argv, at("api.config.history.show", DEFAULT_TIMEOUT), input, undefined);
       },
     },
@@ -683,7 +706,9 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       name: "api.plugins.list",
       method: "GET",
       pattern: exact("/api/v1/plugins"),
-      handle: (_state, _params, input) => jsonRoute(state, ["plugins", "list", "--json"], at("api.plugins.list", DEFAULT_TIMEOUT), input, undefined),
+      handle: (_state, _params, input) => state.repo === null
+        ? globalEmptyResponse(["plugins", "list", "--json"], [])
+        : jsonRoute(state, ["plugins", "list", "--json"], at("api.plugins.list", DEFAULT_TIMEOUT), input, undefined),
     },
     {
       name: "api.plugins.show",
@@ -693,6 +718,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         const id = params[0] ?? "";
         if (!PLUGIN_ID_RE.test(id)) return badParam("插件 ID 不合法");
         const argv = ["plugins", "show", id, "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["mode", "global"], ["plugin", null]]));
         return jsonRoute(state, argv, at("api.plugins.show", DEFAULT_TIMEOUT), input, undefined);
       },
     },
@@ -740,7 +766,9 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       name: "api.hub.status.get",
       method: "GET",
       pattern: exact("/api/v1/hub/status"),
-      handle: (_state, _params, input) => jsonRoute(state, ["config", "hub", "status", "--json"], at("api.hub.status.get", DEFAULT_TIMEOUT), input, HUB_STATUS_ALLOW),
+      handle: (_state, _params, input) => state.repo === null
+        ? globalEmptyResponse(["config", "hub", "status", "--json"], new Map<string, PyValue>([["schema_version", "hub-status.v1"], ["tasks", []]]))
+        : jsonRoute(state, ["config", "hub", "status", "--json"], at("api.hub.status.get", DEFAULT_TIMEOUT), input, HUB_STATUS_ALLOW),
     },
     {
       name: "api.hub.letters.get",
@@ -749,7 +777,9 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       handle: async (_state, params, input) => {
         const task = params[0] ?? "";
         if (!/^T[0-9]{3,6}$/u.test(task)) return badParam("任务号不合法");
-        return jsonRoute(state, ["config", "hub", "letters", `--task=${task}`, "--json"], at("api.hub.letters.get", DEFAULT_TIMEOUT), input, HUB_LETTERS_ALLOW);
+        const argv = ["config", "hub", "letters", `--task=${task}`, "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["schema_version", "hub-letters.v1"], ["letters", []], ["total", 0]]));
+        return jsonRoute(state, argv, at("api.hub.letters.get", DEFAULT_TIMEOUT), input, HUB_LETTERS_ALLOW);
       },
     },
     {
@@ -761,6 +791,15 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         const id = new URL(input.request.url).searchParams.get("id");
         if (id !== null && !PLUGIN_ID_RE.test(id)) return badParam("插件 ID 不合法");
         const argv = id === null ? ["plugins", "verify", "--json"] : ["plugins", "verify", id, "--json"];
+        if (state.repo === null) {
+          return globalEmptyResponse(argv, new Map<string, PyValue>([
+            ["ok", true],
+            ["plugins_root_link", false],
+            ["plugins", []],
+            ["not_installed", []],
+            ["problems", []],
+          ]));
+        }
         return jsonRoute(state, argv, at("api.plugins.verify", DEFAULT_TIMEOUT), input, PLUGINS_VERIFY_ALLOW);
       },
     },
@@ -781,6 +820,18 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         const argv = unread
           ? ["config", "hub", "letters", "--to=站主", "--last=200", "--unread", "--json"]
           : ["config", "hub", "letters", "--to=站主", "--last=200", "--json"];
+        if (state.repo === null) {
+          return globalEmptyResponse(argv, new Map<string, PyValue>([
+            ["schema_version", "hub-inbox.v1"],
+            ["to", "站主"],
+            ["task", null],
+            ["unread_only", unread],
+            ["last", 200],
+            ["total", 0],
+            ["unread", 0],
+            ["letters", []],
+          ]));
+        }
         return jsonRoute(state, argv, at("api.hub.inbox.get", DEFAULT_TIMEOUT), input, HUB_INBOX_ALLOW);
       },
     },
@@ -791,7 +842,25 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
       handle: async (_state, _params, input) => {
         // 这条路由不收任何参数：查询串非空（含一个光秃秃的 ?）在起子进程之前就 400
         if (input.request.url.includes("?") || new URL(input.request.url).search !== "") return badParam("这条路由不收参数");
-        return jsonRoute(state, ["config", "hub", "metrics", "--json"], at("api.hub.metrics.get", DEFAULT_TIMEOUT), input, HUB_METRICS_ALLOW);
+        const argv = ["config", "hub", "metrics", "--json"];
+        if (state.repo === null) {
+          return globalEmptyResponse(argv, new Map<string, PyValue>([
+            ["schema_version", "hub-metrics.v1"],
+            ["agents", []],
+            ["tasks", []],
+            ["totals", new Map<string, PyValue>([
+              ["turns", 0],
+              ["seconds", 0],
+              ["cost_usd", null],
+              ["cost_turns", 0],
+              ["prompt_tokens", null],
+              ["output_tokens", null],
+              ["exec_attempts", 0],
+              ["exec_seconds", 0],
+            ])],
+          ]));
+        }
+        return jsonRoute(state, argv, at("api.hub.metrics.get", DEFAULT_TIMEOUT), input, HUB_METRICS_ALLOW);
       },
     },
     {
@@ -809,6 +878,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         if (lasts.length > 1 || (lasts.length === 1 && !/^[1-9][0-9]{0,3}$/u.test(last))) return badParam("last 参数不合格（1 到 1000 的整数）");
         if (lasts.length === 1 && Number(last) > 1000) return badParam("last 参数不合格（1 到 1000 的整数）");
         const argv = ["config", "hub", "turns", `--task=${task}`, ...(lasts.length === 1 ? [`--last=${last}`] : []), "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["schema_version", "hub-turns.v1"], ["turns", []]]));
         const timeoutSeconds = at("api.hub.turns.get", DEFAULT_TIMEOUT);
         const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
         if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);
@@ -842,6 +912,7 @@ export function readRoutes(state: ReadRoutesState, timeouts: Readonly<Record<str
         const prefix = `${task}-`;
         if (stages.length === 1 && !stage.startsWith(prefix)) return badParam("阶段不合法");
         const argv = ["config", "hub", "reports", `--task=${task}`, ...(stages.length === 1 ? [`--stage=${stage}`] : []), "--json"];
+        if (state.repo === null) return globalEmptyResponse(argv, new Map<string, PyValue>([["schema_version", "hub-reports.v1"], ["reports", []]]));
         const timeoutSeconds = at("api.hub.reports.get", DEFAULT_TIMEOUT);
         const outcome = await state.runner.run(argv, timeoutSeconds, input.request.signal);
         if (outcome.kind !== "completed") return runResponse(argv, outcome, timeoutSeconds);

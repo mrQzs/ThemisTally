@@ -26,7 +26,11 @@ export interface BindingRoles extends KitRoles {
 /** 配置 v3 的五个键。 */
 const V3_CONFIG_KEYS = ["runtimes", "profiles", "roles", "presets", "active_preset"];
 const NO_KIT_ROLES = "合同按角色写 executor，但角色绑定解析器未加载";
-const EXEC_ENV: readonly [string, string][] = [["provider", "PI_EXEC_PROVIDER"], ["model", "PI_EXEC_MODEL"], ["thinking", "PI_EXEC_THINKING"]];
+const EXEC_ENV: readonly [string, string, string][] = [
+  ["provider", "THEMIS_EXEC_PROVIDER", "PI_EXEC_PROVIDER"],
+  ["model", "THEMIS_EXEC_MODEL", "PI_EXEC_MODEL"],
+  ["thinking", "THEMIS_EXEC_THINKING", "PI_EXEC_THINKING"],
+];
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;
 const s = (value: PyValue | undefined): string => pyStrValue(value ?? null);
@@ -39,8 +43,10 @@ const sha256 = (raw: Uint8Array): string => createHash("sha256").update(raw).dig
 export function resolveExecutor(contract: PyDict, config: PyDict, source: string | null = null): PyDict {
   const executor = new Map(contract.get("executor") as PyDict);
   const raw = contract.get("_raw_executor");
-  for (const [field, envName] of EXEC_ENV) {
-    const envValue = process.env[envName];
+  for (const [field, primaryEnv, legacyEnv] of EXEC_ENV) {
+    const primaryVal = process.env[primaryEnv];
+    const envName = primaryVal ? primaryEnv : legacyEnv;
+    const envValue = primaryVal || process.env[legacyEnv];
     if (!envValue) continue;
     const explicit = isDict(raw) ? (raw.get(field) ?? null) : null;
     if (pyTruthy(explicit) && !pyEq(explicit, envValue)) {
@@ -52,7 +58,7 @@ export function resolveExecutor(contract: PyDict, config: PyDict, source: string
   for (const field of ["provider", "model"]) {
     const value = executor.get(field) ?? null;
     if (!pyTruthy(value) || !MODEL_TOKEN_RE.test(s(value)) || PLACEHOLDER_RE.test(s(value))) {
-      throw new DispatchError(`缺少或无效的执行模型 ${field}：在合同 executor 中填写，或设置 PI_EXEC_${field.toUpperCase()}`, EXIT_USAGE);
+      throw new DispatchError(`缺少或无效的执行模型 ${field}：在合同 executor 中填写，或设置 THEMIS_EXEC_${field.toUpperCase()} / PI_EXEC_${field.toUpperCase()}`, EXIT_USAGE);
     }
   }
   const thinking = executor.get("thinking") ?? null;

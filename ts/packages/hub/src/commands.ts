@@ -16,7 +16,7 @@ import {
 import { PyJsonError, type PyDict, type PyKey, type PyValue, dumps, encodeUtf8, loads } from "@themis/base/pyjson";
 import { PyUnicodeDecodeError, pyDecodeUtf8, pyReadText } from "@themis/base/pyio";
 import { purePathName, purePathRelativePosix, purePathStr } from "@themis/base/pypath";
-import { cmpCodePoints, codePoints, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
+import { cmpCodePoints, codePoints, pyLower, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { compilePy } from "@themis/base/pyregex";
 import { pyEq } from "@themis/base/pyvalue";
 import { hubLetterIndex, hubNamedLetter, hubOfTask } from "@themis/config/roles-binding";
@@ -28,7 +28,7 @@ import { Repo } from "@themis/dispatcher/repo";
 import { bumpContractVersion } from "./accept.ts";
 import { budgetQueuePath, readBudgetQueue, voidBudgetQueue } from "./budgetqueue.ts";
 import {
-  COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, QUIZS_STATE_DIR, ROSTER, STAGE_ORDER, STAGE_WORKER,
+  COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, type JevMode, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, QUIZS_STATE_DIR, ROSTER, STAGE_ORDER, STAGE_WORKER,
 } from "./constants.ts";
 import { answersQuestion, contractPaths } from "./contract.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, releaseDependents } from "./engine.ts";
@@ -213,6 +213,22 @@ export async function cmdTaskNew(args: CommandArgs, out: CommandOut = new PyOut(
   const capUsd = args["cap_usd"] ?? null;
   const capTokens = args["cap_tokens"] ?? null;
   checkSpendCap(capUsd, capTokens);
+  const rawTier = optional(args, "tier");
+  const tier = rawTier === null || pyStrip(rawTier) === "" ? "L2" : pyStrip(rawTier).toUpperCase();
+  if (tier !== "L1" && tier !== "L2") throw new HubError(`--tier 只能是 L1 或 L2，收到的是 ${rawTier}`, EXIT_USAGE);
+  const defaultJevEnabled = !pyTruthy(args["no_jev"] ?? false);
+  const rawJev = optional(args, "jev");
+  let jevMode: JevMode = defaultJevEnabled ? "advisory" : "off";
+  if (rawJev !== null && pyStrip(rawJev) !== "") {
+    const normalized = pyLower(pyStrip(rawJev));
+    if (normalized !== "off" && normalized !== "advisory" && normalized !== "gating") {
+      throw new HubError(`--jev 只能是 off、advisory 或 gating，收到的是 ${rawJev}`, EXIT_USAGE);
+    }
+    if (!defaultJevEnabled && normalized !== "off") {
+      throw new HubError(`--no-jev 与 --jev ${normalized} 冲突：两者不能同时指定`, EXIT_USAGE);
+    }
+    jevMode = normalized;
+  }
   const task = text(args, "task");
   if (!MAIN_TASK_RE.match(task)) throw new HubError("主任务号要像 T001", EXIT_USAGE);
   if (!SLUG_RE.match(text(args, "slug"))) throw new HubError("--slug 只能是小写字母、数字与连字符", EXIT_USAGE);
@@ -229,10 +245,13 @@ export async function cmdTaskNew(args: CommandArgs, out: CommandOut = new PyOut(
     const after = (optional(args, "after") || "").split(",").map((item) => pyStrip(item)).filter(Boolean);
     const unknown = after.filter((item) => !tasks.has(item));
     if (unknown.length > 0) throw new HubError(`--after 里的主任务没有登记过：${unknown.join("、")}`, EXIT_USAGE);
-    const ts = newTaskState(task, text(args, "slug"), text(args, "title"), base, !pyTruthy(args["no_jev"] ?? false), utcNow());
+    const ts = newTaskState(task, text(args, "slug"), text(args, "title"), base, jevMode !== "off", utcNow());
+    ts.set("tier", tier);
+    ts.set("jev_mode", jevMode);
     tasks.set(task, ts);
     const waiting = after.filter((item) => !pyEq(getOf(tasks.get(item) as PyValue, "status"), "done"));
     if (waiting.length > 0) ts.set("after", waiting);
+    if (after.length > 0) ts.set("after_deps", [...new Set(after)]);
     if (capUsd !== null || capTokens !== null) ts.set("spend_cap", new Map<string, PyValue>([["usd", capUsd], ["tokens", capTokens]]));
     writeTextAtomic(purePathStr(hub.taskDir(task), "brief.md"), `${pyRstrip(brief)}${LF}`);
     await hub.saveState(loaded);
@@ -341,6 +360,8 @@ export async function cmdTaskAfter(args: CommandArgs, out: CommandOut = new PyOu
     }
     const merged = [...new Set([...pyIter(orList(getOf(ts, "after"))).map(pyStrValue), ...waiting])].sort(cmpCodePoints);
     ts.set("after", merged);
+    const mergedDeps = [...new Set([...pyIter(orList(getOf(ts, "after_deps"))).map(pyStrValue), ...merged, ...on])].sort(cmpCodePoints);
+    ts.set("after_deps", mergedDeps);
     ts.delete("after_released"); // 以前的依赖放行过了：新加的这几个还没有
     listOf(ts, "after_added").push(new Map<string, PyValue>([["at", utcNow()], ["on", waiting], ["reason", reason]]));
     await hub.saveState(state);

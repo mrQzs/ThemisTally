@@ -1,0 +1,90 @@
+{
+  "command": [
+    "bun",
+    "test",
+    "packages/quizs-auth/test/accounts-oauth.test.ts",
+    "packages/quizs-providers/test/providers-unit.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 180,
+  "mutations": [
+    {
+      "name": "R1-M01 Tier-1 provider guard drops codex-sub enforcement",
+      "file": "ts/packages/quizs-auth/src/account-registry.ts",
+      "old": "  return id === 'claude-sub' || id === 'codex-sub';",
+      "new": "  return id === 'claude-sub';"
+    },
+    {
+      "name": "R1-M02 claude-sub riskTier misclassified as official_api",
+      "file": "ts/packages/quizs-auth/src/account-registry.ts",
+      "old": "    defaultModels: Object.freeze(['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'] as const),\n    supportsUsage: true,\n    tier1Implemented: true,\n    riskTier: 'subscription_oauth_unofficial',\n    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,",
+      "new": "    defaultModels: Object.freeze(['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'] as const),\n    supportsUsage: true,\n    tier1Implemented: true,\n    riskTier: 'official_api',\n    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,"
+    },
+    {
+      "name": "R1-M03 loginAccount skips subscription OAuth risk warning callback",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "  if (descriptor?.riskTier === 'subscription_oauth_unofficial' && input.onRiskWarning) {",
+      "new": "  if (descriptor?.riskTier === 'official_api' && input.onRiskWarning) {"
+    },
+    {
+      "name": "R1-M04 PKCE S256 code_challenge encodes hex instead of base64url",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "  return createHash('sha256').update(codeVerifier, 'ascii').digest('base64url');",
+      "new": "  return createHash('sha256').update(codeVerifier, 'ascii').digest('hex');"
+    },
+    {
+      "name": "R1-M05 loopback callback ignores OAuth state mismatch",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "      if (stateParam !== pkce.state || !codeParam) {",
+      "new": "      if (!codeParam) {"
+    },
+    {
+      "name": "R1-M06 pasted callback URL skips expectedState verification",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "    if (expectedState && cbState !== expectedState) {",
+      "new": "    if (!expectedState && cbState !== expectedState) {"
+    },
+    {
+      "name": "R1-M07 PKCE code_verifier check inverted during token exchange",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "    if (pending && verifier !== undefined && computeCodeChallenge(verifier) !== pending.code_challenge) {",
+      "new": "    if (pending && verifier !== undefined && computeCodeChallenge(verifier) === pending.code_challenge) {"
+    },
+    {
+      "name": "R1-M08 private vault symlink refusal disabled",
+      "file": "ts/packages/quizs-auth/src/credentials.ts",
+      "old": "  if (lst.isSymbolicLink()) {\n    throw new QuizsError('CREDENTIAL_UNAVAILABLE', 'Refusing symlink in private vault', 2);\n  }",
+      "new": "  if (lst.isFIFO()) {\n    throw new QuizsError('CREDENTIAL_UNAVAILABLE', 'Refusing symlink in private vault', 2);\n  }"
+    },
+    {
+      "name": "R1-M09 computeAccountStatus fails to mark expired and expiring accounts",
+      "file": "ts/packages/quizs-auth/src/accounts.ts",
+      "old": "      if (expMs <= nowMs) return 'expired';\n      if (expMs - nowMs <= EXPIRING_WINDOW_MS) return 'expiring';",
+      "new": "      if (expMs < nowMs) return 'active';\n      if (expMs - nowMs <= EXPIRING_WINDOW_MS) return 'active';"
+    },
+    {
+      "name": "R1-M10 fetchWithBackoff ignores Retry-After delay header",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "    const delayMs = retryAfterMs ?? Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));",
+      "new": "    const delayMs = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));"
+    },
+    {
+      "name": "R1-M11 DEFAULT_OAUTH_RETRY_STATUSES drops 429 and 503 and retries 401",
+      "file": "ts/packages/quizs-auth/src/oauth.ts",
+      "old": "const DEFAULT_OAUTH_RETRY_STATUSES: readonly number[] = [429, 529, 502, 503, 504];",
+      "new": "const DEFAULT_OAUTH_RETRY_STATUSES: readonly number[] = [401, 502, 504];"
+    },
+    {
+      "name": "R1-M12 postSubscriptionSse fails to classify HTTP 529 as RATE_LIMIT",
+      "file": "ts/packages/quizs-providers/src/subscription-routes.ts",
+      "old": "          : res.status === 429 || res.status === 529\n            ? 'RATE_LIMIT'",
+      "new": "          : res.status === 429\n            ? 'RATE_LIMIT'"
+    },
+    {
+      "name": "R1-M13 SUBSCRIPTION_RETRYABLE_STATUSES drops 529 and 503",
+      "file": "ts/packages/quizs-providers/src/subscription-routes.ts",
+      "old": "export const SUBSCRIPTION_RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 529, 502, 503, 504]);",
+      "new": "export const SUBSCRIPTION_RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502]);"
+    }
+  ]
+}

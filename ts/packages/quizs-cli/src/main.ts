@@ -17,6 +17,9 @@ import type { ProviderAdapter,ProviderProfile } from '@themis/quizs-contracts/pr
 import { CredentialVault, validateCredentialReference } from '@themis/quizs-auth/credentials';
 import { SecretGuard } from '@themis/quizs-auth/secrets';
 import { readHiddenSecret } from '@themis/quizs-auth/input';
+import { listAccountProviders } from '@themis/quizs-auth/account-registry';
+import { AccountStore, resolveConfigHome, type AccountSummary } from '@themis/quizs-auth/accounts';
+import { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount } from '@themis/quizs-auth/oauth';
 import { runtimeReport } from './runtime.ts';
 import { runWorkerRunArgv, runWorkerRunCommand } from './worker-run-cmd.ts';
 import {LiveProvider,credentialPartition} from '@themis/quizs-providers/stepfun-provider';
@@ -44,8 +47,9 @@ const stringFlags=['provider','model','thinking','on-unsupported','tools','syste
   'deadline','prompt','fake-script','endpoint','max-requests','max-tool-calls','max-input-bytes','max-response-bytes','max-object-bytes',
   'tool-preview-bytes','heartbeat-ms','final-reserve-ms','credential-ref','live-plan','provider-profile','memory-files','qualification','read-snapshot',
   'worktree-runner','worktree-fs','command-profile','output-limits','job-limits','job-runner','max-format-recoveries','max-command-denials',
-  'repository','oid','paths-file','git-executable','dir','attempt-id','live-dir','overlay-dir','final-schema','launch-fd'];
-const booleanFlags=['test-mode','resume','help','version','worktree','confirm-terminal','all-files'];
+  'repository','oid','paths-file','git-executable','dir','attempt-id','live-dir','overlay-dir','final-schema','launch-fd',
+  'account','mode','token','label','code'];
+const booleanFlags=['test-mode','resume','help','version','worktree','confirm-terminal','all-files','no-browser','json'];
 let outputDeadline=Date.now()+5000;
 let outputBroken=false;
 const secrets=new SecretGuard();
@@ -152,6 +156,12 @@ async function main():Promise<ExitCode> {
       '    With the provider state directory it adds permits: the capacity of the route, what holds it, and how much of that belongs',
       '    to workers that are gone (null when the live files cannot name a route).',
       '  auth set|check|remove|import-stepfun-env|import-deepseek-env|import-minimax-env|import-glm-env --credential-ref quizs:provider:NAME',
+      '  auth providers [--json]',
+      '  auth login --provider claude-sub|codex-sub [--account ID] [--mode pkce|token] [--token TOKEN] [--label LABEL] [--no-browser] [--code CODE] [--json]',
+      '  auth list [--json]',
+      '  auth usage [--account ID] [--json]',
+      '  auth refresh --account ID [--json]',
+      '  auth logout --account ID [--json]',
       '  doctor',
       '  runtime',
       'Native launchers require command words first and supply shared provider-state-dir.',
@@ -180,6 +190,78 @@ async function main():Promise<ExitCode> {
       await write({credential_ref:ref,stored:true,source,account_partition:credentialPartition(ref,endpoint,value)});
     }else if(subcommand==='remove')await write({credential_ref:ref,removed:await vault.remove(ref)});
     else {await vault.use(ref,secrets,()=>{});await write({credential_ref:ref,available:true});}
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='providers'){
+    if([...seen].some(k=>k!=='json'))throw new QuizsError('USAGE','Unsupported auth providers option',2);
+    await write({ok:true,config_home:resolveConfigHome(),providers:listAccountProviders()});
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='login'){
+    const allowed=['provider','account','mode','token','label','code','no-browser','json'];
+    if([...seen].some(k=>!allowed.includes(k)))throw new QuizsError('USAGE','Unsupported auth login option',2);
+    const providerId=required('provider');
+    const accountId=typeof values.account==='string'&&values.account.length>0?values.account:`${providerId}-default`;
+    const rawMode=typeof values.mode==='string'?values.mode:typeof values.token==='string'?'token':'pkce';
+    if(rawMode!=='pkce'&&rawMode!=='token')throw new QuizsError('USAGE','--mode must be pkce or token',2);
+    let tokenValue:string|undefined;
+    if(rawMode==='token'){
+      tokenValue=typeof values.token==='string'&&values.token.length>0?values.token:await readHiddenSecret();
+      secrets.register(tokenValue);
+    }
+    const noBrowser=values['no-browser']===true;
+    const codeValue=typeof values.code==='string'?values.code:undefined;
+    if(rawMode==='pkce'&&noBrowser&&!codeValue){
+      throw new QuizsError('USAGE','Provide --code <authorization-code> when using --no-browser',2);
+    }
+    const account=await loginAccount({
+      provider:providerId,
+      accountId,
+      mode:rawMode,
+      ...(tokenValue!==undefined?{token:tokenValue}:{}),
+      ...(codeValue!==undefined?{code:codeValue}:{}),
+      ...(typeof values.label==='string'&&values.label.length>0?{label:values.label}:{}),
+      noBrowser,
+      guard:secrets,
+      ...(values.json===true?{}:{onRiskWarning:(warning:string)=>{process.stderr.write(`${warning}\n`);}}),
+    });
+    outputDeadline=Date.now()+5000;
+    await write({ok:true,account});
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='list'){
+    if([...seen].some(k=>k!=='json'))throw new QuizsError('USAGE','Unsupported auth list option',2);
+    const store=new AccountStore();
+    const accounts=await store.list();
+    await write({ok:true,config_home:store.configHome,accounts});
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='usage'){
+    if([...seen].some(k=>k!=='account'&&k!=='json'))throw new QuizsError('USAGE','Unsupported auth usage option',2);
+    if(typeof values.account==='string'&&values.account.length>0){
+      const account=await fetchAccountUsage({accountId:values.account,guard:secrets});
+      await write({ok:true,account});
+      return 0;
+    }
+    const store=new AccountStore();
+    const existing=await store.list();
+    const accounts:AccountSummary[]=[];
+    for(const entry of existing){
+      accounts.push(await fetchAccountUsage({accountId:entry.account_id,store,guard:secrets}));
+    }
+    await write({ok:true,accounts});
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='refresh'){
+    if([...seen].some(k=>k!=='account'&&k!=='json'))throw new QuizsError('USAGE','Unsupported auth refresh option',2);
+    const account=await refreshAccount({accountId:required('account'),guard:secrets});
+    await write({ok:true,account});
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='logout'){
+    if([...seen].some(k=>k!=='account'&&k!=='json'))throw new QuizsError('USAGE','Unsupported auth logout option',2);
+    const result=await logoutAccount({accountId:required('account')});
+    await write({ok:true,...result});
     return 0;
   }
   if(command==='session' && ['inspect','events','recover'].includes(subcommand ?? '')){

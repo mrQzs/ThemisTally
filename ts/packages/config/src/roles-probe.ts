@@ -3,7 +3,9 @@
 // 第 214 轮起 quizs 的 providers list 与 live status），不调用模型；子进程的环境是 child_env(config)，经 run_capture 起（@themis/dispatcher/process-env）。
 // 输出照 Python 的 print 与 "%-Ns" 逐字。
 import { readdirSync, statSync } from "node:fs";
-import { listProviders } from "@themis/quizs-providers/registry";
+import { canonicalRuntimeProviderId } from "@themis/quizs-auth/account-registry";
+import { listProviders, listSubscriptionProviders } from "@themis/quizs-providers/registry";
+import { SUBSCRIPTION_ROUTES, isSubscriptionProviderId } from "@themis/quizs-providers/subscription-routes";
 import { pyTruthy } from "@themis/base/pyfmt";
 import { pyEq } from "@themis/base/pyvalue";
 import { type PyDict, PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
@@ -17,8 +19,9 @@ import { childEnv, runCapture } from "@themis/dispatcher/process-env";
 import { resolveQuizsCommand } from "@themis/dispatcher/quizs";
 import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { PLAN_KEY_RE } from "@themis/dispatcher/status";
+import { isGlobalRepo } from "./global-store.ts";
 import { ADAPTERS, adapterOf, shownValue } from "./roles-check.ts";
-import { type LocalRepo, runtimeCommand, shownCommand } from "./roles-local.ts";
+import { GLOBAL_MODE_SKIP_GIT_NOTE, type LocalRepo, runtimeCommand, shownCommand } from "./roles-local.ts";
 import { type RolesEnv, mapping, openChecked, padRight, printJson, roleRows, roleText, text } from "./roles-commands.ts";
 import { withConfigTransaction } from "./transaction.ts";
 import { ConfigError } from "./validate.ts";
@@ -119,11 +122,19 @@ async function models(env: RolesEnv): Promise<number> {
   if (adapter !== "quizs") throw new ConfigError(`${adapter} 适配器列不出模型（仅 quizs 支持提供方模型目录）`);
   const listed = config.get("allowed_executors");
   const allowed = Array.isArray(listed) ? listed.filter(isDict) : [];
-  const rows = listProviders().map((item) => new Map<string, PyValue>([
+  const apiRows = listProviders().map((item) => new Map<string, PyValue>([
     ["provider", item.provider],
     ["model", item.model],
     ["allowed", allowed.length ? allowed.some((entry) => entry.get("provider") === item.provider && entry.get("model") === item.model) : null],
   ]));
+  const subRows = listSubscriptionProviders().flatMap((item) =>
+    item.models.map((model) => new Map<string, PyValue>([
+      ["provider", item.provider],
+      ["model", model],
+      ["allowed", allowed.length ? allowed.some((entry) => entry.get("provider") === item.provider && entry.get("model") === model) : null],
+    ])),
+  );
+  const rows = [...apiRows, ...subRows];
   if (env.args.json) return printJson(env.out, new Map<string, PyValue>([["runtime", runtime], ["models", rows], ["allowed_executors_set", allowed.length > 0]]));
   if (!rows.length) env.out.print("没有可用的模型");
   for (const row of rows) {
@@ -203,6 +214,17 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
   if (!pyTruthy(field("connected"))) problems.push(`适配器 ${(field("adapter") as string | null) || "未登记"} 本轮没有接通 ${text(field("role"))}`);
   const runtime = field("runtime");
   const quizsNotes: string[] = [];
+  const profiles = mapping(config, "profiles");
+  const profile = field("profile");
+  const spec = typeof profile === "string" ? profiles.get(profile) : undefined;
+  const accountVal = field("account") ?? (isDict(spec) ? (spec.get("account") ?? null) : null);
+  const accountId = typeof accountVal === "string" && accountVal.length > 0 ? accountVal : null;
+  const isSub =
+    (typeof field("provider") === "string" &&
+      isSubscriptionProviderId(canonicalRuntimeProviderId(field("provider") as string))) ||
+    accountId !== null;
+  const globalMode = isGlobalRepo(repo);
+
   let probe = runtime !== null ? caches.byRuntime.get(runtime as string) : undefined;
   if (probe === undefined && runtime !== null && field("adapter") !== null) {
     probe = await probeRuntime(repo, config, env, runtime as string, field("adapter") as string);
@@ -223,20 +245,80 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
     if (probe.versionExitCode !== 0) problems.push(`${text(runtime)} --version 退出码 ${probe.versionExitCode}`);
     if (probe.versionProblem) problems.push(probe.versionProblem);
     if (field("adapter") === "quizs" && pyTruthy(field("provider")) && pyTruthy(field("model"))) {
-      // 第 214 轮：就绪是 run 的预检里与 attempt 无关的那几条（quizsReadiness，同样的 helper）；三项事实取 live status：档案的模型就是
-      // 绑定的模型、state 是 ready、档位在档案的 thinking 里
-      const executor = new Map<string, PyValue>(["provider", "model", "thinking"].map((key) => [key, field(key)]));
-      // 惰性载入：run-quizs 牵着 run 的一整套模块，只有 doctor 探 quizs 时才要（每条 config 命令省下约 20 毫秒的载入）
-      const { quizsReadiness } = await import("@themis/dispatcher/run-quizs");
-      const [found, notes, status] = await quizsReadiness(probe.command, executor, purePathStr(repo.agentDir, "mailbox"), repo.root, env);
-      const profile = status !== null && isDict(status.get("profile")) ? (status.get("profile") as PyDict) : null;
-      const listed = profile?.get("thinking");
-      const levels = Array.isArray(listed) ? listed : [];
-      out.set("model_listed", profile === null ? null : pyEq(profile.get("model") ?? null, field("model")));
-      out.set("auth_ready", status !== null && status.get("state") === "ready");
-      out.set("thinking_supported", profile === null ? null : levels.some((level) => pyEq(level, field("thinking"))));
-      problems.push(...found);
-      quizsNotes.push(...notes);
+      const providerStr = text(field("provider"));
+      const canonicalProv = canonicalRuntimeProviderId(providerStr);
+      const modelStr = text(field("model"));
+      const thinkingVal = field("thinking");
+      if (globalMode) {
+        quizsNotes.push(GLOBAL_MODE_SKIP_GIT_NOTE);
+        const subEntry = listSubscriptionProviders().find(
+          (item) => item.provider === canonicalProv || item.id === providerStr || item.id === canonicalProv,
+        );
+        const apiEntry = subEntry
+          ? undefined
+          : listProviders().find(
+              (item) => item.provider === canonicalProv || item.id === providerStr || item.id === canonicalProv,
+            );
+        if (subEntry) {
+          const modelListed = subEntry.models.includes(modelStr);
+          const thinkingSupported =
+            typeof thinkingVal === "string"
+              ? (subEntry.thinking as readonly string[]).includes(thinkingVal)
+              : true;
+          out.set("model_listed", modelListed);
+          out.set("thinking_supported", thinkingSupported);
+          if (!modelListed) {
+            problems.push(`${providerStr}/${modelStr} 不在 Quizs 提供方模型列表里`);
+          }
+          if (!thinkingSupported) {
+            problems.push(`思考级别 ${text(thinkingVal)} 不在 ${providerStr} 支持的档位里（${subEntry.thinking.join("、")}）`);
+          }
+        } else if (apiEntry) {
+          const modelListed = apiEntry.model === modelStr;
+          const thinkingSupported =
+            typeof thinkingVal === "string"
+              ? (apiEntry.thinking as readonly string[]).includes(thinkingVal)
+              : true;
+          out.set("model_listed", modelListed);
+          out.set("thinking_supported", thinkingSupported);
+          if (!modelListed) {
+            problems.push(`${providerStr}/${modelStr} 不在 Quizs 提供方模型列表里`);
+          }
+          if (!thinkingSupported) {
+            problems.push(`思考级别 ${text(thinkingVal)} 不在 ${providerStr} 支持的档位里（${apiEntry.thinking.join("、")}）`);
+          }
+        } else {
+          out.set("model_listed", false);
+          out.set("thinking_supported", false);
+          problems.push(`Quizs 没有 ${providerStr} 这条路由`);
+        }
+      } else {
+        // 第 214 轮：就绪是 run 的预检里与 attempt 无关的那几条（quizsReadiness，同样的 helper）；三项事实取 live status：档案的模型就是
+        // 绑定的模型、state 是 ready、档位在档案的 thinking 里
+        const executor = new Map<string, PyValue>(["provider", "model", "thinking", "account"].map((key) => [key, key === "account" ? accountId : field(key)]));
+        // 惰性载入：run-quizs 牵着 run 的一整套模块，只有 doctor 探 quizs 时才要（每条 config 命令省下约 20 毫秒的载入）
+        const { quizsReadiness } = await import("@themis/dispatcher/run-quizs");
+        const [found, notes, status] = await quizsReadiness(probe.command, executor, purePathStr(repo.agentDir, "mailbox"), repo.root, env);
+        const profileObj = status !== null && isDict(status.get("profile")) ? (status.get("profile") as PyDict) : null;
+        const listed = profileObj?.get("thinking");
+        const levels = Array.isArray(listed) ? listed : [];
+        out.set("model_listed", profileObj === null ? null : pyEq(profileObj.get("model") ?? null, field("model")));
+        out.set("auth_ready", status !== null && status.get("state") === "ready");
+        out.set("thinking_supported", profileObj === null ? null : levels.some((level) => pyEq(level, field("thinking"))));
+        problems.push(...found);
+        quizsNotes.push(...notes);
+        if (isSub && isSubscriptionProviderId(canonicalProv)) {
+          const route = SUBSCRIPTION_ROUTES[canonicalProv];
+          const thinkingSupported =
+            typeof thinkingVal === "string"
+              ? (route.thinking as readonly string[]).includes(thinkingVal)
+              : true;
+          out.set("thinking_supported", thinkingSupported);
+          if (!thinkingSupported) {
+            problems.push(`思考级别 ${text(thinkingVal)} 不在 ${canonicalProv} 支持的档位里（${route.thinking.join("、")}）`);
+          }
+        }
+      }
     }
   }
   out.set("notes", [...(probe?.notes ?? []), ...quizsNotes]);
@@ -252,9 +334,31 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
   } else {
     out.set("allowed", null);
   }
-  const profiles = mapping(config, "profiles");
-  const profile = field("profile");
-  const spec = typeof profile === "string" ? profiles.get(profile) : undefined;
+  if (isSub) {
+    const resolvedAccountId = accountId ?? `${text(field("provider"))}-default`;
+    const [{ AccountStore, computeAccountStatus }, { CredentialVault }] = await Promise.all([
+      import("@themis/quizs-auth/accounts"),
+      import("@themis/quizs-auth/credentials"),
+    ]);
+    const vault = new CredentialVault();
+    const store = new AccountStore({ vault });
+    const record = await store.get(resolvedAccountId);
+    const hasSecret = await store.hasSecret(resolvedAccountId);
+    const accountStatus = record ? computeAccountStatus(record, hasSecret) : (hasSecret ? "active" : "missing_secret");
+    out.set("account", resolvedAccountId);
+    out.set("account_status", accountStatus);
+    if (record === null && !hasSecret) {
+      out.set("auth_ready", false);
+      problems.push(`订阅账号 ${resolvedAccountId} 未登录或未登记（运行 themis auth login）`);
+    } else if (accountStatus === "missing_secret" || accountStatus === "expired") {
+      out.set("auth_ready", false);
+      problems.push(`订阅账号 ${resolvedAccountId} 状态不可用（${accountStatus}，运行 themis auth refresh 或重新登录）`);
+    } else {
+      out.set("auth_ready", true);
+    }
+  } else {
+    out.set("account", accountId);
+  }
   const credentials = credentialReady(env, isDict(spec) ? (spec.has("credential_env") ? spec.get("credential_env") : []) : []);
   out.set("credentials", credentials);
   const missing = [...credentials].filter(([, ready]) => !ready).map(([name]) => String(name));
@@ -266,13 +370,14 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
 /** 一个合同版本的执行模型记录能不能跑：命令按 run 的顺序解析（runtime 不必仍在配置里登记），模型列表、登录与思考级别都用
  * 记录里的值与 child_env(config)；允许列表按当前配置判断。 */
 async function recordReadiness(repo: LocalRepo, config: PyDict, env: Env, caches: Caches, planKey: string): Promise<PyDict> {
+  if (isGlobalRepo(repo)) throw new ConfigError("--record 仅在 Git 仓库中可用（当前为全局配置模式）", EXIT_USAGE);
   const match = PLAN_KEY_RE.exec(planKey);
   if (match === null) throw new ConfigError(`--record 写成 <task-id>.v<N>：${shownValue(planKey)}`, EXIT_USAGE);
   const taskId = match.groups?.["task"] as string;
   const version = BigInt(match.groups?.["ver"] as string);
   const record = loadBindingRecord(repo.root, taskId, version);
   if (record === null) throw new ConfigError(`${planKey} 还没有版本记录：第一次 prepare 才会建立；核验当前绑定用 config doctor`);
-  const entry: PyDict = new Map(["role", "profile", "runtime", "adapter", "provider", "model", "thinking"].map((key) => [key, record.get(key) ?? null]));
+  const entry: PyDict = new Map(["role", "profile", "runtime", "adapter", "provider", "model", "thinking", "account"].map((key) => [key, record.get(key) ?? null]));
   const adapter = ADAPTERS[record.get("adapter") as string];
   entry.set("connected", Object.hasOwn(ADAPTERS, record.get("adapter") as string) && Boolean(adapter?.headless_roles.includes(record.get("role") as string)));
   const out = await headlessReadiness(repo, config, env, caches, entry);
@@ -413,12 +518,17 @@ interface LiveSet {
 const isDir = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
+const THEMIS_LIVE_ENV = ["THEMIS_LIVE_PLAN", "THEMIS_PROVIDER_PROFILE", "THEMIS_QUALIFICATION"];
+
 /** kit_roles._quizs_live_sets：信箱 quizs-live/ 下的每个目录，再加环境变量给的那一套。 */
 function quizsLiveSets(root: string): LiveSet[] {
   const folder = purePathStr(root, ".agent", "mailbox", QUIZS_LIVE_ROOT);
   const names = isDir(folder) ? readdirSync(folder).filter((name) => isDir(purePathStr(folder, name))).sort(cmpCodePoints) : [];
   const sets: LiveSet[] = names.map((name) => ({ source: "mailbox", provider: name, live_dir: purePathStr(folder, name), problem: null }));
-  const given = QUIZS_LIVE_ENV.map((name) => process.env[name] ?? "");
+  const given = QUIZS_LIVE_ENV.map((name, index) => {
+    const primary = process.env[THEMIS_LIVE_ENV[index] as string] ?? "";
+    return primary !== "" ? primary : (process.env[name] ?? "");
+  });
   if (!given.some((value) => value !== "")) return sets;
   const missing = QUIZS_LIVE_ENV.filter((_name, index) => given[index] === "");
   if (missing.length) return [...sets, { source: "env", provider: null, live_dir: null, problem: `没有设 ${missing.join("、")}` }];
@@ -452,6 +562,14 @@ function quizsPermitsLine(permits: PyValue | undefined): string | null {
 
 async function quizsLive(env: RolesEnv): Promise<number> {
   const { ctx, config } = openChecked(env);
+  if (isGlobalRepo(ctx.repo)) {
+    if (env.args.json) {
+      printJson(env.out, new Map<string, PyValue>([["live", []], ["notes", [GLOBAL_MODE_SKIP_GIT_NOTE]]]));
+      return EXIT_OK;
+    }
+    env.out.print(`全局配置模式没有仓库信箱（${GLOBAL_MODE_SKIP_GIT_NOTE}）`);
+    return EXIT_OK;
+  }
   const [childEnvironment] = childEnv(config);
   const command = quizsCommand();
   // T071 D1/D2：库文件在才带上名额库（Quizs M14 起 live status 报 permits）；目录不在、是文件、里面没有库文件时 Quizs 都按用法错退出 2

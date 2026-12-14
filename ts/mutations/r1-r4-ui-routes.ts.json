@@ -1,0 +1,65 @@
+{
+  "command": [
+    "bun",
+    "test",
+    "packages/ui/test/r1-r4-routes.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 180,
+  "mutations": [
+    {
+      "name": "UI-R1R4-M01 /api/v1/context inverts global/repo mode",
+      "file": "ts/packages/ui/src/globalroutes.ts",
+      "old": "          mode: state.repo === null ? \"global\" : \"repo\",",
+      "new": "          mode: state.repo === null ? \"repo\" : \"global\","
+    },
+    {
+      "name": "UI-R1R4-M02 /api/v1/context inverts bound flag",
+      "file": "ts/packages/ui/src/globalroutes.ts",
+      "old": "          bound: state.repo !== null,",
+      "new": "          bound: state.repo === null,"
+    },
+    {
+      "name": "UI-R1R4-M03 PKCE login/start inverts session table capacity check",
+      "file": "ts/packages/ui/src/accountroutes.ts",
+      "old": "        if (!pkceSessions.hasCapacity()) {\n          const response = errorResponse(503, \"并发登录会话已达上限，请稍后再试\");",
+      "new": "        if (pkceSessions.hasCapacity()) {\n          const response = errorResponse(503, \"并发登录会话已达上限，请稍后再试\");"
+    },
+    {
+      "name": "UI-R1R4-M04 PKCE login/complete rejects pending sessions instead of finished ones",
+      "file": "ts/packages/ui/src/accountroutes.ts",
+      "old": "        if (record.state !== \"pending\") {\n          return errorResponse(409, \"登录会话已结束，请重新发起\");\n        }",
+      "new": "        if (record.state === \"pending\") {\n          return errorResponse(409, \"登录会话已结束，请重新发起\");\n        }"
+    },
+    {
+      "name": "UI-R1R4-M05 accounts/bind-profile rejects confirmation key as unknown",
+      "file": "ts/packages/ui/src/accountroutes.ts",
+      "old": "          if (key !== \"profile\" && key !== \"account\" && key !== \"confirmation\") {",
+      "new": "          if (key !== \"profile\" && key !== \"account\") {"
+    },
+    {
+      "name": "UI-R1R4-M06 accounts/bind-profile drops confirmation token on write",
+      "file": "ts/packages/ui/src/accountroutes.ts",
+      "old": "        return await executeConfirmedWrite(\n          state.writeState,\n          \"profile.edit\",\n          { profile, account: account === null ? \"\" : account },\n          body[\"confirmation\"],\n          writeTimeout,\n        );",
+      "new": "        return await executeConfirmedWrite(\n          state.writeState,\n          \"profile.edit\",\n          { profile, account: account === null ? \"\" : account },\n          undefined,\n          writeTimeout,\n        );"
+    },
+    {
+      "name": "UI-R1R4-M07 match/questionnaire drops questionnaire items",
+      "file": "ts/packages/ui/src/matchroutes.ts",
+      "old": "        const payload = toPyValue({\n          questions: MATCH_QUESTIONNAIRE,\n          defaults: DEFAULT_MATCH_ANSWERS,\n          dimensions: CAPABILITY_DIMENSIONS,\n        });",
+      "new": "        const payload = toPyValue({\n          questions: [],\n          defaults: DEFAULT_MATCH_ANSWERS,\n          dimensions: CAPABILITY_DIMENSIONS,\n        });"
+    },
+    {
+      "name": "UI-R1R4-M08 match/apply drops confirmation token on write",
+      "file": "ts/packages/ui/src/matchroutes.ts",
+      "old": "        return await executeConfirmedWrite(\n          state.writeState,\n          \"role.match\",\n          stripConfirmation(body),\n          body[\"confirmation\"],\n          writeTimeout,\n        );",
+      "new": "        return await executeConfirmedWrite(\n          state.writeState,\n          \"role.match\",\n          stripConfirmation(body),\n          undefined,\n          writeTimeout,\n        );"
+    },
+    {
+      "name": "UI-R1R4-M09 roles/apply-all drops confirmation token on write",
+      "file": "ts/packages/ui/src/matchroutes.ts",
+      "old": "        return await executeConfirmedWrite(\n          state.writeState,\n          \"role.apply_all\",\n          stripConfirmation(body),\n          body[\"confirmation\"],\n          writeTimeout,\n        );",
+      "new": "        return await executeConfirmedWrite(\n          state.writeState,\n          \"role.apply_all\",\n          stripConfirmation(body),\n          undefined,\n          writeTimeout,\n        );"
+    }
+  ]
+}

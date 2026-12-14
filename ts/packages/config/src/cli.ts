@@ -9,9 +9,9 @@ import { DispatchError, Repo } from "@themis/dispatcher/repo";
 import { PLUGINS_ACTIONS, type PluginsArgs, runPluginsCommand } from "./plugins-commands.ts";
 import { type HubMetricsSource, type HubReplyCommand, ROLES_COMMANDS, type RolesArgs, type RolesEnv, runRolesCommand } from "./roles-commands.ts";
 import { PROBE_COMMANDS, runProbeCommand } from "./roles-probe.ts";
-import { WriteMode, previewPayload, setWriteMode } from "./transaction.ts";
-import { type WriteArgs, cmdDecisions, cmdInit, cmdRollback, cmdSet, cmdUnset, writeContext } from "./write-commands.ts";
-import { type ConfigArgs, cmdHistory, cmdSecret, cmdShow, cmdValidate } from "./commands.ts";
+import { type WriteArgs, cmdDecisions, cmdInit, cmdRollback, cmdSet, cmdUnset } from "./write-commands.ts";
+import { type ConfigArgs, cmdHistory, cmdSecret, cmdShow, cmdValidate, resolveTargetForCommand } from "./commands.ts";
+import { type WriteContext, WriteMode, previewPayload, setWriteMode } from "./transaction.ts";
 import { ConfigError, type Kit, kitAt } from "./validate.ts";
 
 export interface ConfigContext {
@@ -130,6 +130,12 @@ export async function runConfig(
   const lockWait = typeof rawWait === "bigint" ? Number(rawWait) : typeof rawWait === "number" ? rawWait : 30;
   const kit = kitAt(kitRoot);
   if (args.command[0] === "plugins") return runPlugins(args as unknown as PluginsArgs & WriteModeArgs, kit, lockWait, out);
+  const openTargetContext = (o: PyOut): WriteContext => ({
+    repo: resolveTargetForCommand(args).target,
+    kit,
+    lockWaitSeconds: lockWait,
+    out: o,
+  });
   try {
     switch (args.command.join(" ")) {
       case "config validate":
@@ -141,15 +147,23 @@ export async function runConfig(
       case "config secret":
         return await cmdSecret(args, out);
       case "config set":
-        return cmdSet(writeContext(args, kit, lockWait, out), args);
+        return cmdSet(openTargetContext(out), args);
       case "config unset":
-        return cmdUnset(writeContext(args, kit, lockWait, out), args);
+        return cmdUnset(openTargetContext(out), args);
       case "config init":
-        return cmdInit(writeContext(args, kit, lockWait, out));
-      case "config decisions":
-        return cmdDecisions(writeContext(args, kit, lockWait, out), args);
+        return cmdInit(openTargetContext(out));
+      case "config decisions": {
+        const raw = args as WriteModeArgs & { readonly "dry-run"?: boolean; readonly "expect-state"?: string | null };
+        const writeArgs: WriteModeArgs = {
+          dry_run: args.dry_run ?? raw["dry-run"] ?? false,
+          json: Boolean(args.json),
+          expect_state: args.expect_state ?? raw["expect-state"] ?? null,
+        };
+        const handler = (o: PyOut): number => cmdDecisions(openTargetContext(o), args);
+        return inWriteMode(writeArgs) ? runInWriteMode(writeArgs, out, handler) : handler(out);
+      }
       case "config rollback": {
-        const handler = (o: PyOut): number => cmdRollback(writeContext(args, kit, lockWait, o), args);
+        const handler = (o: PyOut): number => cmdRollback(openTargetContext(o), args);
         return inWriteMode(args) ? runInWriteMode(args, out, handler) : handler(out);
       }
       case "config hub reply":
@@ -164,11 +178,11 @@ export async function runConfig(
         };
         const command = commands[path] ?? null;
         if (command === null) throw new ConfigError(`内部错误：启动器没有交来 hub 的这条命令（${path}）`);
-        return await command({ args: args as unknown as RolesArgs, out, open: () => writeContext(args, kit, lockWait, out), hubMetrics });
+        return await command({ args: args as unknown as RolesArgs, out, open: () => openTargetContext(out), hubMetrics });
       }
       default: {
         const path = args.command.slice(1).join(" ");
-        const rolesEnv = (o: PyOut): RolesEnv => ({ args: args as unknown as RolesArgs, out: o, open: () => writeContext(args, kit, lockWait, o), hubMetrics });
+        const rolesEnv = (o: PyOut): RolesEnv => ({ args: args as unknown as RolesArgs, out: o, open: () => openTargetContext(o), hubMetrics });
         // 会运行本机 CLI 的命令没有预览选项，不进写模式
         if (PROBE_COMMANDS.includes(path)) return await runProbeCommand(path, rolesEnv(out));
         if (!ROLES_COMMANDS.includes(path)) {

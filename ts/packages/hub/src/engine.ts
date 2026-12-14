@@ -19,11 +19,11 @@ import { DispatchError } from "@themis/dispatcher/repo";
 import { acceptContract, acceptGatePre } from "./accept.ts";
 import { voidBudgetQueue } from "./budgetqueue.ts";
 import {
-  AUTO_JEV, BUSY_GUARD, COORDINATOR, EXIT_BLOCKED, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
+  AUTO_JEV, BUSY_GUARD, CLEAN_REBOOT_REWORK_THRESHOLD, COORDINATOR, EXIT_BLOCKED, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
   ROSTER, type RosterSpec, SENDER_ALIAS, STAGE_WORKER, TIMEOUT_RESTART_NOTE, VERDICTS, WORKER_RETRIES_AFTER_TIMEOUT, WORKERS,
 } from "./constants.ts";
 
-const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "read", "grep", "find", "ls"];
+const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "fs_search", "read", "grep", "find", "ls"];
 import { dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
@@ -35,7 +35,7 @@ import { type LandDeps, REAL_LAND_DEPS, finalize, landingBlockers, tidyFinished 
 import { letterErrors, parseLetter, renderLetter, stageOf } from "./letters.ts";
 import { DirLock, type Hub, HubState, capLetters, holdLetters, keepPrevious, letterMain, releaseHeld } from "./mailbox.ts";
 import { spendCapProblem } from "./spend.ts";
-import { letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
+import { afterTaskSummaries, letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
 import { isolationAsk, repairIsolation } from "./quizs.ts";
 import { runnerElsewhere } from "./requeue.ts";
 import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
@@ -369,7 +369,7 @@ export class Engine implements Landing {
    * 让 requeue_interrupted 把信放回去，下一回合直接起协调人的续接回合。
    */
   async route(state: StateLike, ts: PyDict, paths: readonly string[], texts: readonly string[]): Promise<[boolean, string | null]> {
-    const [moves, why] = routineMoves(texts);
+    const [moves, why] = routineMoves(texts, ts);
     if (why) return [false, `这批信不是例行流转：${why}`]; // 第 117 轮：叫醒协调人时说清为什么
     const items: PyDict[] = [];
     for (const move of moves) {
@@ -903,7 +903,27 @@ export class Engine implements Landing {
   async workerTurns(agent: string, taskId: string, ts: PyDict, texts: readonly string[], workspace: string, kinds: Iterable<PyValue>,
     inputs: string | null, resume: PyValue = null): Promise<[PyDict, string | null, number]> {
     const sessionId = resumedSession(this.hub, agent, resume, workspace);
-    let prompt = turnPrompt(this.hub, ts, agent, taskId, texts, workspace, null, inputs, withSession(resume, sessionId));
+    const [, stageSuffix] = stageOf(taskId);
+    const reworksMap = pyGet(ts, "reworks");
+    const stageReworks = stageSuffix !== null && reworksMap instanceof Map ? pyIntOf(pyGet(reworksMap, stageSuffix, 0n)) : 0n;
+    const cleanReboot = [...kinds].some((kind) => kind === "返工")
+      && sessionId === null
+      && !pyTruthy(pyGet(ts, "hotfix"))
+      && stageReworks >= BigInt(CLEAN_REBOOT_REWORK_THRESHOLD);
+    if (cleanReboot) {
+      const stateFile = purePathStr(this.hub.taskDir(taskId), "state.md");
+      const archived = existsSync(stateFile);
+      keepPrevious(stateFile);
+      await this.hub.appendEvent("clean_reboot", [
+        ["task", pyItem(ts, "task")],
+        ["stage", stageSuffix],
+        ["task_id", taskId],
+        ["agent", agent],
+        ["reworks", stageReworks],
+        ["state_archived", archived],
+      ]);
+    }
+    let prompt = turnPrompt(this.hub, ts, agent, taskId, texts, workspace, null, inputs, withSession(resume, sessionId), null, null, cleanReboot);
     // 返工：干净重启，只带任务书、state 与这封返工信（用户评审建议 2）。
     // 被打断的（第 93 轮）：交过的续接那个回合的会话（返工也不重开）；没跑完的开新会话
     const fresh = ([...kinds].some((kind) => kind === "返工") || resume !== null) && sessionId === null;
@@ -1060,13 +1080,18 @@ export async function releaseDependents(hub: Hub, state: StateLike, done: string
     const task = pyItem(ts, "task");
     await hub.appendEvent("dependency.released", [["task", task], ["head", headSha], ["previous", previous], ["after", after]]);
     const names = pyIter(after).map((item) => pyStrValue(item)).join("、");
-    await hub.deliver(letterMeta(KERNEL, COORDINATOR, task, "核验"), new Map<string, PyValue>([
+    const depSummaries = afterTaskSummaries(hub, ts as PyDict, tasks);
+    const releaseFields = new Map<string, PyValue>([
       ["摘要", `依赖 ${names} 都已结项：基线从 ${head(pyStrValue(previous), 10)} 挪到 ${head(headSha, 10)}，可以开工合同端`], ["提交", headSha],
       ["验证", `内核读主任务状态（${names} 都已结项）`], ["偏离", "无"],
       ["需协调人决定", "开工 contract-glm。brief 里提醒合同端：规划报告是在旧基线上写的，依赖落地后的文件"
         + "与接口以新基线为准，规划引用的路径与接口逐条在新基线上核对，对不上的写进合同的事实一节"],
       ["证据", `.agent/mailbox/tasks/${pyStrValue(task)}-1-plan/report.md`],
-    ]));
+    ]);
+    if (depSummaries.length > 0) {
+      releaseFields.set("前置依赖任务摘要", head(depSummaries.join(LF), 1500));
+    }
+    await hub.deliver(letterMeta(KERNEL, COORDINATOR, task, "核验"), releaseFields);
     released.push(task);
   }
   return released;

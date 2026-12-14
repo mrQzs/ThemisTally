@@ -9,6 +9,14 @@ import path from "node:path";
 import { BrokerKernel } from "@themis/broker";
 import type { V2ThinkingLevel } from "@themis/contracts/quizs/v2-launch-manifest";
 import { V2_TOOLS, type V2ToolName } from "@themis/contracts/quizs/v2-tools";
+import { AccountStore, computeAccountStatus } from "@themis/quizs-auth/accounts";
+import { CredentialVault } from "@themis/quizs-auth/credentials";
+import { DEFAULT_SUBSCRIPTION_CONCURRENCY, ProviderPermitStore } from "@themis/quizs-base/permits";
+import {
+  SUBSCRIPTION_ROUTES,
+  type SubscriptionProviderId,
+  isSubscriptionProviderId,
+} from "@themis/quizs-providers/subscription-routes";
 import { utcNow } from "@themis/base/clock";
 import { type PyOut, pyFloatOf, pyGet, pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { parseIsoUtc } from "@themis/base/pydatetime";
@@ -32,8 +40,9 @@ import { contextFileIn } from "./preflight.ts";
 import { budgetUsage } from "./prepare.ts";
 import {
   QUIZS_CERT_MARGIN, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
-  QUIZS_TURN_PLAN, buildQuizsProviderBundle, buildQuizsRunnerProfiles, quizsCacheRoot, quizsLiveFiles, quizsLivePlan,
-  quizsNativeExecutables, quizsWorktreeUnready, resolveQuizsCommand,
+  QUIZS_TURN_PLAN, buildQuizsProviderBundle, buildQuizsRunnerProfiles, isSubscriptionRouteProvider,
+  quizsCacheRoot, quizsLiveFiles, quizsLivePlan, quizsNativeExecutables, quizsWorktreeUnready,
+  resolveQuizsCommand, subscriptionPermitScope,
 } from "./quizs.ts";
 import { DispatchError, EXIT_FAIL, EXIT_OK, type Repo, readJsonOr } from "./repo.ts";
 import type { RunContext } from "./run.ts";
@@ -45,7 +54,7 @@ const LF = String.fromCharCode(10);
 /** Quizs 工作区模式的七个工具（worktree-tools.ts）：执行器的 tools 只能从这里挑（pi 的 powershell 没有对应）。 */
 export const QUIZS_WORKTREE_TOOLS: readonly string[] = ["bash", "read", "grep", "find", "ls", "edit", "write"];
 /** Quizs 认的思考档位（worker turn 的 --thinking）；还要在提供方档案的 thinking 里，不认的 Quizs 当场拒绝（不给 --on-unsupported）。 */
-export const QUIZS_THINKING_LEVELS: readonly string[] = ["off", "low", "medium", "high", "xhigh", "max"];
+export const QUIZS_THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** 执行端每回合的预算（设计第 2 节）：pi 上 142 次执行工具调用中位 74、p90 139、最多 214，单次请求的输入最大约 53 万 token。
  *  实际上限取它与 live plan 的较小者。 */
 export const QUIZS_EXEC_BUDGETS: readonly (readonly [string, string])[] = [
@@ -82,7 +91,7 @@ export interface QuizsRun {
 
 const LEGACY_TO_V2_TOOL: Readonly<Record<string, V2ToolName>> = {
   read: "fs_read",
-  grep: "fs_list",
+  grep: "fs_search",
   find: "fs_list",
   ls: "fs_list",
   write: "fs_write",
@@ -90,6 +99,7 @@ const LEGACY_TO_V2_TOOL: Readonly<Record<string, V2ToolName>> = {
   bash: "bash_exec",
   fs_read: "fs_read",
   fs_list: "fs_list",
+  fs_search: "fs_search",
   fs_write: "fs_write",
   fs_patch: "fs_patch",
   bash_exec: "bash_exec",
@@ -138,7 +148,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   ensureArgvSafe(quizsCmd);
   const budget = pyItem(contract, "budget");
   const estimate = quizsTimeLimit(budget, budgetUsage(repo, pyItem(meta, "task_id") as string, runDir).wall_seconds_used, run.requested);
-  const [preflight, live, plan, evidence] = await quizsPreflight(quizsCmd, workDir, executor, mailbox, path.join(runDir, "preflight"), estimate, env);
+  const [preflight, live, plan, evidence] = await quizsPreflight(quizsCmd, workDir, executor, mailbox, path.join(runDir, "preflight"), estimate, env, run.binding);
   writeJson(path.join(runDir, "preflight", "context-files.json"), evidence);
   if (!pyTruthy(pyItem(preflight, "ok"))) {
     logEvent(runDir, "preflight_failed", [["problems", pyItem(preflight, "problems")]]);
@@ -147,7 +157,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   }
   for (const note of pyItem(preflight, "notes") as string[]) out.print(`NOTE  ${note}`);
   const native = quizsNativeExecutables(quizsCmd);
-  if (native === null) {
+  if (process.platform === "win32" && native === null) {
     throw new DispatchError("找不到 Quizs 原生组件（worktree-runner.exe、worktree-fs.exe、broker-pipe.exe）");
   }
   const ignoredBefore = ignoredInventory(workDir);
@@ -201,20 +211,17 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   const kernel = await BrokerKernel.open({
     repoRoot: repo.root,
     quizsCommand: quizsCmd,
-    worktreeRunnerExe: native.worktreeRunnerExe,
-    worktreeFsExe: native.worktreeFsExe,
-    ...(native.brokerPipeExe ? { brokerPipeExe: native.brokerPipeExe } : {}),
+    ...(native ? { worktreeRunnerExe: native.worktreeRunnerExe, worktreeFsExe: native.worktreeFsExe } : {}),
+    ...(native?.brokerPipeExe ? { brokerPipeExe: native.brokerPipeExe } : {}),
     hubSchemasDir: path.join(repo.root, "scripts", "hub", "schemas"),
+    importLegacy: false,
+    rebuildLegacyMailboxProjections: false,
   });
   let brokerOutcome: Awaited<ReturnType<BrokerKernel["launchWorker"]>> | null = null;
   let brokerError: string | null = null;
   try {
-    const existingTask = kernel.ensureTask({ taskId, phase: "EXECUTE" });
-    if (existingTask.status === "WAITING_INPUT" || existingTask.status === "BLOCKED") {
-      kernel.controlDb.db
-        .prepare("UPDATE tasks SET status = 'READY', state_version = state_version + 1, updated_at = ? WHERE task_id = ? AND state_version = ?")
-        .run(utcNow(), taskId, existingTask.state_version);
-    }
+    kernel.ensureTask({ taskId, phase: "EXECUTE" });
+    kernel.reopenTaskIfWaitingOrBlocked(taskId, "dispatcher:run-quizs");
     brokerOutcome = await kernel.launchWorker({
       taskId,
       workerName: "exec-step",
@@ -258,6 +265,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     const brokerStderr = path.join(brokerLogDir, "stderr.log");
     if (existsSync(brokerStderr)) copyFileSync(brokerStderr, path.join(runDir, "stderr.log"));
     let eventLinesCount = 0n;
+    const stdoutTelemetryLines: Array<Record<string, unknown>> = [];
     const brokerStdout = path.join(brokerLogDir, "stdout.log");
     if (existsSync(brokerStdout)) {
       const rawStdout = readFileSync(brokerStdout, "utf8");
@@ -267,6 +275,18 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
           .filter((line) => line.trim().length > 0)
           .map((line) => redactSecrets(line));
         eventLinesCount = BigInt(redactedLines.length);
+        for (const line of redactedLines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("{")) continue;
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              stdoutTelemetryLines.push(parsed as Record<string, unknown>);
+            }
+          } catch {
+            // ignore non-JSON line
+          }
+        }
         if (redactedLines.length > 0) {
           writeFileSync(path.join(runDir, "events.jsonl"), `${redactedLines.join(LF)}${LF}`, "utf8");
         }
@@ -280,9 +300,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     runInfo.set("normalized_code", BigInt(brokerOutcome.normalizedCode));
     runInfo.set("cleanup_status", brokerOutcome.cleanupStatus);
 
-    const toolRows = kernel.controlDb.db
-      .prepare("SELECT tool_name, status FROM tool_calls WHERE attempt_id = ?")
-      .all(brokerOutcome.attemptId) as Array<{ tool_name: string; status: string }>;
+    const toolRows = kernel.controlDb.listAttemptToolCalls(brokerOutcome.attemptId);
     const toolCallsMap: PyDict = new Map();
     let toolErrors = 0n;
     for (const row of toolRows) {
@@ -292,9 +310,41 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     }
     const draftReportPath = path.join(launchPrep.draftDir, "report.md");
     const draftReportText = existsSync(draftReportPath) ? readFileSync(draftReportPath, "utf8") : "";
-    const outboxRow = kernel.controlDb.db
-      .prepare("SELECT body_json FROM outbox WHERE attempt_id = ? AND is_terminal = 1 ORDER BY created_at DESC LIMIT 1")
-      .get(brokerOutcome.attemptId) as { body_json: string } | undefined;
+    const outboxRow = kernel.controlDb.getTerminalOutboxMessage(brokerOutcome.attemptId);
+    const adjudication = kernel.controlDb.summarizeAttemptAdjudication(brokerOutcome.attemptId);
+
+    const rejectedCallsMap: PyDict = new Map(
+      Object.entries(adjudication.rejectedCalls).map(([k, v]) => [k, BigInt(v)] as [string, PyValue]),
+    );
+    const schemaRejectionsMap: PyDict = new Map(
+      Object.entries(adjudication.schemaRejections).map(([k, v]) => [k, BigInt(v)] as [string, PyValue]),
+    );
+    let formatRejections = 0n;
+    let compactions = 0n;
+    const warningsList: string[] = [...adjudication.warnings];
+
+    const bumpCount = (map: PyDict, key: string): void => {
+      map.set(key, ((map.get(key) as bigint | undefined) ?? 0n) + 1n);
+    };
+
+    for (const obj of stdoutTelemetryLines) {
+      const evType = obj["type"];
+      if (evType === "tool_batch_rejected") {
+        const reason = typeof obj["reason"] === "string" && obj["reason"].length > 0 ? obj["reason"] : "BATCH_REJECTED";
+        const tool = typeof obj["tool"] === "string" && obj["tool"].length > 0 ? obj["tool"] : reason;
+        if (reason === "ARGUMENT_SCHEMA") {
+          bumpCount(schemaRejectionsMap, tool);
+        } else {
+          bumpCount(rejectedCallsMap, reason);
+        }
+      } else if (evType === "format_rejected") {
+        formatRejections += 1n;
+      } else if (evType === "compaction" || evType === "context_compaction") {
+        compactions += 1n;
+      } else if (evType === "warning" && typeof obj["message"] === "string" && obj["message"].length > 0) {
+        warningsList.push(redactSecrets(obj["message"]));
+      }
+    }
 
     const telemetry = brokerOutcome.telemetry;
     const requestedProvider = pyItem(executor, "provider") as string;
@@ -410,23 +460,23 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
       ])],
       ["physical_attempts", BigInt(physicalAttempts)],
       ["usage_unknown_attempts", usageUnknownAttempts],
-      ["rejected_calls", new Map()],
-      ["schema_rejections", new Map()],
-      ["format_rejections", 0n],
+      ["rejected_calls", rejectedCallsMap],
+      ["schema_rejections", schemaRejectionsMap],
+      ["format_rejections", formatRejections],
       ["isolation", new Map<string, PyValue>([["state", isolationState], ["source", "broker"]])],
       ["request_in_flight_at_end", false],
-      ["warnings", []],
+      ["warnings", warningsList],
     ]);
     const brokerSummary: PyDict = new Map<string, PyValue>([
       ["ok", brokerOutcome.finalized && brokerProblems.length === 0],
       ["problems", brokerProblems],
-      ["warnings", []],
+      ["warnings", warningsList],
       ["complete", brokerOutcome.finalized],
       ["terminal_event", brokerOutcome.finalized ? "mail_send" : null],
       ["lines", eventLinesCount],
       ["final_stop_reason", telemetry?.stop_reason ?? (brokerOutcome.finalized ? "stop" : null)],
       ["auto_retries", []],
-      ["compactions", 0n],
+      ["compactions", compactions],
       ["assistant_messages", BigInt(telemetry ? telemetry.physical_attempts : (brokerOutcome.finalized || toolRows.length > 0 ? 1 : 0))],
       ["tool_calls", toolCallsMap],
       ["tool_errors", toolErrors],
@@ -474,7 +524,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
 /** _quizs_exec_command：起 quizs 的命令：QUIZS_CMD；按角色写的合同再看本机文件里 runtime 的命令；
  *  最后 PATH 上的 quizs。 */
 function quizsExecCommand(repo: Repo, config: PyDict, runtime: PyValue, context: RunContext): string[] {
-  if (!process.env["QUIZS_CMD"] && runtime !== null) {
+  if (!process.env["THEMIS_QUIZS_CMD"] && !process.env["QUIZS_CMD"] && runtime !== null) {
     const local = context.localCommand(repo, config, runtime);
     if (local !== null) return local;
   }
@@ -518,39 +568,140 @@ export function quizsPlanId(base: string, attemptId: string): string {
   return `${createHash("sha256").update(base, "utf8").digest("hex").slice(0, 16)}.${attemptId}`;
 }
 
+function executorAccount(executor: PyDict, binding: PyDict | null = null): string | null {
+  const fromExec = pyGet(executor, "account");
+  if (typeof fromExec === "string" && fromExec.trim().length > 0) return fromExec.trim();
+  const fromBinding = binding ? pyGet(binding, "account") : null;
+  if (typeof fromBinding === "string" && fromBinding.trim().length > 0) return fromBinding.trim();
+  return null;
+}
+
+function buildSubscriptionTurnPlan(provider: SubscriptionProviderId, accountId: string, model: string, timeoutSeconds: bigint): PyDict {
+  const route = SUBSCRIPTION_ROUTES[provider];
+  const timeoutMs = BigInt(Math.max(120_000, Number(timeoutSeconds > 0n ? timeoutSeconds : 1800n) * 1000));
+  return new Map<string, PyValue>([
+    ["schema_version", "quizs.live-plan.v1"],
+    ["plan_id", `sub-${provider}-${accountId}`],
+    ["purpose", "qualified"],
+    ["endpoint", route.endpoint],
+    ["model", model],
+    ["credential_ref", `quizs:account:${accountId}`],
+    ["turn_timeout_ms", timeoutMs],
+    ["final_response_reserve_ms", 15_000n],
+    ["queue_timeout_ms", BigInt(route.defaultQueueTimeoutMs)],
+  ]);
+}
+
+async function subscriptionAccountReadiness(
+  provider: string,
+  accountId: string,
+  model: string,
+  mailbox: string,
+): Promise<{ problems: string[]; status: PyDict }> {
+  const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+  const route = SUBSCRIPTION_ROUTES[subProvider];
+  const problems: string[] = [];
+  const vault = new CredentialVault();
+  const store = new AccountStore({ vault });
+  const record = await store.get(accountId);
+  const hasSecret = await store.hasSecret(accountId);
+  const accountStatus = record ? computeAccountStatus(record, hasSecret) : (hasSecret ? "active" : "missing_secret");
+  if (record === null && !hasSecret) {
+    problems.push(`订阅账号 ${accountId} 未登录或未登记（运行 themis auth login）`);
+  } else if (accountStatus === "missing_secret" || accountStatus === "expired") {
+    problems.push(`订阅账号 ${accountId} 状态不可用（${accountStatus}，运行 themis auth refresh 或重新登录）`);
+  }
+
+  let permitsDict: PyDict | null = null;
+  const stateDir = purePathStr(mailbox, QUIZS_STATE_DIR);
+  if (isFile(purePathStr(stateDir, QUIZS_PERMIT_DB))) {
+    const permitStore = new ProviderPermitStore(stateDir);
+    try {
+      const occ = permitStore.occupancy(subscriptionPermitScope(subProvider, accountId), DEFAULT_SUBSCRIPTION_CONCURRENCY);
+      permitsDict = new Map<string, PyValue>([
+        ["capacity", BigInt(occ.capacity)],
+        ["occupied", BigInt(occ.occupied)],
+        ["orphaned", BigInt(occ.orphaned)],
+      ]);
+    } finally {
+      permitStore.close();
+    }
+  }
+
+  const status: PyDict = new Map<string, PyValue>([
+    ["schema_version", "quizs.live-status.v1"],
+    ["auth_mode", "subscription"],
+    ["account_id", accountId],
+    ["account_status", accountStatus],
+    ["state", problems.length === 0 ? "ready" : "invalid"],
+    ["problem", problems[0] ?? null],
+    ["profile", new Map<string, PyValue>([
+      ["id", route.profileId],
+      ["model", model],
+      ["thinking", [...route.thinking]],
+      ["valid_until", null],
+      ["concurrency_limit", BigInt(DEFAULT_SUBSCRIPTION_CONCURRENCY)],
+    ])],
+    ["plan", new Map<string, PyValue>([
+      ["credential_ref", `quizs:account:${accountId}`],
+      ["final_response_policy", "v2_mail_send"],
+    ])],
+    ["permits", permitsDict],
+  ]);
+  return { problems, status };
+}
+
 /**
  * quizs_preflight：领取之前的预检（设计第 6 节）；timeout 是领取之前估的时限。交回 [preflight.json 的内容, live 文件, live plan,
  * context-files.json 的内容]，预检不过时 live 文件与 plan 可能是 null。quizs live status 的回答另写 quizs-live-status.json。
  */
 async function quizsPreflight(quizsCmd: readonly string[], workDir: string, executor: PyDict, mailbox: string, outDir: string, timeout: bigint,
-  env: Map<string, string>): Promise<[PyDict, Map<string, string> | null, PyDict | null, PyDict]> {
+  env: Map<string, string>, binding: PyDict | null = null): Promise<[PyDict, Map<string, string> | null, PyDict | null, PyDict]> {
   pathMkdir(outDir, true, true);
   const problems = carrierProblems(executor);
   const notes: string[] = [];
-  const [live, liveProblem] = quizsLiveFiles(mailbox, pyItem(executor, "provider") as string);
+  const provider = pyItem(executor, "provider") as string;
+  const model = pyItem(executor, "model") as string;
+  const account = executorAccount(executor, binding);
+  const isSub = isSubscriptionRouteProvider(provider, account);
+
+  let live: Map<string, string> | null = null;
   let plan: PyDict | null = null;
-  let problem = liveProblem;
-  if (live !== null) {
-    const [read, readProblem] = quizsLivePlan(live.get("--live-plan") as string);
-    plan = read;
-    problem = read === null ? readProblem : planProblem(read);
+  if (isSub) {
+    const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+    const accountId = account ?? `${subProvider}-default`;
+    const subReady = await subscriptionAccountReadiness(subProvider, accountId, model, mailbox);
+    problems.push(...subReady.problems);
+    plan = buildSubscriptionTurnPlan(subProvider, accountId, model, timeout);
+    writeJson(path.join(outDir, "quizs-live-status.json"), redactObj(new Map<string, PyValue>([["exit_code", 0n], ["status", subReady.status], ["error", null]])));
+  } else {
+    const [foundLive, liveProblem] = quizsLiveFiles(mailbox, provider);
+    live = foundLive;
+    let problem = liveProblem;
+    if (live !== null) {
+      const [read, readProblem] = quizsLivePlan(live.get("--live-plan") as string);
+      plan = read;
+      problem = read === null ? readProblem : planProblem(read);
+    }
+    if (problem) problems.push(problem);
+    if (live !== null) {
+      const [code, status, error] = await quizsLiveStatus(quizsCmd, live, purePathStr(mailbox, QUIZS_STATE_DIR), workDir, env);
+      writeJson(path.join(outDir, "quizs-live-status.json"), redactObj(new Map<string, PyValue>([["exit_code", code], ["status", status], ["error", error]])));
+      problems.push(...statusProblems(status, code, error, executor, timeout, notes));
+    }
   }
-  if (problem) problems.push(problem);
-  if (live !== null) {
-    const [code, status, error] = await quizsLiveStatus(quizsCmd, live, purePathStr(mailbox, QUIZS_STATE_DIR), workDir, env);
-    writeJson(path.join(outDir, "quizs-live-status.json"), redactObj(new Map<string, PyValue>([["exit_code", code], ["status", status], ["error", error]])));
-    problems.push(...statusProblems(status, code, error, executor, timeout, notes));
-  }
-  if (plan !== null && problem === null) {
+  if (plan !== null && !isSub) {
     const turnMs = plan.get("turn_timeout_ms") as bigint;
     const late = quizsTimeProblem(timeout, quizsDeadlineSeconds(timeout, turnMs), plan.get("final_response_reserve_ms") as bigint);
     if (late !== null) problems.push(late);
   }
   const unready = quizsWorktreeUnready("exec", quizsCmd);
   if (unready !== null) problems.push(unready);
-  const preflightNative = quizsNativeExecutables(quizsCmd);
-  if (preflightNative !== null && preflightNative.brokerPipeExe === null) {
-    problems.push(`找不到 Broker 管道组件 broker-pipe.exe（位于 ${preflightNative.dir}）`);
+  if (process.platform === "win32") {
+    const preflightNative = quizsNativeExecutables(quizsCmd);
+    if (preflightNative !== null && preflightNative.brokerPipeExe === null) {
+      problems.push(`找不到 Broker 管道组件 broker-pipe.exe（位于 ${preflightNative.dir}）`);
+    }
   }
   const contextMode = pyItem(executor, "context_files") as string;
   const evidence = quizsContextEvidence(workDir, contextMode);
@@ -571,39 +722,55 @@ async function quizsPreflight(quizsCmd: readonly string[], workDir: string, exec
 /**
  * quizs_readiness（第 214 轮，执行端迁 Quizs 阶段 D6）：config doctor 的 quizs 就绪，即 quizsPreflight 里与 attempt 无关的那几条，用同样的 helper：
  * 路由与档位（工具看合同，这里不查）、live 文件与 plan、live status（ready、模型、档位、交差策略、名额）、到期（没有这一轮，见 expiryProblems）、
- * 工作区模式。时间够不够要这一轮的时限，system.md 与上下文文件要工作树，都不查。executor 只要 provider、model、thinking。交回 [问题, 说明, live status 的回答]。
+ * 工作区模式。时间够不够要这一轮的时限，system.md 与上下文文件要工作树，都不查。executor 只要 provider、model、thinking（可选 account）。交回 [问题, 说明, live status 的回答]。
  */
 export async function quizsReadiness(quizsCmd: readonly string[], executor: PyDict, mailbox: string, cwd: string,
   env: ReadonlyMap<string, string>): Promise<[string[], string[], PyDict | null]> {
   const problems = carrierProblems(new Map([...executor, ["tools", []]]));
   const notes: string[] = [];
-  const [live, liveProblem] = quizsLiveFiles(mailbox, pyItem(executor, "provider") as string);
-  let problem = liveProblem;
-  if (live !== null) {
-    const [plan, readProblem] = quizsLivePlan(live.get("--live-plan") as string);
-    problem = plan === null ? readProblem : planProblem(plan);
-  }
-  if (problem) problems.push(problem);
+  const provider = pyItem(executor, "provider") as string;
+  const model = pyItem(executor, "model") as string;
+  const account = executorAccount(executor);
   let status: PyDict | null = null;
-  if (live !== null) {
-    const [code, answer, error] = await quizsLiveStatus(quizsCmd, live, purePathStr(mailbox, QUIZS_STATE_DIR), cwd, env);
-    status = answer;
-    problems.push(...statusProblems(answer, code, error, executor, 0n, notes, false));
+  if (isSubscriptionRouteProvider(provider, account)) {
+    const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+    const accountId = account ?? `${subProvider}-default`;
+    const subReady = await subscriptionAccountReadiness(subProvider, accountId, model, mailbox);
+    problems.push(...subReady.problems);
+    status = subReady.status;
+  } else {
+    const [live, liveProblem] = quizsLiveFiles(mailbox, provider);
+    let problem = liveProblem;
+    if (live !== null) {
+      const [plan, readProblem] = quizsLivePlan(live.get("--live-plan") as string);
+      problem = plan === null ? readProblem : planProblem(plan);
+    }
+    if (problem) problems.push(problem);
+    if (live !== null) {
+      const [code, answer, error] = await quizsLiveStatus(quizsCmd, live, purePathStr(mailbox, QUIZS_STATE_DIR), cwd, env);
+      status = answer;
+      problems.push(...statusProblems(answer, code, error, executor, 0n, notes, false));
+    }
   }
   const unready = quizsWorktreeUnready("exec", quizsCmd);
   if (unready !== null) problems.push(unready);
-  const readinessNative = quizsNativeExecutables(quizsCmd);
-  if (readinessNative !== null && readinessNative.brokerPipeExe === null) {
-    problems.push(`找不到 Broker 管道组件 broker-pipe.exe（位于 ${readinessNative.dir}）`);
+  if (process.platform === "win32") {
+    const readinessNative = quizsNativeExecutables(quizsCmd);
+    if (readinessNative !== null && readinessNative.brokerPipeExe === null) {
+      problems.push(`找不到 Broker 管道组件 broker-pipe.exe（位于 ${readinessNative.dir}）`);
+    }
   }
   return [problems, notes, status];
 }
 
-/** _quizs_carrier_problems：预检第 1 条：provider 是 Quizs 的路由，工具都在工作区模式的七个里，档位 Quizs 认。 */
+/** _quizs_carrier_problems：预检第 1 条：provider 是 Quizs 的路由（或订阅路由/账号），工具都在工作区模式的七个里，档位 Quizs 认。 */
 function carrierProblems(executor: PyDict): string[] {
   const problems: string[] = [];
   const provider = pyItem(executor, "provider") as string;
-  if (!Object.hasOwn(QUIZS_PROFILE_IDS, provider)) problems.push(`Quizs 没有 ${provider} 这条路由（认的是 ${Object.keys(QUIZS_PROFILE_IDS).join("、")}）`);
+  const account = executorAccount(executor);
+  if (!isSubscriptionRouteProvider(provider, account) && !Object.hasOwn(QUIZS_PROFILE_IDS, provider)) {
+    problems.push(`Quizs 没有 ${provider} 这条路由（认的是 ${Object.keys(QUIZS_PROFILE_IDS).join("、")} 及 claude-sub、codex-sub）`);
+  }
   const allowedTools = new Set<string>([...QUIZS_WORKTREE_TOOLS, ...V2_TOOLS]);
   const extra = (pyItem(executor, "tools") as string[]).filter((tool) => !allowedTools.has(tool));
   if (extra.length) problems.push(`Quizs 的工作区模式没有这些工具：${extra.join("、")}`);
@@ -780,7 +947,11 @@ async function prepareQuizsBrokerLaunch(
   if (cacheProblem !== null) out.print(`NOTE  ${cacheProblem}`);
   const runnerProfiles = await buildQuizsRunnerProfiles(workDir, cacheRoot, Object.fromEntries(run.env), "exec");
   const turnPlanRaw = JSON.parse(readFileSync(purePathStr(folder, QUIZS_TURN_PLAN), "utf-8")) as Record<string, unknown>;
-  const providerBundle = buildQuizsProviderBundle(mailbox, pyItem(executor, "provider") as string, live, turnPlanRaw);
+  const account = executorAccount(executor, run.binding);
+  const providerBundle = buildQuizsProviderBundle(mailbox, pyItem(executor, "provider") as string, live, turnPlanRaw, {
+    account,
+    model: pyItem(executor, "model") as string,
+  });
   const promptText = systemText ? `${systemText}${LF}${LF}${promptBuf.toString("utf8")}` : promptBuf.toString("utf8");
   return { inputsDir: inputs, draftDir, buildDir, tmpDir, promptText, runnerProfiles, providerBundle };
 }

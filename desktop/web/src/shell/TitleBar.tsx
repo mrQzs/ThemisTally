@@ -73,6 +73,13 @@ export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
     label: '添加仓库…',
     icon: <FolderPlusIcon width={14} height={14} />,
   };
+  const switchGlobalEntry: ShellMenuItem = {
+    kind: 'item',
+    id: 'switch-global',
+    label: '切换到全局配置模式',
+  };
+  const extraLiveEntries: ShellMenuItem[] =
+    repoName === '全局配置模式' ? [addRepoEntry] : [addRepoEntry, switchGlobalEntry];
   const repoItems: ShellMenuItem[] = live
     ? repos === null
       ? [
@@ -81,7 +88,7 @@ export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
           { ...addRepoEntry, disabled: true },
         ]
       : repos.length === 0
-        ? [addRepoEntry]
+        ? extraLiveEntries
         : [
             ...repos.map((r) => ({
               kind: 'radio' as const,
@@ -90,7 +97,7 @@ export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
               checked: r.current,
             })),
             { kind: 'separator' },
-            addRepoEntry,
+            ...extraLiveEntries,
           ]
     : [
         { kind: 'group', label: '最近的仓库' },
@@ -159,6 +166,9 @@ export function TitleBar({ theme, onThemeChange, repoName }: TitleBarProps) {
     if (!live) return; // 夹具模式点菜单项不做动作（照旧）
     if (id === 'add-repo') {
       doAdd();
+    } else if (id === 'switch-global') {
+      setSwitchError(null);
+      setSwitchTarget('__global__');
     } else if (id.startsWith('repo:')) {
       setSwitchError(null);
       setSwitchTarget(id.slice('repo:'.length));

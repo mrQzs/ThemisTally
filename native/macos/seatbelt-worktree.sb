@@ -1,0 +1,68 @@
+;; ThemisTally Broker v2 macOS Seatbelt (sandbox-exec) profile for isolated worktree bash_exec.
+;; Parameters supplied via sandbox-exec -D:
+;;   WORKTREE_SRC   - Read-only source worktree root
+;;   WRITABLE_BUILD - Read-write build root
+;;   WRITABLE_TMP   - Read-write temporary root
+;;   CACHE_DIR      - Read-write package/tool cache root
+
+(version 1)
+(deny default)
+
+;; Process lifecycle within the same sandbox
+(allow process-exec)
+(allow process-fork)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+
+;; Minimal system Mach services for dyld/runtime startup
+(allow mach-lookup
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.CoreServices.coreservicesd"))
+
+;; Metadata traversal required by realpath/getcwd/dyld
+(allow file-read-metadata)
+
+;; Read-only OS runtimes, libraries, and toolchains
+(allow file-read*
+  (subpath "/System")
+  (subpath "/usr/lib")
+  (subpath "/usr/bin")
+  (subpath "/usr/local")
+  (subpath "/usr/share")
+  (subpath "/bin")
+  (subpath "/opt/homebrew")
+  (subpath "/Library/Frameworks")
+  (subpath "/Library/Developer")
+  (subpath "/private/var/db/dyld")
+  (subpath "/private/etc")
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (subpath "/dev/fd"))
+
+(allow file-write*
+  (literal "/dev/null")
+  (literal "/dev/zero"))
+
+;; Authorized worktree source (read-only)
+(allow file-read* (subpath (param "WORKTREE_SRC")))
+(deny file-write* (subpath (param "WORKTREE_SRC")))
+
+;; Complete block on kernel control store (.agent) before explicit writable scratch roots
+;; (macOS SBPL uses last-match-wins, so .agent denies must follow WORKTREE_SRC read-allow
+;;  and precede WRITABLE_BUILD / WRITABLE_TMP / CACHE_DIR allows, which reside under .agent/)
+(deny file-read* (regex #"/\.agent(/|$)"))
+(deny file-write* (regex #"/\.agent(/|$)"))
+
+;; Authorized writable scratch and cache roots
+(allow file-read* (subpath (param "WRITABLE_BUILD")))
+(allow file-write* (subpath (param "WRITABLE_BUILD")))
+(allow file-read* (subpath (param "WRITABLE_TMP")))
+(allow file-write* (subpath (param "WRITABLE_TMP")))
+(allow file-read* (subpath (param "CACHE_DIR")))
+(allow file-write* (subpath (param "CACHE_DIR")))
+
+;; Network disabled by default (§11.3)
+(deny network*)

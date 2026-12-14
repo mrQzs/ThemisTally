@@ -230,7 +230,14 @@ describe("T047：每行的 turn 与最近一回合 last_turn（信箱里真有�
     const coordinator = posts.find((row) => row["post"] === "coordinator");
     const turn = coordinator?.["turn"] as Record<string, unknown>;
     expect(Number(turn["timeout_seconds"]), "coordinator 的 turn.timeout_seconds").toBe(600);
-    expect(turn["tools"], "coordinator 的 turn.tools").toEqual(["read", "grep", "find", "ls"]);
+    expect(turn["tools"], "coordinator 的 turn.tools").toEqual([
+      "fs_read",
+      "fs_list",
+      "fs_search",
+      "fs_write",
+      "state_record",
+      "mail_send",
+    ]);
     const budgets = turn["budgets"] as Record<string, unknown>;
     expect(Number(budgets["max_requests"]), "coordinator 的 turn.budgets.max_requests").toBe(32);
     expect(Number(budgets["max_tool_calls"]), "coordinator 的 turn.budgets.max_tool_calls").toBe(48);

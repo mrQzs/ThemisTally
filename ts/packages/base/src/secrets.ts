@@ -51,6 +51,8 @@ export const ENV_NAME_RE = pyRegex(`^[A-Za-z_][A-Za-z0-9_]{0,127}${PY_END}`);
 /** _SECRET_KEY（re.I 下用）：键名像 api key、token、secret、password、credential。 */
 const SECRET_KEY =
   `${W_DOT_DASH}*(?:${ci("api")}[ _-]?${ci("key")}|${ci("apikey")}|${ci("access")}[ _-]?${ci("key")}` +
+  `|${ci("access")}[ _-]?${ci("token")}|${ci("refresh")}[ _-]?${ci("token")}|${ci("setup")}[ _-]?${ci("token")}` +
+  `|${ci("id")}[ _-]?${ci("token")}|${ci("oauth")}[ _-]?${ci("token")}` +
   `|${ci("secret")}[ _-]?${ci("key")}|${ci("private")}[ _-]?${ci("key")}|${ci("auth")}[ _-]?${ci("token")}` +
   `|${ci("token")}|${ci("secret")}|${ci("password")}|${ci("passwd")}|${ci("credential")}|${ci("authorization")})${W_DOT_DASH}*`;
 /** _SECRET_KEY_RE = re.compile(r"^%s$" % _SECRET_KEY, re.I) */
@@ -60,6 +62,9 @@ const TOKEN_BODY = `[A-Za-z0-9._~+/=\\-${IGNORECASE_ALL}]`;
 const TOKEN_TAIL = `[A-Za-z0-9_\\-${IGNORECASE_ALL}]`;
 const SECRET_TOKEN_SOURCE =
   `${WB}${ci("bearer")}${S}+${TOKEN_BODY}{8,}` +
+  `|${WB}eyJ[A-Za-z0-9_\\-]{10,}\\.[A-Za-z0-9_\\-]{10,}\\.[A-Za-z0-9_\\-]{5,}${WB}` +
+  `|${WB}(?:${ci("themis_stub_atok")}|${ci("themis_stub_rtok")}|${ci("oauth_tok")}|${ci("setup_tok")})_[A-Za-z0-9._\\-]{8,}${WB}` +
+  `|${WB}${ci("sk")}-${ci("ant")}-(?:${ci("oat")}|${ci("api")})[A-Za-z0-9._\\-]{8,}${WB}` +
   `|${WB}(?:${ci("sk")}|${ci("pk")}|${ci("rk")}|${ci("ghp")}|${ci("gho")}|${ci("ghu")}|${ci("ghs")}|${ci("github_pat")}` +
   `|${ci("xox")}[aAbBpPrR])[-_]${TOKEN_TAIL}{8,}`;
 const SECRET_TOKEN_RE = pyRegex(SECRET_TOKEN_SOURCE);
@@ -368,8 +373,8 @@ export function looksLikeSecret(value: PyValue): boolean {
 const AZ_CI = `A-Za-z${IGNORECASE_ALL}`;
 /** _SECRET_WORDS（(?i)） */
 const SECRET_WORDS_RE = pyRegex(
-  `(${ci("api")}[_ -]?${ci("key")}|${ci("access")}[_ -]?${ci("token")}|${ci("authorization")}${S}*:` +
-    `|${ci("bearer")}${S}+[${AZ_CI}0-9._\\-]{8,}|${ci("password")}|${ci("passwd")}|${ci("client")}[_ -]?${ci("secret")}` +
+  `(${ci("api")}[_ -]?${ci("key")}|${ci("access")}[_ -]?${ci("token")}|${ci("refresh")}[_ -]?${ci("token")}|${ci("setup")}[_ -]?${ci("token")}|${ci("id")}[_ -]?${ci("token")}|${ci("authorization")}${S}*:` +
+    `|${ci("bearer")}${S}+[${AZ_CI}0-9._~+/=\\-]{8,}|${ci("password")}|${ci("passwd")}|${ci("client")}[_ -]?${ci("secret")}` +
     `|${ci("session")}[_ -]?${ci("cookie")}|${ci("private")}[_ -]?${ci("key")}|${ci("BEGIN")} [${AZ_CI} ]*${ci("PRIVATE")} ${ci("KEY")})`,
 );
 /** _SECRET_ASSIGNMENT（(?i)） */

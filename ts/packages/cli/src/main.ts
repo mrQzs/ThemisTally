@@ -12,10 +12,12 @@ import { CONFIG_COMMANDS, runConfig } from "@themis/config/cli";
 import { reportScreenBattery } from "@themis/config/decisions";
 import { decisionsSession } from "@themis/config/decisions-client";
 import { doctorDecisions } from "@themis/config/doctor-decisions";
+import { type MergeGlobalMode, resolveGlobalConfigHome } from "@themis/config/global-store";
 import { bindingTuple, resolveRoleExecutor } from "@themis/config/roles-binding";
 import { configErrors } from "@themis/config/roles-check";
 import { localCommand } from "@themis/config/roles-local";
 import { commitTrailers, validTrailer } from "@themis/config/validate";
+import type { AccountSummary } from "@themis/quizs-auth/accounts";
 import { type SyncAdaptersArgs, cmdSyncAdapters } from "@themis/dispatcher/adapters";
 import { type CleanupArgs, type MarkArgs, type WaitArgs, cmdCleanup, cmdMark, cmdWait } from "@themis/dispatcher/attempt-commands";
 import { type BranchArgs, cmdBranch } from "@themis/dispatcher/branch";
@@ -196,13 +198,16 @@ function helpText(): string {
     "  doctor [--provider P] [--model M] [--thinking T] [--out FILE] [--probe-decisions]",
     "  smoke --provider P --model M [--thinking T] [--timeout SEC] [--out FILE] [--keep] [--json] [--dry-run]",
     "",
-    "日志 / 配置 / 插件 / Hub / 安装 / 管理台:",
+    "日志 / 配置 / 认证 / 插件 / Hub / 安装 / 管理台:",
     "  logs list|show|cat|search|usage ...",
-    "  config show|validate|set|unset|history|rollback|init|decisions|secret|runtime|models|profile|role|preset|doctor|quizs|hub ...",
+    "  auth providers|login|list|usage|refresh|logout ...",
+    "  config [--global] show|validate|set|unset|history|rollback|init|decisions|secret|runtime|models|profile|role|preset|doctor|quizs|hub ...",
+    "  config role match [--answers JSON|PATH] [--scope all|hub|dispatcher] [--include-all-dispatcher] [--apply] [--global] [--json]",
+    "  config role apply-all --profile ID [--include-all-dispatcher] [--global] [--json]",
     "  plugins list|show|verify|enable|disable ...",
     "  hub init|task|send|exec-recheck|take|metrics|status|run|exclusive|owner-sweep ...",
-    "  install <TARGET> [--force] | update <TARGET> [--force] | check <TARGET>",
-    "  ui --desktop --assets <DIR> [--transcript DIR...] [--idle-timeout SEC]",
+    "  install <TARGET> [--force] [--merge-global auto|prefer-global|prefer-repo] [--sync-global] | update <TARGET> [--force] [--merge-global ...] | check <TARGET>",
+    "  ui (--repo DIR | --global) --desktop --assets <DIR> [--transcript DIR...] [--idle-timeout SEC]",
     "",
   ].join("\n");
 }
@@ -442,6 +447,8 @@ async function routeHub(rest: readonly string[], globalRepo: string | null, out:
         title: { type: "string" },
         brief: { type: "string" },
         after: { type: "string" },
+        tier: { type: "string" },
+        jev: { type: "string" },
         "no-jev": { type: "boolean" },
         "cap-usd": { type: "string" },
         "cap-tokens": { type: "string" },
@@ -455,6 +462,8 @@ async function routeHub(rest: readonly string[], globalRepo: string | null, out:
         title: reqOpt(p, "title"),
         brief: reqOpt(p, "brief"),
         after: strOpt(p, "after"),
+        tier: strOpt(p, "tier"),
+        jev: strOpt(p, "jev"),
         no_jev: boolOpt(p, "no-jev"),
         cap_usd: numOpt(p, "cap-usd", null),
         cap_tokens: intOpt(p, "cap-tokens", null),
@@ -681,6 +690,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
 
   const baseOpts: Record<string, OptionSpec> = {
     repo: { type: "string" },
+    global: { type: "boolean" },
     json: { type: "boolean" },
     yes: { type: "boolean" },
     force: { type: "boolean" },
@@ -769,7 +779,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
           throw new CliUsageError(`decisions 参数必须是 off、shadow、on 或 marker：${what}`);
         }
         noExtraPos(p.positionals, 1);
-        extra = { ...p.values, what, state: null };
+        extra = { ...p.values, what, state: null, dry_run: boolOpt(p, "dry-run"), expect_state: strOpt(p, "expect-state") };
       }
       break;
     }
@@ -860,6 +870,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
         runtime: { type: "string" },
         model: { type: "string" },
         thinking: { type: "string" },
+        account: { type: "string" },
         "credential-env": { type: "string", multiple: true },
       });
       const profileId = reqPos(p.positionals, 0, "profile_id");
@@ -871,6 +882,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
         runtime: reqOpt(p, "runtime"),
         model: reqOpt(p, "model"),
         thinking: strOpt(p, "thinking"),
+        account: strOpt(p, "account"),
         credential_env: creds.length > 0 ? creds : null,
         dry_run: boolOpt(p, "dry-run"),
         expect_state: strOpt(p, "expect-state"),
@@ -883,6 +895,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
         runtime: { type: "string" },
         model: { type: "string" },
         thinking: { type: "string" },
+        account: { type: "string" },
         "credential-env": { type: "string", multiple: true },
       });
       const profileId = reqPos(p.positionals, 0, "profile_id");
@@ -894,6 +907,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
         runtime: strOpt(p, "runtime"),
         model: strOpt(p, "model"),
         thinking: strOpt(p, "thinking"),
+        account: strOpt(p, "account"),
         credential_env: hasCreds ? listOpt(p, "credential-env") : null,
         dry_run: boolOpt(p, "dry-run"),
         expect_state: strOpt(p, "expect-state"),
@@ -925,6 +939,46 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
         cadence_seconds: intOpt(p, "cadence-seconds", null),
         dry_run: boolOpt(p, "dry-run"),
         expect_state: strOpt(p, "expect-state"),
+      };
+      break;
+    }
+    case "config role match": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        answers: { type: "string" },
+        scope: { type: "string" },
+        "include-all-dispatcher": { type: "boolean" },
+        apply: { type: "boolean" },
+      });
+      noExtraPos(p.positionals, 0);
+      const dryRun = boolOpt(p, "dry-run");
+      const expectState = strOpt(p, "expect-state");
+      extra = {
+        ...p.values,
+        answers: strOpt(p, "answers"),
+        scope: strOpt(p, "scope"),
+        include_all_dispatcher: boolOpt(p, "include-all-dispatcher"),
+        apply: boolOpt(p, "apply"),
+        ...(dryRun || expectState !== null ? { dry_run: dryRun, expect_state: expectState } : {}),
+      };
+      break;
+    }
+    case "config role apply-all": {
+      const p = parseFlags(subArgv, {
+        ...baseOpts,
+        profile: { type: "string" },
+        "include-all-dispatcher": { type: "boolean" },
+      });
+      const profile = strOpt(p, "profile") ?? p.positionals[0] ?? null;
+      if (profile === null || profile === "") throw new CliUsageError("缺少必需选项：--profile");
+      noExtraPos(p.positionals, strOpt(p, "profile") ? 0 : 1);
+      const dryRun = boolOpt(p, "dry-run");
+      const expectState = strOpt(p, "expect-state");
+      extra = {
+        ...p.values,
+        profile,
+        include_all_dispatcher: boolOpt(p, "include-all-dispatcher"),
+        ...(dryRun || expectState !== null ? { dry_run: dryRun, expect_state: expectState } : {}),
       };
       break;
     }
@@ -1062,7 +1116,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
       break;
     }
     case "config hub set": {
-      const p = parseFlags(subArgv, { ...baseOpts, fallback: { type: "string" } });
+      const p = parseFlags(subArgv, { ...baseOpts, fallback: { type: "string" }, thinking: { type: "string" } });
       const post = reqPos(p.positionals, 0, "post");
       const profile = reqPos(p.positionals, 1, "profile");
       noExtraPos(p.positionals, 2);
@@ -1071,6 +1125,7 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
         post,
         profile,
         fallback: strOpt(p, "fallback"),
+        thinking: strOpt(p, "thinking"),
         dry_run: boolOpt(p, "dry-run"),
         expect_state: strOpt(p, "expect-state"),
       };
@@ -1132,8 +1187,12 @@ async function routeConfigOrPlugins(cmd: "config" | "plugins", rest: readonly st
   }
 
   const repoVal = typeof extra["repo"] === "string" ? (extra["repo"] as string) : globalRepo;
-  const kitRoot = resolveKitRoot(tryRepoRoot(repoVal));
-  if (!resolveLocalKitRoot(tryRepoRoot(repoVal))) {
+  const globalMode = extra["global"] === true;
+  if (globalMode && repoVal !== null) {
+    throw new CliUsageError("--global 与 --repo 不能同时使用");
+  }
+  const kitRoot = resolveKitRoot(globalMode ? null : tryRepoRoot(repoVal));
+  if (globalMode || !resolveLocalKitRoot(tryRepoRoot(repoVal))) {
     process.env["THEMIS_KIT_ROOT"] = kitRoot;
   }
 
@@ -1247,6 +1306,187 @@ function routeLogs(rest: readonly string[], globalRepo: string | null, out: PyOu
   }
 }
 
+function parseMergeGlobalFlag(raw: string | null): MergeGlobalMode | undefined {
+  if (raw === null) return undefined;
+  if (raw === "auto" || raw === "prefer-global" || raw === "prefer-repo") return raw;
+  throw new CliUsageError(`--merge-global 必须是 auto、prefer-global 或 prefer-repo：${raw}`);
+}
+
+async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
+  const sub = rest[0];
+  if (!sub || sub === "-h" || sub === "--help") {
+    out.print(helpText());
+    return 0;
+  }
+  const [
+    { listAccountProviders },
+    { AccountStore },
+    { readHiddenSecret },
+    { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount },
+    { SecretGuard },
+    { QuizsError },
+  ] = await Promise.all([
+    import("@themis/quizs-auth/account-registry"),
+    import("@themis/quizs-auth/accounts"),
+    import("@themis/quizs-auth/input"),
+    import("@themis/quizs-auth/oauth"),
+    import("@themis/quizs-auth/secrets"),
+    import("@themis/quizs-contracts"),
+  ]);
+  const subArgv = rest.slice(1);
+  const secrets = new SecretGuard();
+  try {
+    switch (sub) {
+      case "providers": {
+        const p = parseFlags(subArgv, { json: { type: "boolean" } });
+        noExtraPos(p.positionals, 0);
+        const providers = listAccountProviders();
+        const configHome = resolveGlobalConfigHome();
+        if (boolOpt(p, "json")) {
+          out.print(JSON.stringify({ ok: true, config_home: configHome, providers }, null, 2));
+        } else {
+          for (const item of providers) {
+            out.print(`${item.id.padEnd(20)} ${item.category.padEnd(13)} ${item.tier1Implemented ? "Tier1" : "Tier2(可扩展)"}  ${item.displayName}`);
+          }
+        }
+        return 0;
+      }
+      case "login": {
+        const p = parseFlags(subArgv, {
+          provider: { type: "string" },
+          account: { type: "string" },
+          mode: { type: "string" },
+          token: { type: "string" },
+          label: { type: "string" },
+          code: { type: "string" },
+          "no-browser": { type: "boolean" },
+          json: { type: "boolean" },
+        });
+        noExtraPos(p.positionals, 0);
+        const provider = reqOpt(p, "provider");
+        const accountId = strOpt(p, "account") ?? `${provider}-default`;
+        const explicitToken = strOpt(p, "token");
+        const rawMode = strOpt(p, "mode") ?? (explicitToken !== null ? "token" : "pkce");
+        if (rawMode !== "pkce" && rawMode !== "token") {
+          throw new CliUsageError(`--mode 必须是 pkce 或 token：${rawMode}`);
+        }
+        let tokenValue: string | undefined;
+        if (rawMode === "token") {
+          tokenValue = explicitToken !== null && explicitToken.length > 0 ? explicitToken : await readHiddenSecret();
+          secrets.register(tokenValue);
+        }
+        const noBrowser = boolOpt(p, "no-browser");
+        const codeValue = strOpt(p, "code") ?? undefined;
+        if (rawMode === "pkce" && noBrowser && !codeValue) {
+          throw new CliUsageError("使用 --no-browser 时需要提供 --code <authorization-code>");
+        }
+        const label = strOpt(p, "label") ?? undefined;
+        const asJson = boolOpt(p, "json");
+        const account = await loginAccount({
+          provider,
+          accountId,
+          mode: rawMode,
+          ...(tokenValue !== undefined ? { token: tokenValue } : {}),
+          ...(codeValue !== undefined ? { code: codeValue } : {}),
+          ...(label !== undefined ? { label } : {}),
+          noBrowser,
+          guard: secrets,
+          onAuthorizeUrl: (url) => {
+            if (!asJson) out.printErr(`请在浏览器打开授权链接：${url}`);
+          },
+          onRiskWarning: (w) => {
+            if (!asJson) out.printErr(`WARN: ${w}`);
+          },
+        });
+        if (asJson) {
+          out.print(JSON.stringify({ ok: true, account }, null, 2));
+        } else {
+          out.print(`已登录订阅账号 ${account.account_id}（${account.provider}，模式 ${account.auth_mode}，状态 ${account.status}）`);
+        }
+        return 0;
+      }
+      case "list": {
+        const p = parseFlags(subArgv, { json: { type: "boolean" } });
+        noExtraPos(p.positionals, 0);
+        const store = new AccountStore();
+        const accounts = await store.list();
+        if (boolOpt(p, "json")) {
+          out.print(JSON.stringify({ ok: true, config_home: store.configHome, accounts }, null, 2));
+        } else {
+          if (accounts.length === 0) out.print("还没有已登录的订阅账号：themis auth login --provider claude-sub");
+          for (const acct of accounts) {
+            out.print(`${acct.account_id.padEnd(20)} ${acct.provider.padEnd(12)} ${acct.auth_mode.padEnd(12)} ${acct.status}${acct.expires_at ? `  expires=${acct.expires_at}` : ""}`);
+          }
+        }
+        return 0;
+      }
+      case "usage": {
+        const p = parseFlags(subArgv, { account: { type: "string" }, json: { type: "boolean" } });
+        noExtraPos(p.positionals, 0);
+        const accountOpt = strOpt(p, "account");
+        const asJson = boolOpt(p, "json");
+        if (accountOpt) {
+          const account = await fetchAccountUsage({ accountId: accountOpt, guard: secrets });
+          if (asJson) {
+            out.print(JSON.stringify({ ok: true, account }, null, 2));
+          } else {
+            const u = account.last_usage;
+            out.print(`${account.account_id}（${account.provider}）：状态 ${u?.status ?? "unknown"}  5h剩余 ${u?.window_5h_remaining_pct ?? "?"}%  7d剩余 ${u?.window_7d_remaining_pct ?? "?"}%`);
+          }
+          return 0;
+        }
+        const store = new AccountStore();
+        const existing = await store.list();
+        const accounts: AccountSummary[] = [];
+        for (const entry of existing) {
+          accounts.push(await fetchAccountUsage({ accountId: entry.account_id, store, guard: secrets }));
+        }
+        if (asJson) {
+          out.print(JSON.stringify({ ok: true, accounts }, null, 2));
+        } else {
+          if (accounts.length === 0) out.print("还没有已登录的订阅账号");
+          for (const acct of accounts) {
+            const u = acct.last_usage;
+            out.print(`${acct.account_id}（${acct.provider}）：状态 ${u?.status ?? "unknown"}  5h剩余 ${u?.window_5h_remaining_pct ?? "?"}%  7d剩余 ${u?.window_7d_remaining_pct ?? "?"}%`);
+          }
+        }
+        return 0;
+      }
+      case "refresh": {
+        const p = parseFlags(subArgv, { account: { type: "string" }, json: { type: "boolean" } });
+        noExtraPos(p.positionals, 0);
+        const account = await refreshAccount({ accountId: reqOpt(p, "account"), guard: secrets });
+        if (boolOpt(p, "json")) {
+          out.print(JSON.stringify({ ok: true, account }, null, 2));
+        } else {
+          out.print(`已刷新订阅账号 ${account.account_id}（状态 ${account.status}）`);
+        }
+        return 0;
+      }
+      case "logout": {
+        const p = parseFlags(subArgv, { account: { type: "string" }, json: { type: "boolean" } });
+        noExtraPos(p.positionals, 0);
+        const result = await logoutAccount({ accountId: reqOpt(p, "account") });
+        if (boolOpt(p, "json")) {
+          out.print(JSON.stringify({ ok: true, ...result }, null, 2));
+        } else {
+          out.print(`已注销订阅账号 ${result.account_id}`);
+        }
+        return 0;
+      }
+      default:
+        throw new CliUsageError(`未知 auth 子命令：${sub}`);
+    }
+  } catch (error) {
+    if (error instanceof QuizsError) {
+      const redacted = redactTokens(error.message);
+      out.printErr(`ERROR: ${redacted}`);
+      return error.exitCode;
+    }
+    throw error;
+  }
+}
+
 export async function main(argv: readonly string[]): Promise<number> {
   const out = new PyOut();
   let scanned: PreScan;
@@ -1277,6 +1517,10 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 
   try {
+    if (cmd === "auth") {
+      return await routeAuth(rest, out);
+    }
+
     if (cmd === "install") {
       if (rest[0] === "check") {
         const p = parseFlags(rest.slice(1), {});
@@ -1284,16 +1528,38 @@ export async function main(argv: readonly string[]): Promise<number> {
         noExtraPos(p.positionals, 1);
         return runInstallCommand("check", target, false, out);
       }
-      const p = parseFlags(rest, { force: { type: "boolean" } });
-      const target = reqPos(p.positionals, 0, "target");
+      const p = parseFlags(rest, {
+        force: { type: "boolean" },
+        repo: { type: "string" },
+        "merge-global": { type: "string" },
+        "sync-global": { type: "boolean" },
+      });
+      const target = p.positionals[0] ?? strOpt(p, "repo", scanned.globalRepo);
+      if (!target) throw new CliUsageError("缺少必需参数：<target>");
       noExtraPos(p.positionals, 1);
-      return runInstallCommand("install", target, boolOpt(p, "force"), out);
+      const mergeGlobal = parseMergeGlobalFlag(strOpt(p, "merge-global"));
+      const syncGlobal = boolOpt(p, "sync-global");
+      return runInstallCommand("install", target, boolOpt(p, "force"), out, {
+        ...(mergeGlobal !== undefined ? { mergeGlobal } : {}),
+        ...(syncGlobal ? { syncGlobal } : {}),
+      });
     }
     if (cmd === "update") {
-      const p = parseFlags(rest, { force: { type: "boolean" } });
-      const target = reqPos(p.positionals, 0, "target");
+      const p = parseFlags(rest, {
+        force: { type: "boolean" },
+        repo: { type: "string" },
+        "merge-global": { type: "string" },
+        "sync-global": { type: "boolean" },
+      });
+      const target = p.positionals[0] ?? strOpt(p, "repo", scanned.globalRepo);
+      if (!target) throw new CliUsageError("缺少必需参数：<target>");
       noExtraPos(p.positionals, 1);
-      return runInstallCommand("update", target, boolOpt(p, "force"), out);
+      const mergeGlobal = parseMergeGlobalFlag(strOpt(p, "merge-global"));
+      const syncGlobal = boolOpt(p, "sync-global");
+      return runInstallCommand("update", target, boolOpt(p, "force"), out, {
+        ...(mergeGlobal !== undefined ? { mergeGlobal } : {}),
+        ...(syncGlobal ? { syncGlobal } : {}),
+      });
     }
 
     if (cmd === "hub") {
@@ -1319,22 +1585,31 @@ export async function main(argv: readonly string[]): Promise<number> {
     if (cmd === "ui") {
       const p = parseFlags(rest, {
         repo: { type: "string" },
+        global: { type: "boolean" },
+        port: { type: "string" },
         desktop: { type: "boolean" },
         assets: { type: "string" },
         transcript: { type: "string", multiple: true },
         "idle-timeout": { type: "string" },
       });
       noExtraPos(p.positionals, 0);
+      const isGlobal = boolOpt(p, "global");
       const repoArg = strOpt(p, "repo", scanned.globalRepo);
-      const discovered = Repo.discover(repoArg).root;
-      const uiArgs: UiArgs = {
+      if (isGlobal && repoArg !== null) {
+        throw new CliUsageError("--global 与 --repo 不能同时使用");
+      }
+      const portArg = strOpt(p, "port");
+      const discovered = isGlobal ? null : Repo.discover(repoArg).root;
+      const uiArgs = {
         command: ["ui"],
         repo: discovered,
+        ...(isGlobal ? { global: true, configHome: resolveGlobalConfigHome() } : {}),
+        ...(portArg !== null ? { port: portArg } : {}),
         desktop: boolOpt(p, "desktop"),
         assets: strOpt(p, "assets"),
         transcript: listOpt(p, "transcript"),
         idle_timeout: intOpt(p, "idle-timeout", null),
-      };
+      } as unknown as UiArgs;
       const { runUi } = await import("@themis/ui/main");
       return await runUi(uiArgs);
     }

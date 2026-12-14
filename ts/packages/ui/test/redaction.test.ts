@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { dumps, loads, type PyValue } from "@themis/base/pyjson";
 import { redactJson } from "@themis/base/secrets";
 import {
-  CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
+  ACCOUNT_PROVIDERS_ALLOW, CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, HUB_TURNS_ALLOW, PKCE_LOGIN_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
 } from "../src/redaction.ts";
 
 const TOKEN = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -169,7 +169,7 @@ describe("/hub/roles 的白名单：每行的 turn 与 last_turn（T047 片一�
 
   it("合格值原样放行：时限、工具（含 Bash(npm view:*)）、预算五项、秒级时刻、多档位生效、带本机路径的 fallback", () => {
     const one = first(
-      `{"post":"coordinator","source":"default","allowed_adapters":["quizs","pi"],"adapter":"quizs",`
+      `{"post":"coordinator","source":"default","allowed_adapters":["quizs","codex"],"adapter":"quizs",`
       + `"provider":"deepseek","model":"deepseek-flash","thinking":"high","profile":null,"runtime":null,"fallback":null,`
       + `"turn":{"timeout_seconds":600,"tools":["read","grep","find","ls","edit","write","bash","Read","Grep",`
       + `"Glob","Bash(npm view:*)"],"budgets":{"max_requests":32,"max_tool_calls":48,"max_input_bytes":2097152,`
@@ -353,6 +353,128 @@ describe("hub recheck/sweep 的提交号、结果与逐元素白名单", () => {
     expect(plain(redactJson(projected, HUB_RECHECK_RESULT_ALLOW))).toEqual({
       task_id: "T097", attempt: "attempt-001", check_ok: false, status: "failed", check_exit: 1n,
       scope_violations: "<redacted>", audit: "demo-audit", notes: ["demo"],
+    });
+  });
+});
+
+describe("IT-02 红线脱敏与白名单：HUB_ADAPTER_ENUM 去 pi / HUB_TURNS 保留 / PKCE / riskTier / PREVIEW account", () => {
+  it("HUB_ROLES_ALLOW 遮蔽已移除的 pi 适配器，HUB_TURNS_ALLOW 仍保留历史回合里的 pi", () => {
+    const roleOut = plain(
+      redactJson(
+        loads('{"posts":[{"post":"exec","source":"config","allowed_adapters":["quizs","pi"],"adapter":"pi"}]}'),
+        HUB_ROLES_ALLOW,
+      ),
+    ) as { posts: Array<{ adapter: unknown; allowed_adapters: unknown[] }> };
+    expect(roleOut.posts[0]?.adapter).toBe("<redacted>");
+    expect(roleOut.posts[0]?.allowed_adapters).toEqual(["quizs", "<redacted>"]);
+
+    const turnOut = plain(
+      redactJson(
+        loads('{"schema_version":"hub-turns.v1","task":"T081","turns":[{"turn_id":"t1","agent":"exec","adapter":"pi"}]}'),
+        HUB_TURNS_ALLOW,
+      ),
+    ) as { turns: Array<{ adapter: unknown }> };
+    expect(turnOut.turns[0]?.adapter).toBe("pi");
+  });
+
+  it("PKCE_LOGIN_ALLOW 放行合法会话字段并遮蔽非法或令牌形状值", () => {
+    const sid = "A".repeat(43);
+    const ok = plain(
+      redactJson(
+        loads(JSON.stringify({
+          session_id: sid,
+          state: "pending",
+          authorize_url: "https://claude.ai/oauth/authorize?state=abc",
+          redirect_uri: "http://127.0.0.1:54545/callback",
+          provider: "claude-sub",
+          account_id: "work.prod_1",
+          error: null,
+        })),
+        PKCE_LOGIN_ALLOW,
+      ),
+    );
+    expect(ok).toEqual({
+      session_id: sid,
+      state: "pending",
+      authorize_url: "https://claude.ai/oauth/authorize?state=abc",
+      redirect_uri: "http://127.0.0.1:54545/callback",
+      provider: "claude-sub",
+      account_id: "work.prod_1",
+      error: null,
+    });
+
+    const bad = plain(
+      redactJson(
+        loads(JSON.stringify({
+          session_id: "short",
+          state: "bogus",
+          authorize_url: "http://evil.example.com/auth",
+          redirect_uri: "https://remote.example.com/cb",
+          provider: TOKEN,
+          account_id: "Bad Account",
+          error: `boom ${TOKEN}`,
+        })),
+        PKCE_LOGIN_ALLOW,
+      ),
+    );
+    expect(bad).toEqual({
+      session_id: "<redacted>",
+      state: "<redacted>",
+      authorize_url: "<redacted>",
+      redirect_uri: "<redacted>",
+      provider: "<redacted>",
+      account_id: "<redacted>",
+      error: "<redacted>",
+    });
+  });
+
+  it("ACCOUNT_PROVIDERS_ALLOW 放行 riskTier 与 oauthRiskWarning；PREVIEW_ALLOW 放行 binding/hub account", () => {
+    const prov = plain(
+      redactJson(
+        loads(JSON.stringify({
+          stub_enabled: true,
+          providers: [
+            {
+              id: "claude-sub",
+              tier: 1,
+              authModes: ["oauth_pkce", "setup_token"],
+              supportsUsage: true,
+              tier1Implemented: true,
+              riskTier: "subscription_oauth",
+              oauthRiskWarning: "订阅 OAuth 风险提示",
+            },
+          ],
+        })),
+        ACCOUNT_PROVIDERS_ALLOW,
+      ),
+    ) as { providers: Array<{ riskTier: unknown; oauthRiskWarning: unknown }> };
+    expect(prov.providers[0]?.riskTier).toBe("subscription_oauth");
+    expect(prov.providers[0]?.oauthRiskWarning).toBe("订阅 OAuth 风险提示");
+
+    const pv = plain(
+      redactJson(
+        loads(JSON.stringify({
+          binding_changes: [{ role: "execution", before: { account: null }, after: { account: "work.prod_1" } }],
+          hub_changes: [
+            {
+              post: "exec",
+              before: { source: "default", account: null, fallback: { account: null } },
+              after: { source: "config", account: "work.prod_1", fallback: { account: TOKEN } },
+            },
+          ],
+        })),
+        PREVIEW_ALLOW,
+      ),
+    );
+    expect(pv).toEqual({
+      binding_changes: [{ role: "execution", before: { account: null }, after: { account: "work.prod_1" } }],
+      hub_changes: [
+        {
+          post: "exec",
+          before: { source: "default", account: null, fallback: { account: null } },
+          after: { source: "config", account: "work.prod_1", fallback: { account: "<redacted>" } },
+        },
+      ],
     });
   });
 });

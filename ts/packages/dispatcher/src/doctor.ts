@@ -110,10 +110,12 @@ async function quizsFacts(args: DoctorArgs, repo: Repo | null, facts: PyDict, pr
       [BROKER_PIPE_FILE, native !== null && native.brokerPipeExe !== null],
     ]);
     facts.set("quizs_native", nativeInfo);
-    if (native === null) {
-      problems.push(`找不到 Quizs 原生组件：${QUIZS_NATIVE_FILES.join("、")}`);
-    } else if (native.brokerPipeExe === null) {
-      problems.push(`找不到 ${BROKER_PIPE_FILE}（位于 ${native.dir}）`);
+    if (WIN) {
+      if (native === null) {
+        problems.push(`找不到 Quizs 原生组件：${QUIZS_NATIVE_FILES.join("、")}`);
+      } else if (native.brokerPipeExe === null) {
+        problems.push(`找不到 ${BROKER_PIPE_FILE}（位于 ${native.dir}）`);
+      }
     }
 
     const [provCode, provOut] = await runCapture([...quizsCmd, "providers", "list"], { timeout: 30 });

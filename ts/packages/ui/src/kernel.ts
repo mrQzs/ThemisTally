@@ -1,9 +1,10 @@
 // 内核子进程的执行器（Step ⑥：直接起 process.execPath / themis CLI，不再经 Python 或 --pyargs-b64）。
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSupervised, type SuperviseResult } from "@themis/base/supervise";
+import { resolveGlobalConfigHome } from "@themis/config/global-store";
 import { kernelEnv } from "./kernelenv.ts";
 
 declare const THEMIS_COMPILED: boolean | undefined;
@@ -43,8 +44,10 @@ export type RunOutcome =
   | { readonly kind: "closing" };
 
 export interface KernelRunnerOptions {
-  /** 仓库根目录（cwd 与 --repo 都用它）。 */
-  readonly repo: string;
+  /** 仓库根目录（全局模式下为 null）。 */
+  readonly repo: string | null;
+  /** 全局配置目录（repo 为 null 时使用）。 */
+  readonly configHome?: string | undefined;
   /** 可选内核命令前缀（仅测试覆盖用；缺省为编译态 [process.execPath] 或源码态 [process.execPath, cliMainTs]）。 */
   readonly commandPrefix?: readonly string[] | undefined;
   /** 同时在跑的上限（只给测试入口）。 */
@@ -120,7 +123,8 @@ export interface RunKernel {
 
 /** 内核子进程的执行器：一个服务一个实例（并发计数、队列、临时根目录、关停都在它身上）。 */
 export class KernelRunner implements RunKernel {
-  private readonly repo: string;
+  private readonly repo: string | null;
+  private readonly configHome: string;
   private readonly commandPrefix: readonly string[];
   private readonly maxConcurrent: number;
   private readonly maxQueue: number;
@@ -134,6 +138,8 @@ export class KernelRunner implements RunKernel {
 
   constructor(options: KernelRunnerOptions) {
     this.repo = options.repo;
+    this.configHome = options.configHome ?? resolveGlobalConfigHome();
+    if (this.repo === null) mkdirSync(this.configHome, { recursive: true });
     this.commandPrefix = options.commandPrefix ?? defaultKernelPrefix();
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
     this.maxQueue = Math.max(0, options.maxQueue ?? DEFAULT_MAX_QUEUE);
@@ -247,9 +253,21 @@ export class KernelRunner implements RunKernel {
     }, OUTPUT_POLL_MS);
     poll.unref?.();
     try {
-      const result = await runSupervised([...this.commandPrefix, "--repo", this.repo, ...entry.argv], {
-        cwd: this.repo,
-        env: kernelEnv(),
+      const cmdArgs =
+        this.repo !== null
+          ? [...this.commandPrefix, "--repo", this.repo, ...entry.argv]
+          : entry.argv[0] === "--version"
+            ? [...this.commandPrefix, ...entry.argv]
+            : [...this.commandPrefix, ...entry.argv, "--global"];
+      const cwd = this.repo ?? this.configHome;
+      const baseEnv = kernelEnv();
+      const env =
+        this.repo === null
+          ? [...baseEnv.filter(([k]) => k !== "THEMIS_CONFIG_HOME"), ["THEMIS_CONFIG_HOME", this.configHome] as const]
+          : baseEnv;
+      const result = await runSupervised(cmdArgs, {
+        cwd,
+        env,
         stdout: { path: stdoutPath, how: "create-new" },
         stderr: { path: stderrPath, how: "create-new" },
         timeout: entry.timeoutSeconds,

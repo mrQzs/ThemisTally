@@ -1,7 +1,7 @@
 // 决策端只读卡：夹具模式与真实模式都测真实读函数；假客户端只承接 GET。
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { getConfig, type ConfigData, type Envelope } from '../src/api';
 import { CONFIG_MOCK } from '../src/mock/config';
 import { DecisionsCard } from '../src/pages/readonly1/roles-DecisionsCard';
@@ -188,11 +188,12 @@ describe('决策端（JEV）只读卡', () => {
     expect(valueOf(second.container, '时限')).toBe('缺省');
   });
 
-  it('只读、卸载后回应不写状态，StrictMode 正常', async () => {
+  it('初始只读不写、仅含「更改…」按钮、卸载后回应不写状态，StrictMode 正常', async () => {
     const out = render(<DecisionsCard />);
     await answer('/api/v1/config', ok(READY));
     await answer('/api/v1/secrets', ok(secretRows('TYPESAFE_API_KEY', 'env')));
-    for (const selector of ['button', 'a', 'input', 'select', 'textarea', 'pre']) expect(out.container.querySelector(selector)).toBeNull();
+    expect(Array.from(out.container.querySelectorAll('button')).map((b) => text(b))).toEqual(['更改…']);
+    for (const selector of ['a', 'input', 'select', 'textarea', 'pre']) expect(out.container.querySelector(selector)).toBeNull();
     out.unmount();
     await answer('/api/v1/secrets', ok(secretRows('TYPESAFE_API_KEY', 'env')));
     expect(out.container.childElementCount).toBe(0);
@@ -200,6 +201,29 @@ describe('决策端（JEV）只读卡', () => {
     const strict = render(<StrictMode><DecisionsCard /></StrictMode>);
     await answer('/api/v1/config', ok(READY));
     expect(valueOf(strict.container, '模式')).toBe('off · 关闭：不调用决策模型。');
+  });
+
+  it('点击「更改…」通过两步确认写流程（config.decisions）更改决策端模式', async () => {
+    setLiveClientForTests(null);
+    const { container } = render(<DecisionsCard />);
+    await settle();
+    const editBtn = Array.from(container.querySelectorAll('button')).find((b) => text(b) === '更改…') as HTMLButtonElement;
+    expect(editBtn).toBeTruthy();
+    fireEvent.click(editBtn);
+    await settle();
+    const modal = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(text(modal.querySelector('.tt-dialog__title'))).toBe('更改决策端（JEV）模式');
+    const select = modal.querySelector('select') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: 'on' } });
+    const nextBtn = Array.from(modal.querySelectorAll('button')).find((b) => text(b) === '确认…') as HTMLButtonElement;
+    fireEvent.click(nextBtn);
+    await settle();
+    const confirmDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(text(confirmDlg.querySelector('.tt-dialog__title'))).toContain('更改决策端（JEV）模式为 on');
+    const finalConfirm = Array.from(confirmDlg.querySelectorAll('button')).find((b) => text(b) === '确认…') as HTMLButtonElement;
+    fireEvent.click(finalConfirm);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('夹具模式用 CONFIG_MOCK；getConfig 的 empty/error 分支与 command 正确', async () => {

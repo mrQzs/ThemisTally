@@ -156,7 +156,7 @@ describe('M2 control.db Appendix B, legacy import, recovery, and one-time ticket
     writeFileSync(join(mailboxDir, 'inbox', 'planner-opus', 'new', 'msg-legacy-1.md'), 'Legacy brief');
 
     const controlDb = ControlDb.open(join(repo, '.agent', 'control.db'));
-    expect(controlDb.db.pragma('user_version', { simple: true })).toBe(200);
+    expect(controlDb.db.pragma('user_version', { simple: true })).toBe(201);
     const tables = controlDb.db
       .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
       .all() as Array<{ name: string }>;
@@ -209,6 +209,8 @@ describe('M2 control.db Appendix B, legacy import, recovery, and one-time ticket
       expect(att?.slot_released).toBe(1);
       const task = controlDb.getTask('T001');
       expect(task?.status).toBe('READY');
+      expect(existsSync(join(repo, '.agent', 'broker', 'projections', 'state.json'))).toBe(true);
+      expect(existsSync(join(repo, '.agent', 'broker', 'projections', 'events.jsonl'))).toBe(true);
       expect(existsSync(join(repo, '.agent', 'mailbox', 'ledger', 'state.json'))).toBe(true);
       expect(existsSync(join(repo, '.agent', 'runs', 'T001', 'att_crashed', 'result.json'))).toBe(true);
     } finally {

@@ -37,7 +37,7 @@ export const ADAPTERS: Readonly<Record<string, AdapterSpec>> = {
 const ADAPTER_NAMES = Object.keys(ADAPTERS);
 export const HOST_ADAPTERS = ADAPTER_NAMES.filter((name) => ADAPTERS[name]?.host);
 const RUNTIME_KEYS = ["adapter"];
-const PROFILE_KEYS = ["runtime", "model", "options", "credential_env"];
+const PROFILE_KEYS = ["runtime", "model", "options", "credential_env", "account"];
 const PRESET_KEYS = ["description", "roles"];
 export const HUB_POST_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
   coordinator: ["quizs"],
@@ -48,9 +48,9 @@ export const HUB_POST_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
   exec: ["quizs"],
 };
 export const HUB_POSTS = Object.keys(HUB_POST_ADAPTERS);
-export const HUB_BINDING_KEYS = ["profile", "fallback"];
+export const HUB_BINDING_KEYS = ["profile", "fallback", "thinking"];
 /** kit_roles.HUB_SIDE_FIELDS：预览里岗位一侧的字段（模型配置 §3.4，r3 第 162 轮），另加 source 与替补。 */
-export const HUB_SIDE_FIELDS = ["profile", "runtime", "adapter", "provider", "model", "thinking"];
+export const HUB_SIDE_FIELDS = ["profile", "runtime", "adapter", "provider", "model", "thinking", "account"];
 
 export interface HubDefault {
   readonly adapter: string;
@@ -94,11 +94,11 @@ export const HUB_RECIPIENTS: readonly string[] = ["womovie-c8", "planner-opus", 
  * 名册的 allowed_rules 换掉同名的工具（规划端的 Bash 只许 npm view）。执行端的时限与工具由合同与调度器定，不列。
  */
 export const HUB_TURN_LIMITS: Readonly<Record<string, readonly [bigint, readonly string[]]>> = {
-  coordinator: [600n, ["read", "grep", "find", "ls"]],
-  planner: [2400n, ["Read", "Grep", "Glob", "Bash(npm view:*)"]],
-  contract: [2400n, ["read", "grep", "find", "ls"]],
-  gate: [2400n, ["read", "grep", "find", "ls", "edit", "write", "bash"]],
-  audit: [2400n, ["read", "grep", "find", "ls"]],
+  coordinator: [600n, ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]],
+  planner: [2400n, ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]],
+  contract: [2400n, ["fs_read", "fs_list", "fs_search", "fs_write", "fs_patch", "state_record", "mail_send"]],
+  gate: [2400n, ["fs_read", "fs_list", "fs_search", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"]],
+  audit: [2400n, ["fs_read", "fs_list", "fs_search", "fs_write", "state_record", "mail_send"]],
 };
 /** kit_roles.QUIZS_TURN_BUDGETS、QUIZS_VIEW_BUDGETS、QUIZS_VIEW_POSTS：绑在 quizs 上的岗位每回合的预算，读整棵仓库的合同端、审核端用大的一份。 */
 export const QUIZS_TURN_BUDGETS: readonly (readonly [string, bigint])[] = [
@@ -114,7 +114,7 @@ export const QUIZS_WORKTREE_BUDGETS: readonly (readonly [string, bigint])[] = [
 ];
 export const QUIZS_WORKTREE_POSTS = ["gate"];
 /** kit_roles.QUIZS_DRAFT_TOOLS（第 241 轮）：有原生组件时走工作区模式、另给这几样工具的岗位：合同端在 quizs 上另有 edit、write，只写合同草稿；预算照旧用读仓库的那一份。 */
-export const QUIZS_DRAFT_TOOLS: Readonly<Record<string, readonly string[]>> = { contract: ["edit", "write"] };
+export const QUIZS_DRAFT_TOOLS: Readonly<Record<string, readonly string[]>> = {};
 /** claude 的 --effort 取值（claude --help，2026-11-12 核对）。 */
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** pi_dispatch.FALLBACK_THINKING_LEVELS。 */
@@ -132,8 +132,14 @@ export function hasV3Keys(config: PyValue): boolean {
   return isDict(config) && V3_KEYS.some((key) => config.has(key));
 }
 
+export const ACCOUNT_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,95}$/u;
+
 export function idOk(value: PyValue | undefined): boolean {
   return typeof value === "string" && TASK_ID_RE.test(value);
+}
+
+export function accountIdOk(value: PyValue | undefined): boolean {
+  return typeof value === "string" && ACCOUNT_ID_RE.test(value);
 }
 
 export function extraKeys(obj: PyDict, allowed: readonly string[]): string[] {
@@ -221,6 +227,12 @@ function checkProfiles(config: PyDict): string[] {
     const names = spec.has("credential_env") ? spec.get("credential_env") : [];
     if (!Array.isArray(names) || names.some((name) => typeof name !== "string" || !ENV_NAME_RE.test(name))) {
       errors.push(`${where}.credential_env 必须是环境变量名的数组`);
+    }
+    if (spec.has("account")) {
+      const account = spec.get("account");
+      if (account !== null && !accountIdOk(account)) {
+        errors.push(`${where}.account：ID 不合法`);
+      }
     }
   }
   return errors;
@@ -319,7 +331,7 @@ function checkHubRoles(config: PyDict): string[] {
     if (unknown.length) errors.push(`${where} 有未知键：${unknown.join("、")}`);
     const allowed = HUB_POST_ADAPTERS[post] ?? [];
     const adapters = new Map<string, string | null>();
-    for (const field of HUB_BINDING_KEYS) {
+    for (const field of ["profile", "fallback"] as const) {
       if (field === "fallback" && !binding.has(field)) continue;
       const profile = binding.get(field);
       const spec = typeof profile === "string" ? profiles.get(profile) : undefined;
@@ -332,6 +344,9 @@ function checkHubRoles(config: PyDict): string[] {
       if (adapter !== null && !allowed.includes(adapter)) {
         errors.push(`${where}.${field} 的适配器 ${adapter} 不能用在 ${post} 岗位（允许：${allowed.join("、")}）`);
       }
+    }
+    if (binding.has("thinking") && binding.get("thinking") !== null && !among(binding.get("thinking"), THINKING_LEVELS)) {
+      errors.push(`${where}.thinking 必须是 ${THINKING_LEVELS.join("、")} 之一`);
     }
     if (adapters.has("fallback")) {
       errors.push(`${where}.fallback 已下线：所有岗位均直接使用 quizs`);
@@ -347,7 +362,7 @@ export function hubBinding(config: PyDict, post: string): PyDict | null {
   if (!isDict(binding)) return null;
   const listed = config.get("profiles");
   const profiles: PyDict = isDict(listed) ? listed : new Map();
-  const resolved = (profileId: PyValue | undefined): PyDict | null => {
+  const resolved = (profileId: PyValue | undefined, postThinking?: PyValue): PyDict | null => {
     const profile = typeof profileId === "string" ? profiles.get(profileId) : undefined;
     if (!isDict(profile)) return null;
     const modelValue = profile.get("model");
@@ -356,16 +371,26 @@ export function hubBinding(config: PyDict, post: string): PyDict | null {
     const options: PyDict = isDict(optionsValue) ? optionsValue : new Map();
     const runtimeValue = profile.get("runtime");
     const runtime = typeof runtimeValue === "string" ? runtimeValue : null;
+    const accountValue = profile.get("account");
+    const account = typeof accountValue === "string" ? accountValue : null;
+    const thinking =
+      typeof postThinking === "string"
+        ? postThinking
+        : options.has("thinking")
+          ? (options.get("thinking") ?? null)
+          : "high";
     return new Map<string, PyValue>([
       ["profile", profileId as string],
       ["runtime", runtime],
       ["adapter", adapterOf(config, runtime)],
       ["provider", model.get("provider") ?? null],
       ["model", model.get("id") ?? null],
-      ["thinking", options.has("thinking") ? (options.get("thinking") ?? null) : "high"],
+      ["thinking", thinking],
+      ["account", account],
     ]);
   };
-  const primary = resolved(binding.get("profile"));
+  const postThinking = binding.has("thinking") ? binding.get("thinking") : undefined;
+  const primary = resolved(binding.get("profile"), postThinking);
   if (primary === null) return null;
   primary.set("fallback", binding.has("fallback") ? resolved(binding.get("fallback")) : null);
   return primary;

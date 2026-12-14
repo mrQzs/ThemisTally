@@ -7,6 +7,8 @@
   },
   "dependencies": {
     "@themis/base": "workspace:*",
-    "@themis/contracts": "workspace:*"
+    "@themis/config": "workspace:*",
+    "@themis/contracts": "workspace:*",
+    "@themis/quizs-auth": "workspace:*"
   }
 }

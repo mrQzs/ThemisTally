@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "bun:test";
 
-import { ADAPTERS, HUB_DEFAULTS, HUB_POST_ADAPTERS } from "@themis/config/roles-check";
+import { ADAPTERS, HUB_DEFAULTS, HUB_POST_ADAPTERS, HUB_TURN_LIMITS } from "@themis/config/roles-check";
 import { ROSTER } from "@themis/hub/constants";
 
 const HERE = resolve(fileURLToPath(new URL(".", import.meta.url)));
@@ -18,7 +18,7 @@ const THEMIS_EXE = join(DIST_DIR, "themis.exe");
 const QUIZS_EXE = join(DIST_DIR, "quizs.exe");
 
 const BINARIES = ["themis.exe", "quizs.exe", "worktree-runner.exe", "worktree-fs.exe", "broker-pipe.exe"] as const;
-const V2_BROKER_TOOLS = new Set(["fs_read", "fs_list", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"]);
+const V2_BROKER_TOOLS = new Set(["fs_read", "fs_list", "fs_search", "fs_write", "fs_patch", "bash_exec", "state_record", "mail_send"]);
 
 const temps: string[] = [];
 
@@ -85,6 +85,8 @@ describe("M3/M4 integration: Quizs cutover & zero-pi / zero-Python invariants", 
       expect(spec).toBeDefined();
       expect(spec!.adapter).toBe("quizs");
       expect(spec!.tools?.length).toBeGreaterThan(0);
+      expect(spec!.tools).toContain("fs_search");
+      expect(spec!.tools).toEqual([...HUB_TURN_LIMITS[spec!.role]![1]]);
       for (const t of spec!.tools ?? []) {
         expect(V2_BROKER_TOOLS.has(t)).toBe(true);
       }

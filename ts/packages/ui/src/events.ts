@@ -43,7 +43,7 @@ interface Subscriber {
 }
 
 export interface EventHubOptions {
-  readonly repo: string;
+  readonly repo: string | null;
   readonly runner: RunKernel;
   /** stat 轮询间隔覆盖（只给测试入口）。 */
   readonly statIntervalMs?: number;
@@ -61,7 +61,7 @@ export interface EventHubOptions {
 
 /** SSE 广播中枢：起停、去抖、共享、序号、心跳、会话检查、连接上限与主动断开。 */
 export class EventHub {
-  private readonly repo: string;
+  private readonly repo: string | null;
   private readonly runner: RunKernel;
   private readonly statIntervalMs: number;
   private readonly debounceMs: number;
@@ -169,6 +169,20 @@ export class EventHub {
 
   /** 先记基线指纹（订阅当下的 runs 状态），再起第一次 status 出快照，然后按间隔轮询。 */
   private async startLoop(): Promise<void> {
+    if (this.repo === null) {
+      // 全局模式没有仓库 .agent/runs：不调 fingerprint，也不跑 status --json，直接推一份空快照并靠心跳保持空闲通道
+      this.push(
+        envelopeBody({
+          ok: true,
+          exitCode: 0,
+          data: [],
+          messages: [],
+          command: ["status", "--json"],
+          elapsedMs: 0,
+        }),
+      );
+      return;
+    }
     this.lastFingerprint = await fingerprint(this.repo);
     if (this.subs.size === 0) return;
     void this.runStatus();
@@ -177,13 +191,14 @@ export class EventHub {
 
   /** 排下一轮 stat（setTimeout 链，各轮不重叠）。 */
   private scheduleTick(): void {
-    if (this.statTimer !== null) return;
+    if (this.statTimer !== null || this.repo === null) return;
+    const repo = this.repo;
     const tick = async (): Promise<void> => {
       if (this.subs.size === 0) {
         this.statTimer = null;
         return;
       }
-      const current = await fingerprint(this.repo);
+      const current = await fingerprint(repo);
       if (this.subs.size === 0) {
         this.statTimer = null;
         return;

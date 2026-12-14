@@ -6,7 +6,8 @@
 // 经 ThemePrefProvider 交给设置页。外观由桌面外壳保存：服务窗口经宿主、外壳页经桥；启动时同步读一次当前值，
 // 之后跟着外观广播变；标题栏的主题菜单按宿主 → 桥 → 内存三档保存。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { getMeta, getMetaNow, getStatus, type MetaData } from './api';
+import { getAppContext, getMeta, getMetaNow, getStatus, type AppContextData, type MetaData } from './api';
+import { Button } from './components';
 import { TABS } from './shell/routes';
 import { useHashRoute } from './shell/router';
 import { installShortcuts } from './shell/shortcuts';
@@ -23,6 +24,7 @@ import { ShellWindow, useShellWindowRoute } from './shellpages/ShellWindow';
 import { ThemePrefProvider } from './shellpages/themePref';
 import { shellAppearanceNow, shellBridgeInstance, shellOnAppearance } from './shellpages/shellBridge';
 import { hostGetAppearance, hostOnAppearance, hostSaveTheme } from './live/hostSettings';
+import { hostAddRepo, hostHasRepoOps } from './live/hostRepos';
 import { startAttemptNotices } from './live/attemptNotices';
 import { liveEvents } from './live/events';
 
@@ -137,6 +139,14 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   const { route, navigate } = useHashRoute();
   const { live, state } = useShellConnection();
   const [meta, setMeta] = useState<MetaData>(() => (live ? PLACEHOLDER_META : getMetaNow()));
+  const [appContext, setAppContext] = useState<AppContextData | null>(() => {
+    if (!live && typeof window !== 'undefined' && (/[?&]global=1\b/.test(window.location.hash) || /[?&]global=1\b/.test(window.location.search))) {
+      return { mode: 'global', repo_root: null, config_home: '/mock/.themistally', bound: false, global_has_customizations: true };
+    }
+    return null;
+  });
+  const [bindBusy, setBindBusy] = useState(false);
+  const [bindNotice, setBindNotice] = useState<string | null>(null);
   const [counts, setCounts] = useState<StatusCounts | null>(null);
   const [page, setPage] = useState<PageReport>({ phase: 'loading', at: null });
   // 快捷键说明框（? 打开、Esc 或关闭钮关掉）：与 tt-app 并列的兄弟节点，模态框开着时快捷键一律不拦。
@@ -173,6 +183,17 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
     };
   }, [live]);
 
+  useEffect(() => {
+    if (!live) return;
+    let alive = true;
+    getAppContext().then((env) => {
+      if (alive && env.ok && env.data) setAppContext(env.data);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [live, route.query]);
+
   // 外壳级 getStatus 计数；随 ?mock= 变化重取，未读到显示 —。
   useEffect(() => {
     let alive = true;
@@ -206,10 +227,50 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   useEffect(() => startAttemptNotices(), []);
 
   const offline = state === 'disconnected';
+  const isGlobalMode = appContext?.mode === 'global';
+  const displayRepoName = isGlobalMode ? '全局配置模式' : meta.repo_name;
   const routeKey = `${route.pageId}|${route.segments.join('/')}|${route.query}`;
+
+  const onBindRepoFromGlobal = useCallback(async () => {
+    if (!hostHasRepoOps()) {
+      setBindNotice('当前处于浏览器或测试环境，请在桌面端窗口中绑定仓库');
+      return;
+    }
+    setBindBusy(true);
+    setBindNotice(null);
+    try {
+      const res = await hostAddRepo();
+      if (!res.ok && res.reason !== 'cancelled') {
+        setBindNotice(`绑定仓库未完成：${res.reason}`);
+      }
+    } finally {
+      setBindBusy(false);
+    }
+  }, []);
 
   const renderPage = () => {
     if (route.pageId === 'showcase') return <ShowcasePage />;
+    if (isGlobalMode && (route.pageId === 'tasks' || route.pageId === 'hub')) {
+      return (
+        <section className="tt-global-gate" aria-label="需要绑定仓库">
+          <h2>当前处于全局配置模式</h2>
+          <p className="tt-global-gate__desc">
+            任务执行与七端 Hub 需要先绑定一个 Git 仓库。您可以继续在「角色与模型」「凭据与账号」中配置订阅账号、Profile 和角色匹配，或立即绑定仓库并应用当前全局配置。
+          </p>
+          <div className="tt-global-gate__actions">
+            <Button variant="primary" size="md" disabled={bindBusy} onClick={onBindRepoFromGlobal}>
+              {bindBusy ? '正在绑定…' : '绑定仓库并应用当前配置'}
+            </Button>
+            <Button variant="secondary" size="md" onClick={() => navigate('/roles')}>
+              前往角色与模型
+            </Button>
+            <Button variant="ghost" size="md" onClick={() => navigate('/secrets')}>
+              前往账号与凭据
+            </Button>
+          </div>
+        </section>
+      );
+    }
     const tab = TABS.find((t) => t.id === route.pageId) ?? TABS[0];
     return <tab.Page />;
   };
@@ -217,14 +278,27 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
   return (
     <ShellStatusProvider value={setPage}>
       <div className="tt-app tt-shell">
-        <TitleBar theme={theme} onThemeChange={changeTheme} repoName={meta.repo_name} />
+        <TitleBar theme={theme} onThemeChange={changeTheme} repoName={displayRepoName} />
+        {isGlobalMode && (
+          <div className="tt-global-banner" role="region" aria-label="全局配置模式提示">
+            <span className="tt-global-banner__text">
+              全局配置模式（未绑定仓库）· 账号、模型 Profile 与角色配置将保存至用户全局目录
+            </span>
+            <div className="tt-global-banner__actions">
+              {bindNotice && <span className="tt-global-banner__notice">{bindNotice}</span>}
+              <Button variant="primary" size="sm" disabled={bindBusy} onClick={onBindRepoFromGlobal}>
+                {bindBusy ? '正在绑定…' : '绑定仓库并应用当前配置'}
+              </Button>
+            </div>
+          </div>
+        )}
         <TabBar
           route={route}
           navigate={navigate}
           counts={counts}
           page={page}
           kitVersion={meta.kit_version}
-          repoName={meta.repo_name}
+          repoName={displayRepoName}
           offline={offline}
         />
         <main className="tt-shell__content tt-content" key={routeKey}>

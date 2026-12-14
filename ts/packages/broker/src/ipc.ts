@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { parseJson } from '@themis/base/jcs';
 import { V2_IPC_FRAME_MAX_BYTES } from '@themis/contracts/quizs/v2-launch-manifest';
 
@@ -464,6 +465,49 @@ async function createPosixPeerVerifier(): Promise<PosixPeerVerifier | null> {
   }
 }
 
+export const POSIX_SUN_PATH_SAFE_MAX_BYTES = 96;
+
+export function resolvePosixSocketPath(stateDir: string, attemptId: string, tmpBase?: string): string {
+  const sockDir = join(stateDir, 'sockets');
+  const safeAttempt = attemptId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 48);
+  const suffix = randomBytes(4).toString('hex');
+  const primary = join(sockDir, `${safeAttempt}-${suffix}.sock`);
+  if (Buffer.byteLength(primary, 'utf8') <= POSIX_SUN_PATH_SAFE_MAX_BYTES) {
+    mkdirSync(sockDir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(sockDir, 0o700);
+    } catch {
+      // ignore on unsupported fs
+    }
+    return primary;
+  }
+
+  const hash = createHash('sha256').update(`${stateDir}\0${attemptId}`).digest('hex').slice(0, 12);
+  const shortName = `${hash}-${suffix}.sock`;
+  const preferredBase = tmpBase ?? tmpdir();
+  const baseDir =
+    Buffer.byteLength(join(preferredBase, 'tb-XXXXXX', shortName), 'utf8') > POSIX_SUN_PATH_SAFE_MAX_BYTES &&
+    process.platform !== 'win32'
+      ? '/tmp'
+      : preferredBase;
+  mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+  const targetDir = mkdtempSync(join(baseDir, 'tb-'));
+  try {
+    chmodSync(targetDir, 0o700);
+  } catch {
+    // ignore on unsupported fs
+  }
+  const st = lstatSync(targetDir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Refusing unsafe POSIX socket directory: ${targetDir}`);
+  }
+  const finalName =
+    Buffer.byteLength(join(targetDir, shortName), 'utf8') > POSIX_SUN_PATH_SAFE_MAX_BYTES
+      ? `${hash.slice(0, 8)}-${suffix}.sock`
+      : shortName;
+  return join(targetDir, finalName);
+}
+
 export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
   readonly pipePath: string;
   readonly #handler: RpcMethodHandler;
@@ -475,10 +519,7 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
   #closed = false;
 
   constructor(options: { stateDir: string; attemptId: string; handler: RpcMethodHandler }) {
-    const sockDir = join(options.stateDir, 'sockets');
-    mkdirSync(sockDir, { recursive: true, mode: 0o700 });
-    const safeAttempt = options.attemptId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 48);
-    this.pipePath = join(sockDir, `${safeAttempt}-${randomBytes(4).toString('hex')}.sock`);
+    this.pipePath = resolvePosixSocketPath(options.stateDir, options.attemptId);
     this.#handler = options.handler;
   }
 

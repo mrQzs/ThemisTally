@@ -180,7 +180,7 @@ export default function TasksPage() {
       description="每个任务由多个版本的合同组成，每个版本可以有多个 attempt"
       load={loadStatus}
       isEmpty={isStatusEmpty}
-      empty={{ title: '还没有 attempt', description: '在规划端用 /dispatch-pi 派遣第一个任务' }}
+      empty={{ title: '还没有 attempt', description: '可在「七端与信箱」新建主任务并启动 Hub 调度，或使用 themis CLI 派遣第一个任务' }}
     >
       {(rows) => (
         <TaskListLive rows={rows} view={view} patchAddress={patchAddress} navigate={navigate} />

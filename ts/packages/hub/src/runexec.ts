@@ -35,7 +35,7 @@ import { ENV_FAILED_REASON } from "@themis/dispatcher/prepare";
 import { Repo } from "@themis/dispatcher/repo";
 import { getState } from "@themis/dispatcher/status";
 import { type ContractDeps, REAL_DEPS, bumpContractVersion, setContractBase, syncExecutorLine } from "./accept.ts";
-import { DECISIONS_KEY_ENV, EXIT_BLOCKED, KERNEL, OWNER, QUIZS_OUTPUT_CUT, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS } from "./constants.ts";
+import { DECISIONS_KEY_ENV, EXIT_BLOCKED, KERNEL, OWNER, QUIZS_OUTPUT_CUT, THEMIS_DECISIONS_KEY_ENV, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS } from "./constants.ts";
 import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
@@ -46,7 +46,7 @@ import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
 import { LaneBusy, checkMismatches, checkedInLane, checksSeconds, regressionFloors, withHeavyLane } from "./heavy.ts";
 import { TEMPLATE_DIR, git } from "./kernel.ts";
 import { DirLock, type Hub, type HubState, holdLetters } from "./mailbox.ts";
-import { relativeTo } from "./taskstate.ts";
+import { jevModeOf, relativeTo, tierOf } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -334,9 +334,13 @@ export async function startRework(hub: Hub, ts: PyDict, previous: string, why: P
     const [code, out] = await deps.runPd(hub, ["verdict", previous, "--verdict", "REVISE", "--class", failure, "--review", review]);
     if (code !== 0) return `verdict REVISE 被调度器拒绝：${LF}${tail(out, 15n)}`;
   }
-  const base = attemptBase(ts, previous);
+  const oracleSha = pyGet(pyItem(ts, "oracle"), "sha");
+  const base = tierOf(ts) === "L1" && !pyTruthy(oracleSha)
+    ? (pyGet(loads(readText(purePathStr(previous, "meta.json")) || "{}"), "base_sha") || pyItem(ts, "base_head"))
+    : attemptBase(ts, previous);
   // 退出码 1 才是“不是祖先”；提交不存在等错误（128）照旧走 branch --rework，由调度器报错
-  const rebuilt = runGit(["merge-base", "--is-ancestor", argText(pyItem(pyItem(ts, "oracle"), "sha")), argText(base)], hub.repo, "ignore").status === 1;
+  const rebuilt = pyTruthy(oracleSha)
+    && runGit(["merge-base", "--is-ancestor", argText(oracleSha), argText(base)], hub.repo, "ignore").status === 1;
   let sha: string;
   if (rebuilt) {
     const [made, problem] = await rebaseCandidate(hub, ts, previous, base as string, deps);
@@ -609,7 +613,10 @@ export function attemptContract(runDir: string): PyDict | null {
 export async function runContractChecks(hub: Hub, path: string, setup: readonly PyValue[], checks: readonly PyValue[]): Promise<PyDict[]> {
   const config = configWithBytes(new Repo(hub.repo))[0];
   const [env] = childEnv(config);
-  for (const name of [...env.keys()]) if (name.toUpperCase() === DECISIONS_KEY_ENV) env.delete(name);
+  for (const name of [...env.keys()]) {
+    const upper = name.toUpperCase();
+    if (upper === DECISIONS_KEY_ENV || upper === THEMIS_DECISIONS_KEY_ENV) env.delete(name);
+  }
   const grace = pyFloatOf(pyGet(config, "kill_grace_seconds", 15n));
   const results: PyDict[] = [];
   const dir = mkdtempSync(join(tmpdir(), "themis-checks-"));
@@ -648,7 +655,9 @@ export function checksLog(results: readonly PyValue[]): string {
 export function reworkAddedFiles(hub: Hub, ts: PyDict): PyValue {
   const chain = or(pyGet(ts, "rework_chain"), []);
   if (!pyTruthy(chain)) return [];
-  const out = git(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", argText(pyItem(pyItem(ts, "oracle"), "sha")),
+  const oracleSha = pyGet(pyItem(ts, "oracle"), "sha");
+  const baseRef = pyTruthy(oracleSha) ? oracleSha : pyItem(ts, "base_head");
+  const out = git(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", argText(baseRef),
     argText(pyItem(pyIndexAt(chain, -1), "commit"))], hub.repo);
   return out.split(String.fromCharCode(0)).filter((path) => path);
 }
@@ -839,8 +848,13 @@ export function writeReview(hub: Hub, ts: PyDict, runDir: string, verdict: strin
     auditReport = readText(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-7-audit-post`), "report.md"));
   }
   const gate = pyItem(ts, "gate_post");
+  const isL1 = tierOf(ts) === "L1";
+  const oracleSha = pyGet(pyItem(ts, "oracle"), "sha");
+  const reviewBase = isL1 && !pyTruthy(oracleSha)
+    ? (pyGet(loads(readText(purePathStr(runDir, "meta.json")) || "{}"), "base_sha") || pyItem(ts, "base_head"))
+    : attemptBase(ts, runDir);
   const body = [`# 复审记录：${pyStrValue(pyItem(ts, "contract_task"))} ${purePathName(runDir)}（七端信箱 hub）`, ""];
-  body.push(`- 合同：${pyStrValue(pyItem(pyItem(ts, "contract"), "key"))}（base ${pyStrValue(attemptBase(ts, runDir))}）`);
+  body.push(`- 合同：${pyStrValue(pyItem(pyItem(ts, "contract"), "key"))}（base ${pyStrValue(reviewBase)}）`);
   body.push(`- 内核 check --fresh：退出码 ${pyStrValue(pyGet(pyItem(ts, "exec"), "check_exit"))}；范围违规 ${pyStrValue(pyGet(pyItem(ts, "exec"), "scope_violations"))}`);
   const recheck = pyGet(pyItem(ts, "exec"), "recheck");
   if (pyTruthy(recheck)) { // 第 232 轮（候选 #107）：执行阶段用的是热修补之后复检过的候选，没有重派
@@ -848,8 +862,12 @@ export function writeReview(hub: Hub, ts: PyDict, runDir: string, verdict: strin
       + `（${pyJoin("、", or(pyGet(recheck, "checks"), []))}）全部通过；全文在 ${pyStrValue(pyGet(recheck, "log"))}`);
   }
   body.push(`- 战后门禁：白盒测试退出码 ${pyStrValue(pyGet(gate, "whitebox_exit"))}；变异检查退出码 ${pyStrValue(pyGet(gate, "mutate_exit"))}`);
-  const jevStatus = (stage: string): string => pyStrValue(pyGet(or(pyGet(pyItem(ts, "jev"), stage), new Map()), "status"));
-  body.push(`- JEV：一审前 ${jevStatus("3j-jev")}；终审前 ${jevStatus("6j-jev")}`);
+  if (isL1) {
+    body.push("- 档位：L1（轻量模式，跳过规划、战前门禁、一审与 JEV）");
+  } else {
+    const jevStatus = (stage: string): string => pyStrValue(pyGet(or(pyGet(pyItem(ts, "jev"), stage), new Map()), "status"));
+    body.push(`- JEV：一审前 ${jevStatus("3j-jev")}；终审前 ${jevStatus("6j-jev")}`);
+  }
   body.push(reviewer, "", "## 终审报告", "", pyStrip(auditReport) || "（终审报告为空）", "", `Verdict: ${verdict}`, "");
   if (existsSync(reviewPath)) reviewPath = purePathStr(reviewDir, `${purePathName(runDir)}-hub-${utcCompact()}.md`);
   writeText(reviewPath, body.join(LF), false);
@@ -898,16 +916,33 @@ export function loadContractScreen(): PyValue {
   return batteryDict(battery);
 }
 
-/** JEV 端：取被评对象那封信正文的四个字段，用题库调用决策 API（shadow 语义：只给审核端参考）。 */
+/** IT-06：判断单条 JEV 回答是否达到 action 级拦截阈值（noul >= action 或 score >= severity_action）。 */
+function isJevActionFlag(answer: PyValue, thresholds: PyValue): boolean {
+  if (pyGet(answer, "type") === "noul") {
+    return pyFloatOf(pyGet(answer, "noul", 0.0)) >= pyFloatOf(pyGet(thresholds, "action", 2n));
+  }
+  if (pyGet(answer, "type") === "score") {
+    return pyFloatOf(pyGet(answer, "score", 0.0)) >= pyFloatOf(pyGet(thresholds, "severity_action", 99n));
+  }
+  return false;
+}
+
+const JEV_CONTEXT_CHARS = 8000;
+
+/** JEV 端：取被评对象信件与更完整的合同/目标/差异上下文调用决策 API（支持 off | advisory | gating）。 */
 export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDeps = REAL_EXEC_DEPS): Promise<PyDict> {
+  const jevMode = jevModeOf(ts);
   const subject = or(pyGet(pyItem(pyItem(ts, "stages"), suffix === "3j-jev" ? "2-contract" : "5-exec"), "fields"), new Map());
   const summary = new Map<string, PyValue>(["摘要", "验证", "偏离", "需协调人决定"].map((key) => [key, pyGet(subject, key, "")]));
   let contract: PyValue = new Map();
   let goal = "";
+  let contractMd = "";
   try {
     const [mdPath, jsonPath] = contractPaths(hub, ts);
+    const mdText = readText(mdPath);
     contract = loads(readText(jsonPath));
-    goal = codePoints(pyStrip(mdSection(readText(mdPath), "Goal") ?? "")).slice(0, 4000).join("");
+    goal = codePoints(pyStrip(mdSection(mdText, "Goal") ?? "")).slice(0, JEV_CONTEXT_CHARS).join("");
+    contractMd = codePoints(pyStrip(mdText)).slice(0, JEV_CONTEXT_CHARS).join("");
   } catch (error) {
     if (!pyCaught(error, ["ValueError", "KeyError"])) throw error;
   }
@@ -915,18 +950,24 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
   let state: PyDict;
   if (suffix === "3j-jev") {
     battery = loadContractScreen();
-    const planReport = codePoints(readText(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-1-plan`), "report.md"))).slice(0, 4000).join("");
-    state = new Map<string, PyValue>([["planned_goal", planReport], ["contract_summary", summary], ["contract_scope", pyGet(contract, "scope")],
-      ["definition_of_done", pyGet(contract, "definition_of_done")]]);
+    const planReport = codePoints(readText(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-1-plan`), "report.md"))).slice(0, JEV_CONTEXT_CHARS).join("");
+    state = new Map<string, PyValue>([["planned_goal", planReport], ["contract_goal", goal ? goal : pyGet(contract, "title")],
+      ["contract_summary", summary], ["contract_scope", pyGet(contract, "scope")], ["definition_of_done", pyGet(contract, "definition_of_done")],
+      ...(contractMd ? [["contract_markdown", contractMd] as [string, PyValue]] : [])]);
   } else {
     battery = pyItem(await deps.loadLockedBatteries(purePathStr(hub.repo, "plugins", "decisions")), "report-screen");
     const runDir = purePathStr(argText(pyItem(pyItem(ts, "exec"), "run_dir")));
     const report = loads(readText(purePathStr(runDir, "executor-report.json")) || "{}");
     const scope = loads(readText(purePathStr(runDir, "scope.json")) || "{}");
     const observed = loads(readText(purePathStr(runDir, "observations.json")) || "{}");
+    const execSummaryMd = codePoints(pyStrip(readText(purePathStr(runDir, "summary.md")))).slice(0, JEV_CONTEXT_CHARS).join("");
+    const diffExcerpt = codePoints(pyStrip(readText(purePathStr(runDir, "candidate.patch")))).slice(0, JEV_CONTEXT_CHARS).join("");
     // 客观指纹与执行端的自述放在一起；目标取合同的 Goal 一节（第 12 轮）
     state = new Map<string, PyValue>([
       ["contract_goal", goal ? goal : pyGet(contract, "title")], ["contract_scope", pyGet(contract, "scope")], ["definition_of_done", pyGet(contract, "definition_of_done")],
+      ...(contractMd ? [["contract_markdown", contractMd] as [string, PyValue]] : []),
+      ...(execSummaryMd ? [["exec_summary", execSummaryMd] as [string, PyValue]] : []),
+      ...(diffExcerpt ? [["diff_summary", diffExcerpt] as [string, PyValue]] : []),
       ["executor_report", new Map<string, PyValue>([["text", dumps(summary, { ensureAscii: false })],
         ["contract_conflicts", BigInt(pyLenValue(or(pyGet(report, "contract_conflicts"), [])))],
         ["unresolved_questions", BigInt(pyLenValue(or(pyGet(report, "unresolved_questions"), [])))]])],
@@ -937,35 +978,45 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     ]);
   }
   const settings = settingsFromConfig(new Map()); // decisions.Settings() 的缺省值
-  settings.mode = "shadow";
-  settings.configured_mode = "shadow";
+  settings.mode = jevMode === "gating" ? "on" : "shadow";
+  settings.configured_mode = settings.mode;
   settings.reason = "hub";
   settings.points = [pyItem(battery, "id") as string];
   const result = await deps.ask(settings, purePathStr(hub.root, "ledger", "decisions.jsonl"), battery, state,
     new Map<string, PyValue>([["task", pyItem(ts, "task")], ["stage", suffix]]));
   const lines: string[] = [];
+  const flaggedAction: string[] = [];
   const questions = or(pyGet(battery, "questions"), new Map());
+  const thresholds = or(pyGet(battery, "thresholds"), new Map());
   const answers = or(pyGet(result, "answers"), new Map()) as PyDict;
   for (const name of ([...answers.keys()] as string[]).sort(cmpCodePoints)) {
     const answer = answers.get(name) as PyValue;
     const [text, confidence] = answerValue(answer);
     const question = or(pyGet(questions, name), new Map());
     const label = pyGet(or(pyGet(battery, "labels"), new Map()), name, name);
-    lines.push(`${pyStrValue(label)}：${text}（置信 ${pyFixed(confidence, 2)}）${jevFlag(answer, question, or(pyGet(battery, "thresholds"), new Map()))}`);
+    const flag = jevFlag(answer, question, thresholds);
+    if (isJevActionFlag(answer, thresholds)) flaggedAction.push(`${pyStrValue(label)}（${name}）`);
+    lines.push(`${pyStrValue(label)}：${text}（置信 ${pyFixed(confidence, 2)}）${flag}`);
   }
+  const gatedBlocked = jevMode === "gating" && pyItem(result, "status") === "answered" && flaggedAction.length > 0;
   const record = new Map<string, PyValue>([["status", pyItem(result, "status")], ["reason", pyGet(result, "reason")], ["answers", pyGet(result, "answers")],
-    ["battery", pyItem(battery, "id")], ["battery_version", pyItem(battery, "version")], ["at", utcNow()]]);
+    ["battery", pyItem(battery, "id")], ["battery_version", pyItem(battery, "version")], ["at", utcNow()],
+    ["mode", jevMode], ["action_flags", flaggedAction], ["gated_blocked", gatedBlocked]]);
   dict(pyItem(ts, "jev")).set(suffix, record);
   const reportMd = `# JEV 判断（${suffix}）${LF}${LF}- 题库：${pyStrValue(pyItem(battery, "id"))} ${pyStrValue(pyItem(battery, "version"))}${LF}`
+    + `- 模式：${jevMode}${gatedBlocked ? "（已拦截进入审核）" : ""}${LF}`
     + `- 结果：${pyStrValue(pyItem(result, "status"))} ${pyStrValue(or(pyGet(result, "reason"), ""))}${LF}${LF}`
     + `${lines.map((line) => `- ${line}`).join(LF) || "- （无意见）"}${LF}`;
   writeTextAtomic(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-${suffix}`), "report.md"), reportMd);
   await reportJevStuck(hub);
   const verdict = lines.length ? lines.join("；") : `无意见（${pyStrValue(or(pyGet(result, "reason"), pyItem(result, "status")))}）`;
+  const decisionLine = gatedBlocked
+    ? `JEV（gating 模式）拦下：以下条目触发 action 阈值（${flaggedAction.join("、")}），请协调人安排返工或由站主决定`
+    : "无（JEV 只是参考，门禁不读）";
   return new Map<string, PyValue>([
     ["摘要", codePoints(`JEV（${pyStrValue(pyItem(battery, "id"))}）：${verdict}`).slice(0, 600).join("")], ["提交", "无"],
     ["验证", `决策 API ${pyStrValue(pyItem(result, "status"))}，${pyStrValue(pyGet(result, "latency_ms"))} ms`], ["偏离", "无"],
-    ["需协调人决定", "无（JEV 只是参考，门禁不读）"], ["证据", `.agent/mailbox/tasks/${pyStrValue(pyItem(ts, "task"))}-${suffix}/report.md`],
+    ["需协调人决定", decisionLine], ["证据", `.agent/mailbox/tasks/${pyStrValue(pyItem(ts, "task"))}-${suffix}/report.md`],
   ]);
 }
 

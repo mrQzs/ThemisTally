@@ -22,6 +22,12 @@ import { FakeProvider } from '@themis/quizs-providers/fake';
 import { LoopbackSseProvider } from '@themis/quizs-providers/loopback-sse';
 import type { LivePlan } from '@themis/quizs-providers/live-plan';
 import { LiveProvider } from '@themis/quizs-providers/stepfun-provider';
+import {
+  isSubscriptionProviderId,
+  SubscriptionProvider,
+  subscriptionRouteByEndpoint,
+  type SubscriptionProviderId,
+} from '@themis/quizs-providers/subscription-routes';
 import { v2ToolDefinitionsForManifest } from '@themis/quizs-tools/v2-tools';
 import { EXIT_TRAP_PROMPT, mapErrorToNormalizedExitCode, MAX_EXIT_TRAP_RETRIES } from './exit-trap.ts';
 import { BrokerIpcClient, IpcRpcError } from './ipc-client.ts';
@@ -151,6 +157,41 @@ async function querySelfStartId(): Promise<string> {
   return `${process.pid}:${Date.now()}`;
 }
 
+function subscriptionContextFromEnvelope(envelope: V2LaunchEnvelope): {
+  isSubscription: boolean;
+  providerId?: SubscriptionProviderId;
+  accountId?: string;
+} {
+  const bundle = envelope.provider_bundle;
+  const plan = bundle.live_plan as Record<string, unknown> | undefined;
+  const profile = bundle.provider_profile as Record<string, unknown> | undefined;
+  const credRef = typeof plan?.['credential_ref'] === 'string' ? plan['credential_ref'] : undefined;
+  const isSubscription =
+    bundle.mode === 'subscription' ||
+    bundle.subscription_mode === true ||
+    (credRef !== undefined && credRef.startsWith('quizs:account:'));
+  if (!isSubscription) {
+    return { isSubscription: false };
+  }
+  const accountId =
+    bundle.account_id ??
+    (credRef && credRef.startsWith('quizs:account:') ? credRef.slice('quizs:account:'.length) : undefined);
+  const rawProfileId = typeof profile?.['id'] === 'string' ? profile['id'] : undefined;
+  const endpointRoute =
+    typeof plan?.['endpoint'] === 'string' ? subscriptionRouteByEndpoint(plan['endpoint']) : undefined;
+  const providerId: SubscriptionProviderId | undefined =
+    rawProfileId && isSubscriptionProviderId(rawProfileId)
+      ? rawProfileId
+      : isSubscriptionProviderId(envelope.manifest.provider_ref)
+        ? envelope.manifest.provider_ref
+        : endpointRoute?.provider;
+  return {
+    isSubscription: true,
+    ...(providerId ? { providerId } : {}),
+    ...(accountId ? { accountId } : {}),
+  };
+}
+
 async function openProviderFromBundle(
   envelope: V2LaunchEnvelope,
   secrets: SecretGuard,
@@ -173,6 +214,26 @@ async function openProviderFromBundle(
       provider: new LoopbackSseProvider({ endpoint: bundle.loopback_endpoint, testMode: true }),
       closeProvider: () => {},
     };
+  }
+  const subCtx = subscriptionContextFromEnvelope(envelope);
+  if (subCtx.isSubscription) {
+    if (!subCtx.providerId || !subCtx.accountId) {
+      throw new QuizsError('USAGE', 'Subscription provider_bundle requires subscription provider and account_id', 2);
+    }
+    const sub = await SubscriptionProvider.open({
+      provider: subCtx.providerId,
+      accountId: subCtx.accountId,
+      model: envelope.manifest.model_id,
+      stateDirectory: bundle.provider_state_dir,
+      guard: secrets,
+      ...(bundle.loopback_endpoint !== undefined ? { loopbackEndpoint: bundle.loopback_endpoint } : {}),
+      ...(bundle.test_mode !== undefined ? { testMode: bundle.test_mode } : {}),
+      ...(bundle.provider_profile !== undefined
+        ? { profile: bundle.provider_profile as unknown as ProviderProfile }
+        : {}),
+      ...(bundle.live_plan !== undefined ? { plan: bundle.live_plan as unknown as Partial<LivePlan> } : {}),
+    });
+    return { provider: sub, closeProvider: () => sub.close() };
   }
   const plan = bundle.live_plan as unknown as LivePlan | undefined;
   const profile = bundle.provider_profile as unknown as ProviderProfile | undefined;
@@ -331,7 +392,12 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
       const opened = await openProviderFromBundle(envelope, secrets);
       const provider = opened.provider;
       closeProvider = opened.closeProvider;
-      if (envelope.provider_bundle.provider_state_dir && envelope.provider_bundle.live_plan) {
+      if (
+        envelope.provider_bundle.provider_state_dir &&
+        (envelope.provider_bundle.live_plan ||
+          envelope.provider_bundle.subscription_mode ||
+          envelope.provider_bundle.mode === 'subscription')
+      ) {
         permitStore = new ProviderPermitStore(envelope.provider_bundle.provider_state_dir);
       }
 
@@ -396,10 +462,16 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
       const baseOutputLimitBytes = provider.profile.test_only
         ? Math.min(4 * 1024 * 1024, 1024 * 1024)
         : Math.min(8 * 1024 * 1024, manifest.limits.output_budget_tokens * 512);
+      const rawPlanMaxResp = (envelope.provider_bundle.live_plan as Record<string, unknown> | undefined)?.['max_response_bytes'];
       const outputLimitBytes =
         provider instanceof LiveProvider
           ? Math.min(baseOutputLimitBytes, provider.plan.max_response_bytes)
-          : baseOutputLimitBytes;
+          : provider instanceof SubscriptionProvider &&
+              typeof rawPlanMaxResp === 'number' &&
+              Number.isSafeInteger(rawPlanMaxResp) &&
+              rawPlanMaxResp >= 1
+            ? Math.min(baseOutputLimitBytes, rawPlanMaxResp)
+            : baseOutputLimitBytes;
 
       let denials = 0;
       let exitTrapRetries = 0;
@@ -440,11 +512,25 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
 
         let response: ProviderResponse;
         if (permitStore) {
-          const permitScope = providerPermitScope(provider.profile);
+          const permitAccountId =
+            provider instanceof SubscriptionProvider
+              ? provider.accountId
+              : envelope.provider_bundle.account_id;
+          const permitScope = providerPermitScope({
+            id: provider.profile.id,
+            concurrency_scope: provider.profile.concurrency_scope,
+            ...(permitAccountId ? { account_id: permitAccountId } : {}),
+          });
           const queueController = new AbortController();
-          const queueTimer =
+          const queueTimeoutMs =
             provider instanceof LiveProvider
-              ? setTimeout(() => queueController.abort(), provider.plan.queue_timeout_ms)
+              ? provider.plan.queue_timeout_ms
+              : provider instanceof SubscriptionProvider
+                ? provider.queueTimeoutMs
+                : null;
+          const queueTimer =
+            queueTimeoutMs !== null
+              ? setTimeout(() => queueController.abort(), queueTimeoutMs)
               : null;
           let permit: Permit | null = null;
           try {
@@ -571,6 +657,15 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
 
         // INV-09 Complete-Response Barrier: never execute incomplete responses or MAX_TOKENS truncated tool calls
         if (response.complete === false) {
+          await writeTelemetryLine(
+            {
+              type: 'format_rejected',
+              reason: 'RESPONSE_INCOMPLETE',
+              tool: response.tool_calls?.[0]?.name ?? null,
+              has_tool_calls: (response.tool_calls?.length ?? 0) > 0,
+            },
+            secrets,
+          );
           if ((response.tool_calls?.length ?? 0) > 0) {
             snapshot.messages.push({
               role: 'user',
@@ -678,6 +773,25 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
         }
 
         if (calls.length > 32) {
+          const firstTool = calls[0]?.name ?? 'batch';
+          await writeTelemetryLine(
+            {
+              type: 'tool_batch_rejected',
+              reason: 'BATCH_TOO_LARGE',
+              tool: firstTool,
+              call_count: calls.length,
+            },
+            secrets,
+          );
+          await writeTelemetryLine(
+            {
+              type: 'format_rejected',
+              reason: 'BATCH_TOO_LARGE',
+              tool: firstTool,
+              call_count: calls.length,
+            },
+            secrets,
+          );
           for (const call of calls) {
             snapshot.messages.push({
               role: 'tool',
@@ -692,11 +806,15 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
         const allowedTools = new Set<string>(manifest.role_tools);
         const parsedArgsList: Array<{ id: string; name: string; args: Record<string, unknown>; isTerminalMail: boolean }> = [];
         let barrierError: string | null = null;
+        let barrierReason: string | null = null;
+        let barrierTool: string | null = null;
 
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]!;
           if (!allowedTools.has(call.name)) {
             barrierError = `Tool "${call.name}" is not authorized for role ${manifest.role}`;
+            barrierReason = 'TOOL_NOT_AUTHORIZED';
+            barrierTool = call.name;
             break;
           }
           let decoded: unknown;
@@ -705,16 +823,22 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
             secrets.assertSafe(decoded);
           } catch {
             barrierError = `Tool "${call.name}" (call_index=${i}) has malformed or duplicate-key JSON arguments`;
+            barrierReason = 'INVALID_ARGUMENT_JSON';
+            barrierTool = call.name;
             break;
           }
           const validated = validateV2ToolInput({ tool: call.name, arguments: decoded });
           if (!validated.ok || !validated.value) {
             barrierError = `Tool "${call.name}" (call_index=${i}) failed schema validation: ${validated.error}`;
+            barrierReason = 'ARGUMENT_SCHEMA';
+            barrierTool = call.name;
             break;
           }
           const isTerminalMail = validated.value.tool === 'mail_send' && validated.value.arguments.disposition !== null;
           if (isTerminalMail && i !== calls.length - 1) {
             barrierError = `Terminal mail_send must be the LAST call_index in the batch (found at ${i} of ${calls.length - 1})`;
+            barrierReason = 'TERMINAL_MAIL_NOT_LAST';
+            barrierTool = call.name;
             break;
           }
           parsedArgsList.push({
@@ -726,6 +850,28 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
         }
 
         if (barrierError !== null) {
+          await writeTelemetryLine(
+            {
+              type: 'tool_batch_rejected',
+              reason: barrierReason ?? 'VALIDATION_REJECTED',
+              tool: barrierTool ?? calls[0]?.name ?? null,
+            },
+            secrets,
+          );
+          if (
+            barrierReason === 'INVALID_ARGUMENT_JSON' ||
+            barrierReason === 'ARGUMENT_SCHEMA' ||
+            barrierReason === 'TERMINAL_MAIL_NOT_LAST'
+          ) {
+            await writeTelemetryLine(
+              {
+                type: 'format_rejected',
+                reason: barrierReason,
+                tool: barrierTool ?? calls[0]?.name ?? null,
+              },
+              secrets,
+            );
+          }
           for (const call of calls) {
             snapshot.messages.push({
               role: 'tool',

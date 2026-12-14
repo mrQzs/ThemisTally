@@ -3,6 +3,7 @@
 // （核实结论：内核的四个 main 都把 stdout 重配成 UTF-8）。替身只报告「有没有这个 key」「CODEKIT_ACTOR 的值」
 // 「有没有 NoDefaultCurrentDirectoryInExePath」，不输出任何变量的值。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { kernelEnv } from "../src/kernelenv.ts";
 import { readReport, startApp, type StartedApp } from "./support.ts";
 
 let started: StartedApp | null = null;
@@ -43,5 +44,22 @@ describe("内核子进程的环境", () => {
     expect(secretsArgvs.filter((item) => item === "config profile show --json").length).toBeGreaterThanOrEqual(1);
     expect(secretsArgvs.filter((item) => item.startsWith("config secret check ")).length).toBe(2);
     // /api/v1/config 与合成的 /secrets 都跑 config show：两处都拿不到这把 key
+  });
+
+  it("kernelEnv 同时剥离 TYPESAFE_API_KEY 与 THEMIS_DECISIONS_API_KEY（大小写不敏感）", () => {
+    const cleaned = Object.fromEntries(kernelEnv({
+      PATH: "/usr/bin",
+      TYPESAFE_API_KEY: "secret-1",
+      typesafe_api_key: "secret-2",
+      THEMIS_DECISIONS_API_KEY: "secret-3",
+      themis_decisions_api_key: "secret-4",
+      KEEP_ME: "ok",
+    }));
+    expect(cleaned["KEEP_ME"]).toBe("ok");
+    expect(cleaned["CODEKIT_ACTOR"]).toBe("user-ui");
+    for (const key of Object.keys(cleaned)) {
+      expect(key.toUpperCase()).not.toBe("TYPESAFE_API_KEY");
+      expect(key.toUpperCase()).not.toBe("THEMIS_DECISIONS_API_KEY");
+    }
   });
 });
