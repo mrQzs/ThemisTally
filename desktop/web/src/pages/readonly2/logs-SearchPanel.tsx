@@ -139,7 +139,10 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
           placeholder="例如 logs[_ ]cat"
           value={q}
           error={qError}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            if (qError !== undefined) setQError(undefined);
+          }}
         />
         <Select
           className="r2-search__task"
@@ -155,7 +158,10 @@ export function SearchPanel({ usage, searchLogs }: { usage: UsageData; searchLog
           min={1}
           value={max}
           error={maxError}
-          onChange={(e) => setMax(e.target.value)}
+          onChange={(e) => {
+            setMax(e.target.value);
+            if (maxError !== undefined) setMaxError(undefined);
+          }}
         />
         <Button type="submit" variant="primary" loading={pending} loadingText="正在检索…">
           检索

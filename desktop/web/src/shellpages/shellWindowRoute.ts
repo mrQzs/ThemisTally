@@ -39,6 +39,10 @@ export function scenarioOf(page: string, query: string): string {
   return DEFAULT_SCENARIO[page as ShellPage] ?? 'ready';
 }
 
+export function isStandaloneShellSettings(protocol: string, pageId: string): boolean {
+  return protocol === 'themis-shell:' && pageId === 'settings';
+}
+
 export function useShellWindowRoute() {
   const [hash, setHash] = useState<string>(() => (typeof window !== 'undefined' ? window.location.hash : ''));
 
@@ -50,6 +54,12 @@ export function useShellWindowRoute() {
   }, []);
 
   const shellWindow = parseShellWindow(hash);
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const qIdx = raw.indexOf('?');
+  const path = qIdx < 0 ? raw : raw.slice(0, qIdx);
+  const first = path.split('/').filter((s) => s.length > 0)[0] ?? '';
+  const protocol = typeof window !== 'undefined' ? window.location.protocol : '';
+  const standaloneSettings = isStandaloneShellSettings(protocol, first);
 
   const navigateShell = useCallback((path: string) => {
     const cur = parseShellWindow(window.location.hash);
@@ -62,5 +72,5 @@ export function useShellWindowRoute() {
     window.location.hash = next;
   }, []);
 
-  return { shellWindow, navigateShell };
+  return { shellWindow, navigateShell, standaloneSettings };
 }

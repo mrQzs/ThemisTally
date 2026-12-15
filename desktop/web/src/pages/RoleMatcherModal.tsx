@@ -27,6 +27,7 @@ export function RoleMatcherModal({ open, onClose, onApplied }: RoleMatcherModalP
   const [loading, setLoading] = useState(false);
   const [recommending, setRecommending] = useState(false);
   const [result, setResult] = useState<MatchRecommendResult | null>(null);
+  const [previewDirty, setPreviewDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -35,6 +36,7 @@ export function RoleMatcherModal({ open, onClose, onApplied }: RoleMatcherModalP
     setLoading(true);
     setError(null);
     setResult(null);
+    setPreviewDirty(false);
     getMatchQuestionnaire().then(
       (env) => {
         if (!alive) return;
@@ -69,6 +71,7 @@ export function RoleMatcherModal({ open, onClose, onApplied }: RoleMatcherModalP
       });
       if (res.status === 200 && res.body.ok && res.body.data) {
         setResult(res.body.data);
+        setPreviewDirty(false);
       } else {
         setError(res.body.messages[0] ?? (res.body.output.join('\n') || '生成推荐失败'));
       }
@@ -124,12 +127,16 @@ export function RoleMatcherModal({ open, onClose, onApplied }: RoleMatcherModalP
               onChange={(e) => {
                 const v = e.target.value;
                 setScope(v === 'hub' || v === 'dispatcher' ? v : 'all');
+                if (result !== null) setPreviewDirty(true);
               }}
             />
             <Checkbox
               label="同时覆盖交互式/默认关闭的调度角色"
               checked={includeAllDispatcher}
-              onChange={(checked) => setIncludeAllDispatcher(checked)}
+              onChange={(checked) => {
+                setIncludeAllDispatcher(checked);
+                if (result !== null) setPreviewDirty(true);
+              }}
             />
           </div>
           {loading ? (
@@ -142,7 +149,10 @@ export function RoleMatcherModal({ open, onClose, onApplied }: RoleMatcherModalP
                   label={`${q.code} · ${q.title}`}
                   value={answers[q.id] ?? q.options[0]?.value ?? ''}
                   options={q.options.map((opt) => ({ value: opt.value, label: opt.label }))}
-                  onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                  onChange={(e) => {
+                    setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
+                    if (result !== null) setPreviewDirty(true);
+                  }}
                 />
               ))}
             </div>
@@ -150,6 +160,11 @@ export function RoleMatcherModal({ open, onClose, onApplied }: RoleMatcherModalP
           {result && (
             <div className="tt-matcher__preview" aria-label="推荐结果预览">
               <h4>推荐匹配清单（共 {result.recommendations.length} 项）</h4>
+              {previewDirty && (
+                <Banner tone="info" onClose={() => setPreviewDirty(false)}>
+                  问卷或范围已变更，可重新点击「生成推荐预览」
+                </Banner>
+              )}
               <div className="tt-matcher__rows">
                 {result.recommendations.map((rec) => {
                   const top = rec.candidates[0];

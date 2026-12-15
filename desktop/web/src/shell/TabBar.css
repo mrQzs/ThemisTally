@@ -16,9 +16,13 @@
   background: var(--tt-sidebar);
   color: var(--tt-sidebar-text);
   border-top: 1px solid var(--tt-sidebar-hover);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 .tt-tabbar__tab {
   position: relative;
+  flex: 0 0 auto;
   min-width: 72px; /* Main 画布 :40 Tab 最小宽 72 */
   display: flex;
   flex-direction: column;
@@ -69,6 +73,7 @@
 }
 .tt-tabbar__spacer { flex: 1; }
 .tt-tabbar__status {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 14px; /* Main 画布 :54 状态段间距 14 */
@@ -84,3 +89,12 @@
 .tt-tabbar__dot--info { background: var(--tt-sidebar-dot-info); }
 .tt-tabbar__dot--accent { background: var(--tt-accent); }
 .tt-tabbar__status-text { white-space: nowrap; }
+@media (max-width: 1060px) {
+  .tt-tabbar__tab {
+    min-width: 60px; /* 窄窗降到 60 */
+    padding: 0 var(--tt-space-2);
+  }
+  .tt-tabbar__status {
+    gap: var(--tt-space-2);
+  }
+}

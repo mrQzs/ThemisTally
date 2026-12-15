@@ -295,19 +295,21 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
 
   return (
     <div className="hub" data-page="hub" ref={rootRef}>
-      <p className="hub__unread" data-hub-unread>
-        {hubUnreadText(data.unread)}
-      </p>
-      <Button
-        variant="secondary"
-        size="sm"
-        className="hub-inbox-button"
-        data-hub-inbox-button
-        aria-label={hubInboxButtonLabel(ownerUnread(data.unread))}
-        onClick={openInboxDrawer}
-      >
-        站主收件箱
-      </Button>
+      <div className="hub__toolbar">
+        <p className="hub__unread" data-hub-unread>
+          {hubUnreadText(data.unread)}
+        </p>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="hub-inbox-button"
+          data-hub-inbox-button
+          aria-label={hubInboxButtonLabel(ownerUnread(data.unread))}
+          onClick={openInboxDrawer}
+        >
+          站主收件箱
+        </Button>
+      </div>
       {stopDone !== null && <p className="hub-task-done">{stopDone}</p>}
       {budgetDone !== null && <p className="hub-task-done">{budgetDone}</p>}
       {data.tasks.length === 0 ? (

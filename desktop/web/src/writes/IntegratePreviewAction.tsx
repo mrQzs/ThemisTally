@@ -167,7 +167,7 @@ export function IntegratePreviewAction({ task, attempt }: { task: string; attemp
                 正式集成落地…
               </Button>
             )}
-            <Button onClick={confirm}>确认</Button>
+            <Button disabled={active} onClick={confirm}>{terminal ? '重新预演' : '确认'}</Button>
           </>
         }
       >

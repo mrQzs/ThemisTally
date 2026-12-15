@@ -3,7 +3,7 @@
 // 自己再监听 hashchange 作为后退、前进与手改地址的兜底（Q2-A）；页内变化用 history.replaceState。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageFrame } from '../shell/PageFrame';
-import { useAppNavigate } from '../shell/router';
+import { parseHash, useAppNavigate } from '../shell/router';
 import { getStatus, type Envelope, type StatusData } from '../api';
 import { useLiveStatus } from '../live/useLiveStatus';
 import { AttemptDetailView } from './tasks/AttemptDetailView';
@@ -112,7 +112,10 @@ export default function TasksPage() {
 
   useEffect(() => {
     aliveRef.current = true;
-    const onHashChange = () => setView(tasksViewFromHash(window.location.hash));
+    const onHashChange = () => {
+      if (parseHash(window.location.hash).pageId !== 'tasks') return;
+      setView(tasksViewFromHash(window.location.hash));
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => {
       aliveRef.current = false;
@@ -152,6 +155,7 @@ export default function TasksPage() {
     const detailUrl = `/tasks/${encodeURIComponent(task)}/${encodeURIComponent(attempt)}`;
     return (
       <PageFrame<AttemptDetailData>
+        key="detail"
         title={title}
         description="attempt 的证据只读；下一步要回规划端会话。"
         load={loadDetail}
@@ -176,6 +180,7 @@ export default function TasksPage() {
 
   return (
     <PageFrame<StatusData>
+      key="list"
       title="任务"
       description="每个任务由多个版本的合同组成，每个版本可以有多个 attempt"
       load={loadStatus}

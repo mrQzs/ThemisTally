@@ -5,6 +5,7 @@
 .tt-pill {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: var(--tt-space-1);
   height: 24px; /* 组件板 :435 胶囊高 24 */
   padding: 0 var(--tt-space-2);
@@ -13,6 +14,7 @@
   background: var(--tt-surface-1);
   font: var(--tt-text-caption);
   color: var(--tt-text-2);
+  white-space: nowrap;
   cursor: pointer;
 }
 .tt-pill:hover { background: var(--tt-surface-3); }

@@ -78,6 +78,9 @@ export function ServiceStatusView({ shell, navigate }: ServiceStatusViewProps) {
       <Button variant="secondary" size="lg" onClick={() => navigate('/settings')}>
         打开设置
       </Button>
+      <Button variant="ghost" size="lg" onClick={() => navigate('/first-run')}>
+        返回选择仓库
+      </Button>
     </section>
   );
 }

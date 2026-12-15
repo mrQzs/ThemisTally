@@ -58,3 +58,13 @@
 .tt-diff[data-mode="split"] .tt-diff__row[data-kind="hunk"] { padding-left: var(--tt-space-3); white-space: pre; }
 .tt-diff__foot { display: flex; align-items: center; background: var(--tt-surface-2); border-top: 1px solid var(--tt-border); padding: var(--tt-space-2) var(--tt-space-3); font: var(--tt-text-caption); color: var(--tt-text-3); }
 .tt-diff__foot .tt-btn { margin-left: auto; }
+@container tt-content (max-width: 807px) { /* 规划端定：窄内容区断点 */
+  .tt-diff__main { flex-direction: column; }
+  .tt-diff__files {
+    width: 100%;
+    max-height: 200px; /* 规划端定：窄窗文件列表最大高 */
+    overflow-y: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--tt-border);
+  }
+}

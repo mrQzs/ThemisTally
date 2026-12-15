@@ -11,6 +11,19 @@
   padding-right: 140px; /* UI 文档 5.2 :352 右内边距 140，留给原生窗口控件 */
   background: var(--tt-titlebar);
   border-bottom: 1px solid var(--tt-border);
+  -webkit-app-region: drag;
+}
+.tt-titlebar button,
+.tt-titlebar a,
+.tt-titlebar [role="menu"],
+.tt-titlebar .tt-shell-menu-wrap,
+.tt-titlebar .tt-pill-wrap {
+  -webkit-app-region: no-drag;
+}
+.tt-titlebar .tt-shell-menu-wrap,
+.tt-titlebar .tt-shell-menu-wrap > button {
+  min-width: 0;
+  max-width: 100%;
 }
 .tt-logo { flex: none; }
 .tt-logo__mark { fill: var(--tt-logo-mark); }
@@ -23,6 +36,17 @@
   margin: 0 var(--tt-space-0_5);
   flex: none;
 }
-.tt-titlebar__repo { font: var(--tt-mono-sm); }
-.tt-titlebar__chev { color: var(--tt-text-3); }
+.tt-titlebar__repo {
+  font: var(--tt-mono-sm);
+  min-width: 0;
+  max-width: 220px; /* 仓库名最大宽 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tt-shell-menu .tt-titlebar__repo { max-width: none; }
+@media (max-width: 900px) {
+  .tt-titlebar__repo { max-width: 120px; /* 窄窗仓库名最大宽 */ }
+}
+.tt-titlebar__chev { color: var(--tt-text-3); flex: none; }
 .tt-titlebar__spacer { flex: 1; }

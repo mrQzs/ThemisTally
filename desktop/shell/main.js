@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { app, BrowserWindow, session, Menu, Tray, ipcMain, shell, dialog, Notification, protocol, nativeTheme, nativeImage } = require("electron");
+const { app, BrowserWindow, session, Menu, Tray, ipcMain, shell, dialog, Notification, protocol, nativeTheme, nativeImage, screen } = require("electron");
 const { runShell } = require("./src/core.js");
 const { partitionName, backgroundFor, webPreferences, mainWebPreferences, isServiceUrl, trackWindow } = require("./src/window.js");
 const { createHost } = require("./src/host.js");
@@ -16,8 +16,16 @@ const {
   SHELL_APPEARANCE_CHANNEL,
   SHELL_APPEARANCE_EVENT,
 } = require("./src/shellipc.js");
-const { createShellApi } = require("./src/shellapi.js");
+const { createShellApi, completeGlobalAddRepo } = require("./src/shellapi.js");
 const { createSettingsStore, appearanceOf } = require("./src/settings.js");
+const {
+  createWindowStateStore,
+  windowOptionsFromState,
+  bindWindowState,
+  titleBarOverlayFor,
+  titleBarOptionsFor,
+  SECRET_WINDOW_BOUNDS,
+} = require("./src/windowState.js");
 const { createServiceFlow } = require("./src/serviceflow.js");
 const { createHostRelay } = require("./src/hostrelay.js");
 const { SHELL_START_URL, SHELL_STATUS_URL } = require("./src/shellprotocol.js");
@@ -26,6 +34,16 @@ const { nextZoomFactor } = require("./src/zoom.js");
 const { allowPermission } = require("./src/permissions.js");
 const { shellAssetsRoot, serviceProgramPath } = require("./src/paths.js");
 const { runProcess, detectThemisRuntime } = require("./src/detect.js");
+
+const WINDOW_ICON = path.join(__dirname, "assets", "icon-256.png");
+
+function getWorkAreas() {
+  try {
+    return screen.getAllDisplays().map((display) => display.workArea);
+  } catch {
+    return [];
+  }
+}
 
 Menu.setApplicationMenu(null);
 
@@ -96,10 +114,18 @@ async function runShellPage() {
     return;
   }
   const store = createSettingsStore({ dir: app.getPath("userData") });
+  const windowStateStore = createWindowStateStore({ dir: app.getPath("userData") });
   // 启动时只读这一次设置，交给 createShellApi 当内存初值（页面首帧前就能拿到已保存的外观）；
   // 主进程另持一份当前外观，初值取自已读出的设置，之后只在 onAppearanceChange 回调里更新
   const initialSettings = store.load().settings;
   let currentAppearance = appearanceOf(initialSettings);
+
+  function syncTitleBarOverlay(win, appearance = currentAppearance) {
+    if (process.platform !== "win32") return;
+    if (win === null || win === undefined || win.isDestroyed()) return;
+    if (typeof win.setTitleBarOverlay !== "function") return;
+    win.setTitleBarOverlay(titleBarOverlayFor(appearance.theme, nativeTheme.shouldUseDarkColors));
+  }
   // 宿主 IPC 只在这里注册一次：调用经 relay 转给当前服务实例的 host。
   // 同一个进程里第二次起服务不再重复注册——同一通道第二次 handle 会抛错
   const relay = createHostRelay();
@@ -157,26 +183,35 @@ async function runShellPage() {
 
   // 外壳页窗口的底层建窗：新分区、在该 session 上注册一次协议 handler、用 shell-preload 建窗。
   // 这个 helper 定义在 runShellPage 内部：root 是 runShellPage 的局部变量，这里闭包能直接用。
-  function createShellPageWindow(title) {
+  function createShellPageWindow(title, role = "shell") {
     const partition = partitionName();
     const userSession = session.fromPartition(partition);
     userSession.protocol.handle("themis-shell", (request) => {
       const resolved = resolveShellAsset(root, request.url);
       return new Response(resolved.body, { status: resolved.status, headers: resolved.headers });
     });
-    return guardedWindow({
+    const bounds = windowStateStore.loadRole(role, getWorkAreas());
+    const win = guardedWindow({
       partition,
       prefs: mainWebPreferences(partition, path.join(__dirname, "shell-preload.js")),
-      options: { title, backgroundColor: backgroundFor(currentAppearance.theme, nativeTheme.shouldUseDarkColors) },
+      options: {
+        ...windowOptionsFromState(bounds),
+        title,
+        icon: WINDOW_ICON,
+        backgroundColor: backgroundFor(currentAppearance.theme, nativeTheme.shouldUseDarkColors),
+        ...titleBarOptionsFor(currentAppearance.theme, nativeTheme.shouldUseDarkColors),
+      },
       allowNavigation: isShellPageUrl,
     });
+    bindWindowState(win, role, windowStateStore, { initialState: bounds });
+    return win;
   }
 
   // 外壳窗口统一走这里：每次取新分区、只在它自己的 session 上注册一次协议 handler。
   // 注册在模块级 protocol 上会 ERR_FAILED；同一个 session 上注册第二次会抛错
   // （Failed to register protocol: themis-shell），所以每开一次窗都现取 partitionName()
   async function openShellWindow(url) {
-    const opened = createShellPageWindow("ThemisTally");
+    const opened = createShellPageWindow("Themis Tally", "shell");
     shellWin = opened;
     closedByShell = false;
     const tracked = await trackWindow(opened, () => opened.webContents.loadURL(url));
@@ -194,7 +229,7 @@ async function runShellPage() {
   // preventDefault，窗口标题保持「设置」（站主 2026-11-19 实测：拦了之后构造时、加载完、
   // 1.5 秒后 getTitle() 都是「设置」，页面里的 document.title 照改）。
   function createSettingsWindow() {
-    const opened = createShellPageWindow("设置");
+    const opened = createShellPageWindow("设置", "settings");
     opened.webContents.on("page-title-updated", (event) => {
       event.preventDefault();
     });
@@ -286,7 +321,15 @@ async function runShellPage() {
             partition: credentialPartition,
             allowNavigation: (url) => isServiceUrl(url, pageOrigin),
             prefs: webPreferences(credentialPartition),
-            options: { parent: serviceWindow, width: 560, height: 480, title: "录入凭据" },
+            options: {
+              parent: serviceWindow,
+              width: SECRET_WINDOW_BOUNDS.width,
+              height: SECRET_WINDOW_BOUNDS.height,
+              minWidth: SECRET_WINDOW_BOUNDS.minWidth,
+              minHeight: SECRET_WINDOW_BOUNDS.minHeight,
+              icon: WINDOW_ICON,
+              title: "录入凭据",
+            },
           });
         },
         createSettingsWindow: () => createSettingsWindow(),
@@ -328,22 +371,42 @@ async function runShellPage() {
           return switchRepoEntry(id, repo);
         },
         addRepo: async () => {
+          const prevCurrentRepo = store.load().settings.currentRepo;
           const result = await api.pickRepo();
           // 先拆外壳信封：成功回内层 value（四种形状交给 host.js 映射），失败原样回 {ok:false, reason}
           if (result.ok === true) {
             if (isGlobal && result.value && result.value.kind === "saved" && result.value.id) {
-              const targetPath = result.value.path;
-              if (targetPath && !recentOnboardedPaths.has(targetPath)) {
-                const cmd = await resolveThemisCommand();
-                if (cmd !== null) {
-                  const subcmd = fs.existsSync(path.join(targetPath, ".agent", "kit-install.json")) ? "update" : "install";
-                  await runProcess(cmd[0], [...cmd.slice(1), subcmd, targetPath, "--merge-global", "prefer-global"], { timeoutMs: 60000 });
-                }
-              }
-              recentOnboardedPaths.delete(targetPath);
-              if (repoOps !== null) {
-                await switchRepoEntry(result.value.id, "__global__");
-              }
+              return completeGlobalAddRepo({
+                pickValue: result.value,
+                recentOnboardedPaths,
+                resolveThemisCommand,
+                hasKitInstall: (targetPath) => fs.existsSync(path.join(targetPath, ".agent", "kit-install.json")),
+                runMerge: (cmd, subcmd, targetPath) =>
+                  runProcess(cmd[0], [...cmd.slice(1), subcmd, targetPath, "--merge-global", "prefer-global"], { timeoutMs: 60000 }),
+                showError: async ({ title, message, detail }) => {
+                  const owner = pickDialogOwner();
+                  const errOpts = {
+                    type: "error",
+                    buttons: ["确定"],
+                    title,
+                    message,
+                    noLink: true,
+                  };
+                  if (typeof detail === "string" && detail.length > 0) errOpts.detail = detail;
+                  if (owner === null) await dialog.showMessageBox(errOpts);
+                  else await dialog.showMessageBox(owner, errOpts);
+                },
+                rollbackCurrentRepo: async (addedId) => {
+                  if (prevCurrentRepo === null && repoOps !== null) {
+                    await repoOps.selectRepo("__global__", addedId);
+                  }
+                },
+                switchRepoEntry: async (id) => {
+                  if (repoOps !== null) {
+                    await switchRepoEntry(id, "__global__");
+                  }
+                },
+              });
             }
             return result.value;
           }
@@ -362,12 +425,19 @@ async function runShellPage() {
 
       // 窗口次序：先建服务窗口，再关外壳页窗口——Electron 关掉最后一个窗口时会自己退出
       const servicePartition = partitionName();
+      const serviceBounds = windowStateStore.loadRole("main", getWorkAreas());
       const opened = guardedWindow({
         partition: servicePartition,
         prefs: mainWebPreferences(servicePartition, path.join(__dirname, "preload.js")),
-        options: { backgroundColor: backgroundFor(currentAppearance.theme, nativeTheme.shouldUseDarkColors) },
+        options: {
+          ...windowOptionsFromState(serviceBounds),
+          icon: WINDOW_ICON,
+          backgroundColor: backgroundFor(currentAppearance.theme, nativeTheme.shouldUseDarkColors),
+          ...titleBarOptionsFor(currentAppearance.theme, nativeTheme.shouldUseDarkColors),
+        },
         allowNavigation: (url) => isServiceUrl(url, origin),
       });
+      bindWindowState(opened, "main", windowStateStore, { initialState: serviceBounds });
       serviceWindow = opened;
       // 新 run 的服务窗口：复位「已收尾」——上一个 run 意外退出置的位不继承到这一 run
       serviceGone = false;
@@ -582,9 +652,18 @@ async function runShellPage() {
     // 外壳页窗口与设置窗口各收外壳事件；每个窗口发之前自己判 isDestroyed()
     onAppearanceChange: (appearance) => {
       currentAppearance = appearance;
-      if (serviceWindow !== null && !serviceWindow.isDestroyed()) serviceWindow.webContents.send(HOST_APPEARANCE_EVENT, appearance);
-      if (shellWin !== null && !shellWin.isDestroyed()) shellWin.webContents.send(SHELL_APPEARANCE_EVENT, appearance);
-      if (settingsWin !== null && !settingsWin.isDestroyed()) settingsWin.webContents.send(SHELL_APPEARANCE_EVENT, appearance);
+      if (serviceWindow !== null && !serviceWindow.isDestroyed()) {
+        serviceWindow.webContents.send(HOST_APPEARANCE_EVENT, appearance);
+        syncTitleBarOverlay(serviceWindow, appearance);
+      }
+      if (shellWin !== null && !shellWin.isDestroyed()) {
+        shellWin.webContents.send(SHELL_APPEARANCE_EVENT, appearance);
+        syncTitleBarOverlay(shellWin, appearance);
+      }
+      if (settingsWin !== null && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send(SHELL_APPEARANCE_EVENT, appearance);
+        syncTitleBarOverlay(settingsWin, appearance);
+      }
     },
     chooseDirectory: async ({ title }) => {
       const options = { title, properties: ["openDirectory"] };
@@ -645,8 +724,17 @@ async function runShellPage() {
     if (settingsWin !== null && !settingsWin.isDestroyed() && shellSenderAllowed(event, settingsWin.webContents)) return true;
     return false;
   });
+  const onSystemThemeUpdated = () => {
+    if (currentAppearance.theme !== "system") return;
+    syncTitleBarOverlay(serviceWindow, currentAppearance);
+    syncTitleBarOverlay(shellWin, currentAppearance);
+    syncTitleBarOverlay(settingsWin, currentAppearance);
+  };
+  nativeTheme.on("updated", onSystemThemeUpdated);
+
   await openShellWindow(SHELL_START_URL);
   await shellClosedByUser;
+  nativeTheme.removeListener("updated", onSystemThemeUpdated);
   // 外壳页是用户关的：starting 期间先中止子进程（子进程真的退出，不留僵尸），再退出
   const state = flow.state();
   if (state.kind === "starting") await flow.abort();
@@ -681,12 +769,20 @@ app.whenReady().then(async () => {
 
   const openWindow = async ({ bootstrap, origin }) => {
     serviceOrigin = origin;
+    const windowStateStore = createWindowStateStore({ dir: app.getPath("userData") });
+    const bounds = windowStateStore.loadRole("main", getWorkAreas());
     const win = guardedWindow({
       partition,
       allowNavigation: (url) => isServiceUrl(url, origin),
       prefs: mainWebPreferences(partition, preloadPath),
-      options: { backgroundColor: backgroundFor("dark", nativeTheme.shouldUseDarkColors) },
+      options: {
+        ...windowOptionsFromState(bounds),
+        icon: WINDOW_ICON,
+        backgroundColor: backgroundFor("dark", nativeTheme.shouldUseDarkColors),
+        ...titleBarOptionsFor("dark", true),
+      },
     });
+    bindWindowState(win, "main", windowStateStore, { initialState: bounds });
     mainWindow = win;
     return trackWindow(win, () => win.webContents.loadURL(bootstrap));
   };
@@ -708,7 +804,15 @@ app.whenReady().then(async () => {
           partition: credentialPartition,
           allowNavigation: (url) => isServiceUrl(url, pageOrigin),
           prefs: webPreferences(credentialPartition),
-          options: { parent: mainWindow, width: 560, height: 480, title: "录入凭据" },
+          options: {
+            parent: mainWindow,
+            width: SECRET_WINDOW_BOUNDS.width,
+            height: SECRET_WINDOW_BOUNDS.height,
+            minWidth: SECRET_WINDOW_BOUNDS.minWidth,
+            minHeight: SECRET_WINDOW_BOUNDS.minHeight,
+            icon: WINDOW_ICON,
+            title: "录入凭据",
+          },
         });
       },
       confirmExternal: async (url) => {

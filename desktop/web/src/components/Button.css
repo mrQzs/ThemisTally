@@ -5,6 +5,7 @@
   border: 0;
   border-radius: var(--tt-radius-md);
   font: var(--tt-text-md-medium);
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--tt-duration-fast) var(--tt-ease-standard);
 }

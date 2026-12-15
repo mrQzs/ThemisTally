@@ -8,7 +8,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getAppContext, getMeta, getMetaNow, getStatus, type AppContextData, type MetaData } from './api';
 import { Button } from './components';
+import { Logo } from './shell/Logo';
 import { TABS } from './shell/routes';
+import SettingsPage from './pages/SettingsPage';
 import { useHashRoute } from './shell/router';
 import { installShortcuts } from './shell/shortcuts';
 import { ShortcutHelp } from './shell/ShortcutHelp';
@@ -57,7 +59,7 @@ function initialAppearance(): Appearance {
 export default function App() {
   const [appearance, setAppearance] = useState<Appearance>(initialAppearance);
   const { theme, density, source } = appearance;
-  const { shellWindow, navigateShell } = useShellWindowRoute();
+  const { shellWindow, navigateShell, standaloneSettings } = useShellWindowRoute();
 
   const setTheme = (pref: ThemePref): void => {
     setAppearance((cur) => (cur.theme === pref ? cur : { ...cur, theme: pref }));
@@ -115,10 +117,30 @@ export default function App() {
     <ThemePrefProvider theme={theme} onThemeChange={setTheme}>
       {shellWindow ? (
         <ShellWindow route={shellWindow} navigate={navigateShell} />
+      ) : standaloneSettings ? (
+        <StandaloneShellSettings />
       ) : (
         <ServiceApp theme={theme} changeTheme={changeTheme} />
       )}
     </ThemePrefProvider>
+  );
+}
+
+function StandaloneShellSettings() {
+  useEffect(() => {
+    document.title = '设置 · Themis Tally';
+  }, []);
+
+  return (
+    <div className="tt-app tt-shellwin" data-shell-window="settings">
+      <header className="tt-shell-bar">
+        <Logo />
+        <span className="tt-shell-product">Themis Tally · 设置</span>
+      </header>
+      <main className="tt-shell-main tt-shell-main--settings tt-content">
+        <SettingsPage />
+      </main>
+    </div>
   );
 }
 

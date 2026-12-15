@@ -45,6 +45,7 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
   const [picks, setPicks] = useState<Picks>({});
   const [copyResult, setCopyResult] = useState<CopyResult | null>(null);
   const requestedRef = useRef<Set<string>>(new Set());
+  const lastStartTargetRef = useRef<string | null>(null);
 
   useEffect(() => {
     document.title = '首次启动 · Themis Tally';
@@ -61,15 +62,17 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
 
   const model = state ? firstRunModel(state, picks) : null;
 
-  // 自动启动：前三步通过且（service idle，或 service.repo 不是要启动的仓库）时调一次；exited 不自动重启。
+  // 自动启动：前三步通过且（service idle，或 service.repo 不是要启动的仓库）时调一次；同一仓库已 exited 不自动重启。
   useEffect(() => {
     if (!state || !model) return;
     if (!model.steps123pass || !model.repoToStart) return;
-    if (state.service.kind === 'exited') return;
+    if (state.service.kind === 'exited' && state.service.repo === model.repoToStart) return;
     const svcRepo = state.service.kind === 'idle' ? null : state.service.repo;
     const needStart = state.service.kind === 'idle' || svcRepo !== model.repoToStart;
     if (needStart && !requestedRef.current.has(model.repoToStart)) {
       requestedRef.current.add(model.repoToStart);
+      lastStartTargetRef.current = model.repoToStart;
+      setShellError(null);
       shell.startService(model.repoToStart).catch((e) => setShellError(messageOf(e)));
     }
   }, [state, model, shell]);
@@ -81,14 +84,20 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
 
   const onPickRepo = useCallback(async () => {
     setCopyResult(null);
+    setShellError(null);
     try {
-      applyPick('repo', await shell.pickRepo());
+      const outcome = await shell.pickRepo();
+      if (outcome.kind === 'saved' && outcome.id) {
+        requestedRef.current.delete(outcome.id);
+      }
+      applyPick('repo', outcome);
     } catch (e) {
       setShellError(messageOf(e));
     }
   }, [shell, applyPick]);
 
   const onPickPython = useCallback(async () => {
+    setShellError(null);
     try {
       applyPick('python', await shell.pickPython());
     } catch (e) {
@@ -97,6 +106,7 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
   }, [shell, applyPick]);
 
   const onPickKit = useCallback(async () => {
+    setShellError(null);
     try {
       applyPick('kit', await shell.pickKit());
     } catch (e) {
@@ -105,13 +115,39 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
   }, [shell, applyPick]);
 
   const onRestart = useCallback(() => {
-    if (model?.repoToStart) shell.startService(model.repoToStart).catch((e) => setShellError(messageOf(e)));
+    if (model?.repoToStart) {
+      lastStartTargetRef.current = model.repoToStart;
+      setShellError(null);
+      shell.startService(model.repoToStart).catch((e) => setShellError(messageOf(e)));
+    }
   }, [shell, model]);
 
   const onEnterGlobal = useCallback(() => {
+    lastStartTargetRef.current = '__global__';
     setShellError(null);
+    setPicks((p) => {
+      if (!p.repo) return p;
+      const next = { ...p };
+      delete next.repo;
+      return next;
+    });
     shell.startService('__global__').catch((e) => setShellError(messageOf(e)));
   }, [shell]);
+
+  const onRetryShellError = useCallback(() => {
+    setShellError(null);
+    if (!state) {
+      shell.getState().then(setState).catch((e) => setShellError(messageOf(e)));
+      return;
+    }
+    const target = lastStartTargetRef.current ?? (model?.steps123pass ? model.repoToStart : null);
+    if (target) {
+      requestedRef.current.add(target);
+      shell.startService(target).catch((e) => setShellError(messageOf(e)));
+    } else {
+      shell.getState().then(setState).catch((e) => setShellError(messageOf(e)));
+    }
+  }, [shell, state, model]);
 
   const onCopy = useCallback(
     async (text: string) => {
@@ -253,7 +289,23 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
         <p className="tt-fr__sub">选一个已经接入 Themis Tally 的 Git 仓库</p>
       </div>
       <ol className="tt-fr__steps">{model ? model.steps.map(renderStep) : null}</ol>
-      {shellError && <div className="tt-fr__err" role="alert">{shellError}</div>}
+      {shellError && (
+        <div className="tt-fr__err-wrap">
+          <p className="tt-fr__err" role="alert">
+            {shellError}
+          </p>
+          {state?.service.kind !== 'starting' && (
+            <div className="tt-fr__err-actions">
+              <Button variant="secondary" size="sm" onClick={onRetryShellError}>
+                重试
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setShellError(null)}>
+                关闭
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       <div className="tt-fr__foot">
         <span className="tt-fr__note">{footNote}</span>
         {!model?.allPass && (state?.service.kind === 'idle' || state?.service.kind === 'exited') && (

@@ -39,3 +39,8 @@
   padding: var(--tt-space-3) var(--tt-space-5);
   border-top: 1px solid var(--tt-border);
 }
+@media (max-width: 640px) {
+  .tt-dialog-scrim {
+    padding: var(--tt-space-3);
+  }
+}

@@ -107,7 +107,15 @@
 
 .tasks-list__item-seg { font: var(--tt-text-caption); color: var(--tt-text-3); }
 
-.tasks-list__none { margin: 0; padding: var(--tt-space-3); font: var(--tt-text-sm); color: var(--tt-text-2); }
+.tasks-list__none {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tt-space-2);
+  padding: var(--tt-space-3);
+}
+
+.tasks-list__none-text { margin: 0; font: var(--tt-text-sm); color: var(--tt-text-2); }
 
 .tasks-list__right-head { display: flex; align-items: baseline; gap: var(--tt-space-2); padding: var(--tt-space-3) var(--tt-space-4); }
 
@@ -115,7 +123,13 @@
 
 .tasks-list__right-count { font: var(--tt-text-caption); color: var(--tt-text-3); }
 
-/* attempt 表压过 .tt-table-wrap 的外框与圆角，只留上边框 */
+/* attempt 表外层保留横向滚动，避免撑宽整页；内层表格压过 .tt-table-wrap 的外框与圆角，只留上边框 */
+.tasks-list__table {
+  overflow-x: auto;
+  max-width: 100%;
+  border-radius: var(--tt-radius-lg);
+}
+
 .tasks-list__table .tt-table-wrap { border: 0; border-radius: 0; border-top: 1px solid var(--tt-border); }
 
 .tasks-list__table-wrap { min-width: 1040px; } /* 任务页画布 :367 attempt 表最小宽 */
@@ -127,3 +141,8 @@
 .tasks-list__danger { color: var(--tt-danger-text); }
 
 .tasks-list__muted { color: var(--tt-text-3); }
+
+@container tt-content (max-width: 807px) { /* 窄内容区断点，base.css :55 同值 */
+  .tasks-list__left { width: 100%; }
+  .tasks-list__items { max-height: 320px; /* 窄内容区限制任务列表高度，避免遮盖右侧详情 */ overflow-y: auto; }
+}

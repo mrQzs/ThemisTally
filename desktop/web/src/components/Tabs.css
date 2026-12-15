@@ -6,14 +6,19 @@
   display: flex;
   gap: var(--tt-space-1);
   border-bottom: 1px solid var(--tt-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 .tt-tabs__tab {
+  flex: 0 0 auto;
   height: 38px; /* 组件板 :381 页签高 38 */
   padding: 0 var(--tt-space-3);
   border: none;
   background: transparent;
   font: var(--tt-text-md-medium);
   color: var(--tt-text-2);
+  white-space: nowrap;
   cursor: pointer;
 }
 .tt-tabs__tab:hover {

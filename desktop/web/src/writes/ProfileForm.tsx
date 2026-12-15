@@ -407,6 +407,12 @@ function ProfileFormDialog({
                   label="凭据变量"
                   value={envInput}
                   onChange={(e) => setEnvInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addEnv();
+                    }
+                  }}
                   mono
                   help={ENV_HELP}
                   error={envError ?? undefined}

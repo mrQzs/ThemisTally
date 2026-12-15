@@ -184,3 +184,9 @@
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+@container tt-content (max-width: 807px) { /* 窄内容区断点，base.css :55 同值 */
+  .r2-plugins__notes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

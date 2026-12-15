@@ -38,3 +38,10 @@
   max-width: 100%;
   overflow-x: auto;
 }
+@container tt-content (max-width: 807px) {
+  .tt-page__head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--tt-space-3);
+  }
+}

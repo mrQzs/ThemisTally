@@ -1,6 +1,7 @@
 // 外壳设置页（src/pages/SettingsPage.tsx）：服务窗口里经宿主接口打开设置外壳窗口；外壳页窗口与开发、桩模式照旧显示原来的设置页。
 // 有没有宿主接口在每次渲染时判一次（不缓存）：服务窗口的 preload 暴露它，外壳页窗口的 preload 不暴露。
 import { useCallback, useEffect, useState } from 'react';
+import { Banner, Button, Card } from '../components';
 import { PageFrame, type PageFrameProps } from '../shell/PageFrame';
 import type { ShellState } from '../shellpages/themisShell';
 import { useThemisShell } from '../shellpages/shellContext';
@@ -82,13 +83,15 @@ function HostSettingsPage() {
       load={load}
     >
       {() => (
-        <div>
-          <p>设置在一个单独的窗口里打开；改动保存后下次起服务才生效。</p>
-          {reason !== null && <p role="alert">{`打开设置失败：${reason}`}</p>}
-          <button type="button" onClick={open}>
-            打开设置
-          </button>
-        </div>
+        <Card className="tt-host-settings">
+          <p className="tt-host-settings__desc">设置在一个单独的窗口里打开；改动保存后下次起服务才生效。</p>
+          {reason !== null && <Banner tone="danger">{`打开设置失败：${reason}`}</Banner>}
+          <div className="tt-host-settings__actions">
+            <Button variant="primary" size="md" onClick={open}>
+              打开设置
+            </Button>
+          </div>
+        </Card>
       )}
     </PageFrame>
   );

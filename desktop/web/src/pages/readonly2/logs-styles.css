@@ -3,7 +3,7 @@
 /* 检索表单卡：flex、可换行、间距 space-3、内边距 space-3 space-4（画布 Logs :73）。 */
 .r2-search__form {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: var(--tt-space-3);
   padding: var(--tt-space-3) var(--tt-space-4);
@@ -11,8 +11,16 @@
   border: 1px solid var(--tt-border);
   border-radius: var(--tt-radius-lg);
 }
-/* 检索框占满剩余宽度（画布 Logs :75）。 */
-.r2-search__q {
+.r2-search__form > .tt-btn {
+  margin-top: 20px; /* 对齐控件行：标签 16 + 间距 4（Logs :73） */
+}
+@container tt-content (max-width: 520px) { /* 窄内容区按钮换行时取消顶部偏移（Logs :73） */
+  .r2-search__form > .tt-btn {
+    margin-top: 0;
+  }
+}
+/* 检索框占满剩余宽度（画布 Logs :75）：写在包裹 .tt-field 上（flex 容器的直接子项），避免撑高垂直列的 input。 */
+.r2-search__form > .tt-field:has(> .r2-search__q) {
   flex: 1 1 320px; /* Logs :75 */
   min-width: 0;
 }

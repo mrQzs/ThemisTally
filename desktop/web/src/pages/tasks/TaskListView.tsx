@@ -1,7 +1,7 @@
 // 任务列表视图（合同第 2 节）：左栏搜索、五颗分组胶囊与任务列表，右栏 attempt 表、下一步与复制结果。
 // 只收数据与回调，不调 api.ts；分组只来自 attemptGroups（groupOfState）。
 import { useId, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Breadcrumb, Table, StatusTag, NextStep, EffortPair, type TableColumn } from '../../components';
+import { Breadcrumb, Button, Table, StatusTag, NextStep, EffortPair, type TableColumn } from '../../components';
 import { SearchIcon, CheckIcon } from '../../icons';
 import type { StatusRow } from '../../api';
 import { CopyNote } from '../../components/CopyNote';
@@ -136,8 +136,13 @@ export function TaskListView({
     else if (event.key === 'End') next = n - 1;
     if (next < 0 || next >= n || next === index) return;
     event.preventDefault();
+    const list = event.currentTarget.parentElement;
     const entry = entries[next];
-    if (entry) onSelectTask(entry.task_id);
+    if (entry) {
+      onSelectTask(entry.task_id);
+      const target = list?.children[next];
+      if (target instanceof HTMLElement) target.focus();
+    }
   };
 
   const onCapsule = (group: AttemptGroup) => (event: MouseEvent<HTMLButtonElement>) => {
@@ -203,7 +208,21 @@ export function TaskListView({
             </div>
           </div>
           {entries.length === 0 ? (
-            <p className="tasks-list__none">没有符合条件的任务</p>
+            <div className="tasks-list__none">
+              <p className="tasks-list__none-text">没有符合条件的任务</p>
+              {(query !== '' || groups.length > 0) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setQuery('');
+                    if (groups.length > 0) onGroupsChange([]);
+                  }}
+                >
+                  清除筛选
+                </Button>
+              )}
+            </div>
           ) : (
             <ul className="tasks-list__items" role="listbox" aria-label="任务">
               {entries.map((entry, i) => {

@@ -8,5 +8,5 @@
   font: var(--tt-text-sm);
 }
 .tt-kv__key { color: var(--tt-text-3); }
-.tt-kv__val { margin: 0; color: var(--tt-text-1); }
+.tt-kv__val { margin: 0; color: var(--tt-text-1); min-width: 0; overflow-wrap: anywhere; }
 .tt-kv__val--mono { font: var(--tt-mono-sm); line-height: 20px; } /* 等宽值行高 20 */

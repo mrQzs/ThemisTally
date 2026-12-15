@@ -289,6 +289,17 @@ function createShellApi(options) {
       return { ok: false, reason: "busy" };
     }
     if (service === null || assets.length === 0) return { ok: false, reason: "no-service" };
+    const startAndSync = async (command) => {
+      const started = await service.start({ repo: entry.id, command, env: serviceEnv(process.env) });
+      if (started && started.ok === true && !isGlobal && entry.id !== current().currentRepo) {
+        const applied = selectRepoSettings(current(), entry.id, Date.now());
+        if (applied.ok) {
+          dropCache();
+          await persist(applied.settings);
+        }
+      }
+      return started;
+    };
     const transcripts = source.transcriptDirs.map((item) => item.path);
     if (serviceExe.length > 0) {
       const command = packagedServiceCommand({
@@ -297,7 +308,7 @@ function createShellApi(options) {
         assets,
         transcripts,
       });
-      return service.start({ repo: entry.id, command, env: serviceEnv(process.env) });
+      return startAndSync(command);
     }
     const external = typeof source.kitPath === "string" ? source.kitPath : "";
     const customRuntime = typeof source.pythonPath === "string" ? source.pythonPath : "";
@@ -323,7 +334,7 @@ function createShellApi(options) {
       assets,
       transcripts,
     });
-    return service.start({ repo: entry.id, command, env: serviceEnv(process.env) });
+    return startAndSync(command);
   }
 
   async function restartService() {
@@ -386,4 +397,53 @@ function createShellApi(options) {
   };
 }
 
-module.exports = { createShellApi };
+async function completeGlobalAddRepo(options) {
+  const opts = options || {};
+  const pickValue = opts.pickValue;
+  const recentOnboardedPaths = opts.recentOnboardedPaths;
+  const resolveThemisCommand = opts.resolveThemisCommand;
+  const hasKitInstall = opts.hasKitInstall;
+  const runMerge = opts.runMerge;
+  const showError = typeof opts.showError === "function" ? opts.showError : async () => {};
+  const rollbackCurrentRepo = typeof opts.rollbackCurrentRepo === "function" ? opts.rollbackCurrentRepo : async () => {};
+  const switchRepoEntry = typeof opts.switchRepoEntry === "function" ? opts.switchRepoEntry : async () => {};
+
+  const targetPath = pickValue && typeof pickValue.path === "string" ? pickValue.path : "";
+  const alreadyOnboarded = Boolean(
+    targetPath && recentOnboardedPaths && typeof recentOnboardedPaths.has === "function" && recentOnboardedPaths.has(targetPath),
+  );
+
+  if (targetPath && !alreadyOnboarded) {
+    const cmd = typeof resolveThemisCommand === "function" ? await resolveThemisCommand() : null;
+    if (!cmd || !Array.isArray(cmd) || cmd.length === 0) {
+      await rollbackCurrentRepo(pickValue.id);
+      await showError({
+        title: "自动接入失败",
+        message: "找不到可用的 themis 可执行程序，无法自动初始化仓库。",
+      });
+      return { ok: false, reason: "write-failed" };
+    }
+    const subcmd = typeof hasKitInstall === "function" && hasKitInstall(targetPath) ? "update" : "install";
+    const res = await runMerge(cmd, subcmd, targetPath);
+    if (!res || res.error !== undefined || res.timedOut || res.code !== 0) {
+      const detail = res
+        ? String(res.stderr || res.stdout || res.error || (res.timedOut ? "执行超时" : `退出码 ${res.code}`)).trim().slice(0, 800)
+        : "未知错误";
+      await rollbackCurrentRepo(pickValue.id);
+      await showError({
+        title: "自动接入失败",
+        message: "自动配置仓库时遇到问题",
+        detail,
+      });
+      return { ok: false, reason: "write-failed" };
+    }
+  }
+
+  if (targetPath && recentOnboardedPaths && typeof recentOnboardedPaths.delete === "function") {
+    recentOnboardedPaths.delete(targetPath);
+  }
+  await switchRepoEntry(pickValue.id);
+  return pickValue;
+}
+
+module.exports = { createShellApi, completeGlobalAddRepo };

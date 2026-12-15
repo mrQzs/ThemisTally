@@ -8,6 +8,15 @@
   gap: var(--tt-space-4);
 }
 
+/* 页首工具行：未读数与「站主收件箱」按钮横向排列、窄宽换行。 */
+.hub__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tt-space-2) var(--tt-space-3);
+}
+
 /* 页首一行未读：「显示名 数字」用「 · 」连；一个都没有时写「没有未读的信」。 */
 .hub__unread {
   margin: 0;
@@ -147,17 +156,23 @@
   font: var(--tt-mono-sm);
 }
 
-/* 任务号后面的操作区：只放本片的停止入口，按钮之间不留多余间隔。 */
+/* 任务号后面的操作区：停止、追加预算、重新核验按钮。 */
 .hub-task-ops {
   display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--tt-space-1);
   margin-left: var(--tt-space-1);
 }
 
-/* 停止之后页首那一行，放在站主收件箱按钮下面。回执的 notes 一行一条（换行照原样显示）。 */
+/* 停止或追加预算之后页首那一行，放在工具行下面。回执的 notes 一行一条（换行照原样显示）。 */
 .hub-task-done {
   margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-tone-info-bg);
   font: var(--tt-text-sm);
-  color: var(--tt-text-1);
+  color: var(--tt-tone-info-fg);
   white-space: pre-line;
 }
 
@@ -168,9 +183,9 @@
   gap: var(--tt-space-3);
 }
 
-/* 页首那枚「站主收件箱」按钮：贴在未读行下面，左对齐。 */
+/* 页首那枚「站主收件箱」按钮：与未读行居中对齐。 */
 .hub-inbox-button {
-  align-self: flex-start;
+  align-self: center;
 }
 
 /* 读取中与空态的一行提示。 */

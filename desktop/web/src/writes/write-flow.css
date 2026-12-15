@@ -30,6 +30,7 @@
 
 .wf-change {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: var(--tt-space-2);
   font: var(--tt-text-sm);
@@ -44,6 +45,8 @@
 .wf-change__from,
 .wf-change__to {
   font: var(--tt-mono-md);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .wf-change__arrow {
@@ -105,6 +108,8 @@
 .wf-hub__line {
   font: var(--tt-mono-md);
   color: var(--tt-text-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* 确认号那一行：与 .wf-note 同口径（字号与颜色用同一组令牌），靠左放，按钮靠右。 */

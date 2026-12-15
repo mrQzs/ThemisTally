@@ -442,13 +442,12 @@ export function AccountsSection() {
                       {acct.label && <span className="tt-accounts__label">{acct.label}</span>}
                     </div>
                     <div className="tt-accounts__sub">
-                      <span>{prov?.displayName ?? acct.provider}</span>
-                      {acct.plan_tier && <span> · 档位 {acct.plan_tier}</span>}
-                      {acct.expires_at && <span> · 过期 {acct.expires_at}</span>}
+                      <span className="tt-accounts__sub-item">{prov?.displayName ?? acct.provider}</span>
+                      {acct.plan_tier && <span className="tt-accounts__sub-item">档位 {acct.plan_tier}</span>}
+                      {acct.expires_at && <span className="tt-accounts__sub-item">过期 {acct.expires_at}</span>}
                       {usage && (
-                        <span>
-                          {' '}
-                          · 用量（{usage.status}
+                        <span className="tt-accounts__sub-item">
+                          用量（{usage.status}
                           {typeof usage.window_5h_remaining_pct === 'number' ? ` · 5h 剩 ${usage.window_5h_remaining_pct}%` : ''}
                           {typeof usage.window_7d_remaining_pct === 'number' ? ` · 7d 剩 ${usage.window_7d_remaining_pct}%` : ''}
                           ）

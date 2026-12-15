@@ -14,10 +14,19 @@
   padding: 0 140px 0 var(--tt-space-3); /* 5.2 :352 右内边距留给系统窗口钮，本片不渲染拖动区与系统按钮 */
   background: var(--tt-titlebar);
   border-bottom: 1px solid var(--tt-border);
+  -webkit-app-region: drag;
+}
+.tt-shell-bar button,
+.tt-shell-bar a {
+  -webkit-app-region: no-drag;
 }
 .tt-shell-product {
   font: var(--tt-title-sm);
   color: var(--tt-text-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tt-shell-main {
   flex: 1;
@@ -26,8 +35,18 @@
   display: flex;
   padding: var(--tt-space-8) var(--tt-space-4); /* 首启画布 :294 */
 }
+.tt-shell-main--settings {
+  display: block;
+  overflow-y: auto;
+  padding: 0;
+}
 .tt-shell-card {
   margin: auto; /* 安全居中：卡片比窗口高时仍能滚到顶部 */
+}
+.tt-fr__err-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tt-space-2);
 }
 /* Logo 填色类（规则在 TitleBar.css :16–17，本片再写一遍，只用令牌，不依赖 TitleBar.css 是否已加载） */
 .tt-logo__mark { fill: var(--tt-logo-mark); }

@@ -63,7 +63,7 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
   const isGlobalService = state.service.kind !== 'idle' && state.service.repo === '__global__';
   const repoPick = picks.repo;
   if (repoPick && repoPick.kind === 'saved') {
-    step1 = { status: 'pass', value: repoPick.path, live: false, dimmed: false };
+    step1 = { status: 'pass', value: repoPick.path, live: false, dimmed: false, action: 'change' };
     repoToStart = repoPick.id ?? null;
   } else if (repoPick && repoPick.kind === 'rejected') {
     const kind: StepErrorKind = repoPick.problem === 'no-agent' ? 'no-agent' : 'not-git';
@@ -71,7 +71,7 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
   } else {
     const cur = state.settings.currentRepo;
     const curRepo = state.settings.repos.find((r) => r.id === cur);
-    if (!cur && isGlobalService) {
+    if (isGlobalService) {
       step1 = { status: 'pass', value: '全局配置模式（暂不绑定仓库）', live: false, dimmed: false, action: 'change' };
       repoToStart = '__global__';
     } else if (!cur) {
@@ -138,11 +138,11 @@ export function firstRunModel(state: ShellState, picks: Picks): FirstRunModel {
     steps.push({ status: 'wait', value: '等待上一步', live: true, dimmed: true });
   } else {
     const svc = state.service;
-    if (svc.kind === 'starting') {
+    if (svc.kind === 'starting' && svc.repo === repoToStart) {
       steps.push({ status: 'starting', value: '正在启动…', live: true, dimmed: false });
-    } else if (svc.kind === 'running') {
+    } else if (svc.kind === 'running' && svc.repo === repoToStart) {
       steps.push({ status: 'pass', value: `已启动 · pid ${svc.pid}`, live: true, dimmed: false });
-    } else if (svc.kind === 'exited') {
+    } else if (svc.kind === 'exited' && svc.repo === repoToStart) {
       steps.push({ status: 'fail', value: `已退出 · 退出码 ${svc.exitCode}`, live: true, dimmed: false, error: exitError(svc.exitCode) });
     } else {
       steps.push({ status: 'wait', value: '等待启动', live: true, dimmed: false });
