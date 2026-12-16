@@ -2093,6 +2093,18 @@ export interface AppContextData {
 export const SUBSCRIPTION_OAUTH_RISK_WARNING =
   '使用订阅账号 OAuth 授权调用第三方客户端可能受服务商条款或风控策略限制；请仅授权本人账号，并注意配额与风控提示。';
 
+export type ApiWireFormat =
+  | 'openai.chat.v1'
+  | 'anthropic.messages.v1'
+  | 'codex.responses.v1'
+  | 'gemini.codeassist.v1';
+
+export type ProviderPresetGroup =
+  | 'official_api'
+  | 'cn_coding_plan'
+  | 'subscription_oauth'
+  | 'custom_relay';
+
 export interface AccountProviderDescriptor {
   id: string;
   displayName: string;
@@ -2104,6 +2116,39 @@ export interface AccountProviderDescriptor {
   envVar?: string;
   riskTier?: string | null;
   oauthRiskWarning?: string | null;
+  defaultBaseUrl?: string | null;
+  defaultApiFormat?: ApiWireFormat | null;
+  websiteUrl?: string | null;
+  apiKeyUrl?: string | null;
+  presetGroup?: ProviderPresetGroup | null;
+}
+
+export interface ProviderPreset {
+  id: string;
+  provider: string;
+  name: string;
+  group: ProviderPresetGroup;
+  authMode: 'oauth_pkce' | 'setup_token' | 'device_code' | 'api_key';
+  baseUrl: string;
+  apiFormat: ApiWireFormat;
+  defaultModel: string;
+  models: string[];
+  websiteUrl?: string | null;
+  apiKeyUrl?: string | null;
+  description: string;
+}
+
+export interface AccountTestResult {
+  reachable: boolean;
+  auth_ok: boolean | null;
+  http_status: number | null;
+  latency_ms: number;
+  endpoint: string;
+  models_endpoint: string | null;
+  models: string[];
+  error: string | null;
+  note: string | null;
+  checked_at: string;
 }
 
 export type PkceSessionState = 'pending' | 'completed' | 'failed' | 'cancelled' | 'expired';
@@ -2157,6 +2202,7 @@ export interface HubTaskCreateData {
 
 export interface AccountProvidersData {
   providers: AccountProviderDescriptor[];
+  presets?: ProviderPreset[];
   stub_enabled: boolean;
 }
 
@@ -2178,6 +2224,11 @@ export interface AccountSummary {
   label?: string | null;
   email?: string | null;
   plan_tier?: string | null;
+  base_url?: string | null;
+  api_format?: ApiWireFormat | null;
+  default_model?: string | null;
+  notes?: string | null;
+  website_url?: string | null;
   has_secret: boolean;
   has_refresh_token: boolean;
   expires_at?: string | null;
@@ -2252,6 +2303,10 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://api.anthropic.com',
+    defaultApiFormat: 'anthropic.messages.v1',
+    websiteUrl: 'https://claude.ai',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'codex-sub',
@@ -2263,6 +2318,10 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://chatgpt.com/backend-api/codex',
+    defaultApiFormat: 'codex.responses.v1',
+    websiteUrl: 'https://chatgpt.com',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'gemini-oauth',
@@ -2274,6 +2333,10 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://cloudcode-pa.googleapis.com',
+    defaultApiFormat: 'gemini.codeassist.v1',
+    websiteUrl: 'https://codeassist.google',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'copilot-oauth',
@@ -2285,16 +2348,25 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://api.githubcopilot.com',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://github.com/features/copilot',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'openai-api',
     displayName: 'OpenAI Platform API Key',
     category: 'api_key',
     authModes: ['api_key'],
-    defaultModels: ['gpt-5', 'o3'],
+    defaultModels: ['gpt-5', 'o3', 'gpt-4o', 'gpt-4.1'],
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://platform.openai.com',
+    apiKeyUrl: 'https://platform.openai.com/api-keys',
+    presetGroup: 'official_api',
   },
   {
     id: 'anthropic-api',
@@ -2305,16 +2377,26 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
+    defaultBaseUrl: 'https://api.anthropic.com',
+    defaultApiFormat: 'anthropic.messages.v1',
+    websiteUrl: 'https://console.anthropic.com',
+    apiKeyUrl: 'https://console.anthropic.com/settings/keys',
+    presetGroup: 'official_api',
   },
   {
     id: 'deepseek-api',
     displayName: 'DeepSeek API Key',
     category: 'api_key',
     authModes: ['api_key'],
-    defaultModels: ['deepseek-flash', 'deepseek-reasoner'],
+    defaultModels: ['deepseek-flash', 'deepseek-reasoner', 'deepseek-chat'],
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
+    defaultBaseUrl: 'https://api.deepseek.com',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://platform.deepseek.com',
+    apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+    presetGroup: 'official_api',
   },
   {
     id: 'stepfun-api',
@@ -2325,6 +2407,11 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
+    defaultBaseUrl: 'https://api.stepfun.com/step_plan/v1',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://platform.stepfun.com',
+    apiKeyUrl: 'https://platform.stepfun.com/interface-key',
+    presetGroup: 'cn_coding_plan',
   },
   {
     id: 'minimax-api',
@@ -2335,6 +2422,11 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
+    defaultBaseUrl: 'https://api.minimax.cn/v1',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://platform.minimaxi.com',
+    apiKeyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+    presetGroup: 'cn_coding_plan',
   },
   {
     id: 'glm-api',
@@ -2345,17 +2437,26 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
+    defaultBaseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://open.bigmodel.cn',
+    apiKeyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    presetGroup: 'cn_coding_plan',
   },
   {
     id: 'qwen-oauth',
     displayName: 'Qwen Code OAuth',
     category: 'subscription',
     authModes: ['oauth_pkce', 'device_code', 'setup_token'],
-    defaultModels: ['qwen3-coder-plus'],
+    defaultModels: ['qwen3-coder-plus', 'qwen3-max'],
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://portal.qwen.ai/v1',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://chat.qwen.ai',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'cursor-sub',
@@ -2367,6 +2468,10 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://api2.cursor.sh/v1',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://cursor.com',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'windsurf-sub',
@@ -2378,6 +2483,10 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://server.codeium.com/v1',
+    defaultApiFormat: 'openai.chat.v1',
+    websiteUrl: 'https://windsurf.com',
+    presetGroup: 'subscription_oauth',
   },
   {
     id: 'antigravity-oauth',
@@ -2389,6 +2498,321 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
+    defaultBaseUrl: 'https://daily-cloudcode-pa.sandbox.googleapis.com',
+    defaultApiFormat: 'gemini.codeassist.v1',
+    websiteUrl: 'https://antigravity.google',
+    presetGroup: 'subscription_oauth',
+  },
+  {
+    id: 'custom-api',
+    displayName: 'Custom Relay / Compatible API',
+    category: 'api_key',
+    authModes: ['api_key'],
+    defaultModels: ['gpt-5', 'claude-sonnet-4-20250514', 'deepseek-chat'],
+    supportsUsage: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
+    defaultBaseUrl: '',
+    defaultApiFormat: 'openai.chat.v1',
+    presetGroup: 'custom_relay',
+  },
+];
+
+const MOCK_PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'custom-openai',
+    provider: 'custom-api',
+    name: '自定义 OpenAI 兼容',
+    group: 'custom_relay',
+    authMode: 'api_key',
+    baseUrl: '',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'gpt-5',
+    models: ['gpt-5', 'gpt-4o', 'deepseek-chat'],
+    description: '任意 OpenAI Chat Completions 兼容中转站 / NewAPI / OneAPI / 网关',
+  },
+  {
+    id: 'custom-anthropic',
+    provider: 'custom-api',
+    name: '自定义 Anthropic 兼容',
+    group: 'custom_relay',
+    authMode: 'api_key',
+    baseUrl: '',
+    apiFormat: 'anthropic.messages.v1',
+    defaultModel: 'claude-sonnet-4-20250514',
+    models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'],
+    description: '任意 Anthropic Messages 协议兼容代理 / 中转站',
+  },
+  {
+    id: 'openrouter',
+    provider: 'custom-api',
+    name: 'OpenRouter',
+    group: 'custom_relay',
+    authMode: 'api_key',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'anthropic/claude-sonnet-4',
+    models: ['anthropic/claude-sonnet-4', 'openai/gpt-5', 'deepseek/deepseek-r1', 'google/gemini-2.5-pro'],
+    websiteUrl: 'https://openrouter.ai',
+    apiKeyUrl: 'https://openrouter.ai/keys',
+    description: '聚合多家主流大模型的统一 OpenAI 兼容网关',
+  },
+  {
+    id: 'siliconflow',
+    provider: 'custom-api',
+    name: '硅基流动 SiliconFlow',
+    group: 'custom_relay',
+    authMode: 'api_key',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    models: ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1', 'Qwen/Qwen3-Coder-480B-A35B-Instruct'],
+    websiteUrl: 'https://siliconflow.cn',
+    apiKeyUrl: 'https://cloud.siliconflow.cn/account/ak',
+    description: '国内高速 DeepSeek / Qwen 托管推理平台',
+  },
+  {
+    id: 'ollama-local',
+    provider: 'custom-api',
+    name: '本地 Ollama / vLLM',
+    group: 'custom_relay',
+    authMode: 'api_key',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'qwen2.5-coder:32b',
+    models: ['qwen2.5-coder:32b', 'deepseek-r1:32b', 'llama3.3:70b'],
+    websiteUrl: 'https://ollama.com',
+    description: '连接本机回环 Ollama / LM Studio / vLLM 兼容服务（Key 可填 ollama）',
+  },
+  {
+    id: 'openai-api',
+    provider: 'openai-api',
+    name: 'OpenAI 官方',
+    group: 'official_api',
+    authMode: 'api_key',
+    baseUrl: 'https://api.openai.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'gpt-5',
+    models: ['gpt-5', 'o3', 'gpt-4o', 'gpt-4.1'],
+    websiteUrl: 'https://platform.openai.com',
+    apiKeyUrl: 'https://platform.openai.com/api-keys',
+    description: 'OpenAI Platform 官方 API Key 通道',
+  },
+  {
+    id: 'anthropic-api',
+    provider: 'anthropic-api',
+    name: 'Anthropic 官方',
+    group: 'official_api',
+    authMode: 'api_key',
+    baseUrl: 'https://api.anthropic.com',
+    apiFormat: 'anthropic.messages.v1',
+    defaultModel: 'claude-sonnet-4-20250514',
+    models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'],
+    websiteUrl: 'https://console.anthropic.com',
+    apiKeyUrl: 'https://console.anthropic.com/settings/keys',
+    description: 'Anthropic Console 官方 Messages API',
+  },
+  {
+    id: 'deepseek-api',
+    provider: 'deepseek-api',
+    name: 'DeepSeek 官方',
+    group: 'official_api',
+    authMode: 'api_key',
+    baseUrl: 'https://api.deepseek.com',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'deepseek-flash',
+    models: ['deepseek-flash', 'deepseek-reasoner', 'deepseek-chat'],
+    websiteUrl: 'https://platform.deepseek.com',
+    apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+    description: 'DeepSeek 官方开放平台 API',
+  },
+  {
+    id: 'stepfun-api',
+    provider: 'stepfun-api',
+    name: '阶跃星辰 Step Plan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.stepfun.com/step_plan/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'step-5',
+    models: ['step-5'],
+    websiteUrl: 'https://platform.stepfun.com',
+    apiKeyUrl: 'https://platform.stepfun.com/interface-key',
+    description: 'StepFun Step Plan 编码套餐 API',
+  },
+  {
+    id: 'minimax-api',
+    provider: 'minimax-api',
+    name: 'MiniMax M-Plan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.minimax.cn/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'MiniMax-M3.1-Flash',
+    models: ['MiniMax-M3.1-Flash'],
+    websiteUrl: 'https://platform.minimaxi.com',
+    apiKeyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+    description: 'MiniMax 开放平台 M-Plan API',
+  },
+  {
+    id: 'glm-api',
+    provider: 'glm-api',
+    name: '智谱 GLM Coding Plan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'glm-5.4',
+    models: ['glm-5.4'],
+    websiteUrl: 'https://open.bigmodel.cn',
+    apiKeyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    description: '智谱 BigModel Coding Plan 编码专属端点',
+  },
+  {
+    id: 'aliyun-bailian',
+    provider: 'custom-api',
+    name: '阿里云百炼 DashScope',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'qwen3-coder-plus',
+    models: ['qwen3-coder-plus', 'qwen3-max', 'deepseek-r1'],
+    websiteUrl: 'https://bailian.console.aliyun.com',
+    apiKeyUrl: 'https://bailian.console.aliyun.com',
+    description: '阿里云百炼 OpenAI 兼容模式端点',
+  },
+  {
+    id: 'volcengine-ark',
+    provider: 'custom-api',
+    name: '火山方舟 Ark',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'doubao-seed-1-6',
+    models: ['doubao-seed-1-6', 'deepseek-v3-250324'],
+    websiteUrl: 'https://console.volcengine.com/ark',
+    apiKeyUrl: 'https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey',
+    description: '字节跳动火山方舟 Coding / 推理接入点',
+  },
+  {
+    id: 'moonshot-kimi',
+    provider: 'custom-api',
+    name: 'Moonshot Kimi',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'kimi-k2-0905-preview',
+    models: ['kimi-k2-0905-preview', 'kimi-k2-thinking'],
+    websiteUrl: 'https://platform.moonshot.cn',
+    apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys',
+    description: '月之暗面 Kimi 开放平台 API',
+  },
+  {
+    id: 'claude-sub',
+    provider: 'claude-sub',
+    name: 'Claude Pro / Max 订阅',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://api.anthropic.com',
+    apiFormat: 'anthropic.messages.v1',
+    defaultModel: 'claude-sonnet-4-20250514',
+    models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'],
+    websiteUrl: 'https://claude.ai',
+    description: 'Claude 订阅账号（PKCE 浏览器登录或 Setup Token）',
+  },
+  {
+    id: 'codex-sub',
+    provider: 'codex-sub',
+    name: 'Codex / ChatGPT 订阅',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://chatgpt.com/backend-api/codex',
+    apiFormat: 'codex.responses.v1',
+    defaultModel: 'gpt-5.3-codex',
+    models: ['gpt-5.3-codex', 'gpt-5-codex', 'gpt-5', 'o3'],
+    websiteUrl: 'https://chatgpt.com',
+    description: 'ChatGPT Plus / Pro Codex 订阅账号',
+  },
+  {
+    id: 'gemini-oauth',
+    provider: 'gemini-oauth',
+    name: 'Gemini Code Assist',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://cloudcode-pa.googleapis.com',
+    apiFormat: 'gemini.codeassist.v1',
+    defaultModel: 'gemini-2.5-pro',
+    models: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    websiteUrl: 'https://codeassist.google',
+    description: 'Google OAuth / Device Code 订阅接入',
+  },
+  {
+    id: 'copilot-oauth',
+    provider: 'copilot-oauth',
+    name: 'GitHub Copilot 订阅',
+    group: 'subscription_oauth',
+    authMode: 'device_code',
+    baseUrl: 'https://api.githubcopilot.com',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'gpt-4o',
+    models: ['gpt-4o', 'claude-sonnet-4', 'gpt-5'],
+    websiteUrl: 'https://github.com/features/copilot',
+    description: 'GitHub 设备码登录 Copilot 订阅',
+  },
+  {
+    id: 'qwen-oauth',
+    provider: 'qwen-oauth',
+    name: 'Qwen Code OAuth',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://portal.qwen.ai/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'qwen3-coder-plus',
+    models: ['qwen3-coder-plus', 'qwen3-max'],
+    websiteUrl: 'https://chat.qwen.ai',
+    description: '通义千问 Qwen Code 浏览器或设备码授权',
+  },
+  {
+    id: 'cursor-sub',
+    provider: 'cursor-sub',
+    name: 'Cursor 订阅',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://api2.cursor.sh/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'claude-sonnet-4',
+    models: ['claude-sonnet-4', 'gpt-5'],
+    websiteUrl: 'https://cursor.com',
+    description: 'Cursor 订阅账号登录',
+  },
+  {
+    id: 'windsurf-sub',
+    provider: 'windsurf-sub',
+    name: 'Windsurf 订阅',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://server.codeium.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'claude-sonnet-4',
+    models: ['claude-sonnet-4', 'gpt-5'],
+    websiteUrl: 'https://windsurf.com',
+    description: 'Windsurf / Codeium 订阅账号登录',
+  },
+  {
+    id: 'antigravity-oauth',
+    provider: 'antigravity-oauth',
+    name: 'Antigravity OAuth',
+    group: 'subscription_oauth',
+    authMode: 'oauth_pkce',
+    baseUrl: 'https://daily-cloudcode-pa.sandbox.googleapis.com',
+    apiFormat: 'gemini.codeassist.v1',
+    defaultModel: 'gemini-2.5-pro',
+    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'claude-sonnet-4'],
+    websiteUrl: 'https://antigravity.google',
+    description: 'Antigravity OAuth 订阅接入',
   },
 ];
 
@@ -2532,6 +2956,7 @@ export function listAccountProviders(): Promise<Envelope<AccountProvidersData>> 
   return Promise.resolve(
     okEnvelope(['auth', 'providers', '--json'], {
       providers: clone(MOCK_PROVIDERS),
+      presets: clone(MOCK_PROVIDER_PRESETS),
       stub_enabled: true,
     }),
   );
@@ -2555,6 +2980,11 @@ export function loginAccount(args: {
   token?: string;
   api_key?: string;
   label?: string;
+  base_url?: string;
+  api_format?: ApiWireFormat;
+  default_model?: string;
+  notes?: string;
+  website_url?: string;
   no_browser?: boolean;
 }): Promise<HttpReply<{ account: AccountSummary }>> {
   const client = liveClient();
@@ -2578,6 +3008,11 @@ export function loginAccount(args: {
     status: 'active',
     label: args.label ?? null,
     plan_tier: isApiKey ? null : 'pro',
+    base_url: args.base_url ?? null,
+    api_format: args.api_format ?? null,
+    default_model: args.default_model ?? null,
+    notes: args.notes ?? null,
+    website_url: args.website_url ?? null,
     has_secret: true,
     has_refresh_token: authMode === 'oauth_pkce' || authMode === 'device_code',
     expires_at: isApiKey ? null : '2026-12-31T23:59:59Z',
@@ -2588,6 +3023,89 @@ export function loginAccount(args: {
   return Promise.resolve({
     status: 200,
     body: okEnvelope(['auth', 'login'], { account: clone(next) }),
+  });
+}
+
+export function updateAccount(args: {
+  account_id: string;
+  label?: string | null;
+  base_url?: string | null;
+  api_format?: ApiWireFormat | null;
+  default_model?: string | null;
+  notes?: string | null;
+  website_url?: string | null;
+  api_key?: string;
+  token?: string;
+}): Promise<HttpReply<{ account: AccountSummary }>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<{ account: AccountSummary }>('/api/v1/accounts/update', args, 30);
+  }
+  const found = mockAccountsStore.find((a) => a.account_id === args.account_id);
+  if (!found) {
+    return Promise.resolve({
+      status: 200,
+      body: {
+        ok: false,
+        exit_code: 2,
+        data: null,
+        output: [`Account "${args.account_id}" not found`],
+        messages: [`Account "${args.account_id}" not found`],
+        command: ['auth', 'update'],
+        elapsed_ms: 1,
+      },
+    });
+  }
+  const updated: AccountSummary = {
+    ...found,
+    ...(args.label !== undefined ? { label: args.label || null } : {}),
+    ...(args.base_url !== undefined ? { base_url: args.base_url || null } : {}),
+    ...(args.api_format !== undefined ? { api_format: args.api_format || null } : {}),
+    ...(args.default_model !== undefined ? { default_model: args.default_model || null } : {}),
+    ...(args.notes !== undefined ? { notes: args.notes || null } : {}),
+    ...(args.website_url !== undefined ? { website_url: args.website_url || null } : {}),
+    updated_at: new Date().toISOString(),
+  };
+  mockAccountsStore = mockAccountsStore.map((a) => (a.account_id === args.account_id ? updated : a));
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'update'], { account: clone(updated) }),
+  });
+}
+
+export function testAccountConnection(args: {
+  account_id?: string;
+  provider?: string;
+  base_url?: string;
+  api_format?: ApiWireFormat;
+  api_key?: string;
+  token?: string;
+  model?: string;
+  fetch_models?: boolean;
+}): Promise<HttpReply<AccountTestResult>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<AccountTestResult>('/api/v1/accounts/test', args, 30);
+  }
+  const acct = args.account_id ? mockAccountsStore.find((a) => a.account_id === args.account_id) : undefined;
+  const provId = args.provider ?? acct?.provider ?? 'openai-api';
+  const desc = MOCK_PROVIDERS.find((p) => p.id === provId);
+  const baseUrl = args.base_url || acct?.base_url || desc?.defaultBaseUrl || 'https://api.openai.com/v1';
+  const models = desc?.defaultModels ?? ['gpt-5', 'claude-sonnet-4-20250514'];
+  return Promise.resolve({
+    status: 200,
+    body: okEnvelope(['auth', 'test'], {
+      reachable: true,
+      auth_ok: true,
+      http_status: 200,
+      latency_ms: 42,
+      endpoint: baseUrl,
+      models_endpoint: `${baseUrl.replace(/\/+$/, '')}/models`,
+      models: [...models],
+      error: null,
+      note: `连接正常，已获取 ${models.length} 个可用模型`,
+      checked_at: new Date().toISOString(),
+    }),
   });
 }
 
@@ -2675,6 +3193,11 @@ export function startPkceLogin(args: {
   account_id: string;
   mode?: 'pkce' | 'device_code';
   label?: string;
+  base_url?: string;
+  api_format?: ApiWireFormat;
+  default_model?: string;
+  notes?: string;
+  website_url?: string;
   no_browser?: boolean;
 }): Promise<HttpReply<PkceLoginStartData>> {
   const client = liveClient();

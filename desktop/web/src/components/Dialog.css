@@ -20,6 +20,9 @@
   flex-direction: column;
   overflow: hidden;
 }
+.tt-dialog--lg {
+  width: 740px;
+}
 .tt-dialog__head {
   display: flex;
   align-items: center;

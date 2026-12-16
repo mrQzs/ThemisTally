@@ -1116,6 +1116,36 @@ function allowNullableText(value: PyValue): boolean {
   return value === null || (typeof value === "string" && value.length <= 256 && !tokenShaped(value));
 }
 
+const API_WIRE_FORMAT_ENUM = allowEnum(
+  "openai.chat.v1",
+  "anthropic.messages.v1",
+  "codex.responses.v1",
+  "gemini.codeassist.v1",
+  null,
+);
+
+const PRESET_GROUP_ENUM = allowEnum(
+  "official_api",
+  "cn_coding_plan",
+  "subscription_oauth",
+  "custom_relay",
+  null,
+);
+
+export function allowNullableProviderUrl(value: PyValue): boolean {
+  if (value === null || value === "") return true;
+  if (typeof value !== "string" || value.length > 512 || tokenShaped(value)) return false;
+  try {
+    const parsed = new URL(value);
+    const loopback = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(parsed.hostname.toLowerCase());
+    return (parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback))
+      && parsed.username === "" && parsed.password === "" && parsed.search === "" && parsed.hash === ""
+      && parsed.port !== "0";
+  } catch {
+    return false;
+  }
+}
+
 function accountSummaryRules(prefix: string[]): AllowList {
   return [
     [[...prefix, "account_id"], allowAccountId],
@@ -1126,6 +1156,11 @@ function accountSummaryRules(prefix: string[]): AllowList {
     [[...prefix, "label"], allowNullableText],
     [[...prefix, "email"], allowNullableText],
     [[...prefix, "plan_tier"], allowNullableText],
+    [[...prefix, "base_url"], allowNullableProviderUrl],
+    [[...prefix, "api_format"], API_WIRE_FORMAT_ENUM],
+    [[...prefix, "default_model"], allowBindingName],
+    [[...prefix, "notes"], allowNullablePreviewText],
+    [[...prefix, "website_url"], allowNullableProviderUrl],
     [[...prefix, "has_secret"], ALLOW_BOOL],
     [[...prefix, "has_refresh_token"], ALLOW_BOOL],
     [[...prefix, "expires_at"], allowNullableText],
@@ -1203,14 +1238,47 @@ export const PKCE_LOGIN_ALLOW: AllowList = [
 
 export const ACCOUNT_PROVIDERS_ALLOW: AllowList = [
   [["providers", "*", "id"], allowAccountId],
+  [["providers", "*", "displayName"], allowPreviewText],
+  [["providers", "*", "category"], allowEnum("subscription", "api_key", "local")],
   [["providers", "*", "tier"], allowEnum(1, 2, 1n, 2n)],
   [["providers", "*", "authModes", "*"], allowEnum("oauth_pkce", "setup_token", "device_code", "api_key", "local")],
+  [["providers", "*", "defaultModels", "*"], allowBindingName],
   [["providers", "*", "supportsUsage"], ALLOW_BOOL],
   [["providers", "*", "tier1Implemented"], ALLOW_BOOL],
   [["providers", "*", "envVar"], allowEnvName],
   [["providers", "*", "riskTier"], allowRiskTier],
   [["providers", "*", "oauthRiskWarning"], allowNullablePreviewText],
+  [["providers", "*", "defaultBaseUrl"], allowNullableProviderUrl],
+  [["providers", "*", "defaultApiFormat"], API_WIRE_FORMAT_ENUM],
+  [["providers", "*", "websiteUrl"], allowNullableProviderUrl],
+  [["providers", "*", "apiKeyUrl"], allowNullableProviderUrl],
+  [["providers", "*", "presetGroup"], PRESET_GROUP_ENUM],
+  [["presets", "*", "id"], allowAccountId],
+  [["presets", "*", "provider"], allowAccountId],
+  [["presets", "*", "name"], allowPreviewText],
+  [["presets", "*", "group"], PRESET_GROUP_ENUM],
+  [["presets", "*", "authMode"], allowEnum("oauth_pkce", "setup_token", "device_code", "api_key", "local")],
+  [["presets", "*", "baseUrl"], allowNullableProviderUrl],
+  [["presets", "*", "apiFormat"], API_WIRE_FORMAT_ENUM],
+  [["presets", "*", "defaultModel"], allowBindingName],
+  [["presets", "*", "models", "*"], allowBindingName],
+  [["presets", "*", "websiteUrl"], allowNullableProviderUrl],
+  [["presets", "*", "apiKeyUrl"], allowNullableProviderUrl],
+  [["presets", "*", "description"], allowPreviewText],
   [["stub_enabled"], ALLOW_BOOL],
+];
+
+export const ACCOUNT_TEST_ALLOW: AllowList = [
+  [["reachable"], ALLOW_BOOL],
+  [["auth_ok"], allowEnum(true, false, null)],
+  [["http_status"], allowNullableCount],
+  [["latency_ms"], allowNonNegativeInt],
+  [["endpoint"], allowNullableProviderUrl],
+  [["models_endpoint"], allowNullableProviderUrl],
+  [["models", "*"], allowBindingName],
+  [["error"], allowNullablePreviewText],
+  [["note"], allowNullablePreviewText],
+  [["checked_at"], allowNullableText],
 ];
 
 function allowQuestionCode(value: PyValue): boolean {

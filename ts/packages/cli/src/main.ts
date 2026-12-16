@@ -200,8 +200,10 @@ function helpText(): string {
     "",
     "日志 / 配置 / 认证 / 插件 / Hub / 安装 / 管理台:",
     "  logs list|show|cat|search|usage ...",
-    "  auth providers [--json]  (14 提供方：claude-sub|codex-sub|gemini-oauth|copilot-oauth|qwen-oauth|cursor-sub|windsurf-sub|antigravity-oauth|openai-api|anthropic-api|deepseek-api|stepfun-api|minimax-api|glm-api)",
-    "  auth login --provider <ID> [--account ID] [--mode pkce|device_code|token|api_key] [--token TOKEN | --api-key KEY] [--label LABEL] [--no-browser] [--code CODE] [--json]",
+    "  auth providers [--json]  (15 提供方：含 8 订阅 OAuth + 6 官方 API + custom-api 自定义中转)",
+    "  auth login --provider <ID> [--account ID] [--mode pkce|device_code|token|api_key] [--token TOKEN | --api-key KEY] [--base-url URL] [--api-format FMT] [--model MODEL] [--label LABEL] [--notes NOTE] [--no-browser] [--code CODE] [--json]",
+    "  auth update --account ID [--label L] [--base-url URL] [--api-format FMT] [--model M] [--notes N] [--api-key KEY] [--json]",
+    "  auth test [--account ID] [--provider P --base-url URL --api-key KEY] [--json]",
     "  auth list|usage|refresh|logout ...",
     "  config [--global] show|validate|set|unset|history|rollback|init|decisions|secret|runtime|models|profile|role|preset|doctor|quizs|hub ...",
     "  config role match [--answers JSON|PATH] [--scope all|hub|dispatcher] [--include-all-dispatcher] [--apply] [--global] [--json]",
@@ -1492,12 +1494,13 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
     return 0;
   }
   const [
-    { listAccountProviders, resolveAccountProvider },
+    { isApiWireFormat, listAccountProviders, listProviderPresets, resolveAccountProvider },
     { AccountStore },
     { readHiddenSecret },
-    { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount },
+    { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount, updateAccount },
     { SecretGuard },
     { QuizsError },
+    { probeProviderEndpoint },
   ] = await Promise.all([
     import("@themis/quizs-auth/account-registry"),
     import("@themis/quizs-auth/accounts"),
@@ -1505,6 +1508,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
     import("@themis/quizs-auth/oauth"),
     import("@themis/quizs-auth/secrets"),
     import("@themis/quizs-contracts"),
+    import("@themis/quizs-providers/subscription-routes"),
   ]);
   const subArgv = rest.slice(1);
   const secrets = new SecretGuard();
@@ -1514,9 +1518,10 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
         const p = parseFlags(subArgv, { json: { type: "boolean" } });
         noExtraPos(p.positionals, 0);
         const providers = listAccountProviders();
+        const presets = listProviderPresets();
         const configHome = resolveGlobalConfigHome();
         if (boolOpt(p, "json")) {
-          out.print(JSON.stringify({ ok: true, config_home: configHome, providers }, null, 2));
+          out.print(JSON.stringify({ ok: true, config_home: configHome, providers, presets }, null, 2));
         } else {
           for (const item of providers) {
             const statusLabel = item.tier1Implemented ? "已接入" : "未接入";
@@ -1534,6 +1539,11 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           token: { type: "string" },
           "api-key": { type: "string" },
           label: { type: "string" },
+          "base-url": { type: "string" },
+          "api-format": { type: "string" },
+          model: { type: "string" },
+          notes: { type: "string" },
+          "website-url": { type: "string" },
           code: { type: "string" },
           "no-browser": { type: "boolean" },
           json: { type: "boolean" },
@@ -1575,6 +1585,14 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           throw new CliUsageError("使用 --no-browser 时需要提供 --code <authorization-code>");
         }
         const label = strOpt(p, "label") ?? undefined;
+        const baseUrl = strOpt(p, "base-url") ?? undefined;
+        const rawApiFormat = strOpt(p, "api-format") ?? undefined;
+        if (rawApiFormat !== undefined && !isApiWireFormat(rawApiFormat)) {
+          throw new CliUsageError(`--api-format 无效：${rawApiFormat}`);
+        }
+        const defaultModel = strOpt(p, "model") ?? undefined;
+        const notes = strOpt(p, "notes") ?? undefined;
+        const websiteUrl = strOpt(p, "website-url") ?? undefined;
         const asJson = boolOpt(p, "json");
         const account = await loginAccount({
           provider,
@@ -1584,6 +1602,11 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           ...(apiKeyValue !== undefined ? { apiKey: apiKeyValue } : {}),
           ...(codeValue !== undefined ? { code: codeValue } : {}),
           ...(label !== undefined ? { label } : {}),
+          ...(baseUrl !== undefined ? { baseUrl } : {}),
+          ...(rawApiFormat !== undefined ? { apiFormat: rawApiFormat } : {}),
+          ...(defaultModel !== undefined ? { defaultModel } : {}),
+          ...(notes !== undefined ? { notes } : {}),
+          ...(websiteUrl !== undefined ? { websiteUrl } : {}),
           noBrowser,
           guard: secrets,
           onAuthorizeUrl: (url) => {
@@ -1609,6 +1632,83 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           out.print(`已登录${acctKind} ${account.account_id}（${account.provider}，模式 ${account.auth_mode}，状态 ${account.status}）`);
         }
         return 0;
+      }
+      case "update":
+      case "edit": {
+        const p = parseFlags(subArgv, {
+          account: { type: "string" },
+          label: { type: "string" },
+          "base-url": { type: "string" },
+          "api-format": { type: "string" },
+          model: { type: "string" },
+          notes: { type: "string" },
+          "website-url": { type: "string" },
+          "api-key": { type: "string" },
+          token: { type: "string" },
+          json: { type: "boolean" },
+        });
+        noExtraPos(p.positionals, 0);
+        const accountId = reqOpt(p, "account");
+        const rawApiFormat = strOpt(p, "api-format");
+        if (rawApiFormat !== null && rawApiFormat !== "" && !isApiWireFormat(rawApiFormat)) {
+          throw new CliUsageError(`--api-format 无效：${rawApiFormat}`);
+        }
+        const explicitApiKey = strOpt(p, "api-key") ?? undefined;
+        const explicitToken = strOpt(p, "token") ?? undefined;
+        if (explicitApiKey) secrets.register(explicitApiKey);
+        if (explicitToken) secrets.register(explicitToken);
+        const account = await updateAccount({
+          accountId,
+          ...(strOpt(p, "label") !== null ? { label: strOpt(p, "label")! } : {}),
+          ...(strOpt(p, "base-url") !== null ? { baseUrl: strOpt(p, "base-url")! } : {}),
+          ...(rawApiFormat !== null ? { apiFormat: rawApiFormat === "" ? null : rawApiFormat } : {}),
+          ...(strOpt(p, "model") !== null ? { defaultModel: strOpt(p, "model")! } : {}),
+          ...(strOpt(p, "notes") !== null ? { notes: strOpt(p, "notes")! } : {}),
+          ...(strOpt(p, "website-url") !== null ? { websiteUrl: strOpt(p, "website-url")! } : {}),
+          ...(explicitApiKey !== undefined ? { apiKey: explicitApiKey } : {}),
+          ...(explicitToken !== undefined ? { token: explicitToken } : {}),
+          guard: secrets,
+        });
+        if (boolOpt(p, "json")) {
+          out.print(JSON.stringify({ ok: true, account }, null, 2));
+        } else {
+          out.print(`已更新账号 ${account.account_id}（${account.provider}，状态 ${account.status}）`);
+        }
+        return 0;
+      }
+      case "test": {
+        const p = parseFlags(subArgv, {
+          account: { type: "string" },
+          provider: { type: "string" },
+          "base-url": { type: "string" },
+          "api-format": { type: "string" },
+          "api-key": { type: "string" },
+          token: { type: "string" },
+          model: { type: "string" },
+          json: { type: "boolean" },
+        });
+        noExtraPos(p.positionals, 0);
+        const rawApiFormat = strOpt(p, "api-format");
+        if (rawApiFormat !== null && !isApiWireFormat(rawApiFormat)) {
+          throw new CliUsageError(`--api-format 无效：${rawApiFormat}`);
+        }
+        const result = await probeProviderEndpoint({
+          ...(strOpt(p, "account") ? { accountId: strOpt(p, "account")! } : {}),
+          ...(strOpt(p, "provider") ? { provider: strOpt(p, "provider")! } : {}),
+          ...(strOpt(p, "base-url") ? { baseUrl: strOpt(p, "base-url")! } : {}),
+          ...(rawApiFormat ? { apiFormat: rawApiFormat } : {}),
+          ...(strOpt(p, "api-key") ? { apiKey: strOpt(p, "api-key")! } : {}),
+          ...(strOpt(p, "token") ? { token: strOpt(p, "token")! } : {}),
+          ...(strOpt(p, "model") ? { model: strOpt(p, "model")! } : {}),
+          guard: secrets,
+        });
+        if (boolOpt(p, "json")) {
+          out.print(JSON.stringify({ ok: true, ...result }, null, 2));
+        } else {
+          const status = result.reachable ? `可达 (${result.latency_ms}ms, HTTP ${result.http_status ?? "?"})` : `不可达 (${result.error ?? "未知错误"})`;
+          out.print(`${result.endpoint}  ${status}${result.models.length > 0 ? `  models=${result.models.length}` : ""}`);
+        }
+        return result.reachable && result.auth_ok !== false ? 0 : 1;
       }
       case "list": {
         const p = parseFlags(subArgv, { json: { type: "boolean" } });

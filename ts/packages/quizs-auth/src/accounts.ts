@@ -3,7 +3,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { QuizsError } from '@themis/quizs-contracts';
-import { isAccountProviderId, type AccountRecord, type UsageSnapshot } from './account-registry.ts';
+import {
+  isAccountProviderId,
+  isApiWireFormat,
+  type AccountRecord,
+  type ApiWireFormat,
+  type UsageSnapshot,
+} from './account-registry.ts';
 import { CredentialVault, validateCredentialReference } from './credentials.ts';
 import { SecretGuard } from './secrets.ts';
 
@@ -31,7 +37,93 @@ export interface AccountIndexFile {
 }
 
 const ACCOUNT_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,95}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const EXPIRING_WINDOW_MS = 15 * 60 * 1000;
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === '127.0.0.1' || lower === 'localhost' || lower === '::1' || lower === '[::1]';
+}
+
+export function normalizeProviderBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new QuizsError('USAGE', 'Provider base_url must be a valid HTTPS or loopback HTTP URL', 2);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new QuizsError('USAGE', 'Provider base_url must be a valid URL (e.g. https://api.openai.com/v1)', 2);
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLoopbackHttp = parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname);
+  if (!isHttps && !isLoopbackHttp) {
+    throw new QuizsError('USAGE', 'Provider base_url must use https:// (or http://127.0.0.1 / localhost for local servers)', 2);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new QuizsError('USAGE', 'Provider base_url must not contain embedded credentials', 2);
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    throw new QuizsError('USAGE', 'Provider base_url must not contain query parameters or hash fragments', 2);
+  }
+  if (parsed.port === '0') {
+    throw new QuizsError('USAGE', 'Provider base_url has an invalid port', 2);
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export function normalizeWebsiteUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new QuizsError('USAGE', 'Provider website_url must be a valid HTTPS URL', 2);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new QuizsError('USAGE', 'Provider website_url is not a valid URL', 2);
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLoopbackHttp = parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname);
+  if (!isHttps && !isLoopbackHttp) {
+    throw new QuizsError('USAGE', 'Provider website_url must use https://', 2);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new QuizsError('USAGE', 'Provider website_url must not contain embedded credentials', 2);
+  }
+  return parsed.href;
+}
+
+export function normalizeDefaultModel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !MODEL_ID_RE.test(trimmed)) {
+    throw new QuizsError('USAGE', 'default_model must be a valid model identifier', 2);
+  }
+  return trimmed;
+}
+
+export function normalizeApiWireFormat(raw: string): ApiWireFormat {
+  const trimmed = raw.trim();
+  if (!isApiWireFormat(trimmed)) {
+    throw new QuizsError(
+      'USAGE',
+      `Unsupported api_format "${trimmed}"; expected openai.chat.v1, anthropic.messages.v1, codex.responses.v1, or gemini.codeassist.v1`,
+      2,
+    );
+  }
+  return trimmed;
+}
+
+export function normalizeAccountNotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length > 256 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new QuizsError('USAGE', 'notes must be at most 256 printable characters', 2);
+  }
+  return trimmed;
+}
 
 export function resolveConfigHome(env: NodeJS.ProcessEnv = process.env): string {
   const themisHome = env['THEMIS_CONFIG_HOME']?.trim();
@@ -80,6 +172,26 @@ function sanitizeAccountRecord(record: AccountRecord): AccountRecord {
   if (!isAccountProviderId(record.provider)) {
     throw new QuizsError('UNSUPPORTED_PROVIDER', `Unsupported account provider: ${String(record.provider)}`, 2);
   }
+  const baseUrl =
+    typeof record.base_url === 'string' && record.base_url.trim().length > 0
+      ? normalizeProviderBaseUrl(record.base_url)
+      : undefined;
+  const apiFormat =
+    typeof record.api_format === 'string' && record.api_format.trim().length > 0
+      ? normalizeApiWireFormat(record.api_format)
+      : undefined;
+  const defaultModel =
+    typeof record.default_model === 'string' && record.default_model.trim().length > 0
+      ? normalizeDefaultModel(record.default_model)
+      : undefined;
+  const notes =
+    typeof record.notes === 'string' && record.notes.trim().length > 0
+      ? normalizeAccountNotes(record.notes)
+      : undefined;
+  const websiteUrl =
+    typeof record.website_url === 'string' && record.website_url.trim().length > 0
+      ? normalizeWebsiteUrl(record.website_url)
+      : undefined;
   return {
     account_id: record.account_id,
     provider: record.provider,
@@ -88,6 +200,11 @@ function sanitizeAccountRecord(record: AccountRecord): AccountRecord {
     ...(record.email !== undefined ? { email: record.email } : {}),
     ...(record.plan_tier !== undefined ? { plan_tier: record.plan_tier } : {}),
     ...(record.scopes !== undefined ? { scopes: [...record.scopes] } : {}),
+    ...(baseUrl !== undefined ? { base_url: baseUrl } : {}),
+    ...(apiFormat !== undefined ? { api_format: apiFormat } : {}),
+    ...(defaultModel !== undefined ? { default_model: defaultModel } : {}),
+    ...(notes !== undefined ? { notes } : {}),
+    ...(websiteUrl !== undefined ? { website_url: websiteUrl } : {}),
     created_at: record.created_at,
     updated_at: record.updated_at,
     ...(record.expires_at !== undefined ? { expires_at: record.expires_at } : {}),
@@ -212,10 +329,14 @@ export class AccountStore {
     return summaries;
   }
 
-  async get(accountId: string): Promise<AccountRecord | null> {
+  getSync(accountId: string): AccountRecord | null {
     const valid = validateAccountId(accountId);
     const index = this.#readIndex();
     return index.accounts.find((a) => a.account_id === valid) ?? null;
+  }
+
+  async get(accountId: string): Promise<AccountRecord | null> {
+    return this.getSync(accountId);
   }
 
   async getWithStatus(accountId: string): Promise<AccountSummary | null> {

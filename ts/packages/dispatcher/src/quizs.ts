@@ -19,12 +19,15 @@ import {
   isOAuthAccountProvider,
   resolveAccountProviderId,
 } from "@themis/quizs-auth/account-registry";
+import { AccountStore } from "@themis/quizs-auth/accounts";
 import { providerPermitScope } from "@themis/quizs-base/permit-scope";
 import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS, resolveSubscriptionCapacity } from "@themis/quizs-base/permits";
 import {
   SUBSCRIPTION_ROUTES,
+  type SubscriptionProtocol,
   type SubscriptionProviderId,
   makeSubscriptionProfile,
+  resolveEndpointForProtocol,
 } from "@themis/quizs-providers/subscription-routes";
 import { writeJson } from "./evidence.ts";
 import { QUIZS_EXEC_COMMAND_DENIALS, QUIZS_EXEC_FORMAT_RECOVERIES, QUIZS_EXEC_RAW_OUTPUT_BYTES } from "./instruction-quizs.ts";
@@ -424,7 +427,13 @@ export function isSubscriptionRouteProvider(provider: string, account?: string |
   if (rawAccount !== null) return true;
   const normalized = provider.trim().toLowerCase();
   if (isOAuthAccountProvider(normalized) || isApiKeyAccountProvider(normalized)) return true;
-  return normalized === "openai" || normalized === "anthropic";
+  return (
+    normalized === "openai" ||
+    normalized === "anthropic" ||
+    normalized === "custom" ||
+    normalized === "openai-compatible" ||
+    normalized === "anthropic-compatible"
+  );
 }
 
 export function resolveSubscriptionRouteProvider(provider: string): SubscriptionProviderId {
@@ -458,15 +467,28 @@ export function buildQuizsProviderBundle(
     const subProvider: SubscriptionProviderId = resolveSubscriptionRouteProvider(provider);
     const route = SUBSCRIPTION_ROUTES[subProvider];
     const accountId = rawAccount ?? `${subProvider}-default`;
+    let accountRecord: ReturnType<AccountStore["getSync"]> = null;
+    try {
+      accountRecord = new AccountStore().getSync(accountId);
+    } catch {
+      accountRecord = null;
+    }
+    const effectiveProtocol: SubscriptionProtocol = accountRecord?.api_format ?? route.protocol;
+    const effectiveEndpoint = accountRecord?.base_url
+      ? resolveEndpointForProtocol(accountRecord.base_url, effectiveProtocol)
+      : route.endpoint;
     const model =
       (typeof options?.model === "string" && options.model.trim().length > 0 ? options.model.trim() : undefined) ??
       (typeof turnPlanObj?.["model"] === "string" && turnPlanObj["model"].length > 0 ? turnPlanObj["model"] : undefined) ??
+      accountRecord?.default_model ??
       route.defaultModels[0]!;
     const concurrencyLimit = resolveSubscriptionCapacity(options?.concurrencyLimit);
     const providerProfile = makeSubscriptionProfile({
       provider: subProvider,
       accountId,
       model,
+      endpoint: effectiveEndpoint,
+      protocol: effectiveProtocol,
       concurrencyLimit,
     });
     const credentialRef = `quizs:account:${accountId}`;
@@ -488,7 +510,7 @@ export function buildQuizsProviderBundle(
       schema_version: "quizs.live-plan.v1",
       plan_id: planId,
       purpose: "qualified",
-      endpoint: route.endpoint,
+      endpoint: effectiveEndpoint,
       model,
       credential_ref: credentialRef,
       account_partition: sha256Digest("account", accountId),

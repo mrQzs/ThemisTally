@@ -74,9 +74,9 @@ describe("Dispatcher 14-provider account routing & legacy live backward compatib
     }
   });
 
-  test("all 14 AccountProviderIds route through account bundle even without explicit account", () => {
+  test("all 15 AccountProviderIds route through account bundle even without explicit account", () => {
     const mailbox = makeTempMailbox();
-    expect(ALL_ACCOUNT_PROVIDER_IDS).toHaveLength(14);
+    expect(ALL_ACCOUNT_PROVIDER_IDS).toHaveLength(15);
     for (const providerId of ALL_ACCOUNT_PROVIDER_IDS) {
       expect(isSubscriptionRouteProvider(providerId, null)).toBe(true);
       expect(resolveSubscriptionRouteProvider(providerId)).toBe(providerId);
@@ -87,6 +87,46 @@ describe("Dispatcher 14-provider account routing & legacy live backward compatib
       expect((bundle.live_plan as Record<string, unknown>)["credential_ref"]).toBe(`quizs:account:${providerId}-default`);
       expect((bundle.provider_profile as Record<string, unknown>)["id"]).toBe(providerId);
       expect((bundle.live_plan as Record<string, unknown>)["endpoint"]).toBe(SUBSCRIPTION_ROUTES[providerId].endpoint);
+    }
+  });
+
+  test("custom-api account base_url, api_format, and default_model flow into buildQuizsProviderBundle", async () => {
+    const mailbox = makeTempMailbox();
+    const cfgHome = makeTempMailbox();
+    const prevCfg = process.env["THEMIS_CONFIG_HOME"];
+    const prevVault = process.env["THEMIS_VAULT_BACKEND"];
+    process.env["THEMIS_CONFIG_HOME"] = cfgHome;
+    process.env["THEMIS_VAULT_BACKEND"] = "file";
+    try {
+      const { AccountStore } = await import("@themis/quizs-auth/accounts");
+      const store = new AccountStore({ configHome: cfgHome });
+      const now = new Date().toISOString();
+      await store.upsert(
+        {
+          account_id: "relay-anthropic",
+          provider: "custom-api",
+          auth_mode: "api_key",
+          label: "My Anthropic Relay",
+          base_url: "https://relay.example.com",
+          api_format: "anthropic.messages.v1",
+          default_model: "claude-sonnet-4-20250514",
+          created_at: now,
+          updated_at: now,
+        },
+        { access_token: "sk-relay-secret-1234567890", api_key: "sk-relay-secret-1234567890", token_type: "Bearer" },
+      );
+      const bundle = buildQuizsProviderBundle(mailbox, "custom-api", null, null, { account: "relay-anthropic" });
+      expect(bundle.mode).toBe("subscription");
+      expect(bundle.account_id).toBe("relay-anthropic");
+      expect((bundle.live_plan as Record<string, unknown>)["endpoint"]).toBe("https://relay.example.com/v1/messages");
+      expect((bundle.live_plan as Record<string, unknown>)["model"]).toBe("claude-sonnet-4-20250514");
+      expect((bundle.provider_profile as Record<string, unknown>)["protocol"]).toBe("anthropic.messages.v1");
+      expect((bundle.provider_profile as Record<string, unknown>)["endpoint"]).toBe("https://relay.example.com/v1/messages");
+    } finally {
+      if (prevCfg === undefined) delete process.env["THEMIS_CONFIG_HOME"];
+      else process.env["THEMIS_CONFIG_HOME"] = prevCfg;
+      if (prevVault === undefined) delete process.env["THEMIS_VAULT_BACKEND"];
+      else process.env["THEMIS_VAULT_BACKEND"] = prevVault;
     }
   });
 

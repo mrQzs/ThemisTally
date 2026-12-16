@@ -38,6 +38,9 @@ import {
   prepareGeminiCodeAssistBody,
   prepareOpenAiChatBody,
   prepareSubscriptionRequest,
+  probeProviderEndpoint,
+  resolveEndpointForProtocol,
+  resolveModelsEndpointForProtocol,
 } from '@themis/quizs-providers/subscription-routes';
 
 function makeInput(model: string): ProviderInput {
@@ -60,12 +63,12 @@ function makeInput(model: string): ProviderInput {
 }
 
 describe('@themis/quizs-providers unit suite', () => {
-  test('registry lists providers and isKnownProviderId accepts all 14 account IDs, runtime IDs, profile IDs, and *-api aliases', () => {
+  test('registry lists providers and isKnownProviderId accepts all 15 account IDs, runtime IDs, profile IDs, and *-api/custom aliases', () => {
     const api = listProviders();
     const subs = listSubscriptionProviders();
     expect(api.map((p) => p.provider)).toEqual(['stepfun', 'deepseek', 'minimax', 'glm']);
     expect(subs.map((p) => p.provider)).toEqual([...ALL_ACCOUNT_PROVIDER_IDS]);
-    expect(subs).toHaveLength(14);
+    expect(subs).toHaveLength(15);
     expect(listAllProviders().api_providers).toHaveLength(4);
 
     for (const id of [
@@ -79,6 +82,9 @@ describe('@themis/quizs-providers unit suite', () => {
       'minimax-m-plan',
       'glm',
       'glm-coding-plan',
+      'custom',
+      'openai-compatible',
+      'anthropic-compatible',
     ]) {
       expect(isKnownProviderId(id), id).toBe(true);
     }
@@ -697,6 +703,159 @@ describe('@themis/quizs-providers unit suite', () => {
         expect(seenEndpoints).toEqual(['https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions']);
       } finally {
         qwenProvider.close();
+      }
+    } finally {
+      await new Promise<void>((done) => {
+        server.closeAllConnections?.();
+        server.close(() => done());
+      });
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('CC Switch custom base_url + api_format resolution, custom Anthropic x-api-key dispatch, and probeProviderEndpoint loopback tests', async () => {
+    expect(resolveEndpointForProtocol('https://openrouter.ai/api/v1', 'openai.chat.v1')).toBe(
+      'https://openrouter.ai/api/v1/chat/completions',
+    );
+    expect(resolveEndpointForProtocol('https://relay.example.com', 'openai.chat.v1')).toBe(
+      'https://relay.example.com/v1/chat/completions',
+    );
+    expect(resolveEndpointForProtocol('https://relay.example.com', 'anthropic.messages.v1')).toBe(
+      'https://relay.example.com/v1/messages',
+    );
+    expect(resolveEndpointForProtocol('https://relay.example.com/v1/messages', 'anthropic.messages.v1')).toBe(
+      'https://relay.example.com/v1/messages',
+    );
+    expect(resolveModelsEndpointForProtocol('https://openrouter.ai/api/v1', 'openai.chat.v1')).toBe(
+      'https://openrouter.ai/api/v1/models',
+    );
+    expect(resolveModelsEndpointForProtocol('https://api.anthropic.com', 'anthropic.messages.v1')).toBe(
+      'https://api.anthropic.com/v1/models',
+    );
+
+    const tmp = mkdtempSync(join(tmpdir(), 'quizs-ccswitch-probe-'));
+    const capturedHeaders: Array<{ url: string; xApiKey?: string | undefined; auth?: string | undefined; version?: string | undefined }> = [];
+    const server = createServer((req, res) => {
+      const reqUrl = req.url ?? '';
+      capturedHeaders.push({
+        url: reqUrl,
+        xApiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+        auth: typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : undefined,
+        version: typeof req.headers['anthropic-version'] === 'string' ? req.headers['anthropic-version'] : undefined,
+      });
+      if (reqUrl === '/ok/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'gpt-5' }, { id: 'deepseek-chat' }, { id: 'sk-ant-oat01-leaked-token-should-filter' }] }));
+        return;
+      }
+      if (reqUrl === '/unauth/v1/models') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid API key' } }));
+        return;
+      }
+      if (reqUrl === '/nomodels/v1/models') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end('Not Found');
+        return;
+      }
+      if (reqUrl === '/anth/v1/messages') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(
+          [
+            'event: message_start',
+            'data: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":0}}}',
+            '',
+            'event: content_block_start',
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Relay OK"}}',
+            '',
+            'event: message_delta',
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}',
+            '',
+            'event: message_stop',
+            'data: {"type":"message_stop"}',
+            '',
+          ].join('\n'),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', () => done()));
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+      const secret = 'sk-custom-probe-secret-9876543210';
+
+      const okProbe = await probeProviderEndpoint({
+        provider: 'custom-api',
+        baseUrl: `http://127.0.0.1:${port}/ok/v1`,
+        apiFormat: 'openai.chat.v1',
+        apiKey: secret,
+      });
+      expect(okProbe.reachable).toBe(true);
+      expect(okProbe.auth_ok).toBe(true);
+      expect(okProbe.http_status).toBe(200);
+      expect(okProbe.latency_ms).toBeGreaterThanOrEqual(1);
+      expect(okProbe.models).toEqual(['gpt-5', 'deepseek-chat']);
+      expect(JSON.stringify(okProbe)).not.toContain(secret);
+
+      const badProbe = await probeProviderEndpoint({
+        provider: 'custom-api',
+        baseUrl: `http://127.0.0.1:${port}/unauth/v1`,
+        apiFormat: 'openai.chat.v1',
+        apiKey: secret,
+      });
+      expect(badProbe.reachable).toBe(true);
+      expect(badProbe.auth_ok).toBe(false);
+      expect(badProbe.http_status).toBe(401);
+      expect(badProbe.error).toContain('401');
+
+      const noModelsProbe = await probeProviderEndpoint({
+        provider: 'custom-api',
+        baseUrl: `http://127.0.0.1:${port}/nomodels/v1`,
+        apiFormat: 'openai.chat.v1',
+        apiKey: secret,
+      });
+      expect(noModelsProbe.reachable).toBe(true);
+      expect(noModelsProbe.auth_ok).toBeNull();
+      expect(noModelsProbe.http_status).toBe(404);
+      expect(noModelsProbe.note).toContain('/models');
+
+      const store = new AccountStore({ configHome: tmp });
+      const now = new Date().toISOString();
+      await store.upsert(
+        {
+          account_id: 'custom-anth-local',
+          provider: 'custom-api',
+          auth_mode: 'api_key',
+          base_url: `http://127.0.0.1:${port}/anth`,
+          api_format: 'anthropic.messages.v1',
+          default_model: 'claude-sonnet-4-20250514',
+          created_at: now,
+          updated_at: now,
+        },
+        { access_token: secret, api_key: secret, token_type: 'Bearer' },
+      );
+      const sub = await SubscriptionProvider.open({
+        provider: 'custom-api',
+        accountId: 'custom-anth-local',
+        model: 'claude-sonnet-4-20250514',
+        stateDirectory: join(tmp, 'state'),
+        accountStore: store,
+        vault: store.vault,
+        guard: new SecretGuard(),
+      });
+      try {
+        expect(sub.endpoint).toBe(`http://127.0.0.1:${port}/anth/v1/messages`);
+        expect(sub.profile.protocol).toBe('anthropic.messages.v1');
+        const req = sub.prepare(makeInput('claude-sonnet-4-20250514'));
+        const res = await sub.complete(req, new AbortController().signal);
+        expect(res.text).toBe('Relay OK');
+        const anthHit = capturedHeaders.find((h) => h.url === '/anth/v1/messages');
+        expect(anthHit?.xApiKey).toBe(secret);
+        expect(anthHit?.version).toBe('2023-06-01');
+      } finally {
+        sub.close();
       }
     } finally {
       await new Promise<void>((done) => {

@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -168,14 +170,22 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
       global_has_customizations: false,
     });
 
-    // 2. /api/v1/accounts/providers: all 14 providers (6 API key + 8 OAuth/subscription) implemented
+    // 2. /api/v1/accounts/providers: all 15 providers (7 API key incl. custom-api + 8 OAuth/subscription) + CC Switch presets
     const provRes = await getJson(svc.port, cookie, "/api/v1/accounts/providers");
     expect(provRes.status).toBe(200);
     assertEnvelopeShape(provRes.body, "accounts providers");
-    const provData = provRes.body["data"] as { stub_enabled: boolean; providers: Array<{ id: string; tier1Implemented: boolean }> };
+    const provData = provRes.body["data"] as {
+      stub_enabled: boolean;
+      providers: Array<{ id: string; tier1Implemented: boolean; defaultBaseUrl?: string }>;
+      presets: Array<{ id: string; provider: string; baseUrl: string; apiFormat: string; apiKeyUrl?: string }>;
+    };
     expect(provData.stub_enabled).toBe(true);
-    expect(provData.providers).toHaveLength(14);
+    expect(provData.providers).toHaveLength(15);
     expect(provData.providers.every((p) => p.tier1Implemented === true)).toBe(true);
+    expect(provData.providers.find((p) => p.id === "custom-api")?.tier1Implemented).toBe(true);
+    expect(Array.isArray(provData.presets)).toBe(true);
+    expect(provData.presets.find((p) => p.id === "openrouter")?.baseUrl).toBe("https://openrouter.ai/api/v1");
+    expect(provData.presets.find((p) => p.id === "openai-api")?.apiKeyUrl).toBe("https://platform.openai.com/api-keys");
     expect(provData.providers.find((p) => p.id === "claude-sub")?.tier1Implemented).toBe(true);
     expect(provData.providers.find((p) => p.id === "codex-sub")?.tier1Implemented).toBe(true);
     expect(provData.providers.find((p) => p.id === "gemini-oauth")?.tier1Implemented).toBe(true);
@@ -324,6 +334,80 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
     expect(deepSeekAcct["auth_mode"]).toBe("api_key");
     expect(deepSeekAcct["has_secret"]).toBe(true);
     expect(deepSeekAcct["has_refresh_token"]).toBe(false);
+
+    // 4c-2. CC Switch alignment: custom-api with base_url/api_format/default_model + /accounts/update + /accounts/test against local loopback
+    const mockRelaySecret = "sk-custom-ui-relay-secret-abcdef1234567890";
+    const mockRelayServer = createServer((req, res) => {
+      if (req.url === "/v1/models") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "relay-model-alpha" }, { id: "relay-model-beta" }] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((done) => mockRelayServer.listen(0, "127.0.0.1", () => done()));
+    const relayPort = (mockRelayServer.address() as AddressInfo).port;
+    try {
+      const loginCustom = await postJson(svc.port, cookie, "/api/v1/accounts/login", {
+        provider: "custom-api",
+        account_id: "ui-custom-relay",
+        mode: "api_key",
+        api_key: mockRelaySecret,
+        label: "Custom Relay",
+        base_url: `http://127.0.0.1:${relayPort}/v1`,
+        api_format: "openai.chat.v1",
+        default_model: "relay-model-alpha",
+        notes: "Local relay test",
+      });
+      expect(loginCustom.status).toBe(200);
+      assertEnvelopeShape(loginCustom.body, "login custom-api");
+      assertNoSecrets(loginCustom.raw, [...allSecrets, mockRelaySecret], "login custom-api");
+      const customAcct = (loginCustom.body["data"] as { account: Record<string, unknown> }).account;
+      expect(customAcct["provider"]).toBe("custom-api");
+      expect(customAcct["base_url"]).toBe(`http://127.0.0.1:${relayPort}/v1`);
+      expect(customAcct["api_format"]).toBe("openai.chat.v1");
+      expect(customAcct["default_model"]).toBe("relay-model-alpha");
+      expect(customAcct["notes"]).toBe("Local relay test");
+
+      const updateCustom = await postJson(svc.port, cookie, "/api/v1/accounts/update", {
+        account_id: "ui-custom-relay",
+        label: "Updated Relay",
+        default_model: "relay-model-beta",
+        notes: "Rotated note",
+      });
+      expect(updateCustom.status).toBe(200);
+      assertEnvelopeShape(updateCustom.body, "update custom-api");
+      assertNoSecrets(updateCustom.raw, [...allSecrets, mockRelaySecret], "update custom-api");
+      const updatedAcct = (updateCustom.body["data"] as { account: Record<string, unknown> }).account;
+      expect(updatedAcct["label"]).toBe("Updated Relay");
+      expect(updatedAcct["default_model"]).toBe("relay-model-beta");
+      expect(updatedAcct["notes"]).toBe("Rotated note");
+
+      const testCustom = await postJson(svc.port, cookie, "/api/v1/accounts/test", {
+        account_id: "ui-custom-relay",
+        fetch_models: true,
+      });
+      expect(testCustom.status).toBe(200);
+      assertEnvelopeShape(testCustom.body, "test custom-api");
+      assertNoSecrets(testCustom.raw, [...allSecrets, mockRelaySecret], "test custom-api");
+      const testData = testCustom.body["data"] as {
+        reachable: boolean;
+        auth_ok: boolean | null;
+        http_status: number | null;
+        latency_ms: number;
+        models: string[];
+      };
+      expect(testData.reachable).toBe(true);
+      expect(testData.auth_ok).toBe(true);
+      expect(testData.http_status).toBe(200);
+      expect(testData.latency_ms).toBeGreaterThanOrEqual(1);
+      expect(testData.models).toEqual(["relay-model-alpha", "relay-model-beta"]);
+    } finally {
+      await new Promise<void>((done) => {
+        mockRelayServer.closeAllConnections?.();
+        mockRelayServer.close(() => done());
+      });
+    }
 
     // 4d. Non-blocking 2-phase Device Code login: copilot-oauth (default device_code) & qwen-oauth (explicit device_code)
     const pollUntilCompleted = async (sessionId: string, label: string): Promise<Record<string, unknown>> => {

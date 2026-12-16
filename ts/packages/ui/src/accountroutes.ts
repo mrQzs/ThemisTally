@@ -4,16 +4,23 @@ import { allowId, redactSecrets } from "@themis/base/secrets";
 import {
   getAccountProvider,
   isApiKeyAccountProvider,
+  isApiWireFormat,
   isImplementedAccountProvider,
   isOAuthAccountProvider,
   listAccountProviders,
+  listProviderPresets,
   resolveAccountProviderId,
   type AccountProviderId,
   type AccountRecord,
+  type ApiWireFormat,
   type AuthMode,
 } from "@themis/quizs-auth/account-registry";
 import {
   AccountStore,
+  normalizeAccountNotes,
+  normalizeDefaultModel,
+  normalizeProviderBaseUrl,
+  normalizeWebsiteUrl,
   validateAccountId,
   type AccountSecretPayload,
   type AccountSummary,
@@ -25,17 +32,20 @@ import {
   loginAccount,
   logoutAccount,
   refreshAccount,
+  updateAccount,
   type DeviceCodeSession,
   type OAuthDriver,
   type OAuthTokenResult,
   type PkceLoopbackSession,
 } from "@themis/quizs-auth/oauth";
 import { SecretGuard } from "@themis/quizs-auth/secrets";
+import { probeProviderEndpoint } from "@themis/quizs-providers/subscription-routes";
 import { errorResponse } from "./envelope.ts";
 import type { RunKernel } from "./kernel.ts";
 import { completedResponse } from "./kernelenvelope.ts";
 import {
   ACCOUNT_PROVIDERS_ALLOW,
+  ACCOUNT_TEST_ALLOW,
   ACCOUNTS_ALLOW,
   PKCE_LOGIN_ALLOW,
   allowAccountId,
@@ -57,6 +67,11 @@ export interface PkceSessionRecord {
   readonly provider: AccountProviderId;
   readonly account_id: string;
   readonly label?: string | undefined;
+  readonly base_url?: string | undefined;
+  readonly api_format?: ApiWireFormat | undefined;
+  readonly default_model?: string | undefined;
+  readonly notes?: string | undefined;
+  readonly website_url?: string | undefined;
   readonly authorize_url: string;
   readonly redirect_uri: string | null;
   readonly driver: OAuthDriver;
@@ -158,6 +173,11 @@ export class PkceSessionTable {
           provider: AccountProviderId;
           account_id: string;
           label?: string | undefined;
+          base_url?: string | undefined;
+          api_format?: ApiWireFormat | undefined;
+          default_model?: string | undefined;
+          notes?: string | undefined;
+          website_url?: string | undefined;
           driver: OAuthDriver;
           loopback: PkceLoopbackSession;
         }
@@ -166,6 +186,11 @@ export class PkceSessionTable {
           provider: AccountProviderId;
           account_id: string;
           label?: string | undefined;
+          base_url?: string | undefined;
+          api_format?: ApiWireFormat | undefined;
+          default_model?: string | undefined;
+          notes?: string | undefined;
+          website_url?: string | undefined;
           driver: OAuthDriver;
           device: DeviceCodeSession;
           abortController: AbortController;
@@ -186,6 +211,11 @@ export class PkceSessionTable {
             provider: input.provider,
             account_id: input.account_id,
             label: input.label,
+            base_url: input.base_url,
+            api_format: input.api_format,
+            default_model: input.default_model,
+            notes: input.notes,
+            website_url: input.website_url,
             authorize_url: input.device.verification_uri_complete ?? input.device.verification_uri,
             redirect_uri: null,
             driver: input.driver,
@@ -201,6 +231,11 @@ export class PkceSessionTable {
             provider: input.provider,
             account_id: input.account_id,
             label: input.label,
+            base_url: input.base_url,
+            api_format: input.api_format,
+            default_model: input.default_model,
+            notes: input.notes,
+            website_url: input.website_url,
             authorize_url: input.loopback.authorize_url,
             redirect_uri: input.loopback.redirect_uri,
             driver: input.driver,
@@ -262,6 +297,8 @@ export const ACCOUNT_KERNEL_ROUTE_NAMES = [
   "api.accounts.login",
   "api.accounts.login.start",
   "api.accounts.login.complete",
+  "api.accounts.update",
+  "api.accounts.test",
 ] as const;
 
 function exact(path: string): RegExp {
@@ -399,11 +436,28 @@ async function persistOAuthResult(
     accountId: string;
     authMode?: AuthMode | undefined;
     label?: string | undefined;
+    baseUrl?: string | undefined;
+    apiFormat?: ApiWireFormat | undefined;
+    defaultModel?: string | undefined;
+    notes?: string | undefined;
+    websiteUrl?: string | undefined;
     tokenResult: OAuthTokenResult;
     guard: SecretGuard;
   },
 ): Promise<EnrichedAccount> {
-  const { provider, accountId, authMode = "oauth_pkce", label, tokenResult, guard } = input;
+  const {
+    provider,
+    accountId,
+    authMode = "oauth_pkce",
+    label,
+    baseUrl,
+    apiFormat,
+    defaultModel,
+    notes,
+    websiteUrl,
+    tokenResult,
+    guard,
+  } = input;
   guard.register(tokenResult.access_token);
   if (tokenResult.refresh_token) guard.register(tokenResult.refresh_token);
 
@@ -411,6 +465,11 @@ async function persistOAuthResult(
     const store = makeStore();
     const nowIso = new Date().toISOString();
     const existing = await store.get(accountId);
+    const resolvedBaseUrl = baseUrl ?? existing?.base_url;
+    const resolvedApiFormat = apiFormat ?? existing?.api_format;
+    const resolvedDefaultModel = defaultModel ?? existing?.default_model;
+    const resolvedNotes = notes ?? existing?.notes;
+    const resolvedWebsiteUrl = websiteUrl ?? existing?.website_url;
     const record: AccountRecord = {
       account_id: accountId,
       provider,
@@ -423,6 +482,11 @@ async function persistOAuthResult(
         ? { plan_tier: tokenResult.plan_tier ?? existing?.plan_tier }
         : {}),
       ...(tokenResult.scopes ? { scopes: tokenResult.scopes } : {}),
+      ...(resolvedBaseUrl ? { base_url: resolvedBaseUrl } : {}),
+      ...(resolvedApiFormat ? { api_format: resolvedApiFormat } : {}),
+      ...(resolvedDefaultModel ? { default_model: resolvedDefaultModel } : {}),
+      ...(resolvedNotes ? { notes: resolvedNotes } : {}),
+      ...(resolvedWebsiteUrl ? { website_url: resolvedWebsiteUrl } : {}),
       created_at: existing?.created_at ?? nowIso,
       updated_at: nowIso,
       ...(tokenResult.expires_at ? { expires_at: tokenResult.expires_at } : {}),
@@ -494,6 +558,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           accountId: record.account_id,
           authMode: "oauth_pkce",
           label: record.label,
+          baseUrl: record.base_url,
+          apiFormat: record.api_format,
+          defaultModel: record.default_model,
+          notes: record.notes,
+          websiteUrl: record.website_url,
           tokenResult,
           guard,
         });
@@ -531,8 +600,10 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
       handle: async () => {
         const started = Date.now();
         const providers = listAccountProviders();
+        const presets = listProviderPresets();
         const payload = toPyValue({
           providers,
+          presets,
           stub_enabled: isOAuthStubEnabled(),
         });
         return completedResponse({
@@ -585,6 +656,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         const rawAccountId = body["account_id"];
         const modeRaw = body["mode"];
         const labelRaw = body["label"];
+        const baseUrlRaw = body["base_url"];
+        const apiFormatRaw = body["api_format"];
+        const defaultModelRaw = body["default_model"];
+        const notesRaw = body["notes"];
+        const websiteUrlRaw = body["website_url"];
         const noBrowserRaw = body["no_browser"];
         if (typeof rawProvider !== "string" || !allowAccountId(rawProvider)) {
           return errorResponse(400, "provider 参数不合格或不支持 OAuth 登录");
@@ -609,8 +685,50 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (labelRaw !== undefined && typeof labelRaw !== "string") {
           return errorResponse(400, "label 必须是字符串");
         }
+        if (baseUrlRaw !== undefined && baseUrlRaw !== null && typeof baseUrlRaw !== "string") {
+          return errorResponse(400, "base_url 必须是字符串");
+        }
+        if (apiFormatRaw !== undefined && apiFormatRaw !== null && typeof apiFormatRaw !== "string") {
+          return errorResponse(400, "api_format 必须是字符串");
+        }
+        if (defaultModelRaw !== undefined && defaultModelRaw !== null && typeof defaultModelRaw !== "string") {
+          return errorResponse(400, "default_model 必须是字符串");
+        }
+        if (notesRaw !== undefined && notesRaw !== null && typeof notesRaw !== "string") {
+          return errorResponse(400, "notes 必须是字符串");
+        }
+        if (websiteUrlRaw !== undefined && websiteUrlRaw !== null && typeof websiteUrlRaw !== "string") {
+          return errorResponse(400, "website_url 必须是字符串");
+        }
         if (noBrowserRaw !== undefined && typeof noBrowserRaw !== "boolean") {
           return errorResponse(400, "no_browser 必须是布尔值");
+        }
+        let validatedBaseUrl: string | undefined;
+        let validatedApiFormat: ApiWireFormat | undefined;
+        let validatedDefaultModel: string | undefined;
+        let validatedNotes: string | undefined;
+        let validatedWebsiteUrl: string | undefined;
+        try {
+          if (typeof baseUrlRaw === "string" && baseUrlRaw.trim().length > 0) {
+            validatedBaseUrl = normalizeProviderBaseUrl(baseUrlRaw);
+          }
+          if (typeof apiFormatRaw === "string" && apiFormatRaw.trim().length > 0) {
+            if (!isApiWireFormat(apiFormatRaw.trim())) {
+              return errorResponse(400, "api_format 参数不合格");
+            }
+            validatedApiFormat = apiFormatRaw.trim() as ApiWireFormat;
+          }
+          if (typeof defaultModelRaw === "string" && defaultModelRaw.trim().length > 0) {
+            validatedDefaultModel = normalizeDefaultModel(defaultModelRaw);
+          }
+          if (typeof notesRaw === "string" && notesRaw.trim().length > 0) {
+            validatedNotes = normalizeAccountNotes(notesRaw);
+          }
+          if (typeof websiteUrlRaw === "string" && websiteUrlRaw.trim().length > 0) {
+            validatedWebsiteUrl = normalizeWebsiteUrl(websiteUrlRaw);
+          }
+        } catch (err) {
+          return errorResponse(400, safeErrorText(err));
         }
         const descriptor = getAccountProvider(provider);
         const resolvedFlow: PkceSessionFlow =
@@ -653,6 +771,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
               provider,
               account_id: accountId,
               label: trimmedLabel,
+              base_url: validatedBaseUrl,
+              api_format: validatedApiFormat,
+              default_model: validatedDefaultModel,
+              notes: validatedNotes,
+              website_url: validatedWebsiteUrl,
               driver,
               device,
               abortController,
@@ -681,6 +804,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
                   accountId: record.account_id,
                   authMode: "device_code",
                   label: record.label,
+                  baseUrl: record.base_url,
+                  apiFormat: record.api_format,
+                  defaultModel: record.default_model,
+                  notes: record.notes,
+                  websiteUrl: record.website_url,
                   tokenResult,
                   guard: pollGuard,
                 });
@@ -758,6 +886,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
             provider,
             account_id: accountId,
             label: trimmedLabel,
+            base_url: validatedBaseUrl,
+            api_format: validatedApiFormat,
+            default_model: validatedDefaultModel,
+            notes: validatedNotes,
+            website_url: validatedWebsiteUrl,
             driver,
             loopback,
           });
@@ -953,6 +1086,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         const apiKeyRaw = body["api_key"];
         const codeRaw = body["code"];
         const labelRaw = body["label"];
+        const baseUrlRaw = body["base_url"];
+        const apiFormatRaw = body["api_format"];
+        const defaultModelRaw = body["default_model"];
+        const notesRaw = body["notes"];
+        const websiteUrlRaw = body["website_url"];
         const noBrowserRaw = body["no_browser"];
         if (typeof rawProvider !== "string" || !allowAccountId(rawProvider)) {
           return errorResponse(400, "provider 参数不合格");
@@ -989,8 +1127,30 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (labelRaw !== undefined && typeof labelRaw !== "string") {
           return errorResponse(400, "label 必须是字符串");
         }
+        if (baseUrlRaw !== undefined && baseUrlRaw !== null && typeof baseUrlRaw !== "string") {
+          return errorResponse(400, "base_url 必须是字符串");
+        }
+        if (apiFormatRaw !== undefined && apiFormatRaw !== null && typeof apiFormatRaw !== "string") {
+          return errorResponse(400, "api_format 必须是字符串");
+        }
+        if (defaultModelRaw !== undefined && defaultModelRaw !== null && typeof defaultModelRaw !== "string") {
+          return errorResponse(400, "default_model 必须是字符串");
+        }
+        if (notesRaw !== undefined && notesRaw !== null && typeof notesRaw !== "string") {
+          return errorResponse(400, "notes 必须是字符串");
+        }
+        if (websiteUrlRaw !== undefined && websiteUrlRaw !== null && typeof websiteUrlRaw !== "string") {
+          return errorResponse(400, "website_url 必须是字符串");
+        }
         if (noBrowserRaw !== undefined && typeof noBrowserRaw !== "boolean") {
           return errorResponse(400, "no_browser 必须是布尔值");
+        }
+        let validatedApiFormat: ApiWireFormat | undefined;
+        if (typeof apiFormatRaw === "string" && apiFormatRaw.trim().length > 0) {
+          if (!isApiWireFormat(apiFormatRaw.trim())) {
+            return errorResponse(400, "api_format 参数不合格");
+          }
+          validatedApiFormat = apiFormatRaw.trim() as ApiWireFormat;
         }
         const descriptor = getAccountProvider(provider);
         const isApiKeyProvider = isApiKeyAccountProvider(provider);
@@ -1052,6 +1212,15 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
               ...(effectiveMode === "token" && tokenRaw !== undefined ? { token: tokenRaw } : {}),
               ...(codeRaw !== undefined ? { code: codeRaw } : {}),
               ...(labelRaw !== undefined && labelRaw.trim().length > 0 ? { label: labelRaw.trim() } : {}),
+              ...(typeof baseUrlRaw === "string" && baseUrlRaw.trim().length > 0 ? { baseUrl: baseUrlRaw.trim() } : {}),
+              ...(validatedApiFormat !== undefined ? { apiFormat: validatedApiFormat } : {}),
+              ...(typeof defaultModelRaw === "string" && defaultModelRaw.trim().length > 0
+                ? { defaultModel: defaultModelRaw.trim() }
+                : {}),
+              ...(typeof notesRaw === "string" && notesRaw.trim().length > 0 ? { notes: notesRaw.trim() } : {}),
+              ...(typeof websiteUrlRaw === "string" && websiteUrlRaw.trim().length > 0
+                ? { websiteUrl: websiteUrlRaw.trim() }
+                : {}),
               ...(noBrowserRaw !== undefined ? { noBrowser: noBrowserRaw } : {}),
               store,
               guard,
@@ -1073,6 +1242,217 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
             json: false,
             synthetic: payload,
             allow: ACCOUNTS_ALLOW,
+          });
+        } catch (error) {
+          return failureResponse(argv, started, error, guard);
+        }
+      },
+    },
+    {
+      name: "api.accounts.update",
+      method: "POST",
+      pattern: exact("/api/v1/accounts/update"),
+      handle: async (_state, _params, input) => {
+        const body = await readJsonBody(input);
+        if (body === null) return errorResponse(400, "请求体必须是 JSON 对象");
+        let accountId: string;
+        try {
+          if (typeof body["account_id"] !== "string") return errorResponse(400, "account_id 参数不合格");
+          accountId = validateAccountId(body["account_id"]);
+        } catch {
+          return errorResponse(400, "account_id 参数不合格");
+        }
+        const labelRaw = body["label"];
+        const baseUrlRaw = body["base_url"];
+        const apiFormatRaw = body["api_format"];
+        const defaultModelRaw = body["default_model"];
+        const notesRaw = body["notes"];
+        const websiteUrlRaw = body["website_url"];
+        const apiKeyRaw = body["api_key"];
+        const tokenRaw = body["token"];
+        if (labelRaw !== undefined && labelRaw !== null && typeof labelRaw !== "string") {
+          return errorResponse(400, "label 必须是字符串或 null");
+        }
+        if (baseUrlRaw !== undefined && baseUrlRaw !== null && typeof baseUrlRaw !== "string") {
+          return errorResponse(400, "base_url 必须是字符串或 null");
+        }
+        if (apiFormatRaw !== undefined && apiFormatRaw !== null && typeof apiFormatRaw !== "string") {
+          return errorResponse(400, "api_format 必须是字符串或 null");
+        }
+        if (defaultModelRaw !== undefined && defaultModelRaw !== null && typeof defaultModelRaw !== "string") {
+          return errorResponse(400, "default_model 必须是字符串或 null");
+        }
+        if (notesRaw !== undefined && notesRaw !== null && typeof notesRaw !== "string") {
+          return errorResponse(400, "notes 必须是字符串或 null");
+        }
+        if (websiteUrlRaw !== undefined && websiteUrlRaw !== null && typeof websiteUrlRaw !== "string") {
+          return errorResponse(400, "website_url 必须是字符串或 null");
+        }
+        if (apiKeyRaw !== undefined && typeof apiKeyRaw !== "string") {
+          return errorResponse(400, "api_key 必须是字符串");
+        }
+        if (tokenRaw !== undefined && typeof tokenRaw !== "string") {
+          return errorResponse(400, "token 必须是字符串");
+        }
+        let validatedApiFormat: ApiWireFormat | null | undefined;
+        if (apiFormatRaw === null || apiFormatRaw === "") {
+          validatedApiFormat = null;
+        } else if (typeof apiFormatRaw === "string") {
+          const trimmed = apiFormatRaw.trim();
+          if (!isApiWireFormat(trimmed)) {
+            return errorResponse(400, "api_format 参数不合格");
+          }
+          validatedApiFormat = trimmed;
+        }
+        const started = Date.now();
+        const guard = new SecretGuard();
+        for (const secretVal of [apiKeyRaw, tokenRaw]) {
+          if (typeof secretVal === "string" && secretVal.trim().length > 0) {
+            try {
+              guard.register(secretVal.trim());
+            } catch {
+              // handled by updateAccount validation
+            }
+          }
+        }
+        const argv = ["auth", "update", `--account=${accountId}`, "--json"];
+        try {
+          const account = await withAccountLock(async () => {
+            const store = makeStore();
+            const summary = await updateAccount({
+              accountId,
+              ...(labelRaw !== undefined ? { label: labelRaw } : {}),
+              ...(baseUrlRaw !== undefined ? { baseUrl: baseUrlRaw } : {}),
+              ...(validatedApiFormat !== undefined ? { apiFormat: validatedApiFormat } : {}),
+              ...(defaultModelRaw !== undefined ? { defaultModel: defaultModelRaw } : {}),
+              ...(notesRaw !== undefined ? { notes: notesRaw } : {}),
+              ...(websiteUrlRaw !== undefined ? { websiteUrl: websiteUrlRaw } : {}),
+              ...(typeof apiKeyRaw === "string" && apiKeyRaw.trim().length > 0 ? { apiKey: apiKeyRaw.trim() } : {}),
+              ...(typeof tokenRaw === "string" && tokenRaw.trim().length > 0 ? { token: tokenRaw.trim() } : {}),
+              store,
+              guard,
+            });
+            return enrichAccount(store, summary);
+          });
+          const payload = toPyValue({ account });
+          guard.assertSafe(payload);
+          return completedResponse({
+            argv,
+            exitCode: 0,
+            wallSeconds: Math.max(0, (Date.now() - started) / 1000),
+            stdout: "",
+            stderr: "",
+            json: false,
+            synthetic: payload,
+            allow: ACCOUNTS_ALLOW,
+          });
+        } catch (error) {
+          return failureResponse(argv, started, error, guard);
+        }
+      },
+    },
+    {
+      name: "api.accounts.test",
+      method: "POST",
+      pattern: exact("/api/v1/accounts/test"),
+      handle: async (_state, _params, input) => {
+        const body = await readJsonBody(input);
+        if (body === null) return errorResponse(400, "请求体必须是 JSON 对象");
+        const rawAccountId = body["account_id"];
+        const rawProvider = body["provider"];
+        const baseUrlRaw = body["base_url"];
+        const apiFormatRaw = body["api_format"];
+        const apiKeyRaw = body["api_key"];
+        const tokenRaw = body["token"];
+        const modelRaw = body["model"];
+        const fetchModelsRaw = body["fetch_models"];
+
+        let accountId: string | undefined;
+        if (rawAccountId !== undefined && rawAccountId !== null && rawAccountId !== "") {
+          if (typeof rawAccountId !== "string") return errorResponse(400, "account_id 参数不合格");
+          try {
+            accountId = validateAccountId(rawAccountId);
+          } catch {
+            return errorResponse(400, "account_id 参数不合格");
+          }
+        }
+        let provider: AccountProviderId | undefined;
+        if (rawProvider !== undefined && rawProvider !== null && rawProvider !== "") {
+          if (typeof rawProvider !== "string" || !allowAccountId(rawProvider)) {
+            return errorResponse(400, "provider 参数不合格");
+          }
+          const resolved = resolveAccountProviderId(rawProvider);
+          if (resolved === null || !isImplementedAccountProvider(resolved)) {
+            return errorResponse(400, "provider 参数不合格或暂不支持");
+          }
+          provider = resolved;
+        }
+        if (!accountId && !provider) {
+          return errorResponse(400, "测试连接需要提供 account_id 或 provider");
+        }
+        if (baseUrlRaw !== undefined && baseUrlRaw !== null && typeof baseUrlRaw !== "string") {
+          return errorResponse(400, "base_url 必须是字符串");
+        }
+        if (apiFormatRaw !== undefined && apiFormatRaw !== null && typeof apiFormatRaw !== "string") {
+          return errorResponse(400, "api_format 必须是字符串");
+        }
+        if (apiKeyRaw !== undefined && apiKeyRaw !== null && typeof apiKeyRaw !== "string") {
+          return errorResponse(400, "api_key 必须是字符串");
+        }
+        if (tokenRaw !== undefined && tokenRaw !== null && typeof tokenRaw !== "string") {
+          return errorResponse(400, "token 必须是字符串");
+        }
+        if (modelRaw !== undefined && modelRaw !== null && typeof modelRaw !== "string") {
+          return errorResponse(400, "model 必须是字符串");
+        }
+        if (fetchModelsRaw !== undefined && typeof fetchModelsRaw !== "boolean") {
+          return errorResponse(400, "fetch_models 必须是布尔值");
+        }
+        let validatedApiFormat: ApiWireFormat | undefined;
+        if (typeof apiFormatRaw === "string" && apiFormatRaw.trim().length > 0) {
+          const trimmed = apiFormatRaw.trim();
+          if (!isApiWireFormat(trimmed)) {
+            return errorResponse(400, "api_format 参数不合格");
+          }
+          validatedApiFormat = trimmed;
+        }
+
+        const started = Date.now();
+        const guard = new SecretGuard();
+        for (const secretVal of [apiKeyRaw, tokenRaw]) {
+          if (typeof secretVal === "string" && secretVal.trim().length > 0) {
+            try {
+              guard.register(secretVal.trim());
+            } catch {
+              // allow short local tokens
+            }
+          }
+        }
+        const argv = ["auth", "test", ...(accountId ? [`--account=${accountId}`] : [`--provider=${provider}`]), "--json"];
+        try {
+          const result = await probeProviderEndpoint({
+            ...(accountId ? { accountId } : {}),
+            ...(provider ? { provider } : {}),
+            ...(typeof baseUrlRaw === "string" && baseUrlRaw.trim().length > 0 ? { baseUrl: baseUrlRaw.trim() } : {}),
+            ...(validatedApiFormat ? { apiFormat: validatedApiFormat } : {}),
+            ...(typeof apiKeyRaw === "string" && apiKeyRaw.trim().length > 0 ? { apiKey: apiKeyRaw.trim() } : {}),
+            ...(typeof tokenRaw === "string" && tokenRaw.trim().length > 0 ? { token: tokenRaw.trim() } : {}),
+            ...(typeof modelRaw === "string" && modelRaw.trim().length > 0 ? { model: modelRaw.trim() } : {}),
+            ...(fetchModelsRaw !== undefined ? { fetchModels: fetchModelsRaw } : {}),
+            store: makeStore(),
+            guard,
+          });
+          const payload = toPyValue(result);
+          guard.assertSafe(payload);
+          return completedResponse({
+            argv,
+            exitCode: 0,
+            wallSeconds: Math.max(0, (Date.now() - started) / 1000),
+            stdout: "",
+            stderr: "",
+            json: false,
+            synthetic: payload,
+            allow: ACCOUNT_TEST_ALLOW,
           });
         } catch (error) {
           return failureResponse(argv, started, error, guard);

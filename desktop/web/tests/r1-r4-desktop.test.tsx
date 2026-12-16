@@ -537,8 +537,8 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     render(<SecretsPage />);
     await settle();
 
-    // Default MOCK_PROVIDERS enables all 14 providers with no "后续接入" section
-    expect(textOf(document.body)).toContain('已支持 14 家提供方');
+    // Default MOCK_PROVIDERS enables all 15 providers (incl. custom-api) with no "后续接入" section
+    expect(textOf(document.body)).toContain('已支持 15 家提供方');
     expect(textOf(document.body)).not.toContain('后续接入');
 
     fireEvent.click(findButton(document, '添加 / 登录账号'));
@@ -560,6 +560,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
       'cursor-sub',
       'windsurf-sub',
       'antigravity-oauth',
+      'custom-api',
     ]);
 
     // 1. Official API Key login flow (openai-api) hides OAuth risk warning & saves with API Key tag
@@ -658,6 +659,231 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(textOf(qwenDialog.querySelector('.tt-accounts__device-code-value'))).toBe('MOCK-4821');
     fireEvent.click(findButton(qwenDialog, '取消授权'));
     await settle();
+  });
+
+  it('CC Switch alignment & existing models visibility: presets auto-fill custom relay, connectivity test fetches models, edit updates in-place, and configured models appear in Credentials page', async () => {
+    let store: AccountSummary[] = [];
+    hoisted.overrides['listSecrets'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: { secrets: [] },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['listAccounts'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: { config_home: '/mock/home', accounts: [...store] },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['getProfiles'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: {
+        profiles: [
+          {
+            id: 'quizs-deepseek-high',
+            runtime: 'quizs',
+            adapter: 'quizs',
+            provider: 'deepseek',
+            model: 'deepseek-flash',
+            options: { thinking: 'high' },
+            credential_env: [],
+          },
+          {
+            id: 'quizs-step-high',
+            runtime: 'quizs',
+            adapter: 'quizs',
+            provider: 'stepfun',
+            model: 'step-5',
+            options: { thinking: 'high' },
+            credential_env: [],
+          },
+        ],
+      },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['getHubRoles'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: {
+        posts: [
+          { post: 'coordinator', profile: 'quizs-deepseek-high' },
+          { post: 'exec', profile: 'quizs-step-high' },
+        ],
+      },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['getQuizsLive'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: { live: [] },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['loginAccount'] = async (raw: unknown) => {
+      const args = raw as {
+        provider: string;
+        account_id: string;
+        label?: string;
+        base_url?: string;
+        api_format?: AccountSummary['api_format'];
+        default_model?: string;
+        notes?: string;
+      };
+      const next: AccountSummary = {
+        account_id: args.account_id,
+        provider: args.provider,
+        auth_mode: 'api_key',
+        status: 'active',
+        label: args.label ?? null,
+        base_url: args.base_url ?? null,
+        api_format: args.api_format ?? null,
+        default_model: args.default_model ?? null,
+        notes: args.notes ?? null,
+        has_secret: true,
+        has_refresh_token: false,
+      };
+      store = [...store.filter((a) => a.account_id !== args.account_id), next];
+      return { status: 200, body: { ok: true, exit_code: 0, data: { account: next }, output: [], messages: [], command: [], elapsed_ms: 1 } };
+    };
+    hoisted.overrides['updateAccount'] = async (raw: unknown) => {
+      const args = raw as {
+        account_id: string;
+        label?: string | null;
+        base_url?: string | null;
+        api_format?: AccountSummary['api_format'];
+        default_model?: string | null;
+        notes?: string | null;
+      };
+      store = store.map((a) =>
+        a.account_id === args.account_id
+          ? {
+              ...a,
+              label: args.label ?? a.label,
+              base_url: args.base_url ?? a.base_url,
+              api_format: args.api_format ?? a.api_format,
+              default_model: args.default_model ?? a.default_model,
+              notes: args.notes ?? a.notes,
+            }
+          : a,
+      );
+      const updated = store.find((a) => a.account_id === args.account_id)!;
+      return { status: 200, body: { ok: true, exit_code: 0, data: { account: updated }, output: [], messages: [], command: [], elapsed_ms: 1 } };
+    };
+    hoisted.overrides['testAccountConnection'] = async () => ({
+      status: 200,
+      body: {
+        ok: true,
+        exit_code: 0,
+        data: {
+          reachable: true,
+          auth_ok: true,
+          http_status: 200,
+          latency_ms: 73,
+          endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+          models_endpoint: 'https://openrouter.ai/api/v1/models',
+          models: ['anthropic/claude-sonnet-4', 'openai/gpt-5-pro'],
+          error: null,
+          note: '连接正常，已获取 2 个可用模型',
+          checked_at: '2026-12-16T10:00:00Z',
+        },
+        output: [],
+        messages: [],
+        command: [],
+        elapsed_ms: 73,
+      },
+    });
+
+    render(<SecretsPage />);
+    await settle();
+
+    // 1. Existing configured models are visible directly on Credentials page with role labels
+    expect(textOf(document.body)).toContain('已有模型与凭据状态（2 个 Profile）');
+    const dsProfileRow = document.querySelector('[data-profile-id="quizs-deepseek-high"]') as HTMLElement;
+    expect(dsProfileRow).not.toBeNull();
+    expect(textOf(dsProfileRow)).toContain('deepseek/deepseek-flash');
+    expect(textOf(dsProfileRow)).toContain('用于岗位 协调人');
+    expect(textOf(dsProfileRow)).toContain('未配置供应商凭据');
+
+    // 2. Clicking "配置凭据" on existing DeepSeek model pre-fills deepseek-api + deepseek-flash
+    fireEvent.click(findButton(dsProfileRow, '配置凭据'));
+    await settle();
+    const profDialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect((controlByLabel(profDialog, '服务提供商') as HTMLSelectElement).value).toBe('deepseek-api');
+    expect((controlByLabel(profDialog, '默认模型（可选）') as HTMLInputElement).value).toBe('deepseek-flash');
+    expect((controlByLabel(profDialog, 'API 请求地址（Base URL）') as HTMLInputElement).value).toBe('https://api.deepseek.com');
+    fireEvent.click(findButton(profDialog, '取消'));
+    await settle();
+
+    // 3. CC Switch preset click (OpenRouter) auto-fills custom-api + base_url + default_model + fetches models via testAccountConnection
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    const orPreset = dlg.querySelector('[data-preset-id="openrouter"]') as HTMLButtonElement;
+    expect(orPreset).not.toBeNull();
+    fireEvent.click(orPreset);
+    expect((controlByLabel(dlg, '服务提供商') as HTMLSelectElement).value).toBe('custom-api');
+    expect((controlByLabel(dlg, 'API 请求地址（Base URL）') as HTMLInputElement).value).toBe('https://openrouter.ai/api/v1');
+    expect((controlByLabel(dlg, '默认模型（可选）') as HTMLInputElement).value).toBe('anthropic/claude-sonnet-4');
+
+    fireEvent.change(controlByLabel(dlg, 'API Key'), { target: { value: 'sk-or-v1-test-key-9876543210' } });
+    fireEvent.click(findButton(dlg, '测试连接'));
+    await settle();
+    expect(hoisted.spies['testAccountConnection']).toHaveBeenCalled();
+    expect(textOf(dlg)).toContain('73 ms');
+    expect(textOf(dlg)).toContain('openai/gpt-5-pro');
+
+    // Pick fetched model chip and save
+    fireEvent.click(findButton(dlg, 'openai/gpt-5-pro'));
+    expect((controlByLabel(dlg, '默认模型（可选）') as HTMLInputElement).value).toBe('openai/gpt-5-pro');
+    fireEvent.click(findButton(dlg, '保存 API Key'));
+    await settle();
+
+    expect(hoisted.spies['loginAccount']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'custom-api',
+        account_id: 'openrouter-default',
+        base_url: 'https://openrouter.ai/api/v1',
+        api_format: 'openai.chat.v1',
+        default_model: 'openai/gpt-5-pro',
+      }),
+    );
+
+    // 4. Saved custom relay card shows Base URL, default model, and supports Edit + Card Test
+    const orRow = document.querySelector('[data-account-id="openrouter-default"]') as HTMLElement;
+    expect(orRow).not.toBeNull();
+    expect(textOf(orRow)).toContain('https://openrouter.ai/api/v1');
+    expect(textOf(orRow)).toContain('openai/gpt-5-pro');
+
+    fireEvent.click(findButton(orRow, '编辑'));
+    await settle();
+    const editDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(textOf(editDlg)).toContain('编辑供应商凭据');
+    fireEvent.change(controlByLabel(editDlg, '备注名称（可选）'), { target: { value: '团队 OpenRouter' } });
+    fireEvent.click(findButton(editDlg, '保存修改'));
+    await settle();
+
+    expect(hoisted.spies['updateAccount']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account_id: 'openrouter-default',
+        label: '团队 OpenRouter',
+      }),
+    );
+    expect(textOf(document.querySelector('[data-account-id="openrouter-default"]'))).toContain('团队 OpenRouter');
   });
 
   it('Windows typography fix: base.css avoids antialiased grayscale smoothing and tokens.css separates crisp UI sans from monospace', () => {

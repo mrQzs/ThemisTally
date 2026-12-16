@@ -311,9 +311,24 @@ function ProfileFormDialog({
   const runtimeOptions = runtimes.map((r) => ({ value: r.id, label: r.id }));
   const accountOptions = [
     { value: '', label: '不使用订阅账号（使用环境变量或默认认证）' },
-    ...accounts.map((a) => ({ value: a.account_id, label: `${a.account_id}（${a.provider} · ${a.status}）` })),
+    ...accounts.map((a) => {
+      const parts = [a.provider, a.status];
+      if (a.default_model) parts.push(a.default_model);
+      const namePrefix = a.label ? `${a.label} · ${a.account_id}` : a.account_id;
+      return { value: a.account_id, label: `${namePrefix}（${parts.join(' · ')}）` };
+    }),
     ...(account && !accounts.some((a) => a.account_id === account) ? [{ value: account, label: account }] : []),
   ];
+  const selectedAccount = accounts.find((a) => a.account_id === account) ?? null;
+  const onSelectAccount = (nextId: string) => {
+    setAccount(nextId);
+    if (mode === 'new' && !hasArchive && model.trim() === '' && nextId) {
+      const found = accounts.find((a) => a.account_id === nextId);
+      if (found?.default_model) {
+        setModel(`${found.provider}/${found.default_model}`);
+      }
+    }
+  };
   const confirmDisabled = !confirmEnabled;
   const title = mode === 'new' ? '新建 profile' : `修改 profile ${initial.id}`;
 
@@ -392,9 +407,13 @@ function ProfileFormDialog({
           <Select
             label="订阅账号（可选）"
             value={account}
-            onChange={(e) => setAccount(e.target.value)}
+            onChange={(e) => onSelectAccount(e.target.value)}
             options={accountOptions}
-            help="与凭据变量互补；留空则使用环境变量或运行时默认认证"
+            help={
+              selectedAccount
+                ? `提供方 ${selectedAccount.provider}${selectedAccount.base_url ? ` · 地址 ${selectedAccount.base_url}` : ''}${selectedAccount.default_model ? ` · 默认模型 ${selectedAccount.default_model}` : ''}`
+                : '与凭据变量互补；留空则使用环境变量或运行时默认认证'
+            }
           />
           {quizs ? (
             <div className="pf-env" role="group" aria-label="凭据变量">

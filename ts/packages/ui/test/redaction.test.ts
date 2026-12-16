@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { dumps, loads, type PyValue } from "@themis/base/pyjson";
 import { redactJson } from "@themis/base/secrets";
 import {
-  ACCOUNT_PROVIDERS_ALLOW, ACCOUNTS_ALLOW, CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, HUB_TURNS_ALLOW, PKCE_LOGIN_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
+  ACCOUNT_PROVIDERS_ALLOW, ACCOUNT_TEST_ALLOW, ACCOUNTS_ALLOW, CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, HUB_TURNS_ALLOW, PKCE_LOGIN_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
 } from "../src/redaction.ts";
 
 const TOKEN = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -594,5 +594,53 @@ describe("IT-02 红线脱敏与白名单：HUB_ADAPTER_ENUM 去 pi / HUB_TURNS �
         },
       ],
     });
+  });
+
+  it("CC Switch 凭据白名单：ACCOUNTS_ALLOW 与 ACCOUNT_TEST_ALLOW 放行自定义地址/协议/模型并遮蔽凭据形状", () => {
+    const acct = plain(
+      redactJson(
+        loads(JSON.stringify({
+          account: {
+            account_id: "relay-1",
+            provider: "custom-api",
+            auth_mode: "api_key",
+            status: "active",
+            base_url: "https://openrouter.ai/api/v1",
+            api_format: "openai.chat.v1",
+            default_model: "anthropic/claude-sonnet-4",
+            notes: "团队中转",
+            website_url: "https://openrouter.ai",
+            has_secret: true,
+            has_refresh_token: false,
+          },
+        })),
+        ACCOUNTS_ALLOW,
+      ),
+    ) as { account: Record<string, unknown> };
+    expect(acct.account["base_url"]).toBe("https://openrouter.ai/api/v1");
+    expect(acct.account["api_format"]).toBe("openai.chat.v1");
+    expect(acct.account["default_model"]).toBe("anthropic/claude-sonnet-4");
+    expect(acct.account["notes"]).toBe("团队中转");
+
+    const probed = plain(
+      redactJson(
+        loads(JSON.stringify({
+          reachable: true,
+          auth_ok: true,
+          http_status: 200,
+          latency_ms: 88,
+          endpoint: "https://openrouter.ai/api/v1/chat/completions",
+          models_endpoint: "https://openrouter.ai/api/v1/models",
+          models: ["gpt-5", TOKEN],
+          error: null,
+          note: "连接正常",
+          checked_at: "2026-12-16T10:00:00Z",
+        })),
+        ACCOUNT_TEST_ALLOW,
+      ),
+    ) as { models: unknown[]; latency_ms: unknown; endpoint: unknown };
+    expect(probed.endpoint).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(probed.latency_ms).toBe(88n);
+    expect(probed.models).toEqual(["gpt-5", "<redacted>"]);
   });
 });

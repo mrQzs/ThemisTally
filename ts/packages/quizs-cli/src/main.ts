@@ -17,9 +17,10 @@ import type { ProviderAdapter,ProviderProfile } from '@themis/quizs-contracts/pr
 import { CredentialVault, validateCredentialReference } from '@themis/quizs-auth/credentials';
 import { SecretGuard } from '@themis/quizs-auth/secrets';
 import { readHiddenSecret } from '@themis/quizs-auth/input';
-import { listAccountProviders, resolveAccountProvider } from '@themis/quizs-auth/account-registry';
+import { isApiWireFormat, listAccountProviders, listProviderPresets, resolveAccountProvider } from '@themis/quizs-auth/account-registry';
 import { AccountStore, resolveConfigHome, type AccountSummary } from '@themis/quizs-auth/accounts';
-import { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount } from '@themis/quizs-auth/oauth';
+import { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount, updateAccount } from '@themis/quizs-auth/oauth';
+import { probeProviderEndpoint } from '@themis/quizs-providers/subscription-routes';
 import { runtimeReport } from './runtime.ts';
 import { runWorkerRunArgv, runWorkerRunCommand } from './worker-run-cmd.ts';
 import {LiveProvider,credentialPartition} from '@themis/quizs-providers/stepfun-provider';
@@ -48,7 +49,7 @@ const stringFlags=['provider','model','thinking','on-unsupported','tools','syste
   'tool-preview-bytes','heartbeat-ms','final-reserve-ms','credential-ref','live-plan','provider-profile','memory-files','qualification','read-snapshot',
   'worktree-runner','worktree-fs','command-profile','output-limits','job-limits','job-runner','max-format-recoveries','max-command-denials',
   'repository','oid','paths-file','git-executable','dir','attempt-id','live-dir','overlay-dir','final-schema','launch-fd',
-  'account','mode','token','api-key','label','code'];
+  'account','mode','token','api-key','label','code','base-url','api-format','notes','website-url'];
 const booleanFlags=['test-mode','resume','help','version','worktree','confirm-terminal','all-files','no-browser','json'];
 let outputDeadline=Date.now()+5000;
 let outputBroken=false;
@@ -195,11 +196,11 @@ async function main():Promise<ExitCode> {
   }
   if(command==='auth'&&subcommand==='providers'){
     if([...seen].some(k=>k!=='json'))throw new QuizsError('USAGE','Unsupported auth providers option',2);
-    await write({ok:true,config_home:resolveConfigHome(),providers:listAccountProviders()});
+    await write({ok:true,config_home:resolveConfigHome(),providers:listAccountProviders(),presets:listProviderPresets()});
     return 0;
   }
   if(command==='auth'&&subcommand==='login'){
-    const allowed=['provider','account','mode','token','api-key','label','code','no-browser','json'];
+    const allowed=['provider','account','mode','token','api-key','label','code','base-url','api-format','model','notes','website-url','no-browser','json'];
     if([...seen].some(k=>!allowed.includes(k)))throw new QuizsError('USAGE','Unsupported auth login option',2);
     const providerId=required('provider');
     const descriptor=resolveAccountProvider(providerId);
@@ -236,6 +237,10 @@ async function main():Promise<ExitCode> {
     if(rawMode==='pkce'&&noBrowser&&!codeValue){
       throw new QuizsError('USAGE','Provide --code <authorization-code> when using --no-browser',2);
     }
+    const rawApiFormat=typeof values['api-format']==='string'?values['api-format']:undefined;
+    if(rawApiFormat!==undefined&&!isApiWireFormat(rawApiFormat)){
+      throw new QuizsError('USAGE',`Unsupported --api-format: ${rawApiFormat}`,2);
+    }
     const asJson=values.json===true;
     const account=await loginAccount({
       provider:providerId,
@@ -245,6 +250,11 @@ async function main():Promise<ExitCode> {
       ...(apiKeyValue!==undefined?{apiKey:apiKeyValue}:{}),
       ...(codeValue!==undefined?{code:codeValue}:{}),
       ...(typeof values.label==='string'&&values.label.length>0?{label:values.label}:{}),
+      ...(typeof values['base-url']==='string'&&values['base-url'].length>0?{baseUrl:values['base-url']}:{}),
+      ...(rawApiFormat!==undefined?{apiFormat:rawApiFormat}:{}),
+      ...(typeof values.model==='string'&&values.model.length>0?{defaultModel:values.model}:{}),
+      ...(typeof values.notes==='string'&&values.notes.length>0?{notes:values.notes}:{}),
+      ...(typeof values['website-url']==='string'&&values['website-url'].length>0?{websiteUrl:values['website-url']}:{}),
       noBrowser,
       guard:secrets,
       ...(asJson?{}:{
@@ -262,6 +272,54 @@ async function main():Promise<ExitCode> {
     outputDeadline=Date.now()+5000;
     await write({ok:true,account});
     return 0;
+  }
+  if(command==='auth'&&(subcommand==='update'||subcommand==='edit')){
+    const allowed=['account','label','base-url','api-format','model','notes','website-url','api-key','token','json'];
+    if([...seen].some(k=>!allowed.includes(k)))throw new QuizsError('USAGE','Unsupported auth update option',2);
+    const rawApiFormat=typeof values['api-format']==='string'?values['api-format']:undefined;
+    if(rawApiFormat!==undefined&&rawApiFormat!==''&&!isApiWireFormat(rawApiFormat)){
+      throw new QuizsError('USAGE',`Unsupported --api-format: ${rawApiFormat}`,2);
+    }
+    const apiKey=typeof values['api-key']==='string'&&values['api-key'].length>0?values['api-key']:undefined;
+    const token=typeof values.token==='string'&&values.token.length>0?values.token:undefined;
+    if(apiKey)secrets.register(apiKey);
+    if(token)secrets.register(token);
+    const account=await updateAccount({
+      accountId:required('account'),
+      ...(typeof values.label==='string'?{label:values.label}:{}),
+      ...(typeof values['base-url']==='string'?{baseUrl:values['base-url']}:{}),
+      ...(rawApiFormat!==undefined?{apiFormat:rawApiFormat===''?null:rawApiFormat}:{}),
+      ...(typeof values.model==='string'?{defaultModel:values.model}:{}),
+      ...(typeof values.notes==='string'?{notes:values.notes}:{}),
+      ...(typeof values['website-url']==='string'?{websiteUrl:values['website-url']}:{}),
+      ...(apiKey!==undefined?{apiKey}:{}),
+      ...(token!==undefined?{token}:{}),
+      guard:secrets,
+    });
+    outputDeadline=Date.now()+5000;
+    await write({ok:true,account});
+    return 0;
+  }
+  if(command==='auth'&&subcommand==='test'){
+    const allowed=['account','provider','base-url','api-format','api-key','token','model','json'];
+    if([...seen].some(k=>!allowed.includes(k)))throw new QuizsError('USAGE','Unsupported auth test option',2);
+    const rawApiFormat=typeof values['api-format']==='string'?values['api-format']:undefined;
+    if(rawApiFormat!==undefined&&!isApiWireFormat(rawApiFormat)){
+      throw new QuizsError('USAGE',`Unsupported --api-format: ${rawApiFormat}`,2);
+    }
+    const result=await probeProviderEndpoint({
+      ...(typeof values.account==='string'&&values.account.length>0?{accountId:values.account}:{}),
+      ...(typeof values.provider==='string'&&values.provider.length>0?{provider:values.provider}:{}),
+      ...(typeof values['base-url']==='string'&&values['base-url'].length>0?{baseUrl:values['base-url']}:{}),
+      ...(rawApiFormat!==undefined?{apiFormat:rawApiFormat}:{}),
+      ...(typeof values['api-key']==='string'&&values['api-key'].length>0?{apiKey:values['api-key']}:{}),
+      ...(typeof values.token==='string'&&values.token.length>0?{token:values.token}:{}),
+      ...(typeof values.model==='string'&&values.model.length>0?{model:values.model}:{}),
+      guard:secrets,
+    });
+    outputDeadline=Date.now()+5000;
+    await write({ok:true,...result});
+    return result.reachable&&result.auth_ok!==false?0:result.auth_ok===false?2:4;
   }
   if(command==='auth'&&subcommand==='list'){
     if([...seen].some(k=>k!=='json'))throw new QuizsError('USAGE','Unsupported auth list option',2);

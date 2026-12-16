@@ -2,18 +2,23 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { createParser } from 'eventsource-parser';
 import {
+  getAccountProvider,
   isAccountProviderId,
   isApiKeyAccountProvider,
+  isApiWireFormat,
+  resolveAccountProviderId,
   type AccountProviderId,
 } from '@themis/quizs-auth/account-registry';
 import {
   AccountStore,
   accountCredentialRef,
+  isLoopbackHostname,
+  normalizeProviderBaseUrl,
   type AccountSecretPayload,
 } from '@themis/quizs-auth/accounts';
 import { CredentialVault } from '@themis/quizs-auth/credentials';
-import { createOAuthDriver, type OAuthDriver } from '@themis/quizs-auth/oauth';
-import { SecretGuard, validateSecret } from '@themis/quizs-auth/secrets';
+import { createOAuthDriver, isOAuthStubEnabled, type OAuthDriver } from '@themis/quizs-auth/oauth';
+import { SecretGuard, containsOAuthOrBearerToken, validateSecret } from '@themis/quizs-auth/secrets';
 import { byteDigest, canonicalJson, digest, parseJson } from '@themis/quizs-base/encoding';
 import {
   DEFAULT_SUBSCRIPTION_CONCURRENCY,
@@ -270,7 +275,98 @@ export const SUBSCRIPTION_ROUTES: Readonly<Record<SubscriptionProviderId, Subscr
     defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
     defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
   }),
+  'custom-api': Object.freeze({
+    provider: 'custom-api',
+    profileId: 'custom-api',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'custom-api:account-authority',
+    defaultModels: Object.freeze(['gpt-5', 'claude-sonnet-4-20250514', 'deepseek-chat']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 200_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
 });
+
+const NO_V1_PREFIX_HOSTS = new Set(['api.deepseek.com', 'api.githubcopilot.com']);
+
+export function isLoopbackHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveEndpointForProtocol(baseUrl: string, protocol: SubscriptionProtocol): string {
+  const normalized = normalizeProviderBaseUrl(baseUrl);
+  const parsed = new URL(normalized);
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const host = parsed.hostname.toLowerCase();
+
+  switch (protocol) {
+    case 'anthropic.messages.v1': {
+      if (cleanPath.endsWith('/messages')) {
+        parsed.pathname = cleanPath;
+      } else if (/\/v\d+$/i.test(cleanPath)) {
+        parsed.pathname = `${cleanPath}/messages`;
+      } else {
+        parsed.pathname = `${cleanPath}/v1/messages`;
+      }
+      return parsed.href;
+    }
+    case 'codex.responses.v1': {
+      parsed.pathname = cleanPath.endsWith('/responses') ? cleanPath : `${cleanPath}/responses`;
+      return parsed.href;
+    }
+    case 'gemini.codeassist.v1': {
+      parsed.pathname = cleanPath.includes(':streamGenerateContent')
+        ? cleanPath
+        : `${cleanPath}/v1internal:streamGenerateContent`;
+      return parsed.href;
+    }
+    case 'openai.chat.v1':
+    default: {
+      if (cleanPath.endsWith('/chat/completions')) {
+        parsed.pathname = cleanPath;
+      } else if (/\/v\d+$/i.test(cleanPath) || NO_V1_PREFIX_HOSTS.has(host)) {
+        parsed.pathname = `${cleanPath}/chat/completions`;
+      } else {
+        parsed.pathname = `${cleanPath}/v1/chat/completions`;
+      }
+      return parsed.href;
+    }
+  }
+}
+
+export function resolveModelsEndpointForProtocol(baseUrl: string, protocol: SubscriptionProtocol): string | null {
+  if (protocol === 'codex.responses.v1' || protocol === 'gemini.codeassist.v1') {
+    return null;
+  }
+  const normalized = normalizeProviderBaseUrl(baseUrl);
+  const parsed = new URL(normalized);
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const host = parsed.hostname.toLowerCase();
+
+  if (protocol === 'anthropic.messages.v1') {
+    const base = cleanPath.endsWith('/messages') ? cleanPath.slice(0, -'/messages'.length) : cleanPath;
+    parsed.pathname = /\/v\d+$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
+    return parsed.href;
+  }
+
+  const base = cleanPath.endsWith('/chat/completions')
+    ? cleanPath.slice(0, -'/chat/completions'.length)
+    : cleanPath;
+  if (/\/v\d+$/i.test(base) || NO_V1_PREFIX_HOSTS.has(host)) {
+    parsed.pathname = `${base}/models`;
+  } else {
+    parsed.pathname = `${base}/v1/models`;
+  }
+  return parsed.href;
+}
 
 export function isSubscriptionProviderId(id: string): id is SubscriptionProviderId {
   return isAccountProviderId(id);
@@ -390,6 +486,8 @@ export function makeSubscriptionProfile(options: {
   provider: SubscriptionProviderId;
   accountId: string;
   model: string;
+  endpoint?: string | undefined;
+  protocol?: SubscriptionProtocol | undefined;
   verifiedAt?: string | undefined;
   validUntil?: string | null | undefined;
   concurrencyLimit?: number | undefined;
@@ -399,14 +497,16 @@ export function makeSubscriptionProfile(options: {
     throw new QuizsError('PROFILE_SCHEMA', 'Subscription profile requires a non-empty model', 2);
   }
   const capacity = resolveSubscriptionCapacity(options.concurrencyLimit);
+  const effectiveEndpoint = options.endpoint?.trim() || route.endpoint;
+  const effectiveProtocol = options.protocol ?? route.protocol;
   return freezeJson({
     id: route.profileId,
     revision: `${route.provider}-v1`,
     model: options.model,
-    endpoint: route.endpoint,
+    endpoint: effectiveEndpoint,
     test_only: false,
     transport: 'https_sse',
-    protocol: route.protocol,
+    protocol: effectiveProtocol,
     policy_status: 'official_api',
     thinking: [...route.thinking],
     counting: 'exact_http_body_bytes_tokens_unverified',
@@ -442,7 +542,7 @@ export function makeSubscriptionProfile(options: {
     billing: 'subscription_quota' as unknown as ProviderProfile['billing'],
     risk_acceptance: { accepted: false, source: null },
     evidence_refs: [
-      route.endpoint,
+      effectiveEndpoint,
       `quizs:account:${options.accountId}`,
     ],
   });
@@ -452,6 +552,7 @@ export interface SubscriptionTransportInput {
   readonly provider: SubscriptionProviderId;
   readonly account_id: string;
   readonly endpoint: string;
+  readonly protocol?: SubscriptionProtocol | undefined;
   readonly prepared: PreparedRequest;
   readonly access_token: string;
   readonly guard: SecretGuard;
@@ -710,8 +811,12 @@ export function prepareSubscriptionRequest(
     throw new QuizsError('USAGE', 'Response byte limit must be a positive integer', 2);
   }
   const route = SUBSCRIPTION_ROUTES[provider];
+  const effectiveProtocol: SubscriptionProtocol =
+    typeof profile.protocol === 'string' && isApiWireFormat(profile.protocol)
+      ? profile.protocol
+      : route.protocol;
   let native: JsonObject;
-  switch (route.protocol) {
+  switch (effectiveProtocol) {
     case 'anthropic.messages.v1':
       native = prepareClaudeBody(input, maxOutputTokens);
       break;
@@ -1365,6 +1470,7 @@ export async function postSubscriptionSse(
   }
 
   const route = SUBSCRIPTION_ROUTES[input.provider];
+  const effectiveProtocol: SubscriptionProtocol = input.protocol ?? route.protocol;
   let effectiveToken = input.access_token;
   let effectiveTarget = target;
 
@@ -1385,7 +1491,7 @@ export async function postSubscriptionSse(
   }
 
   let fetchTarget = effectiveTarget;
-  if (route.protocol === 'gemini.codeassist.v1') {
+  if (effectiveProtocol === 'gemini.codeassist.v1') {
     const parsedTarget = new URL(effectiveTarget);
     if (!parsedTarget.searchParams.has('alt')) {
       parsedTarget.searchParams.set('alt', 'sse');
@@ -1394,7 +1500,10 @@ export async function postSubscriptionSse(
   }
 
   let headers: Record<string, string>;
-  if (input.provider === 'anthropic-api') {
+  if (
+    input.provider === 'anthropic-api' ||
+    (input.provider === 'custom-api' && effectiveProtocol === 'anthropic.messages.v1')
+  ) {
     headers = {
       'x-api-key': effectiveToken,
       'anthropic-version': '2023-06-01',
@@ -1497,7 +1606,7 @@ export async function postSubscriptionSse(
 
   const text = rawBytes.toString('utf8');
   let parsed: ProviderResponse;
-  switch (route.protocol) {
+  switch (effectiveProtocol) {
     case 'anthropic.messages.v1':
       parsed = parseClaudeMessagesSse(text, input.model);
       break;
@@ -1738,21 +1847,39 @@ export class SubscriptionProvider implements ProviderAdapter {
       }
     }
 
+    const accountRecord = await accountStore.get(options.accountId);
+    const effectiveProtocol: SubscriptionProtocol =
+      (typeof options.profile?.protocol === 'string' && isApiWireFormat(options.profile.protocol)
+        ? options.profile.protocol
+        : undefined) ??
+      accountRecord?.api_format ??
+      route.protocol;
+    const accountEndpoint = accountRecord?.base_url
+      ? resolveEndpointForProtocol(accountRecord.base_url, effectiveProtocol)
+      : undefined;
+
+    let endpoint = options.loopbackEndpoint ?? options.plan?.endpoint ?? accountEndpoint ?? route.endpoint;
+    const allowLoopback =
+      Boolean(options.loopbackEndpoint) ||
+      (accountEndpoint !== undefined && isLoopbackHttpUrl(accountEndpoint)) ||
+      (options.provider === 'custom-api' && isLoopbackHttpUrl(endpoint));
+
     const profile =
       options.profile ??
       makeSubscriptionProfile({
         provider: options.provider,
         accountId: options.accountId,
         model: options.model,
+        endpoint,
+        protocol: effectiveProtocol,
         concurrencyLimit: options.concurrencyLimit,
       });
 
-    const allowLoopback = Boolean(options.loopbackEndpoint);
-    let endpoint = options.loopbackEndpoint ?? options.plan?.endpoint ?? route.endpoint;
     if (
       options.provider === 'qwen-oauth' &&
       !options.loopbackEndpoint &&
       !options.plan?.endpoint &&
+      !accountEndpoint &&
       secretPayload.resource_url
     ) {
       endpoint = normalizeQwenResourceEndpoint(secretPayload.resource_url);
@@ -1809,6 +1936,10 @@ export class SubscriptionProvider implements ProviderAdapter {
         provider: this.providerId,
         account_id: this.accountId,
         endpoint: this.endpoint,
+        protocol:
+          typeof this.profile.protocol === 'string' && isApiWireFormat(this.profile.protocol)
+            ? this.profile.protocol
+            : SUBSCRIPTION_ROUTES[this.providerId].protocol,
         prepared: request,
         access_token: this.#secret.access_token,
         guard: this.#guard,
@@ -1842,5 +1973,295 @@ export class SubscriptionProvider implements ProviderAdapter {
     if (this.#closed) return;
     this.#closed = true;
     this.#secret = { access_token: '', token_type: 'Bearer' };
+  }
+}
+
+export interface ProbeProviderInput {
+  readonly accountId?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly apiFormat?: SubscriptionProtocol | undefined;
+  readonly apiKey?: string | undefined;
+  readonly token?: string | undefined;
+  readonly model?: string | undefined;
+  readonly fetchModels?: boolean | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly store?: AccountStore | undefined;
+  readonly guard?: SecretGuard | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
+}
+
+export interface ProbeProviderResult {
+  readonly reachable: boolean;
+  readonly auth_ok: boolean | null;
+  readonly http_status: number | null;
+  readonly latency_ms: number;
+  readonly endpoint: string;
+  readonly models_endpoint: string | null;
+  readonly models: string[];
+  readonly error: string | null;
+  readonly note: string | null;
+  readonly checked_at: string;
+}
+
+const PROBE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+const MAX_PROBED_MODELS = 200;
+
+function extractProbedModels(raw: unknown): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushId = (candidate: unknown): void => {
+    if (typeof candidate !== 'string') return;
+    const trimmed = candidate.trim();
+    if (!trimmed || seen.has(trimmed) || !PROBE_MODEL_ID_RE.test(trimmed)) return;
+    if (containsOAuthOrBearerToken(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const list = Array.isArray(obj['data'])
+      ? obj['data']
+      : Array.isArray(obj['models'])
+        ? obj['models']
+        : Array.isArray(raw)
+          ? raw
+          : [];
+    for (const item of list) {
+      if (out.length >= MAX_PROBED_MODELS) break;
+      if (typeof item === 'string') {
+        pushId(item);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        pushId(rec['id'] ?? rec['name'] ?? rec['model']);
+      }
+    }
+  }
+  return out;
+}
+
+function buildProbeHeaders(
+  provider: SubscriptionProviderId,
+  protocol: SubscriptionProtocol,
+  secret: string | undefined,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (!secret) return headers;
+  if (
+    provider === 'anthropic-api' ||
+    (provider === 'custom-api' && protocol === 'anthropic.messages.v1')
+  ) {
+    headers['x-api-key'] = secret;
+    headers['anthropic-version'] = '2023-06-01';
+  } else if (provider === 'claude-sub') {
+    headers['Authorization'] = `Bearer ${secret}`;
+    headers['anthropic-version'] = '2023-06-01';
+    headers['anthropic-beta'] = 'oauth-2025-04-20';
+  } else if (provider === 'copilot-oauth') {
+    headers['Authorization'] = `Bearer ${secret}`;
+    headers['Editor-Version'] = 'vscode/1.99.0';
+    headers['Editor-Plugin-Version'] = 'copilot-chat/0.26.0';
+    headers['Copilot-Integration-Id'] = 'vscode-chat';
+  } else {
+    headers['Authorization'] = `Bearer ${secret}`;
+  }
+  return headers;
+}
+
+/**
+ * CC Switch–aligned connectivity, latency, and /v1/models probe.
+ * Supports testing either a saved account_id (reading secret from vault without exposing it)
+ * or unsaved form fields before persisting.
+ */
+export async function probeProviderEndpoint(input: ProbeProviderInput): Promise<ProbeProviderResult> {
+  const guard = input.guard ?? new SecretGuard();
+  const store = input.store ?? new AccountStore();
+  const checkedAt = new Date().toISOString();
+
+  let provider: SubscriptionProviderId | undefined;
+  let baseUrl: string | undefined = input.baseUrl?.trim() || undefined;
+  let protocol: SubscriptionProtocol | undefined = input.apiFormat;
+  let secretValue: string | undefined = input.apiKey?.trim() || input.token?.trim() || undefined;
+
+  if (secretValue) {
+    try {
+      guard.register(secretValue);
+    } catch {
+      // allow short local tokens such as "ollama"
+    }
+  }
+
+  if (input.accountId) {
+    const existing = await store.get(input.accountId);
+    if (!existing) {
+      throw new QuizsError('CREDENTIAL_MISSING', `Account "${input.accountId}" not found`, 2);
+    }
+    provider = existing.provider;
+    if (!baseUrl && existing.base_url) baseUrl = existing.base_url;
+    if (!protocol && existing.api_format) protocol = existing.api_format;
+    if (!secretValue) {
+      try {
+        await store.useSecret(input.accountId, guard, (secret) => {
+          secretValue = secret.api_key || secret.access_token || secret.setup_token;
+        });
+      } catch (err) {
+        if (!(err instanceof QuizsError && err.errorClass === 'CREDENTIAL_MISSING')) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  if (!provider) {
+    if (!input.provider) {
+      throw new QuizsError('USAGE', 'Either accountId or provider is required to test connectivity', 2);
+    }
+    const resolved = resolveAccountProviderId(input.provider);
+    if (!resolved) {
+      throw new QuizsError('UNSUPPORTED_PROVIDER', `Unsupported provider: "${input.provider}"`, 2);
+    }
+    provider = resolved;
+  }
+
+  const route = SUBSCRIPTION_ROUTES[provider];
+  const descriptor = getAccountProvider(provider);
+  const effectiveProtocol: SubscriptionProtocol =
+    protocol ?? descriptor?.defaultApiFormat ?? route.protocol;
+
+  if (provider === 'custom-api' && !baseUrl) {
+    throw new QuizsError('USAGE', 'Custom API provider requires a base_url to test connectivity', 2);
+  }
+
+  const normalizedBase = baseUrl ? normalizeProviderBaseUrl(baseUrl) : undefined;
+  const endpoint = normalizedBase
+    ? resolveEndpointForProtocol(normalizedBase, effectiveProtocol)
+    : route.endpoint;
+  const modelsEndpoint = resolveModelsEndpointForProtocol(
+    normalizedBase ?? descriptor?.defaultBaseUrl ?? route.endpoint,
+    effectiveProtocol,
+  );
+  const isLoopback = isLoopbackHttpUrl(endpoint) || (modelsEndpoint !== null && isLoopbackHttpUrl(modelsEndpoint));
+
+  if (isOAuthStubEnabled() && !input.fetchImpl && !isLoopback) {
+    const stubResult: ProbeProviderResult = {
+      reachable: true,
+      auth_ok: secretValue ? true : null,
+      http_status: 200,
+      latency_ms: 18,
+      endpoint,
+      models_endpoint: modelsEndpoint,
+      models: [...(descriptor?.defaultModels ?? route.defaultModels)],
+      error: null,
+      note: '测试桩模式（THEMIS_OAUTH_STUB=1）返回默认模型列表',
+      checked_at: checkedAt,
+    };
+    guard.assertSafe(stubResult);
+    return stubResult;
+  }
+
+  const fetchFn = input.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(1000, Math.min(30_000, input.timeoutMs ?? 10_000));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const targetUrl = modelsEndpoint ?? endpoint;
+  const method = modelsEndpoint ? 'GET' : 'HEAD';
+  const headers = buildProbeHeaders(provider, effectiveProtocol, secretValue);
+
+  const startedAt = performance.now();
+  try {
+    const res = await fetchFn(targetUrl, {
+      method,
+      headers,
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+    const status = res.status;
+
+    let models: string[] = [];
+    if (modelsEndpoint && status === 200) {
+      const rawText = await res.text();
+      if (rawText.length <= 2 * 1024 * 1024) {
+        try {
+          const parsed = JSON.parse(rawText) as unknown;
+          models = extractProbedModels(parsed);
+        } catch {
+          models = [];
+        }
+      }
+    }
+
+    let reachable = true;
+    let authOk: boolean | null = null;
+    let error: string | null = null;
+    let note: string | null = null;
+
+    if (status >= 200 && status < 300) {
+      authOk = secretValue ? true : null;
+      note =
+        models.length > 0
+          ? `连接正常，已获取 ${models.length} 个可用模型`
+          : modelsEndpoint
+            ? '连接正常（接口未返回模型列表）'
+            : '端点可达';
+    } else if (status === 401 || status === 403) {
+      authOk = false;
+      error = `鉴权失败（HTTP ${status}），请检查 API Key 或令牌`;
+    } else if (status === 404 || status === 405) {
+      authOk = null;
+      note = modelsEndpoint
+        ? `端点可达（HTTP ${status}），但该供应商未开放 /models 列表接口，可手动填写模型名`
+        : `端点可达（HTTP ${status}）`;
+    } else if (status === 429 || status === 529) {
+      authOk = secretValue ? true : null;
+      note = `端点可达，但上游当前限流或过载（HTTP ${status}）`;
+    } else {
+      reachable = status < 500;
+      error = `上游返回异常状态 HTTP ${status}`;
+    }
+
+    const result: ProbeProviderResult = {
+      reachable,
+      auth_ok: authOk,
+      http_status: status,
+      latency_ms: latencyMs,
+      endpoint,
+      models_endpoint: modelsEndpoint,
+      models,
+      error,
+      note,
+      checked_at: checkedAt,
+    };
+    guard.assertSafe(result);
+    return result;
+  } catch (err) {
+    const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+    const isAbort = controller.signal.aborted;
+    const rawMsg = isAbort
+      ? `连接超时（>${Math.round(timeoutMs / 1000)}s）`
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    const safeMsg =
+      secretValue && rawMsg.includes(secretValue)
+        ? '连接失败（详情已脱敏）'
+        : rawMsg.slice(0, 240);
+    const result: ProbeProviderResult = {
+      reachable: false,
+      auth_ok: false,
+      http_status: null,
+      latency_ms: latencyMs,
+      endpoint,
+      models_endpoint: modelsEndpoint,
+      models: [],
+      error: safeMsg,
+      note: null,
+      checked_at: checkedAt,
+    };
+    guard.assertSafe(result);
+    return result;
+  } finally {
+    clearTimeout(timer);
   }
 }

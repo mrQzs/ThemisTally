@@ -27,16 +27,19 @@ import {
   ACCOUNT_PROVIDERS,
   ALL_ACCOUNT_PROVIDER_IDS,
   PROVIDER_ID_ALIASES,
+  PROVIDER_PRESETS,
   SUBSCRIPTION_OAUTH_RISK_WARNING,
   TIER1_ACCOUNT_PROVIDERS,
   canonicalRuntimeProviderId,
   getAccountProvider,
+  getProviderPreset,
   isAccountProviderId,
   isApiKeyAccountProvider,
   isImplementedAccountProvider,
   isOAuthAccountProvider,
   isTier1AccountProvider,
   listAccountProviders,
+  listProviderPresets,
   resolveAccountProvider,
   resolveAccountProviderId,
 } from '@themis/quizs-auth/account-registry';
@@ -44,6 +47,7 @@ import {
   AccountStore,
   accountCredentialRef,
   computeAccountStatus,
+  normalizeProviderBaseUrl,
 } from '@themis/quizs-auth/accounts';
 import {
   CredentialVault,
@@ -61,6 +65,7 @@ import {
   logoutAccount,
   parseRetryAfterMs,
   refreshAccount,
+  updateAccount,
 } from '@themis/quizs-auth/oauth';
 import { SecretGuard, containsOAuthOrBearerToken } from '@themis/quizs-auth/secrets';
 import { digest } from '@themis/quizs-base/encoding';
@@ -205,8 +210,19 @@ describe('M1 Subscription Accounts, PKCE OAuth, Vault & Redaction Acceptance', (
       { id: 'cursor-sub', category: 'subscription' },
       { id: 'windsurf-sub', category: 'subscription' },
       { id: 'antigravity-oauth', category: 'subscription' },
+      { id: 'custom-api', category: 'api_key' },
     ];
-    expect(ALL_ACCOUNT_PROVIDER_IDS).toHaveLength(14);
+    expect(ALL_ACCOUNT_PROVIDER_IDS).toHaveLength(15);
+    expect(listProviderPresets()).toBe(PROVIDER_PRESETS);
+    expect(getProviderPreset('openrouter')).toMatchObject({
+      provider: 'custom-api',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiFormat: 'openai.chat.v1',
+    });
+    expect(getProviderPreset('custom-anthropic')).toMatchObject({
+      provider: 'custom-api',
+      apiFormat: 'anthropic.messages.v1',
+    });
     for (const item of expectedTier2) {
       expect(isAccountProviderId(item.id)).toBe(true);
       expect(isTier1AccountProvider(item.id)).toBe(false);
@@ -1630,6 +1646,103 @@ describe('All-14 Account Providers: API Key, Device Code (RFC 8628), and Extende
           }
         },
       );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('CC Switch alignment: custom-api requires base_url, persists base_url/api_format/default_model/notes, and updateAccount edits metadata & rotates key', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'themis-ccswitch-auth-'));
+    try {
+      await withEnv({ THEMIS_OAUTH_STUB: '1', THEMIS_CONFIG_HOME: tmp, THEMIS_VAULT_BACKEND: 'file' }, async () => {
+        const store = new AccountStore({ configHome: tmp });
+
+        // URL normalization accepts HTTPS and loopback HTTP, rejects embedded credentials / query / non-loopback HTTP
+        expect(normalizeProviderBaseUrl('https://openrouter.ai/api/v1/')).toBe('https://openrouter.ai/api/v1');
+        expect(normalizeProviderBaseUrl('http://127.0.0.1:11434/v1/')).toBe('http://127.0.0.1:11434/v1');
+        expect(() => normalizeProviderBaseUrl('http://evil.example.com/v1')).toThrow();
+        expect(() => normalizeProviderBaseUrl('https://user:pass@relay.example.com/v1')).toThrow();
+        expect(() => normalizeProviderBaseUrl('https://relay.example.com/v1?key=secret')).toThrow();
+
+        // custom-api rejects missing base_url
+        await expect(
+          loginAccount({
+            provider: 'custom-api',
+            accountId: 'bad-custom',
+            mode: 'api_key',
+            apiKey: 'sk-custom-key-1234567890',
+            store,
+          }),
+        ).rejects.toMatchObject({ errorClass: 'USAGE' });
+
+        const key1 = 'sk-or-v1-first-key-1234567890abcdef';
+        const key2 = 'sk-or-v1-rotated-key-fedcba0987654321';
+        const created = await loginAccount({
+          provider: 'custom-api',
+          accountId: 'or-relay',
+          mode: 'api_key',
+          apiKey: key1,
+          label: 'OpenRouter Main',
+          baseUrl: 'https://openrouter.ai/api/v1/',
+          apiFormat: 'openai.chat.v1',
+          defaultModel: 'anthropic/claude-sonnet-4',
+          notes: 'Team relay',
+          store,
+        });
+        expect(created.provider).toBe('custom-api');
+        expect(created.base_url).toBe('https://openrouter.ai/api/v1');
+        expect(created.api_format).toBe('openai.chat.v1');
+        expect(created.default_model).toBe('anthropic/claude-sonnet-4');
+        expect(created.notes).toBe('Team relay');
+
+        // Index file on disk must never contain secrets
+        const rawIndex = readFileSync(store.indexPath, 'utf8');
+        expect(rawIndex).not.toContain(key1);
+        expect(rawIndex).toContain('https://openrouter.ai/api/v1');
+
+        // Update metadata only (preserves existing vault secret)
+        const updatedMeta = await updateAccount({
+          accountId: 'or-relay',
+          label: 'Anthropic Relay',
+          baseUrl: 'https://claude-proxy.example.com',
+          apiFormat: 'anthropic.messages.v1',
+          defaultModel: 'claude-sonnet-4-20250514',
+          notes: 'Switched to Anthropic protocol',
+          store,
+        });
+        expect(updatedMeta.label).toBe('Anthropic Relay');
+        expect(updatedMeta.base_url).toBe('https://claude-proxy.example.com');
+        expect(updatedMeta.api_format).toBe('anthropic.messages.v1');
+        expect(updatedMeta.default_model).toBe('claude-sonnet-4-20250514');
+        expect(updatedMeta.notes).toBe('Switched to Anthropic protocol');
+
+        let storedSecret = '';
+        await store.useSecret('or-relay', new SecretGuard(), (s) => {
+          storedSecret = s.access_token;
+        });
+        expect(storedSecret).toBe(key1);
+
+        // Rotate API key in-place
+        const rotated = await updateAccount({
+          accountId: 'or-relay',
+          apiKey: key2,
+          store,
+        });
+        expect(rotated.status).toBe('active');
+        await store.useSecret('or-relay', new SecretGuard(), (s) => {
+          storedSecret = s.access_token;
+        });
+        expect(storedSecret).toBe(key2);
+
+        // Clearing base_url on custom-api is rejected
+        await expect(
+          updateAccount({
+            accountId: 'or-relay',
+            baseUrl: null,
+            store,
+          }),
+        ).rejects.toMatchObject({ errorClass: 'USAGE' });
+      });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

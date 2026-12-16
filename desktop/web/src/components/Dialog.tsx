@@ -19,9 +19,11 @@ export interface DialogProps {
   footer?: ReactNode;
   /** 能不能关闭：缺省 true。false 时 Esc 仍 stopPropagation 但不调 onClose、头部关闭钮禁用（命令已发出，不能假装取消）。 */
   dismissible?: boolean;
+  /** 对话框宽度档位：缺省 md（560px）；lg（740px）用于包含预设面板与双栏表单的视图。 */
+  size?: 'md' | 'lg';
 }
 
-export function Dialog({ open, onClose, title, children, footer, dismissible = true }: DialogProps) {
+export function Dialog({ open, onClose, title, children, footer, dismissible = true, size = 'md' }: DialogProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   useOverlayFocus(open, dialogRef);
@@ -66,7 +68,7 @@ export function Dialog({ open, onClose, title, children, footer, dismissible = t
       >
         <div
           ref={dialogRef}
-          className="tt-dialog tt-enter tt-fc"
+          className={size === 'lg' ? 'tt-dialog tt-dialog--lg tt-enter tt-fc' : 'tt-dialog tt-enter tt-fc'}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}

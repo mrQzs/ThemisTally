@@ -70,7 +70,7 @@ describe('@themis/quizs-cli unit suite', () => {
         providers: Array<{ id: string; tier1Implemented: boolean }>;
       };
       expect(authProvJson).toMatchObject({ ok: true, config_home: tmp });
-      expect(authProvJson.providers).toHaveLength(14);
+      expect(authProvJson.providers).toHaveLength(15);
       expect(authProvJson.providers.every((p) => p.tier1Implemented)).toBe(true);
 
       const apiKey = 'sk-quizs-cli-openai-secret-5544332211';

@@ -62,13 +62,19 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
     const env = makeEnv(configHome);
     const setupToken = "sk-ant-oat01-cli-acceptance-setup-token-1234567890";
 
-    // 1. providers (all 14 account providers implemented)
+    // 1. providers (all 15 account providers incl. custom-api implemented + presets)
     const prov = runCli(["auth", "providers", "--json"], env, tmp);
     expect(prov.status, prov.stderr).toBe(0);
-    const provJson = JSON.parse(prov.stdout) as { ok: boolean; providers: Array<{ id: string; tier1Implemented: boolean }> };
+    const provJson = JSON.parse(prov.stdout) as {
+      ok: boolean;
+      providers: Array<{ id: string; tier1Implemented: boolean }>;
+      presets?: Array<{ id: string; provider: string }>;
+    };
     expect(provJson.ok).toBe(true);
-    expect(provJson.providers).toHaveLength(14);
+    expect(provJson.providers).toHaveLength(15);
     expect(provJson.providers.every((p) => p.tier1Implemented)).toBe(true);
+    expect(Array.isArray(provJson.presets)).toBe(true);
+    expect(provJson.presets?.some((p) => p.id === "openrouter")).toBe(true);
     for (const id of [
       "claude-sub",
       "codex-sub",
@@ -84,6 +90,7 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
       "cursor-sub",
       "windsurf-sub",
       "antigravity-oauth",
+      "custom-api",
     ]) {
       expect(provJson.providers.some((p) => p.id === id && p.tier1Implemented)).toBe(true);
     }
@@ -133,6 +140,60 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
     );
     expect(loginDeepSeek.status, loginDeepSeek.stderr).toBe(0);
     expect(JSON.parse(loginDeepSeek.stdout).account.auth_mode).toBe("api_key");
+
+    // CC Switch alignment: custom-api login with base-url/api-format/model + auth update + auth test
+    const customSecret = "sk-or-cli-custom-relay-secret-9876543210";
+    const loginCustom = runCli(
+      [
+        "auth",
+        "login",
+        "--provider",
+        "custom-api",
+        "--account",
+        "cli-custom",
+        "--api-key",
+        customSecret,
+        "--base-url",
+        "https://openrouter.ai/api/v1",
+        "--api-format",
+        "openai.chat.v1",
+        "--model",
+        "anthropic/claude-sonnet-4",
+        "--label",
+        "CLI OpenRouter",
+        "--json",
+      ],
+      env,
+      tmp,
+    );
+    expect(loginCustom.status, loginCustom.stderr).toBe(0);
+    expect(loginCustom.stdout).not.toContain(customSecret);
+    expect(JSON.parse(loginCustom.stdout)).toMatchObject({
+      ok: true,
+      account: {
+        account_id: "cli-custom",
+        provider: "custom-api",
+        base_url: "https://openrouter.ai/api/v1",
+        api_format: "openai.chat.v1",
+        default_model: "anthropic/claude-sonnet-4",
+      },
+    });
+
+    const updateCustom = runCli(
+      ["auth", "update", "--account", "cli-custom", "--model", "openai/gpt-5", "--notes", "Updated via CLI", "--json"],
+      env,
+      tmp,
+    );
+    expect(updateCustom.status, updateCustom.stderr).toBe(0);
+    expect(JSON.parse(updateCustom.stdout)).toMatchObject({
+      ok: true,
+      account: { account_id: "cli-custom", default_model: "openai/gpt-5", notes: "Updated via CLI" },
+    });
+
+    const testCustom = runCli(["auth", "test", "--account", "cli-custom", "--json"], env, tmp);
+    expect(testCustom.status, testCustom.stderr).toBe(0);
+    expect(testCustom.stdout).not.toContain(customSecret);
+    expect(JSON.parse(testCustom.stdout)).toMatchObject({ ok: true, reachable: true });
     expect(loginDeepSeek.stdout).not.toContain(dsKeySecret);
 
     // Device code login (copilot-oauth explicit --mode device_code --json and default mode non-JSON stderr instructions)
@@ -166,6 +227,7 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
       "cli-codex",
       "cli-copilot",
       "cli-copilot-text",
+      "cli-custom",
       "cli-deepseek",
       "cli-openai",
       "cli-setup",

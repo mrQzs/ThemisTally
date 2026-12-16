@@ -9,11 +9,17 @@ import {
   resolveAccountProviderId,
   type AccountProviderId,
   type AccountRecord,
+  type ApiWireFormat,
   type AuthMode,
   type UsageSnapshot,
 } from './account-registry.ts';
 import {
   AccountStore,
+  normalizeAccountNotes,
+  normalizeApiWireFormat,
+  normalizeDefaultModel,
+  normalizeProviderBaseUrl,
+  normalizeWebsiteUrl,
   validateAccountId,
   type AccountSecretPayload,
   type AccountSummary,
@@ -1375,6 +1381,11 @@ export async function loginAccount(input: {
   apiKey?: string | undefined;
   code?: string | undefined;
   label?: string | undefined;
+  baseUrl?: string | undefined;
+  apiFormat?: ApiWireFormat | undefined;
+  defaultModel?: string | undefined;
+  notes?: string | undefined;
+  websiteUrl?: string | undefined;
   noBrowser?: boolean | undefined;
   port?: number | undefined;
   signal?: AbortSignal | undefined;
@@ -1399,6 +1410,29 @@ export async function loginAccount(input: {
   if (descriptor?.riskTier === 'subscription_oauth_unofficial' && input.onRiskWarning) {
     await input.onRiskWarning(descriptor.oauthRiskWarning ?? SUBSCRIPTION_OAUTH_RISK_WARNING);
   }
+  const normalizedBaseUrl =
+    input.baseUrl !== undefined && input.baseUrl.trim().length > 0
+      ? normalizeProviderBaseUrl(input.baseUrl)
+      : undefined;
+  if (provider === 'custom-api' && !normalizedBaseUrl) {
+    throw new QuizsError('USAGE', 'Custom API provider requires a valid base_url (e.g. https://api.example.com/v1)', 2);
+  }
+  const normalizedApiFormat =
+    input.apiFormat !== undefined && String(input.apiFormat).trim().length > 0
+      ? normalizeApiWireFormat(String(input.apiFormat))
+      : undefined;
+  const normalizedDefaultModel =
+    input.defaultModel !== undefined && input.defaultModel.trim().length > 0
+      ? normalizeDefaultModel(input.defaultModel)
+      : undefined;
+  const normalizedNotes =
+    input.notes !== undefined && input.notes.trim().length > 0
+      ? normalizeAccountNotes(input.notes)
+      : undefined;
+  const normalizedWebsiteUrl =
+    input.websiteUrl !== undefined && input.websiteUrl.trim().length > 0
+      ? normalizeWebsiteUrl(input.websiteUrl)
+      : undefined;
   const store = input.store ?? new AccountStore();
   const driver = input.driver ?? createOAuthDriver();
   const guard = input.guard ?? new SecretGuard();
@@ -1525,6 +1559,11 @@ export async function loginAccount(input: {
 
   const nowIso = new Date().toISOString();
   const existing = await store.get(accountId);
+  const resolvedBaseUrl = normalizedBaseUrl ?? existing?.base_url;
+  const resolvedApiFormat = normalizedApiFormat ?? existing?.api_format;
+  const resolvedDefaultModel = normalizedDefaultModel ?? existing?.default_model;
+  const resolvedNotes = normalizedNotes ?? existing?.notes;
+  const resolvedWebsiteUrl = normalizedWebsiteUrl ?? existing?.website_url;
   const record: AccountRecord = {
     account_id: accountId,
     provider,
@@ -1537,6 +1576,11 @@ export async function loginAccount(input: {
       ? { plan_tier: tokenResult.plan_tier ?? existing?.plan_tier }
       : {}),
     ...(tokenResult.scopes ? { scopes: tokenResult.scopes } : {}),
+    ...(resolvedBaseUrl ? { base_url: resolvedBaseUrl } : {}),
+    ...(resolvedApiFormat ? { api_format: resolvedApiFormat } : {}),
+    ...(resolvedDefaultModel ? { default_model: resolvedDefaultModel } : {}),
+    ...(resolvedNotes ? { notes: resolvedNotes } : {}),
+    ...(resolvedWebsiteUrl ? { website_url: resolvedWebsiteUrl } : {}),
     created_at: existing?.created_at ?? nowIso,
     updated_at: nowIso,
     ...(tokenResult.expires_at ? { expires_at: tokenResult.expires_at } : {}),
@@ -1662,6 +1706,141 @@ export async function fetchAccountUsage(input: {
   if (snapshot) {
     await store.updateUsage(accountId, snapshot);
   }
+  return (await store.getWithStatus(accountId))!;
+}
+
+export async function updateAccount(input: {
+  accountId: string;
+  label?: string | null | undefined;
+  baseUrl?: string | null | undefined;
+  apiFormat?: ApiWireFormat | null | undefined;
+  defaultModel?: string | null | undefined;
+  notes?: string | null | undefined;
+  websiteUrl?: string | null | undefined;
+  apiKey?: string | undefined;
+  token?: string | undefined;
+  store?: AccountStore | undefined;
+  driver?: OAuthDriver | undefined;
+  guard?: SecretGuard | undefined;
+}): Promise<AccountSummary> {
+  const accountId = validateAccountId(input.accountId);
+  const store = input.store ?? new AccountStore();
+  const driver = input.driver ?? createOAuthDriver();
+  const guard = input.guard ?? new SecretGuard();
+
+  const existing = await store.get(accountId);
+  if (!existing) {
+    throw new QuizsError('CREDENTIAL_MISSING', `Account "${accountId}" not found`, 2);
+  }
+  const provider = assertAccountProvider(existing.provider);
+  const descriptor = getAccountProvider(provider);
+
+  const nextLabel =
+    input.label === undefined
+      ? existing.label
+      : input.label === null || input.label.trim().length === 0
+        ? undefined
+        : input.label.trim();
+
+  const nextBaseUrl =
+    input.baseUrl === undefined
+      ? existing.base_url
+      : input.baseUrl === null || input.baseUrl.trim().length === 0
+        ? undefined
+        : normalizeProviderBaseUrl(input.baseUrl);
+  if (provider === 'custom-api' && !nextBaseUrl) {
+    throw new QuizsError('USAGE', 'Custom API provider requires a valid base_url', 2);
+  }
+
+  const nextApiFormat =
+    input.apiFormat === undefined
+      ? existing.api_format
+      : input.apiFormat === null || String(input.apiFormat).trim().length === 0
+        ? undefined
+        : normalizeApiWireFormat(String(input.apiFormat));
+
+  const nextDefaultModel =
+    input.defaultModel === undefined
+      ? existing.default_model
+      : input.defaultModel === null || input.defaultModel.trim().length === 0
+        ? undefined
+        : normalizeDefaultModel(input.defaultModel);
+
+  const nextNotes =
+    input.notes === undefined
+      ? existing.notes
+      : input.notes === null || input.notes.trim().length === 0
+        ? undefined
+        : normalizeAccountNotes(input.notes);
+
+  const nextWebsiteUrl =
+    input.websiteUrl === undefined
+      ? existing.website_url
+      : input.websiteUrl === null || input.websiteUrl.trim().length === 0
+        ? undefined
+        : normalizeWebsiteUrl(input.websiteUrl);
+
+  let rotatedSecret: AccountSecretPayload | undefined;
+  let updatedExpiresAt = existing.expires_at;
+  const rawNewSecret =
+    input.apiKey !== undefined && input.apiKey.trim().length > 0
+      ? input.apiKey.trim()
+      : input.token !== undefined && input.token.trim().length > 0
+        ? input.token.trim()
+        : undefined;
+
+  if (rawNewSecret !== undefined) {
+    guard.register(rawNewSecret);
+    if (descriptor?.category === 'api_key' || existing.auth_mode === 'api_key') {
+      const imported = await driver.importApiKey({
+        provider,
+        account_id: accountId,
+        apiKey: rawNewSecret,
+      });
+      guard.register(imported.access_token);
+      rotatedSecret = {
+        access_token: imported.access_token,
+        token_type: imported.token_type,
+        api_key: imported.access_token,
+      };
+      updatedExpiresAt = undefined;
+    } else {
+      const imported = await driver.importSetupToken({
+        provider,
+        account_id: accountId,
+        token: rawNewSecret,
+      });
+      guard.register(imported.access_token);
+      rotatedSecret = {
+        access_token: imported.access_token,
+        token_type: imported.token_type,
+        setup_token: imported.access_token,
+        ...(imported.expires_at ? { expires_at: imported.expires_at } : {}),
+      };
+      updatedExpiresAt = imported.expires_at;
+    }
+  }
+
+  const updatedRecord: AccountRecord = {
+    account_id: existing.account_id,
+    provider: existing.provider,
+    auth_mode: existing.auth_mode,
+    ...(nextLabel !== undefined ? { label: nextLabel } : {}),
+    ...(existing.email !== undefined ? { email: existing.email } : {}),
+    ...(existing.plan_tier !== undefined ? { plan_tier: existing.plan_tier } : {}),
+    ...(existing.scopes !== undefined ? { scopes: existing.scopes } : {}),
+    ...(nextBaseUrl !== undefined ? { base_url: nextBaseUrl } : {}),
+    ...(nextApiFormat !== undefined ? { api_format: nextApiFormat } : {}),
+    ...(nextDefaultModel !== undefined ? { default_model: nextDefaultModel } : {}),
+    ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
+    ...(nextWebsiteUrl !== undefined ? { website_url: nextWebsiteUrl } : {}),
+    created_at: existing.created_at,
+    updated_at: new Date().toISOString(),
+    ...(updatedExpiresAt !== undefined ? { expires_at: updatedExpiresAt } : {}),
+    ...(existing.last_usage !== undefined ? { last_usage: existing.last_usage } : {}),
+  };
+
+  await store.upsert(updatedRecord, rotatedSecret);
   return (await store.getWithStatus(accountId))!;
 }
 
