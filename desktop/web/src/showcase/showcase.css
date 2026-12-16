@@ -60,16 +60,19 @@
 /* 字重取令牌；font 简写会重置 font-variant-ligatures，故放在 font 之后；每行去两端 | 后 26 列，右端标记落在同一条竖线。 */
 [data-font-weight="400"] .showcase__specimen-row {
   font: var(--tt-text-md);
+  font-family: var(--tt-font-mono);
   white-space: pre;
   font-variant-ligatures: none;
 }
 [data-font-weight="500"] .showcase__specimen-row {
   font: var(--tt-text-md-medium);
+  font-family: var(--tt-font-mono);
   white-space: pre;
   font-variant-ligatures: none;
 }
 [data-font-weight="600"] .showcase__specimen-row {
   font: var(--tt-title-sm);
+  font-family: var(--tt-font-mono);
   white-space: pre;
   font-variant-ligatures: none;
 }

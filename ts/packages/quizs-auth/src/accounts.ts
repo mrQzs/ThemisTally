@@ -15,6 +15,8 @@ export interface AccountSecretPayload {
   token_type: string;
   expires_at?: string | undefined;
   setup_token?: string | undefined;
+  api_key?: string | undefined;
+  resource_url?: string | undefined;
 }
 
 export interface AccountSummary extends AccountRecord {
@@ -101,9 +103,11 @@ function parseSecretPayload(raw: string): AccountSecretPayload {
       const accessToken =
         typeof parsed['access_token'] === 'string' && parsed['access_token'].length > 0
           ? parsed['access_token']
-          : typeof parsed['setup_token'] === 'string' && parsed['setup_token'].length > 0
-            ? parsed['setup_token']
-            : null;
+          : typeof parsed['api_key'] === 'string' && parsed['api_key'].length > 0
+            ? parsed['api_key']
+            : typeof parsed['setup_token'] === 'string' && parsed['setup_token'].length > 0
+              ? parsed['setup_token']
+              : null;
       if (accessToken) {
         return {
           access_token: accessToken,
@@ -119,6 +123,12 @@ function parseSecretPayload(raw: string): AccountSecretPayload {
             : {}),
           ...(typeof parsed['setup_token'] === 'string' && parsed['setup_token'].length > 0
             ? { setup_token: parsed['setup_token'] }
+            : {}),
+          ...(typeof parsed['api_key'] === 'string' && parsed['api_key'].length > 0
+            ? { api_key: parsed['api_key'] }
+            : {}),
+          ...(typeof parsed['resource_url'] === 'string' && parsed['resource_url'].length > 0
+            ? { resource_url: parsed['resource_url'] }
             : {}),
         };
       }
@@ -228,6 +238,8 @@ export class AccountStore {
         token_type: secret.token_type || 'Bearer',
         ...(secret.expires_at ? { expires_at: secret.expires_at } : {}),
         ...(secret.setup_token ? { setup_token: secret.setup_token } : {}),
+        ...(secret.api_key ? { api_key: secret.api_key } : {}),
+        ...(secret.resource_url ? { resource_url: secret.resource_url } : {}),
       });
       await this.vault.set(accountCredentialRef(clean.account_id), serialized);
     }
@@ -267,6 +279,7 @@ export class AccountStore {
       guard.register(payload.access_token);
       if (payload.refresh_token) guard.register(payload.refresh_token);
       if (payload.setup_token) guard.register(payload.setup_token);
+      if (payload.api_key) guard.register(payload.api_key);
       await fn(payload);
     });
   }

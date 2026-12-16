@@ -38,6 +38,7 @@ describe('@themis/quizs-cli unit suite', () => {
     const help = runCli(['--help']);
     expect(help.status).toBe(0);
     expect(help.stderr).toContain('worker run --launch-fd');
+    expect(help.stderr).toContain('pkce|device_code|token|api_key');
 
     const rt = runCli(['runtime']);
     expect(rt.status).toBe(0);
@@ -60,9 +61,41 @@ describe('@themis/quizs-cli unit suite', () => {
 
     const tmp = mkdtempSync(join(tmpdir(), 'quizs-cli-unit-'));
     try {
-      const authProv = runCli(['auth', 'providers', '--json'], { THEMIS_CONFIG_HOME: tmp });
+      const authEnv = { THEMIS_CONFIG_HOME: tmp, THEMIS_OAUTH_STUB: '1', THEMIS_VAULT_BACKEND: 'file' };
+      const authProv = runCli(['auth', 'providers', '--json'], authEnv);
       expect(authProv.status).toBe(0);
-      expect(JSON.parse(authProv.stdout)).toMatchObject({ ok: true, config_home: tmp });
+      const authProvJson = JSON.parse(authProv.stdout) as {
+        ok: boolean;
+        config_home: string;
+        providers: Array<{ id: string; tier1Implemented: boolean }>;
+      };
+      expect(authProvJson).toMatchObject({ ok: true, config_home: tmp });
+      expect(authProvJson.providers).toHaveLength(14);
+      expect(authProvJson.providers.every((p) => p.tier1Implemented)).toBe(true);
+
+      const apiKey = 'sk-quizs-cli-openai-secret-5544332211';
+      const loginApi = runCli(
+        ['auth', 'login', '--provider', 'openai-api', '--account', 'q-openai', '--mode', 'api_key', '--api-key', apiKey, '--json'],
+        authEnv,
+      );
+      expect(loginApi.status, loginApi.stderr).toBe(0);
+      expect(JSON.parse(loginApi.stdout)).toMatchObject({
+        ok: true,
+        account: { account_id: 'q-openai', provider: 'openai-api', auth_mode: 'api_key', status: 'active' },
+      });
+      expect(loginApi.stdout).not.toContain(apiKey);
+
+      const loginDevice = runCli(
+        ['auth', 'login', '--provider', 'copilot-oauth', '--account', 'q-copilot', '--mode', 'device_code'],
+        authEnv,
+      );
+      expect(loginDevice.status, loginDevice.stderr).toBe(0);
+      expect(JSON.parse(loginDevice.stdout)).toMatchObject({
+        ok: true,
+        account: { account_id: 'q-copilot', provider: 'copilot-oauth', auth_mode: 'device_code', status: 'active' },
+      });
+      expect(loginDevice.stderr).toContain('STUB-1234');
+      expect(loginDevice.stderr).toContain('https://stub.themis.local/device/copilot-oauth');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

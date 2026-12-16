@@ -2,10 +2,15 @@ import { randomBytes } from "node:crypto";
 import { loads, type PyValue } from "@themis/base/pyjson";
 import { allowId, redactSecrets } from "@themis/base/secrets";
 import {
-  isTier1AccountProvider,
+  getAccountProvider,
+  isApiKeyAccountProvider,
+  isImplementedAccountProvider,
+  isOAuthAccountProvider,
   listAccountProviders,
+  resolveAccountProviderId,
+  type AccountProviderId,
   type AccountRecord,
-  type Tier1AccountProviderId,
+  type AuthMode,
 } from "@themis/quizs-auth/account-registry";
 import {
   AccountStore,
@@ -20,6 +25,7 @@ import {
   loginAccount,
   logoutAccount,
   refreshAccount,
+  type DeviceCodeSession,
   type OAuthDriver,
   type OAuthTokenResult,
   type PkceLoopbackSession,
@@ -42,17 +48,21 @@ export const PKCE_SESSION_TTL_MS = 180_000;
 export const MAX_PKCE_SESSIONS = 16;
 
 export type PkceSessionState = "pending" | "completed" | "failed" | "cancelled" | "expired";
+export type PkceSessionFlow = "pkce" | "device_code";
 export type EnrichedAccount = AccountSummary & { has_secret: boolean; has_refresh_token: boolean };
 
 export interface PkceSessionRecord {
   readonly session_id: string;
-  readonly provider: Tier1AccountProviderId;
+  readonly flow: PkceSessionFlow;
+  readonly provider: AccountProviderId;
   readonly account_id: string;
   readonly label?: string | undefined;
   readonly authorize_url: string;
-  readonly redirect_uri: string;
+  readonly redirect_uri: string | null;
   readonly driver: OAuthDriver;
-  readonly loopback: PkceLoopbackSession;
+  readonly loopback?: PkceLoopbackSession | undefined;
+  readonly device?: DeviceCodeSession | undefined;
+  readonly abortController?: AbortController | undefined;
   readonly created_ms: number;
   readonly expires_ms: number;
   state: PkceSessionState;
@@ -60,6 +70,23 @@ export interface PkceSessionRecord {
   error?: string | undefined;
   completing?: Promise<void> | undefined;
   timer?: ReturnType<typeof setTimeout> | undefined;
+}
+
+function closeSessionResources(record: PkceSessionRecord): Promise<void> {
+  if (record.abortController && !record.abortController.signal.aborted) {
+    record.abortController.abort();
+  }
+  if (record.device) {
+    try {
+      record.device.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+  }
+  if (record.loopback) {
+    return record.loopback.close().catch(() => undefined);
+  }
+  return Promise.resolve();
 }
 
 export interface PkceSessionTableOptions {
@@ -100,7 +127,7 @@ export class PkceSessionTable {
         clearTimeout(record.timer);
         record.timer = undefined;
       }
-      void record.loopback.close().catch(() => undefined);
+      void closeSessionResources(record);
     }
   }
 
@@ -124,37 +151,72 @@ export class PkceSessionTable {
     return this.makeRoom();
   }
 
-  register(input: {
-    provider: Tier1AccountProviderId;
-    account_id: string;
-    label?: string | undefined;
-    driver: OAuthDriver;
-    loopback: PkceLoopbackSession;
-  }): PkceSessionRecord | null {
+  register(
+    input:
+      | {
+          flow?: "pkce" | undefined;
+          provider: AccountProviderId;
+          account_id: string;
+          label?: string | undefined;
+          driver: OAuthDriver;
+          loopback: PkceLoopbackSession;
+        }
+      | {
+          flow: "device_code";
+          provider: AccountProviderId;
+          account_id: string;
+          label?: string | undefined;
+          driver: OAuthDriver;
+          device: DeviceCodeSession;
+          abortController: AbortController;
+        },
+  ): PkceSessionRecord | null {
     if (!this.makeRoom()) return null;
     const nowMs = this.now();
     const session_id = randomBytes(32).toString("base64url");
-    const record: PkceSessionRecord = {
-      session_id,
-      provider: input.provider,
-      account_id: input.account_id,
-      label: input.label,
-      authorize_url: input.loopback.authorize_url,
-      redirect_uri: input.loopback.redirect_uri,
-      driver: input.driver,
-      loopback: input.loopback,
-      created_ms: nowMs,
-      expires_ms: nowMs + this.ttlMs,
-      state: "pending",
-    };
+    const effectiveTtlMs =
+      input.flow === "device_code" && Number.isFinite(input.device.expires_in) && input.device.expires_in > 0
+        ? Math.min(this.ttlMs, Math.round(input.device.expires_in * 1000))
+        : this.ttlMs;
+    const record: PkceSessionRecord =
+      input.flow === "device_code"
+        ? {
+            session_id,
+            flow: "device_code",
+            provider: input.provider,
+            account_id: input.account_id,
+            label: input.label,
+            authorize_url: input.device.verification_uri_complete ?? input.device.verification_uri,
+            redirect_uri: null,
+            driver: input.driver,
+            device: input.device,
+            abortController: input.abortController,
+            created_ms: nowMs,
+            expires_ms: nowMs + effectiveTtlMs,
+            state: "pending",
+          }
+        : {
+            session_id,
+            flow: "pkce",
+            provider: input.provider,
+            account_id: input.account_id,
+            label: input.label,
+            authorize_url: input.loopback.authorize_url,
+            redirect_uri: input.loopback.redirect_uri,
+            driver: input.driver,
+            loopback: input.loopback,
+            created_ms: nowMs,
+            expires_ms: nowMs + effectiveTtlMs,
+            state: "pending",
+          };
     const timer = setTimeout(() => {
       if (record.state === "pending") {
         record.state = "expired";
         record.error = "OAuth 授权等待超时，请重新发起登录";
         record.timer = undefined;
-        void record.loopback.close().catch(() => undefined);
+        void closeSessionResources(record);
       }
-    }, this.ttlMs);
+    }, effectiveTtlMs);
     timer.unref();
     record.timer = timer;
     this.records.set(session_id, record);
@@ -180,7 +242,7 @@ export class PkceSessionTable {
         record.state = "cancelled";
         record.error = "服务正在关闭";
       }
-      closing.push(record.loopback.close().catch(() => undefined));
+      closing.push(closeSessionResources(record));
     }
     await Promise.all(closing);
     this.records.clear();
@@ -333,14 +395,15 @@ async function enrichAccount(
 async function persistOAuthResult(
   makeStore: () => AccountStore,
   input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     accountId: string;
+    authMode?: AuthMode | undefined;
     label?: string | undefined;
     tokenResult: OAuthTokenResult;
     guard: SecretGuard;
   },
 ): Promise<EnrichedAccount> {
-  const { provider, accountId, label, tokenResult, guard } = input;
+  const { provider, accountId, authMode = "oauth_pkce", label, tokenResult, guard } = input;
   guard.register(tokenResult.access_token);
   if (tokenResult.refresh_token) guard.register(tokenResult.refresh_token);
 
@@ -351,7 +414,7 @@ async function persistOAuthResult(
     const record: AccountRecord = {
       account_id: accountId,
       provider,
-      auth_mode: "oauth_pkce",
+      auth_mode: authMode,
       ...(label ?? tokenResult.label ?? existing?.label
         ? { label: label ?? tokenResult.label ?? existing?.label }
         : {}),
@@ -370,6 +433,7 @@ async function persistOAuthResult(
       ...(tokenResult.refresh_token ? { refresh_token: tokenResult.refresh_token } : {}),
       token_type: tokenResult.token_type,
       ...(tokenResult.expires_at ? { expires_at: tokenResult.expires_at } : {}),
+      ...(tokenResult.resource_url ? { resource_url: tokenResult.resource_url } : {}),
     };
     await store.upsert(record, secretPayload);
     const summary = await store.getWithStatus(accountId);
@@ -380,8 +444,19 @@ async function persistOAuthResult(
 function sessionStatusPayload(record: PkceSessionRecord): Record<string, unknown> {
   return {
     session_id: record.session_id,
+    flow: record.flow,
     state: record.state,
     authorize_url: record.authorize_url,
+    redirect_uri: record.redirect_uri,
+    ...(record.flow === "device_code" && record.device !== undefined
+      ? {
+          user_code: record.device.user_code,
+          verification_uri: record.device.verification_uri,
+          verification_uri_complete: record.device.verification_uri_complete ?? null,
+          interval: record.device.interval,
+          expires_in: record.device.expires_in,
+        }
+      : {}),
     provider: record.provider,
     account_id: record.account_id,
     ...(record.account !== undefined ? { account: record.account } : {}),
@@ -398,9 +473,11 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
     if (record.completing !== undefined) return record.completing;
     const task = (async () => {
       if (record.state !== "pending") return;
+      const loopback = record.loopback;
+      if (!loopback || record.redirect_uri === null) return;
       const guard = new SecretGuard();
       try {
-        guard.register(record.loopback.code_verifier);
+        guard.register(loopback.code_verifier);
       } catch {
         // ignore short verifier in tests
       }
@@ -409,12 +486,13 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           provider: record.provider,
           account_id: record.account_id,
           code,
-          code_verifier: record.loopback.code_verifier,
+          code_verifier: loopback.code_verifier,
           redirect_uri: record.redirect_uri,
         });
         const account = await persistOAuthResult(makeStore, {
           provider: record.provider,
           accountId: record.account_id,
+          authMode: "oauth_pkce",
           label: record.label,
           tokenResult,
           guard,
@@ -423,7 +501,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           clearTimeout(record.timer);
           record.timer = undefined;
         }
-        await record.loopback.close().catch(() => undefined);
+        await loopback.close().catch(() => undefined);
         if (record.state === "pending") {
           record.state = "completed";
           record.account = account;
@@ -434,7 +512,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           clearTimeout(record.timer);
           record.timer = undefined;
         }
-        await record.loopback.close().catch(() => undefined);
+        await loopback.close().catch(() => undefined);
         if (record.state === "pending") {
           record.state = "failed";
           record.error = safeErrorText(error, guard);
@@ -503,12 +581,20 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
       handle: async (_state, _params, input) => {
         const body = await readJsonBody(input);
         if (body === null) return errorResponse(400, "请求体必须是 JSON 对象");
-        const provider = body["provider"];
+        const rawProvider = body["provider"];
         const rawAccountId = body["account_id"];
+        const modeRaw = body["mode"];
         const labelRaw = body["label"];
         const noBrowserRaw = body["no_browser"];
-        if (typeof provider !== "string" || !allowAccountId(provider) || !isTier1AccountProvider(provider)) {
-          return errorResponse(400, "provider 参数不合格或不支持 PKCE OAuth");
+        if (typeof rawProvider !== "string" || !allowAccountId(rawProvider)) {
+          return errorResponse(400, "provider 参数不合格或不支持 OAuth 登录");
+        }
+        const provider = resolveAccountProviderId(rawProvider);
+        if (provider === null || !isImplementedAccountProvider(provider)) {
+          return errorResponse(400, "provider 参数不合格或不支持 OAuth 登录");
+        }
+        if (isApiKeyAccountProvider(provider) || !isOAuthAccountProvider(provider)) {
+          return errorResponse(400, "该提供方仅支持 API Key，请直接提交 API Key");
         }
         let accountId: string;
         try {
@@ -517,11 +603,21 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         } catch {
           return errorResponse(400, "account_id 参数不合格");
         }
+        if (modeRaw !== undefined && modeRaw !== "pkce" && modeRaw !== "device_code") {
+          return errorResponse(400, "mode 只接受 pkce 或 device_code");
+        }
         if (labelRaw !== undefined && typeof labelRaw !== "string") {
           return errorResponse(400, "label 必须是字符串");
         }
         if (noBrowserRaw !== undefined && typeof noBrowserRaw !== "boolean") {
           return errorResponse(400, "no_browser 必须是布尔值");
+        }
+        const descriptor = getAccountProvider(provider);
+        const resolvedFlow: PkceSessionFlow =
+          modeRaw ?? (descriptor?.authModes[0] === "device_code" ? "device_code" : "pkce");
+        const requiredAuthMode: AuthMode = resolvedFlow === "device_code" ? "device_code" : "oauth_pkce";
+        if (!descriptor || !descriptor.authModes.includes(requiredAuthMode)) {
+          return errorResponse(400, `提供方 ${provider} 不支持 ${resolvedFlow} 登录模式`);
         }
         if (!pkceSessions.hasCapacity()) {
           const response = errorResponse(503, "并发登录会话已达上限，请稍后再试");
@@ -529,10 +625,124 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           return response;
         }
         const started = Date.now();
-        const argv = ["auth", "login", `--provider=${provider}`, `--account=${accountId}`, "--pkce-start"];
+        const argv = [
+          "auth",
+          "login",
+          `--provider=${provider}`,
+          `--account=${accountId}`,
+          resolvedFlow === "device_code" ? "--device-code-start" : "--pkce-start",
+        ];
         const guard = new SecretGuard();
+        const trimmedLabel = typeof labelRaw === "string" && labelRaw.trim().length > 0 ? labelRaw.trim() : undefined;
         try {
           const driver = createOAuthDriver();
+          if (resolvedFlow === "device_code") {
+            const device = await driver.startDeviceCode({
+              provider,
+              account_id: accountId,
+            });
+            try {
+              guard.register(device.device_code);
+              if (device.code_verifier) guard.register(device.code_verifier);
+            } catch {
+              // ignore
+            }
+            const abortController = new AbortController();
+            const record = pkceSessions.register({
+              flow: "device_code",
+              provider,
+              account_id: accountId,
+              label: trimmedLabel,
+              driver,
+              device,
+              abortController,
+            });
+            if (record === null) {
+              abortController.abort();
+              device.cancel();
+              const response = errorResponse(503, "并发登录会话已达上限，请稍后再试");
+              response.headers.set("retry-after", "2");
+              return response;
+            }
+            // Background device_code polling (operates outside withAccountLock; locking occurs only for store.upsert)
+            void (async () => {
+              const pollGuard = new SecretGuard();
+              try {
+                pollGuard.register(device.device_code);
+                if (device.code_verifier) pollGuard.register(device.code_verifier);
+              } catch {
+                // ignore
+              }
+              try {
+                const tokenResult = await device.pollForToken(abortController.signal);
+                if (record.state !== "pending") return;
+                const saved = await persistOAuthResult(makeStore, {
+                  provider: record.provider,
+                  accountId: record.account_id,
+                  authMode: "device_code",
+                  label: record.label,
+                  tokenResult,
+                  guard: pollGuard,
+                });
+                if (record.timer !== undefined) {
+                  clearTimeout(record.timer);
+                  record.timer = undefined;
+                }
+                if (record.state === "pending") {
+                  record.state = "completed";
+                  record.account = saved;
+                  record.error = undefined;
+                }
+              } catch (error) {
+                if (record.timer !== undefined) {
+                  clearTimeout(record.timer);
+                  record.timer = undefined;
+                }
+                if (record.state !== "pending") return;
+                const errClass =
+                  typeof error === "object" && error !== null && "errorClass" in error
+                    ? (error as { errorClass?: unknown }).errorClass
+                    : undefined;
+                const msg = error instanceof Error ? error.message : String(error);
+                if (abortController.signal.aborted || errClass === "CANCELLED" || /cancel/i.test(msg)) {
+                  record.state = "cancelled";
+                  record.error = safeErrorText(error, pollGuard);
+                } else if (errClass === "TIMEOUT" || /expired|timed out/i.test(msg)) {
+                  record.state = "expired";
+                  record.error = safeErrorText(error, pollGuard);
+                } else {
+                  record.state = "failed";
+                  record.error = safeErrorText(error, pollGuard);
+                }
+              }
+            })();
+            const payload = toPyValue({
+              session_id: record.session_id,
+              flow: record.flow,
+              authorize_url: record.authorize_url,
+              redirect_uri: null,
+              verification_uri: device.verification_uri,
+              verification_uri_complete: device.verification_uri_complete ?? null,
+              user_code: device.user_code,
+              interval: device.interval,
+              expires_in: device.expires_in,
+              provider: record.provider,
+              account_id: record.account_id,
+              state: record.state,
+            });
+            guard.assertSafe(payload);
+            return completedResponse({
+              argv,
+              exitCode: 0,
+              wallSeconds: Math.max(0, (Date.now() - started) / 1000),
+              stdout: "",
+              stderr: "",
+              json: false,
+              synthetic: payload,
+              allow: PKCE_LOGIN_ALLOW,
+            });
+          }
+
           const loopback = await driver.startPkceLoopback({
             provider,
             account_id: accountId,
@@ -543,8 +753,8 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           } catch {
             // ignore
           }
-          const trimmedLabel = typeof labelRaw === "string" && labelRaw.trim().length > 0 ? labelRaw.trim() : undefined;
           const record = pkceSessions.register({
+            flow: "pkce",
             provider,
             account_id: accountId,
             label: trimmedLabel,
@@ -577,6 +787,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           );
           const payload = toPyValue({
             session_id: record.session_id,
+            flow: record.flow,
             authorize_url: record.authorize_url,
             redirect_uri: record.redirect_uri,
             provider: record.provider,
@@ -629,6 +840,9 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         const id = params[0] ?? "";
         const record = pkceSessions.get(id);
         if (record === null) return errorResponse(404, "没有这个登录会话");
+        if (record.flow === "device_code") {
+          return errorResponse(409, "设备码授权会自动轮询完成，无需手工提交回调码");
+        }
         const body = await readJsonBody(input);
         if (body === null) return errorResponse(400, "请求体必须是 JSON 对象");
         const rawCode = body["code"];
@@ -652,9 +866,13 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (record.state !== "pending") {
           return errorResponse(409, "登录会话已结束，请重新发起");
         }
+        const loopback = record.loopback;
+        if (!loopback) {
+          return errorResponse(500, "PKCE 登录会话状态异常");
+        }
         let code: string;
         try {
-          code = extractCodeFromInput(rawCode, record.loopback.state);
+          code = extractCodeFromInput(rawCode, loopback.state);
         } catch (error) {
           return errorResponse(400, safeErrorText(error));
         }
@@ -663,7 +881,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (finalState === "completed") {
           const guard = new SecretGuard();
           try {
-            guard.register(record.loopback.code_verifier);
+            guard.register(loopback.code_verifier);
           } catch {
             // ignore
           }
@@ -707,10 +925,10 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
             clearTimeout(record.timer);
             record.timer = undefined;
           }
-          await record.loopback.close().catch(() => undefined);
+          await closeSessionResources(record);
         }
         return completedResponse({
-          argv: ["auth", "login", "--pkce-cancel"],
+          argv: ["auth", "login", record.flow === "device_code" ? "--device-code-cancel" : "--pkce-cancel"],
           exitCode: 0,
           wallSeconds: Math.max(0, (Date.now() - started) / 1000),
           stdout: "",
@@ -728,15 +946,20 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
       handle: async (_state, _params, input) => {
         const body = await readJsonBody(input);
         if (body === null) return errorResponse(400, "请求体必须是 JSON 对象");
-        const provider = body["provider"];
+        const rawProvider = body["provider"];
         const rawAccountId = body["account_id"];
         const modeRaw = body["mode"];
         const tokenRaw = body["token"];
+        const apiKeyRaw = body["api_key"];
         const codeRaw = body["code"];
         const labelRaw = body["label"];
         const noBrowserRaw = body["no_browser"];
-        if (typeof provider !== "string" || !allowAccountId(provider)) {
+        if (typeof rawProvider !== "string" || !allowAccountId(rawProvider)) {
           return errorResponse(400, "provider 参数不合格");
+        }
+        const provider = resolveAccountProviderId(rawProvider);
+        if (provider === null || !isImplementedAccountProvider(provider)) {
+          return errorResponse(400, "provider 参数不合格或暂不支持");
         }
         let accountId: string;
         try {
@@ -745,11 +968,20 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         } catch {
           return errorResponse(400, "account_id 参数不合格");
         }
-        if (modeRaw !== undefined && modeRaw !== "pkce" && modeRaw !== "token") {
-          return errorResponse(400, "mode 只接受 pkce 或 token");
+        if (
+          modeRaw !== undefined &&
+          modeRaw !== "pkce" &&
+          modeRaw !== "device_code" &&
+          modeRaw !== "token" &&
+          modeRaw !== "api_key"
+        ) {
+          return errorResponse(400, "mode 只接受 pkce、device_code、token 或 api_key");
         }
         if (tokenRaw !== undefined && typeof tokenRaw !== "string") {
           return errorResponse(400, "token 必须是字符串");
+        }
+        if (apiKeyRaw !== undefined && typeof apiKeyRaw !== "string") {
+          return errorResponse(400, "api_key 必须是字符串");
         }
         if (codeRaw !== undefined && typeof codeRaw !== "string") {
           return errorResponse(400, "code 必须是字符串");
@@ -760,33 +992,76 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (noBrowserRaw !== undefined && typeof noBrowserRaw !== "boolean") {
           return errorResponse(400, "no_browser 必须是布尔值");
         }
-        const started = Date.now();
-        const guard = new SecretGuard();
-        if (typeof tokenRaw === "string" && tokenRaw.length > 0) {
-          try {
-            guard.register(tokenRaw);
-          } catch {
-            // validateSecret inside loginAccount will return structured error
+        const descriptor = getAccountProvider(provider);
+        const isApiKeyProvider = isApiKeyAccountProvider(provider);
+        let effectiveMode: "pkce" | "device_code" | "token" | "api_key";
+        if (modeRaw !== undefined) {
+          effectiveMode = modeRaw;
+        } else if (isApiKeyProvider) {
+          effectiveMode = "api_key";
+        } else if (typeof tokenRaw === "string" && tokenRaw.length > 0) {
+          effectiveMode = "token";
+        } else if (descriptor?.authModes[0] === "device_code") {
+          effectiveMode = "device_code";
+        } else {
+          effectiveMode = "pkce";
+        }
+        if (isApiKeyProvider) {
+          if (effectiveMode === "pkce" || effectiveMode === "device_code") {
+            return errorResponse(400, "该提供方仅支持 API Key，请直接提交 API Key");
+          }
+          effectiveMode = "api_key";
+        } else {
+          if (effectiveMode === "api_key") {
+            return errorResponse(400, "该订阅提供方不支持 API Key 模式，请使用 OAuth 或 Setup Token");
+          }
+          if (effectiveMode === "device_code" && !descriptor?.authModes.includes("device_code")) {
+            return errorResponse(400, `提供方 ${provider} 不支持 device_code 登录模式`);
           }
         }
-        if (modeRaw !== "token" && !codeRaw && !isOAuthStubEnabled()) {
-          return errorResponse(409, "交互式 PKCE 登录请使用非阻塞两阶段端点 /api/v1/accounts/login/start");
+        const started = Date.now();
+        const guard = new SecretGuard();
+        const registerSecret = (value: unknown): void => {
+          if (typeof value === "string" && value.length > 0) {
+            try {
+              guard.register(value);
+            } catch {
+              // validateSecret inside loginAccount will return structured error
+            }
+          }
+        };
+        registerSecret(tokenRaw);
+        registerSecret(apiKeyRaw);
+        if (
+          (effectiveMode === "pkce" || effectiveMode === "device_code") &&
+          !codeRaw &&
+          !isOAuthStubEnabled()
+        ) {
+          return errorResponse(409, "交互式 OAuth 登录请使用非阻塞两阶段端点 /api/v1/accounts/login/start");
         }
+        const rawApiKey = effectiveMode === "api_key" ? (apiKeyRaw ?? tokenRaw) : undefined;
         const argv = ["auth", "login", `--provider=${provider}`, `--account=${accountId}`, "--json"];
         try {
-          const store = makeStore();
-          const summary = await loginAccount({
-            provider,
-            accountId,
-            ...(modeRaw !== undefined ? { mode: modeRaw } : {}),
-            ...(tokenRaw !== undefined ? { token: tokenRaw } : {}),
-            ...(codeRaw !== undefined ? { code: codeRaw } : {}),
-            ...(labelRaw !== undefined && labelRaw.trim().length > 0 ? { label: labelRaw.trim() } : {}),
-            ...(noBrowserRaw !== undefined ? { noBrowser: noBrowserRaw } : {}),
-            store,
-            guard,
-          });
-          const account = await enrichAccount(store, summary);
+          const runLogin = async (): Promise<EnrichedAccount> => {
+            const store = makeStore();
+            const summary = await loginAccount({
+              provider,
+              accountId,
+              mode: effectiveMode,
+              ...(effectiveMode === "api_key" && rawApiKey !== undefined ? { apiKey: rawApiKey } : {}),
+              ...(effectiveMode === "token" && tokenRaw !== undefined ? { token: tokenRaw } : {}),
+              ...(codeRaw !== undefined ? { code: codeRaw } : {}),
+              ...(labelRaw !== undefined && labelRaw.trim().length > 0 ? { label: labelRaw.trim() } : {}),
+              ...(noBrowserRaw !== undefined ? { noBrowser: noBrowserRaw } : {}),
+              store,
+              guard,
+            });
+            return enrichAccount(store, summary);
+          };
+          const account =
+            effectiveMode === "api_key" || effectiveMode === "token"
+              ? await withAccountLock(runLogin)
+              : await runLogin();
           const payload = toPyValue({ account });
           guard.assertSafe(payload);
           return completedResponse({

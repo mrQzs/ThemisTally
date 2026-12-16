@@ -14,12 +14,16 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import path, { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import type { V2ProviderBundle, V2RunnerProfileSpec } from "@themis/contracts/quizs/v2-launch-manifest";
+import {
+  isApiKeyAccountProvider,
+  isOAuthAccountProvider,
+  resolveAccountProviderId,
+} from "@themis/quizs-auth/account-registry";
 import { providerPermitScope } from "@themis/quizs-base/permit-scope";
 import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS, resolveSubscriptionCapacity } from "@themis/quizs-base/permits";
 import {
   SUBSCRIPTION_ROUTES,
   type SubscriptionProviderId,
-  isSubscriptionProviderId,
   makeSubscriptionProfile,
 } from "@themis/quizs-providers/subscription-routes";
 import { writeJson } from "./evidence.ts";
@@ -416,7 +420,15 @@ export interface QuizsBundleOptions {
 }
 
 export function isSubscriptionRouteProvider(provider: string, account?: string | null): boolean {
-  return isSubscriptionProviderId(provider) || (typeof account === "string" && account.trim().length > 0);
+  const rawAccount = typeof account === "string" && account.trim().length > 0 ? account.trim() : null;
+  if (rawAccount !== null) return true;
+  const normalized = provider.trim().toLowerCase();
+  if (isOAuthAccountProvider(normalized) || isApiKeyAccountProvider(normalized)) return true;
+  return normalized === "openai" || normalized === "anthropic";
+}
+
+export function resolveSubscriptionRouteProvider(provider: string): SubscriptionProviderId {
+  return resolveAccountProviderId(provider) ?? "claude-sub";
 }
 
 function sha256Digest(label: string, value: string): string {
@@ -442,8 +454,8 @@ export function buildQuizsProviderBundle(
 ): V2ProviderBundle {
   const stateDir = purePathStr(mailbox, QUIZS_STATE_DIR);
   const rawAccount = typeof options?.account === "string" && options.account.trim().length > 0 ? options.account.trim() : null;
-  if (isSubscriptionProviderId(provider) || rawAccount !== null) {
-    const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+  if (isSubscriptionRouteProvider(provider, rawAccount)) {
+    const subProvider: SubscriptionProviderId = resolveSubscriptionRouteProvider(provider);
     const route = SUBSCRIPTION_ROUTES[subProvider];
     const accountId = rawAccount ?? `${subProvider}-default`;
     const model =

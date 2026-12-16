@@ -89,10 +89,10 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     id: 'gemini-oauth',
     displayName: 'Gemini Code Assist / Google OAuth',
     category: 'subscription',
-    authModes: Object.freeze(['oauth_pkce', 'device_code'] as const),
+    authModes: Object.freeze(['oauth_pkce', 'device_code', 'setup_token'] as const),
     defaultModels: Object.freeze(['gemini-2.5-pro', 'gemini-2.5-flash'] as const),
     supportsUsage: true,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   }),
@@ -100,10 +100,10 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     id: 'copilot-oauth',
     displayName: 'GitHub Copilot Subscription',
     category: 'subscription',
-    authModes: Object.freeze(['device_code', 'oauth_pkce'] as const),
-    defaultModels: Object.freeze(['gpt-4o', 'claude-sonnet-4'] as const),
+    authModes: Object.freeze(['device_code', 'oauth_pkce', 'setup_token'] as const),
+    defaultModels: Object.freeze(['gpt-4o', 'claude-sonnet-4', 'gpt-5'] as const),
     supportsUsage: true,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   }),
@@ -112,9 +112,9 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     displayName: 'OpenAI Platform API Key',
     category: 'api_key',
     authModes: Object.freeze(['api_key'] as const),
-    defaultModels: Object.freeze(['gpt-5', 'o3'] as const),
+    defaultModels: Object.freeze(['gpt-5', 'o3', 'gpt-4o', 'gpt-4.1'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'official_api',
   }),
   Object.freeze({
@@ -124,7 +124,7 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     authModes: Object.freeze(['api_key'] as const),
     defaultModels: Object.freeze(['claude-sonnet-4-20250514', 'claude-opus-4-20250514'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'official_api',
   }),
   Object.freeze({
@@ -134,7 +134,7 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     authModes: Object.freeze(['api_key'] as const),
     defaultModels: Object.freeze(['deepseek-flash', 'deepseek-reasoner'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'official_api',
   }),
   Object.freeze({
@@ -144,7 +144,7 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     authModes: Object.freeze(['api_key'] as const),
     defaultModels: Object.freeze(['step-5'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'official_api',
   }),
   Object.freeze({
@@ -154,7 +154,7 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     authModes: Object.freeze(['api_key'] as const),
     defaultModels: Object.freeze(['MiniMax-M3.1-Flash'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'official_api',
   }),
   Object.freeze({
@@ -164,17 +164,17 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     authModes: Object.freeze(['api_key'] as const),
     defaultModels: Object.freeze(['glm-5.4'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'official_api',
   }),
   Object.freeze({
     id: 'qwen-oauth',
     displayName: 'Qwen Code OAuth',
     category: 'subscription',
-    authModes: Object.freeze(['oauth_pkce', 'device_code'] as const),
-    defaultModels: Object.freeze(['qwen3-coder-plus'] as const),
+    authModes: Object.freeze(['oauth_pkce', 'device_code', 'setup_token'] as const),
+    defaultModels: Object.freeze(['qwen3-coder-plus', 'qwen3-max'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   }),
@@ -182,10 +182,10 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     id: 'cursor-sub',
     displayName: 'Cursor Subscription',
     category: 'subscription',
-    authModes: Object.freeze(['oauth_pkce'] as const),
+    authModes: Object.freeze(['oauth_pkce', 'setup_token'] as const),
     defaultModels: Object.freeze(['claude-sonnet-4', 'gpt-5'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   }),
@@ -193,10 +193,10 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     id: 'windsurf-sub',
     displayName: 'Windsurf Subscription',
     category: 'subscription',
-    authModes: Object.freeze(['oauth_pkce'] as const),
+    authModes: Object.freeze(['oauth_pkce', 'setup_token'] as const),
     defaultModels: Object.freeze(['claude-sonnet-4', 'gpt-5'] as const),
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   }),
@@ -204,16 +204,22 @@ export const ACCOUNT_PROVIDERS: readonly AccountProviderDescriptor[] = Object.fr
     id: 'antigravity-oauth',
     displayName: 'Antigravity OAuth',
     category: 'subscription',
-    authModes: Object.freeze(['oauth_pkce'] as const),
-    defaultModels: Object.freeze(['gemini-2.5-pro'] as const),
+    authModes: Object.freeze(['oauth_pkce', 'setup_token'] as const),
+    defaultModels: Object.freeze(['gemini-2.5-pro', 'gemini-2.5-flash', 'claude-sonnet-4'] as const),
     supportsUsage: true,
-    tier1Implemented: false,
+    tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   }),
 ]);
 
+export const ALL_ACCOUNT_PROVIDER_IDS: readonly AccountProviderId[] = Object.freeze(
+  ACCOUNT_PROVIDERS.map((entry) => entry.id),
+);
+
 export const PROVIDER_ID_ALIASES: Readonly<Record<string, AccountProviderId>> = Object.freeze({
+  openai: 'openai-api',
+  anthropic: 'anthropic-api',
   deepseek: 'deepseek-api',
   stepfun: 'stepfun-api',
   'stepfun-cn-step-plan': 'stepfun-api',
@@ -224,6 +230,8 @@ export const PROVIDER_ID_ALIASES: Readonly<Record<string, AccountProviderId>> = 
 });
 
 const RUNTIME_PROVIDER_BY_ALIAS: Readonly<Record<string, string>> = Object.freeze({
+  'openai-api': 'openai',
+  'anthropic-api': 'anthropic',
   'deepseek-api': 'deepseek',
   'stepfun-api': 'stepfun',
   'stepfun-cn-step-plan': 'stepfun',
@@ -243,6 +251,19 @@ export function isAccountProviderId(id: string): id is AccountProviderId {
 
 export function isTier1AccountProvider(id: string): id is Tier1AccountProviderId {
   return id === 'claude-sub' || id === 'codex-sub';
+}
+
+export function isImplementedAccountProvider(id: string): id is AccountProviderId {
+  const desc = PROVIDER_BY_ID.get(id);
+  return desc !== undefined && desc.tier1Implemented;
+}
+
+export function isApiKeyAccountProvider(id: string): boolean {
+  return PROVIDER_BY_ID.get(id)?.category === 'api_key';
+}
+
+export function isOAuthAccountProvider(id: string): boolean {
+  return PROVIDER_BY_ID.get(id)?.category === 'subscription';
 }
 
 export function resolveAccountProviderId(id: string): AccountProviderId | null {

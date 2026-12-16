@@ -1121,7 +1121,7 @@ function accountSummaryRules(prefix: string[]): AllowList {
     [[...prefix, "account_id"], allowAccountId],
     [[...prefix, "provider"], allowAccountId],
     [[...prefix, "tier"], allowEnum(1, 2, 1n, 2n)],
-    [[...prefix, "auth_mode"], allowEnum("oauth", "oauth_pkce", "setup_token", "api_key", "local")],
+    [[...prefix, "auth_mode"], allowEnum("oauth", "oauth_pkce", "device_code", "setup_token", "api_key", "local")],
     [[...prefix, "status"], allowEnum("active", "expiring", "expiring_soon", "expired", "missing_secret", "refresh_required", "disabled", "unknown")],
     [[...prefix, "label"], allowNullableText],
     [[...prefix, "email"], allowNullableText],
@@ -1159,8 +1159,18 @@ export function allowPkceAuthorizeUrl(value: PyValue): boolean {
   }
 }
 
+export function allowNullablePkceUrl(value: PyValue): boolean {
+  return value === null || allowPkceAuthorizeUrl(value);
+}
+
+export function allowPositiveInt(value: PyValue): boolean {
+  if (typeof value === "bigint") return value >= 0n;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
 export function allowPkceRedirectUri(value: PyValue): boolean {
-  if (typeof value !== "string" || value.length === 0 || value.length > 512 || tokenShaped(value)) return false;
+  if (value === null || value === "") return true;
+  if (typeof value !== "string" || value.length > 512 || tokenShaped(value)) return false;
   try {
     const parsed = new URL(value);
     const loopback = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(parsed.hostname);
@@ -1176,9 +1186,15 @@ export function allowRiskTier(value: PyValue): boolean {
 
 export const PKCE_LOGIN_ALLOW: AllowList = [
   [["session_id"], allowPkceSessionId],
+  [["flow"], allowEnum("pkce", "device_code")],
   [["state"], allowEnum("pending", "completed", "failed", "cancelled", "expired")],
   [["authorize_url"], allowPkceAuthorizeUrl],
   [["redirect_uri"], allowPkceRedirectUri],
+  [["user_code"], allowNullableText],
+  [["verification_uri"], allowPkceAuthorizeUrl],
+  [["verification_uri_complete"], allowNullablePkceUrl],
+  [["interval"], allowPositiveInt],
+  [["expires_in"], allowPositiveInt],
   [["provider"], allowAccountId],
   [["account_id"], allowAccountId],
   [["error"], allowNullablePreviewText],

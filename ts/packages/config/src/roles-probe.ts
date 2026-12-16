@@ -3,9 +3,13 @@
 // 第 214 轮起 quizs 的 providers list 与 live status），不调用模型；子进程的环境是 child_env(config)，经 run_capture 起（@themis/dispatcher/process-env）。
 // 输出照 Python 的 print 与 "%-Ns" 逐字。
 import { readdirSync, statSync } from "node:fs";
-import { canonicalRuntimeProviderId } from "@themis/quizs-auth/account-registry";
+import {
+  canonicalRuntimeProviderId,
+  isApiKeyAccountProvider,
+  resolveAccountProviderId,
+} from "@themis/quizs-auth/account-registry";
 import { listProviders, listSubscriptionProviders } from "@themis/quizs-providers/registry";
-import { SUBSCRIPTION_ROUTES, isSubscriptionProviderId } from "@themis/quizs-providers/subscription-routes";
+import { SUBSCRIPTION_ROUTES } from "@themis/quizs-providers/subscription-routes";
 import { pyTruthy } from "@themis/base/pyfmt";
 import { pyEq } from "@themis/base/pyvalue";
 import { type PyDict, PyJsonError, type PyValue, loads } from "@themis/base/pyjson";
@@ -16,7 +20,7 @@ import { redactSecrets } from "@themis/base/secrets";
 import { ensureArgvSafe } from "@themis/dispatcher/argv";
 import { allowedExecutorCheck, bindingRecordRel, loadBindingRecord } from "@themis/dispatcher/executor";
 import { childEnv, runCapture } from "@themis/dispatcher/process-env";
-import { resolveQuizsCommand } from "@themis/dispatcher/quizs";
+import { isSubscriptionRouteProvider, resolveQuizsCommand } from "@themis/dispatcher/quizs";
 import { DispatchError, EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "@themis/dispatcher/repo";
 import { PLAN_KEY_RE } from "@themis/dispatcher/status";
 import { isGlobalRepo } from "./global-store.ts";
@@ -219,10 +223,8 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
   const spec = typeof profile === "string" ? profiles.get(profile) : undefined;
   const accountVal = field("account") ?? (isDict(spec) ? (spec.get("account") ?? null) : null);
   const accountId = typeof accountVal === "string" && accountVal.length > 0 ? accountVal : null;
-  const isSub =
-    (typeof field("provider") === "string" &&
-      isSubscriptionProviderId(canonicalRuntimeProviderId(field("provider") as string))) ||
-    accountId !== null;
+  const providerField = typeof field("provider") === "string" ? (field("provider") as string) : null;
+  const isSub = providerField !== null ? isSubscriptionRouteProvider(providerField, accountId) : accountId !== null;
   const globalMode = isGlobalRepo(repo);
 
   let probe = runtime !== null ? caches.byRuntime.get(runtime as string) : undefined;
@@ -247,13 +249,21 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
     if (field("adapter") === "quizs" && pyTruthy(field("provider")) && pyTruthy(field("model"))) {
       const providerStr = text(field("provider"));
       const canonicalProv = canonicalRuntimeProviderId(providerStr);
+      const resolvedAccountProv = resolveAccountProviderId(providerStr);
       const modelStr = text(field("model"));
       const thinkingVal = field("thinking");
       if (globalMode) {
         quizsNotes.push(GLOBAL_MODE_SKIP_GIT_NOTE);
-        const subEntry = listSubscriptionProviders().find(
-          (item) => item.provider === canonicalProv || item.id === providerStr || item.id === canonicalProv,
-        );
+        const subEntry = isSub
+          ? listSubscriptionProviders().find(
+              (item) =>
+                item.provider === resolvedAccountProv ||
+                item.provider === providerStr ||
+                item.provider === canonicalProv ||
+                item.id === providerStr ||
+                item.id === canonicalProv,
+            )
+          : undefined;
         const apiEntry = subEntry
           ? undefined
           : listProviders().find(
@@ -307,15 +317,20 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
         out.set("thinking_supported", profileObj === null ? null : levels.some((level) => pyEq(level, field("thinking"))));
         problems.push(...found);
         quizsNotes.push(...notes);
-        if (isSub && isSubscriptionProviderId(canonicalProv)) {
-          const route = SUBSCRIPTION_ROUTES[canonicalProv];
+        if (isSub && resolvedAccountProv !== null) {
+          const route = SUBSCRIPTION_ROUTES[resolvedAccountProv];
+          const modelListed = route.defaultModels.includes(modelStr);
           const thinkingSupported =
             typeof thinkingVal === "string"
               ? (route.thinking as readonly string[]).includes(thinkingVal)
               : true;
+          out.set("model_listed", modelListed);
           out.set("thinking_supported", thinkingSupported);
+          if (!modelListed) {
+            problems.push(`${providerStr}/${modelStr} 不在 Quizs 提供方模型列表里`);
+          }
           if (!thinkingSupported) {
-            problems.push(`思考级别 ${text(thinkingVal)} 不在 ${canonicalProv} 支持的档位里（${route.thinking.join("、")}）`);
+            problems.push(`思考级别 ${text(thinkingVal)} 不在 ${resolvedAccountProv} 支持的档位里（${route.thinking.join("、")}）`);
           }
         }
       }
@@ -335,7 +350,10 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
     out.set("allowed", null);
   }
   if (isSub) {
-    const resolvedAccountId = accountId ?? `${text(field("provider"))}-default`;
+    const resolvedProv = providerField !== null ? resolveAccountProviderId(providerField) : null;
+    const resolvedAccountId = accountId ?? `${resolvedProv ?? text(field("provider"))}-default`;
+    const isApiKey = resolvedProv !== null && isApiKeyAccountProvider(resolvedProv);
+    const acctKind = isApiKey ? "API 账号" : "订阅账号";
     const [{ AccountStore, computeAccountStatus }, { CredentialVault }] = await Promise.all([
       import("@themis/quizs-auth/accounts"),
       import("@themis/quizs-auth/credentials"),
@@ -347,12 +365,21 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
     const accountStatus = record ? computeAccountStatus(record, hasSecret) : (hasSecret ? "active" : "missing_secret");
     out.set("account", resolvedAccountId);
     out.set("account_status", accountStatus);
+    const alreadyReported = problems.some((p) => p.includes(resolvedAccountId));
     if (record === null && !hasSecret) {
       out.set("auth_ready", false);
-      problems.push(`订阅账号 ${resolvedAccountId} 未登录或未登记（运行 themis auth login）`);
+      if (!alreadyReported) {
+        problems.push(
+          `${acctKind} ${resolvedAccountId} 未登录或未登记（运行 themis auth login${resolvedProv ? ` --provider ${resolvedProv} --account ${resolvedAccountId}${isApiKey ? " --mode api_key" : ""}` : ""}）`,
+        );
+      }
     } else if (accountStatus === "missing_secret" || accountStatus === "expired") {
       out.set("auth_ready", false);
-      problems.push(`订阅账号 ${resolvedAccountId} 状态不可用（${accountStatus}，运行 themis auth refresh 或重新登录）`);
+      if (!alreadyReported) {
+        problems.push(
+          `${acctKind} ${resolvedAccountId} 状态不可用（${accountStatus}，${isApiKey && resolvedProv ? `运行 themis auth login --provider ${resolvedProv} --account ${resolvedAccountId} --mode api_key` : "运行 themis auth refresh 或重新登录"}）`,
+        );
+      }
     } else {
       out.set("auth_ready", true);
     }

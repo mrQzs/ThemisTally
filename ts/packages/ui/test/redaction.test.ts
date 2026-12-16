@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { dumps, loads, type PyValue } from "@themis/base/pyjson";
 import { redactJson } from "@themis/base/secrets";
 import {
-  ACCOUNT_PROVIDERS_ALLOW, CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, HUB_TURNS_ALLOW, PKCE_LOGIN_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
+  ACCOUNT_PROVIDERS_ALLOW, ACCOUNTS_ALLOW, CONFIG_ALLOW, HUB_RECHECK_RESULT_ALLOW, HUB_ROLES_ALLOW, HUB_TURNS_ALLOW, PKCE_LOGIN_ALLOW, PREVIEW_ALLOW, PROFILES_ALLOW, SECRETS_ALLOW, SECRET_SHOW_ALLOW, hubRecheckResultData, usedByShape,
 } from "../src/redaction.ts";
 
 const TOKEN = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -426,6 +426,124 @@ describe("IT-02 红线脱敏与白名单：HUB_ADAPTER_ENUM 去 pi / HUB_TURNS �
       account_id: "<redacted>",
       error: "<redacted>",
     });
+  });
+
+  it("PKCE_LOGIN_ALLOW 放行 Device Code 会话字段并遮蔽非法或令牌形状值；ACCOUNTS_ALLOW 放行 device_code 与 api_key", () => {
+    const sid = "B".repeat(43);
+    const deviceOk = plain(
+      redactJson(
+        loads(JSON.stringify({
+          session_id: sid,
+          flow: "device_code",
+          state: "pending",
+          authorize_url: "https://github.com/login/device?user_code=MOCK-4821",
+          redirect_uri: null,
+          user_code: "MOCK-4821",
+          verification_uri: "https://github.com/login/device",
+          verification_uri_complete: "https://github.com/login/device?user_code=MOCK-4821",
+          interval: 5,
+          expires_in: 900,
+          provider: "copilot-oauth",
+          account_id: "copilot.work_1",
+          error: null,
+          account: {
+            account_id: "copilot.work_1",
+            provider: "copilot-oauth",
+            auth_mode: "device_code",
+            status: "active",
+            has_secret: true,
+            has_refresh_token: true,
+          },
+        })),
+        PKCE_LOGIN_ALLOW,
+      ),
+    );
+    expect(deviceOk).toEqual({
+      session_id: sid,
+      flow: "device_code",
+      state: "pending",
+      authorize_url: "https://github.com/login/device?user_code=MOCK-4821",
+      redirect_uri: null,
+      user_code: "MOCK-4821",
+      verification_uri: "https://github.com/login/device",
+      verification_uri_complete: "https://github.com/login/device?user_code=MOCK-4821",
+      interval: 5n,
+      expires_in: 900n,
+      provider: "copilot-oauth",
+      account_id: "copilot.work_1",
+      error: null,
+      account: {
+        account_id: "copilot.work_1",
+        provider: "copilot-oauth",
+        auth_mode: "device_code",
+        status: "active",
+        has_secret: true,
+        has_refresh_token: true,
+      },
+    });
+
+    const nullableOk = plain(
+      redactJson(
+        loads(JSON.stringify({
+          session_id: sid,
+          flow: "device_code",
+          redirect_uri: "",
+          user_code: null,
+          verification_uri_complete: null,
+        })),
+        PKCE_LOGIN_ALLOW,
+      ),
+    );
+    expect(nullableOk).toEqual({
+      session_id: sid,
+      flow: "device_code",
+      redirect_uri: "",
+      user_code: null,
+      verification_uri_complete: null,
+    });
+
+    const deviceBad = plain(
+      redactJson(
+        loads(JSON.stringify({
+          session_id: sid,
+          flow: "implicit",
+          user_code: TOKEN,
+          verification_uri: "http://evil.example.com/device",
+          verification_uri_complete: `https://github.com/login/device?tok=${TOKEN}`,
+          interval: -1,
+          expires_in: "900",
+        })),
+        PKCE_LOGIN_ALLOW,
+      ),
+    );
+    expect(deviceBad).toEqual({
+      session_id: sid,
+      flow: "<redacted>",
+      user_code: "<redacted>",
+      verification_uri: "<redacted>",
+      verification_uri_complete: "<redacted>",
+      interval: "<redacted>",
+      expires_in: "<redacted>",
+    });
+
+    const floatInterval = plain(
+      redactJson(loads(JSON.stringify({ interval: 1.5, expires_in: -10 })), PKCE_LOGIN_ALLOW),
+    );
+    expect(floatInterval).toEqual({ interval: "<redacted>", expires_in: "<redacted>" });
+
+    const acctModes = plain(
+      redactJson(
+        loads(JSON.stringify({
+          accounts: [
+            { account_id: "dev-1", provider: "copilot-oauth", auth_mode: "device_code", status: "active", has_secret: true, has_refresh_token: true },
+            { account_id: "api-1", provider: "openai-api", auth_mode: "api_key", status: "active", has_secret: true, has_refresh_token: false },
+            { account_id: "bad-1", provider: "openai-api", auth_mode: TOKEN, status: "active", has_secret: true, has_refresh_token: false },
+          ],
+        })),
+        ACCOUNTS_ALLOW,
+      ),
+    ) as { accounts: Array<{ auth_mode: unknown }> };
+    expect(acctModes.accounts.map((a) => a.auth_mode)).toEqual(["device_code", "api_key", "<redacted>"]);
   });
 
   it("ACCOUNT_PROVIDERS_ALLOW 放行 riskTier 与 oauthRiskWarning；PREVIEW_ALLOW 放行 binding/hub account", () => {

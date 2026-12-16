@@ -21,6 +21,7 @@ import {
   resolveQuizsCommand,
 } from "@themis/dispatcher/quizs";
 import { DispatchError, Repo, git as dispatcherGit } from "@themis/dispatcher/repo";
+import { isApiKeyAccountProvider, resolveAccountProviderId } from "@themis/quizs-auth/account-registry";
 import { AccountStore, computeAccountStatus } from "@themis/quizs-auth/accounts";
 import { CredentialVault } from "@themis/quizs-auth/credentials";
 import { boundSpec } from "./bindings.ts";
@@ -335,7 +336,9 @@ export async function checkSelfIterateReadiness(
     const thinking = spec.thinking ?? "high";
     const account = (spec as { readonly account?: string | undefined }).account ?? null;
     const isSub = isSubscriptionRouteProvider(provider, account);
-    const authMode: "api" | "subscription" = isSub ? "subscription" : "api";
+    const resolvedId = isSub ? resolveAccountProviderId(provider) : null;
+    const isApiKeyAcct = resolvedId !== null && isApiKeyAccountProvider(resolvedId);
+    const authMode: "api" | "subscription" = !isSub || isApiKeyAcct ? "api" : "subscription";
     const roleProblems: string[] = [];
 
     if (binding === null) {
@@ -348,20 +351,31 @@ export async function checkSelfIterateReadiness(
     }
 
     if (isSub) {
-      const resolvedAccountId = typeof account === "string" && account.trim().length > 0 ? account.trim() : `${provider}-default`;
+      const loginProvider = resolvedId ?? provider;
+      const resolvedAccountId =
+        typeof account === "string" && account.trim().length > 0 ? account.trim() : `${loginProvider}-default`;
+      const acctLabel = isApiKeyAcct ? "API 账号" : "订阅账号";
+      const loginCmd = isApiKeyAcct
+        ? `themis auth login --provider ${loginProvider} --account ${resolvedAccountId} --mode api_key`
+        : `themis auth login --provider ${loginProvider} --account ${resolvedAccountId}`;
       try {
         const acct = await probeAccount(resolvedAccountId);
         if (!acct.recordExists && !acct.hasSecret) {
-          roleProblems.push(`订阅账号 ${resolvedAccountId} 未登录或未登记`);
-          addUnique(nextSteps, `运行 themis auth login --provider ${provider} --account ${resolvedAccountId}`);
+          roleProblems.push(`${acctLabel} ${resolvedAccountId} 未登录或未登记`);
+          addUnique(nextSteps, `运行 ${loginCmd}`);
         } else if (acct.status === "missing_secret" || acct.status === "expired") {
-          roleProblems.push(`订阅账号 ${resolvedAccountId} 状态不可用（${acct.status}）`);
-          addUnique(nextSteps, `运行 themis auth refresh --account ${resolvedAccountId} 或重新登录`);
+          roleProblems.push(`${acctLabel} ${resolvedAccountId} 状态不可用（${acct.status}）`);
+          addUnique(
+            nextSteps,
+            isApiKeyAcct
+              ? `运行 ${loginCmd} 重新录入 API Key`
+              : `运行 themis auth refresh --account ${resolvedAccountId} 或重新登录`,
+          );
         } else if (acct.status === "expiring") {
-          addUnique(warnings, `订阅账号 ${resolvedAccountId} 即将过期，建议提前刷新`);
+          addUnique(warnings, `${acctLabel} ${resolvedAccountId} 即将过期，建议提前刷新`);
         }
       } catch (error) {
-        roleProblems.push(`检查订阅账号 ${resolvedAccountId} 失败：${(error as Error).message}`);
+        roleProblems.push(`检查${acctLabel} ${resolvedAccountId} 失败：${(error as Error).message}`);
       }
     } else {
       const [live, liveErr] = liveProbe(mailboxExists ? mailboxDir : null, provider);

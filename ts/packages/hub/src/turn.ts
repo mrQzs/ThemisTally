@@ -17,10 +17,16 @@ import { pyEq } from "@themis/base/pyvalue";
 import { writeJson } from "@themis/dispatcher/evidence";
 import { effectiveAllowKernelConfig } from "@themis/dispatcher/contract-plan";
 import { configWithBytes } from "@themis/dispatcher/kernel-config";
-import { buildQuizsProviderBundle, buildQuizsRunnerProfiles, isSubscriptionRouteProvider, quizsNativeExecutables } from "@themis/dispatcher/quizs";
+import {
+  buildQuizsProviderBundle,
+  buildQuizsRunnerProfiles,
+  isSubscriptionRouteProvider,
+  quizsNativeExecutables,
+  resolveSubscriptionRouteProvider,
+} from "@themis/dispatcher/quizs";
 import { DispatchError, Repo } from "@themis/dispatcher/repo";
 import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS } from "@themis/quizs-base/permits";
-import { SUBSCRIPTION_ROUTES, type SubscriptionProviderId, isSubscriptionProviderId } from "@themis/quizs-providers/subscription-routes";
+import { SUBSCRIPTION_ROUTES, type SubscriptionProviderId } from "@themis/quizs-providers/subscription-routes";
 import { sessionCutShort, turnCostUsd } from "./audit.ts";
 import { hubBindings } from "./bindings.ts";
 import {
@@ -686,7 +692,7 @@ export class TurnRunner {
         let providerBundle: ReturnType<typeof buildQuizsProviderBundle> | null = null;
 
         if (isSub) {
-          const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+          const subProvider: SubscriptionProviderId = resolveSubscriptionRouteProvider(provider);
           const route = SUBSCRIPTION_ROUTES[subProvider];
           const accountId = typeof account === "string" && account.trim().length > 0 ? account.trim() : `${subProvider}-default`;
           const turnPlanPath = join(turnDir, QUIZS_TURN_PLAN);

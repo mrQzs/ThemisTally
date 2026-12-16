@@ -25,6 +25,8 @@ const QUOTA_WARNING_REMAINING_PCT = 20;
 const QUOTA_DANGER_REMAINING_PCT = 10;
 const EXPIRING_SOON_HOURS = 24;
 
+type LoginAuthMode = 'pkce' | 'device_code' | 'token' | 'api_key';
+
 function statusTone(status: AccountSummary['status']): 'success' | 'attention' | 'danger' | 'neutral' {
   if (status === 'active') return 'success';
   if (status === 'expiring') return 'attention';
@@ -38,6 +40,61 @@ function statusLabel(status: AccountSummary['status']): string {
   if (status === 'expired') return '已过期';
   if (status === 'missing_secret') return '缺少凭据';
   return '未知';
+}
+
+function providerCategoryLabel(category: AccountProviderDescriptor['category']): string {
+  if (category === 'api_key') return '官方 API Key';
+  if (category === 'local') return '本地';
+  return '订阅 / OAuth';
+}
+
+function providerAuthModes(prov: AccountProviderDescriptor | null): LoginAuthMode[] {
+  if (!prov) return ['pkce'];
+  if (prov.category === 'api_key') return ['api_key'];
+  const modes: LoginAuthMode[] = [];
+  for (const mode of prov.authModes) {
+    if (mode === 'oauth_pkce' && !modes.includes('pkce')) modes.push('pkce');
+    else if (mode === 'device_code' && !modes.includes('device_code')) modes.push('device_code');
+    else if (mode === 'setup_token' && !modes.includes('token')) modes.push('token');
+    else if (mode === 'api_key' && !modes.includes('api_key')) modes.push('api_key');
+  }
+  return modes.length > 0 ? modes : ['pkce'];
+}
+
+function defaultAuthModeFor(prov: AccountProviderDescriptor | null): LoginAuthMode {
+  if (!prov) return 'pkce';
+  if (prov.category === 'api_key') return 'api_key';
+  const first = prov.authModes[0];
+  if (first === 'device_code') return 'device_code';
+  if (first === 'setup_token') return 'token';
+  if (first === 'api_key') return 'api_key';
+  return 'pkce';
+}
+
+function authModeOptionLabel(mode: LoginAuthMode): string {
+  if (mode === 'pkce') return 'OAuth 浏览器登录（PKCE）';
+  if (mode === 'device_code') return '设备码登录（Device Code）';
+  if (mode === 'token') return '粘贴 Setup Token / 访问令牌';
+  return 'API Key';
+}
+
+function accountAuthModeLabel(mode: AccountSummary['auth_mode']): string {
+  if (mode === 'api_key') return 'API Key';
+  if (mode === 'device_code') return 'Device Code';
+  if (mode === 'setup_token') return 'Setup Token';
+  if (mode === 'local') return '本地凭据';
+  return 'OAuth PKCE';
+}
+
+function submitButtonLabel(mode: LoginAuthMode): string {
+  if (mode === 'api_key') return '保存 API Key';
+  if (mode === 'token') return '保存 Setup Token';
+  if (mode === 'device_code') return '获取设备码';
+  return '打开浏览器授权';
+}
+
+function isLoginAuthMode(value: string): value is LoginAuthMode {
+  return value === 'pkce' || value === 'device_code' || value === 'token' || value === 'api_key';
 }
 
 interface ThresholdAlert {
@@ -96,9 +153,10 @@ export function AccountsSection() {
   const [providerId, setProviderId] = useState('claude-sub');
   const [accountId, setAccountId] = useState('claude-sub-default');
   const [label, setLabel] = useState('');
-  const [authMode, setAuthMode] = useState<'pkce' | 'token'>('pkce');
+  const [authMode, setAuthMode] = useState<LoginAuthMode>('pkce');
   const [setupToken, setSetupToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [tier2Open, setTier2Open] = useState(false);
 
   const [pkceSession, setPkceSession] = useState<PkceLoginStartData | null>(null);
@@ -108,9 +166,11 @@ export function AccountsSection() {
 
   const accountsRef = useRef<AccountSummary[]>([]);
   const providersRef = useRef<AccountProviderDescriptor[]>([]);
+  const providerIdRef = useRef<string>(providerId);
   const quotaRefreshRunningRef = useRef(false);
   accountsRef.current = accounts;
   providersRef.current = providers;
+  providerIdRef.current = providerId;
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -119,9 +179,12 @@ export function AccountsSection() {
       if (provRes.ok && provRes.data && Array.isArray(provRes.data.providers)) {
         const list = provRes.data.providers;
         setProviders(list);
-        if (list.length > 0 && !list.some((p) => p.id === providerId)) {
-          setProviderId(list[0].id);
-          setAccountId(`${list[0].id}-default`);
+        const implemented = list.filter((p) => p.tier1Implemented);
+        if (implemented.length > 0 && !implemented.some((p) => p.id === providerIdRef.current)) {
+          const first = implemented[0];
+          setProviderId(first.id);
+          setAccountId(`${first.id}-default`);
+          setAuthMode(defaultAuthModeFor(first));
         }
       }
       if (acctRes.ok && acctRes.data && Array.isArray(acctRes.data.accounts)) {
@@ -130,7 +193,7 @@ export function AccountsSection() {
     } finally {
       setLoading(false);
     }
-  }, [providerId]);
+  }, []);
 
   useEffect(() => {
     void reload();
@@ -171,7 +234,7 @@ export function AccountsSection() {
     };
   }, []);
 
-  // IT-02: PKCE 授权会话存在且处于 pending 时轮询状态；收到终态或卸载时立刻清理。
+  // IT-02: PKCE / Device Code 授权会话存在且处于 pending 时轮询状态；收到终态或卸载时立刻清理。
   useEffect(() => {
     if (!pkceSession || pkceSession.state !== 'pending') return;
     let alive = true;
@@ -216,18 +279,30 @@ export function AccountsSection() {
   const tier1Providers = providers.filter((p) => p.tier1Implemented);
   const tier2Providers = providers.filter((p) => !p.tier1Implemented);
   const selectedProvider = tier1Providers.find((p) => p.id === providerId) ?? tier1Providers[0] ?? null;
-  const supportsSetupToken = selectedProvider?.authModes.includes('setup_token') ?? false;
-  const effectiveAuthMode: 'pkce' | 'token' = supportsSetupToken ? authMode : 'pkce';
+  const isApiKeyProvider = selectedProvider?.category === 'api_key';
+  const availableAuthModes = providerAuthModes(selectedProvider);
+  const effectiveAuthMode: LoginAuthMode = availableAuthModes.includes(authMode)
+    ? authMode
+    : defaultAuthModeFor(selectedProvider);
   const riskWarningText = selectedProvider?.oauthRiskWarning ?? SUBSCRIPTION_OAUTH_RISK_WARNING;
+  const isDeviceCodeSession =
+    pkceSession !== null && (pkceSession.flow === 'device_code' || Boolean(pkceSession.user_code));
+  const deviceVerificationUri =
+    pkceSession?.verification_uri || pkceSession?.verification_uri_complete || pkceSession?.authorize_url || '';
+  const deviceOpenUrl =
+    pkceSession?.verification_uri_complete || pkceSession?.verification_uri || pkceSession?.authorize_url || '';
 
   const onSelectProvider = (nextProvider: string) => {
     setProviderId(nextProvider);
     setAccountId(`${nextProvider}-default`);
-    const found = tier1Providers.find((p) => p.id === nextProvider);
-    if (!found?.authModes.includes('setup_token')) setAuthMode('pkce');
+    setSetupToken('');
+    setPkceError(null);
+    const found = tier1Providers.find((p) => p.id === nextProvider) ?? null;
+    setAuthMode(defaultAuthModeFor(found));
   };
 
   const openBrowserUrl = (url: string) => {
+    if (!url) return;
     if (hostHasOpenExternal()) {
       void hostOpenExternal(url);
       return;
@@ -237,9 +312,9 @@ export function AccountsSection() {
     }
   };
 
-  const onCopyAuthUrl = async (url: string) => {
-    const res = await copyText(url);
-    setCopyFeedback(COPY_RESULT_TEXT[res]);
+  const onCopyValue = async (value: string, prefix?: string) => {
+    const res = await copyText(value);
+    setCopyFeedback(res === 'copied' && prefix ? `${prefix}${COPY_RESULT_TEXT[res]}` : COPY_RESULT_TEXT[res]);
   };
 
   const onLoginSubmit = async () => {
@@ -248,6 +323,25 @@ export function AccountsSection() {
     setPkceError(null);
     setCopyFeedback(null);
     try {
+      if (effectiveAuthMode === 'api_key') {
+        const res = await loginAccount({
+          provider: providerId,
+          account_id: accountId.trim(),
+          mode: 'api_key',
+          token: setupToken,
+          ...(label.trim() ? { label: label.trim() } : {}),
+        });
+        if (res.status === 200 && res.body.ok && res.body.data?.account) {
+          setSetupToken('');
+          setLoginOpen(false);
+          setNotice({ tone: 'info', text: `已保存 API Key 账号 ${res.body.data.account.account_id}` });
+          await reload();
+        } else {
+          setPkceError(res.body.messages[0] ?? (res.body.output.join('\n') || '保存 API Key 失败'));
+        }
+        return;
+      }
+
       if (effectiveAuthMode === 'token') {
         const res = await loginAccount({
           provider: providerId,
@@ -263,6 +357,27 @@ export function AccountsSection() {
           await reload();
         } else {
           setPkceError(res.body.messages[0] ?? (res.body.output.join('\n') || '登录失败'));
+        }
+        return;
+      }
+
+      if (effectiveAuthMode === 'device_code') {
+        const res = await startPkceLogin({
+          provider: providerId,
+          account_id: accountId.trim(),
+          mode: 'device_code',
+          ...(label.trim() ? { label: label.trim() } : {}),
+        });
+        if (res.status === 200 && res.body.ok && res.body.data) {
+          const session = res.body.data;
+          setPkceSession(session);
+          setManualCode('');
+          const openUrl = session.verification_uri_complete || session.verification_uri || session.authorize_url;
+          if (openUrl && hostHasOpenExternal()) {
+            void hostOpenExternal(openUrl);
+          }
+        } else {
+          setPkceError(res.body.messages[0] ?? (res.body.output.join('\n') || '获取设备码失败'));
         }
         return;
       }
@@ -380,11 +495,14 @@ export function AccountsSection() {
   };
 
   return (
-    <section className="tt-accounts" aria-label="订阅账号管理">
+    <section className="tt-accounts" aria-label="账号与凭据管理">
       <Card
-        title="订阅账号（OAuth / Setup Token）"
+        title="账号与凭据管理（订阅 OAuth / API Key）"
         actions={
           <div className="tt-accounts__head-actions">
+            {tier1Providers.length > 0 && (
+              <Tag tone="neutral">{`已支持 ${tier1Providers.length} 家提供方`}</Tag>
+            )}
             <Button variant="ghost" size="sm" disabled={loading} onClick={() => void reload()}>
               刷新账号
             </Button>
@@ -397,6 +515,7 @@ export function AccountsSection() {
                 setPkceError(null);
                 setManualCode('');
                 setCopyFeedback(null);
+                setAuthMode(defaultAuthModeFor(selectedProvider));
                 setLoginOpen(true);
               }}
             >
@@ -406,7 +525,7 @@ export function AccountsSection() {
         }
       >
         <p className="tt-accounts__hint">
-          账号凭据保存在用户本机全局保险库中，跨仓库共享；可在「角色与模型」→ 新建/编辑 Profile 时按账号 ID 引用。
+          订阅账号与官方 API Key 凭据均保存在用户本机全局加密保险库中，跨仓库共享；可在「角色与模型」→ 新建/编辑 Profile 时按账号 ID 引用。
         </p>
         {notice && (
           <div className="tt-accounts__notice">
@@ -417,7 +536,7 @@ export function AccountsSection() {
           <p className="tt-accounts__empty">正在读取已登录账号…</p>
         ) : accounts.length === 0 ? (
           <p className="tt-accounts__empty">
-            还没有已登录的订阅账号。点击右上角「添加 / 登录账号」接入 Claude 或 Codex/ChatGPT 订阅。
+            还没有已保存的账号或 API Key 凭据。点击右上角「添加 / 登录账号」接入订阅 OAuth、设备码或官方 API Key 提供方。
           </p>
         ) : (
           <div className="tt-accounts__list">
@@ -426,6 +545,7 @@ export function AccountsSection() {
               const busy = busyId === acct.account_id;
               const usage = acct.last_usage;
               const alerts = accountThresholdAlerts(acct);
+              const canCheckUsage = prov ? prov.supportsUsage : acct.auth_mode !== 'api_key';
               return (
                 <div key={acct.account_id} className="tt-accounts__row" data-account-id={acct.account_id}>
                   <div className="tt-accounts__meta">
@@ -433,7 +553,7 @@ export function AccountsSection() {
                       <strong>{acct.account_id}</strong>
                       <Tag tone={statusTone(acct.status)}>{statusLabel(acct.status)}</Tag>
                       <Tag tone="neutral">{acct.provider}</Tag>
-                      <Tag tone="neutral">{acct.auth_mode === 'setup_token' ? 'Setup Token' : 'OAuth PKCE'}</Tag>
+                      <Tag tone="neutral">{accountAuthModeLabel(acct.auth_mode)}</Tag>
                       {alerts.map((alert) => (
                         <Tag key={alert.key} tone={alert.tone}>
                           {alert.label}
@@ -461,7 +581,7 @@ export function AccountsSection() {
                         刷新令牌
                       </Button>
                     )}
-                    {(prov?.supportsUsage ?? true) && (
+                    {canCheckUsage && (
                       <Button variant="ghost" size="sm" disabled={busy} onClick={() => void onUsage(acct.account_id)}>
                         查询用量
                       </Button>
@@ -473,6 +593,27 @@ export function AccountsSection() {
                 </div>
               );
             })}
+          </div>
+        )}
+        {tier1Providers.length > 0 && (
+          <div className="tt-accounts__tier2">
+            <Button variant="ghost" size="sm" onClick={() => setCatalogOpen((open) => !open)}>
+              {catalogOpen
+                ? `收起已支持提供方一览（${tier1Providers.length}）`
+                : `已支持提供方一览（${tier1Providers.length}）`}
+            </Button>
+            {catalogOpen && (
+              <div className="tt-accounts__tier2-list">
+                {tier1Providers.map((prov) => (
+                  <div key={prov.id} className="tt-accounts__tier2-item">
+                    <span className="tt-accounts__tier2-id">{prov.id}</span>
+                    <span className="tt-accounts__tier2-name">{prov.displayName}</span>
+                    <Tag tone="neutral">{providerCategoryLabel(prov.category)}</Tag>
+                    <Tag tone="neutral">{prov.authModes.join(' / ')}</Tag>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {tier2Providers.length > 0 && (
@@ -500,21 +641,23 @@ export function AccountsSection() {
         open={loginOpen}
         onClose={onCloseDialog}
         dismissible={!submitting}
-        title="登录订阅账号"
+        title="添加 / 登录账号"
         footer={
           pkceSession ? (
             <>
               <Button variant="ghost" size="md" disabled={submitting} onClick={() => void onCancelPkce()}>
                 取消授权
               </Button>
-              <Button
-                variant="primary"
-                size="md"
-                disabled={submitting || !manualCode.trim()}
-                onClick={() => void onCompleteManualCode()}
-              >
-                {submitting ? '正在校验…' : '提交授权码'}
-              </Button>
+              {!isDeviceCodeSession && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  disabled={submitting || !manualCode.trim()}
+                  onClick={() => void onCompleteManualCode()}
+                >
+                  {submitting ? '正在校验…' : '提交授权码'}
+                </Button>
+              )}
             </>
           ) : (
             <>
@@ -524,50 +667,95 @@ export function AccountsSection() {
               <Button
                 variant="primary"
                 size="md"
-                disabled={submitting || !accountId.trim() || (effectiveAuthMode === 'token' && !setupToken.trim())}
+                disabled={
+                  submitting ||
+                  !accountId.trim() ||
+                  ((effectiveAuthMode === 'token' || effectiveAuthMode === 'api_key') && !setupToken.trim())
+                }
                 onClick={() => void onLoginSubmit()}
               >
-                {submitting ? '正在处理…' : effectiveAuthMode === 'token' ? '保存 Setup Token' : '打开浏览器授权'}
+                {submitting ? '正在处理…' : submitButtonLabel(effectiveAuthMode)}
               </Button>
             </>
           )
         }
       >
         <div className="tt-accounts__form">
-          <Banner tone="warning">{riskWarningText}</Banner>
+          {isApiKeyProvider ? (
+            <Banner tone="info">
+              官方 API Key 路由：密钥仅保存在本机加密保险库（quizs:account:&lt;id&gt;），不写入仓库或日志。
+            </Banner>
+          ) : (
+            <Banner tone="warning">{riskWarningText}</Banner>
+          )}
           {pkceError && <Banner tone="danger">{pkceError}</Banner>}
           {pkceSession ? (
-            <div className="tt-accounts__pkce">
-              <p className="tt-accounts__pkce-status">
-                正在等待浏览器回调完成授权（{pkceSession.provider} / {pkceSession.account_id}）…
-              </p>
-              <div className="tt-accounts__pkce-url">
-                <code className="tt-accounts__pkce-code">{pkceSession.authorize_url}</code>
-                <div className="tt-accounts__pkce-actions">
-                  <Button variant="secondary" size="sm" onClick={() => openBrowserUrl(pkceSession.authorize_url)}>
-                    在浏览器中打开
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => void onCopyAuthUrl(pkceSession.authorize_url)}>
-                    复制链接
-                  </Button>
-                  {copyFeedback && <span className="tt-accounts__pkce-copy">{copyFeedback}</span>}
+            isDeviceCodeSession ? (
+              <div className="tt-accounts__pkce">
+                <p className="tt-accounts__pkce-status">
+                  正在等待浏览器完成设备授权…（{pkceSession.provider} / {pkceSession.account_id}）
+                </p>
+                {pkceSession.user_code && (
+                  <div className="tt-accounts__device-code">
+                    <code className="tt-accounts__device-code-value">{pkceSession.user_code}</code>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void onCopyValue(pkceSession.user_code!, '设备码')}
+                    >
+                      复制设备码
+                    </Button>
+                  </div>
+                )}
+                <div className="tt-accounts__pkce-url">
+                  <code className="tt-accounts__pkce-code">{deviceVerificationUri}</code>
+                  <div className="tt-accounts__pkce-actions">
+                    <Button variant="secondary" size="sm" onClick={() => openBrowserUrl(deviceOpenUrl)}>
+                      在浏览器中打开
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => void onCopyValue(deviceVerificationUri, '链接')}>
+                      复制链接
+                    </Button>
+                    {copyFeedback && <span className="tt-accounts__pkce-copy">{copyFeedback}</span>}
+                  </div>
                 </div>
               </div>
-              <TextField
-                label="粘贴回调链接或授权码"
-                mono
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                placeholder="若浏览器未能自动回调，请粘贴完整回调 URL 或 code"
-                help="支持完整 callback URL（含 code 与 state）或纯授权码"
-              />
-            </div>
+            ) : (
+              <div className="tt-accounts__pkce">
+                <p className="tt-accounts__pkce-status">
+                  正在等待浏览器回调完成授权（{pkceSession.provider} / {pkceSession.account_id}）…
+                </p>
+                <div className="tt-accounts__pkce-url">
+                  <code className="tt-accounts__pkce-code">{pkceSession.authorize_url}</code>
+                  <div className="tt-accounts__pkce-actions">
+                    <Button variant="secondary" size="sm" onClick={() => openBrowserUrl(pkceSession.authorize_url)}>
+                      在浏览器中打开
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => void onCopyValue(pkceSession.authorize_url)}>
+                      复制链接
+                    </Button>
+                    {copyFeedback && <span className="tt-accounts__pkce-copy">{copyFeedback}</span>}
+                  </div>
+                </div>
+                <TextField
+                  label="粘贴回调链接或授权码"
+                  mono
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                  placeholder="若浏览器未能自动回调，请粘贴完整回调 URL 或 code"
+                  help="支持完整 callback URL（含 code 与 state）或纯授权码"
+                />
+              </div>
+            )
           ) : (
             <>
               <Select
-                label="订阅提供商"
+                label="服务提供商"
                 value={providerId}
-                options={tier1Providers.map((p) => ({ value: p.id, label: `${p.id} — ${p.displayName}` }))}
+                options={tier1Providers.map((p) => ({
+                  value: p.id,
+                  label: `[${providerCategoryLabel(p.category)}] ${p.id} — ${p.displayName}`,
+                }))}
                 onChange={(e) => onSelectProvider(e.target.value)}
               />
               <TextField
@@ -581,17 +769,31 @@ export function AccountsSection() {
                 label="备注名称（可选）"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                placeholder="例如：主力 Pro 账号"
+                placeholder={isApiKeyProvider ? '例如：主力 API Key' : '例如：主力 Pro 账号'}
               />
-              {supportsSetupToken && (
+              {!isApiKeyProvider && availableAuthModes.length > 0 && (
                 <Select
                   label="认证方式"
-                  value={authMode}
-                  options={[
-                    { value: 'pkce', label: 'OAuth 浏览器登录（PKCE）' },
-                    { value: 'token', label: '粘贴 Setup Token' },
-                  ]}
-                  onChange={(e) => setAuthMode(e.target.value === 'token' ? 'token' : 'pkce')}
+                  value={effectiveAuthMode}
+                  options={availableAuthModes.map((m) => ({
+                    value: m,
+                    label: authModeOptionLabel(m),
+                  }))}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (isLoginAuthMode(next)) setAuthMode(next);
+                  }}
+                />
+              )}
+              {effectiveAuthMode === 'api_key' && (
+                <TextField
+                  label="API Key"
+                  type="password"
+                  mono
+                  value={setupToken}
+                  onChange={(e) => setSetupToken(e.target.value)}
+                  placeholder="sk-... 或对应平台 API Key"
+                  help="仅写入本地加密存储，不会回显或写入仓库配置"
                 />
               )}
               {effectiveAuthMode === 'token' && (

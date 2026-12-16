@@ -17,7 +17,7 @@ import type { ProviderAdapter,ProviderProfile } from '@themis/quizs-contracts/pr
 import { CredentialVault, validateCredentialReference } from '@themis/quizs-auth/credentials';
 import { SecretGuard } from '@themis/quizs-auth/secrets';
 import { readHiddenSecret } from '@themis/quizs-auth/input';
-import { listAccountProviders } from '@themis/quizs-auth/account-registry';
+import { listAccountProviders, resolveAccountProvider } from '@themis/quizs-auth/account-registry';
 import { AccountStore, resolveConfigHome, type AccountSummary } from '@themis/quizs-auth/accounts';
 import { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount } from '@themis/quizs-auth/oauth';
 import { runtimeReport } from './runtime.ts';
@@ -48,7 +48,7 @@ const stringFlags=['provider','model','thinking','on-unsupported','tools','syste
   'tool-preview-bytes','heartbeat-ms','final-reserve-ms','credential-ref','live-plan','provider-profile','memory-files','qualification','read-snapshot',
   'worktree-runner','worktree-fs','command-profile','output-limits','job-limits','job-runner','max-format-recoveries','max-command-denials',
   'repository','oid','paths-file','git-executable','dir','attempt-id','live-dir','overlay-dir','final-schema','launch-fd',
-  'account','mode','token','label','code'];
+  'account','mode','token','api-key','label','code'];
 const booleanFlags=['test-mode','resume','help','version','worktree','confirm-terminal','all-files','no-browser','json'];
 let outputDeadline=Date.now()+5000;
 let outputBroken=false;
@@ -157,7 +157,8 @@ async function main():Promise<ExitCode> {
       '    to workers that are gone (null when the live files cannot name a route).',
       '  auth set|check|remove|import-stepfun-env|import-deepseek-env|import-minimax-env|import-glm-env --credential-ref quizs:provider:NAME',
       '  auth providers [--json]',
-      '  auth login --provider claude-sub|codex-sub [--account ID] [--mode pkce|token] [--token TOKEN] [--label LABEL] [--no-browser] [--code CODE] [--json]',
+      '    Lists all 14 account providers: claude-sub|codex-sub|gemini-oauth|copilot-oauth|qwen-oauth|cursor-sub|windsurf-sub|antigravity-oauth|openai-api|anthropic-api|deepseek-api|stepfun-api|minimax-api|glm-api',
+      '  auth login --provider <ID> [--account ID] [--mode pkce|device_code|token|api_key] [--token TOKEN | --api-key KEY] [--label LABEL] [--no-browser] [--code CODE] [--json]',
       '  auth list [--json]',
       '  auth usage [--account ID] [--json]',
       '  auth refresh --account ID [--json]',
@@ -198,15 +199,36 @@ async function main():Promise<ExitCode> {
     return 0;
   }
   if(command==='auth'&&subcommand==='login'){
-    const allowed=['provider','account','mode','token','label','code','no-browser','json'];
+    const allowed=['provider','account','mode','token','api-key','label','code','no-browser','json'];
     if([...seen].some(k=>!allowed.includes(k)))throw new QuizsError('USAGE','Unsupported auth login option',2);
     const providerId=required('provider');
-    const accountId=typeof values.account==='string'&&values.account.length>0?values.account:`${providerId}-default`;
-    const rawMode=typeof values.mode==='string'?values.mode:typeof values.token==='string'?'token':'pkce';
-    if(rawMode!=='pkce'&&rawMode!=='token')throw new QuizsError('USAGE','--mode must be pkce or token',2);
+    const descriptor=resolveAccountProvider(providerId);
+    const accountId=typeof values.account==='string'&&values.account.length>0?values.account:`${descriptor?.id ?? providerId}-default`;
+    const explicitToken=typeof values.token==='string'?values.token:undefined;
+    const explicitApiKey=typeof values['api-key']==='string'?values['api-key']:undefined;
+    const explicitMode=typeof values.mode==='string'?values.mode:undefined;
+    const rawMode=
+      explicitMode ??
+      (descriptor?.category==='api_key'
+        ?'api_key'
+        :explicitApiKey!==undefined
+          ?'api_key'
+          :explicitToken!==undefined
+            ?'token'
+            :descriptor?.authModes[0]==='device_code'
+              ?'device_code'
+              :'pkce');
+    if(rawMode!=='pkce'&&rawMode!=='device_code'&&rawMode!=='token'&&rawMode!=='api_key'){
+      throw new QuizsError('USAGE','--mode must be pkce, device_code, token, or api_key',2);
+    }
     let tokenValue:string|undefined;
-    if(rawMode==='token'){
-      tokenValue=typeof values.token==='string'&&values.token.length>0?values.token:await readHiddenSecret();
+    let apiKeyValue:string|undefined;
+    if(rawMode==='api_key'){
+      const given=explicitApiKey ?? explicitToken;
+      apiKeyValue=given!==undefined&&given.length>0?given:await readHiddenSecret();
+      secrets.register(apiKeyValue);
+    }else if(rawMode==='token'){
+      tokenValue=explicitToken!==undefined&&explicitToken.length>0?explicitToken:await readHiddenSecret();
       secrets.register(tokenValue);
     }
     const noBrowser=values['no-browser']===true;
@@ -214,16 +236,28 @@ async function main():Promise<ExitCode> {
     if(rawMode==='pkce'&&noBrowser&&!codeValue){
       throw new QuizsError('USAGE','Provide --code <authorization-code> when using --no-browser',2);
     }
+    const asJson=values.json===true;
     const account=await loginAccount({
       provider:providerId,
       accountId,
       mode:rawMode,
       ...(tokenValue!==undefined?{token:tokenValue}:{}),
+      ...(apiKeyValue!==undefined?{apiKey:apiKeyValue}:{}),
       ...(codeValue!==undefined?{code:codeValue}:{}),
       ...(typeof values.label==='string'&&values.label.length>0?{label:values.label}:{}),
       noBrowser,
       guard:secrets,
-      ...(values.json===true?{}:{onRiskWarning:(warning:string)=>{process.stderr.write(`${warning}\n`);}}),
+      ...(asJson?{}:{
+        onAuthorizeUrl:(url:string)=>{process.stderr.write(`请在浏览器打开授权链接：${url}\n`);},
+        onDeviceCode:(info:{user_code:string;verification_uri:string;verification_uri_complete?:string|undefined})=>{
+          process.stderr.write(`请在浏览器打开设备授权页面：${info.verification_uri}\n`);
+          if(info.verification_uri_complete){
+            process.stderr.write(`快捷授权链接：${info.verification_uri_complete}\n`);
+          }
+          process.stderr.write(`并输入设备验证码：${info.user_code}\n`);
+        },
+        onRiskWarning:(warning:string)=>{process.stderr.write(`${warning}\n`);},
+      }),
     });
     outputDeadline=Date.now()+5000;
     await write({ok:true,account});

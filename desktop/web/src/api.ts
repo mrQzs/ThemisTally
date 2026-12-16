@@ -2115,6 +2115,12 @@ export interface PkceLoginStartData {
   provider: string;
   account_id: string;
   state: PkceSessionState;
+  flow?: 'pkce' | 'device_code';
+  user_code?: string | null;
+  verification_uri?: string | null;
+  verification_uri_complete?: string | null;
+  interval?: number | null;
+  expires_in?: number | null;
 }
 
 export interface PkceLoginStatusData {
@@ -2123,6 +2129,12 @@ export interface PkceLoginStatusData {
   authorize_url: string;
   account?: AccountSummary | null;
   error?: string | null;
+  flow?: 'pkce' | 'device_code';
+  user_code?: string | null;
+  verification_uri?: string | null;
+  verification_uri_complete?: string | null;
+  interval?: number | null;
+  expires_in?: number | null;
 }
 
 export interface HubTaskCreateArgs {
@@ -2161,7 +2173,7 @@ export interface AccountUsageSnapshot {
 export interface AccountSummary {
   account_id: string;
   provider: string;
-  auth_mode: 'oauth_pkce' | 'setup_token' | 'api_key' | 'local';
+  auth_mode: 'oauth_pkce' | 'device_code' | 'setup_token' | 'api_key' | 'local';
   status: 'active' | 'expiring' | 'expired' | 'missing_secret' | 'unknown';
   label?: string | null;
   email?: string | null;
@@ -2238,7 +2250,7 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     defaultModels: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001'],
     supportsUsage: true,
     tier1Implemented: true,
-    riskTier: 'subscription_oauth',
+    riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
@@ -2249,26 +2261,30 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     defaultModels: ['gpt-5.3-codex', 'gpt-5-codex', 'gpt-5', 'o3'],
     supportsUsage: true,
     tier1Implemented: true,
-    riskTier: 'subscription_oauth',
+    riskTier: 'subscription_oauth_unofficial',
     oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
     id: 'gemini-oauth',
     displayName: 'Gemini Code Assist / Google OAuth',
     category: 'subscription',
-    authModes: ['oauth_pkce', 'device_code'],
+    authModes: ['oauth_pkce', 'device_code', 'setup_token'],
     defaultModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     supportsUsage: true,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth_unofficial',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
     id: 'copilot-oauth',
     displayName: 'GitHub Copilot Subscription',
     category: 'subscription',
-    authModes: ['device_code', 'oauth_pkce'],
+    authModes: ['device_code', 'oauth_pkce', 'setup_token'],
     defaultModels: ['gpt-4o', 'claude-sonnet-4'],
     supportsUsage: true,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth_unofficial',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
     id: 'openai-api',
@@ -2277,7 +2293,8 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     authModes: ['api_key'],
     defaultModels: ['gpt-5', 'o3'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
   },
   {
     id: 'anthropic-api',
@@ -2286,7 +2303,8 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     authModes: ['api_key'],
     defaultModels: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
   },
   {
     id: 'deepseek-api',
@@ -2295,7 +2313,8 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     authModes: ['api_key'],
     defaultModels: ['deepseek-flash', 'deepseek-reasoner'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
   },
   {
     id: 'stepfun-api',
@@ -2304,7 +2323,8 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     authModes: ['api_key'],
     defaultModels: ['step-5'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
   },
   {
     id: 'minimax-api',
@@ -2313,7 +2333,8 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     authModes: ['api_key'],
     defaultModels: ['MiniMax-M3.1-Flash'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
   },
   {
     id: 'glm-api',
@@ -2322,43 +2343,52 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     authModes: ['api_key'],
     defaultModels: ['glm-5.4'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'official_api',
   },
   {
     id: 'qwen-oauth',
     displayName: 'Qwen Code OAuth',
     category: 'subscription',
-    authModes: ['oauth_pkce', 'device_code'],
+    authModes: ['oauth_pkce', 'device_code', 'setup_token'],
     defaultModels: ['qwen3-coder-plus'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth_unofficial',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
     id: 'cursor-sub',
     displayName: 'Cursor Subscription',
     category: 'subscription',
-    authModes: ['oauth_pkce'],
+    authModes: ['oauth_pkce', 'setup_token'],
     defaultModels: ['claude-sonnet-4', 'gpt-5'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth_unofficial',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
     id: 'windsurf-sub',
     displayName: 'Windsurf Subscription',
     category: 'subscription',
-    authModes: ['oauth_pkce'],
+    authModes: ['oauth_pkce', 'setup_token'],
     defaultModels: ['claude-sonnet-4', 'gpt-5'],
     supportsUsage: false,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth_unofficial',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
   {
     id: 'antigravity-oauth',
     displayName: 'Antigravity OAuth',
     category: 'subscription',
-    authModes: ['oauth_pkce'],
+    authModes: ['oauth_pkce', 'setup_token'],
     defaultModels: ['gemini-2.5-pro'],
     supportsUsage: true,
-    tier1Implemented: false,
+    tier1Implemented: true,
+    riskTier: 'subscription_oauth_unofficial',
+    oauthRiskWarning: SUBSCRIPTION_OAUTH_RISK_WARNING,
   },
 ];
 
@@ -2521,8 +2551,9 @@ export function listAccounts(): Promise<Envelope<AccountsListData>> {
 export function loginAccount(args: {
   provider: string;
   account_id: string;
-  mode?: 'pkce' | 'token';
+  mode?: 'pkce' | 'device_code' | 'token' | 'api_key';
   token?: string;
+  api_key?: string;
   label?: string;
   no_browser?: boolean;
 }): Promise<HttpReply<{ account: AccountSummary }>> {
@@ -2531,16 +2562,25 @@ export function loginAccount(args: {
     return client.post<{ account: AccountSummary }>('/api/v1/accounts/login', args, 60);
   }
   const now = new Date().toISOString();
+  const authMode: AccountSummary['auth_mode'] =
+    args.mode === 'api_key'
+      ? 'api_key'
+      : args.mode === 'token'
+        ? 'setup_token'
+        : args.mode === 'device_code'
+          ? 'device_code'
+          : 'oauth_pkce';
+  const isApiKey = authMode === 'api_key';
   const next: AccountSummary = {
     account_id: args.account_id,
     provider: args.provider,
-    auth_mode: args.mode === 'token' ? 'setup_token' : 'oauth_pkce',
+    auth_mode: authMode,
     status: 'active',
     label: args.label ?? null,
-    plan_tier: 'pro',
+    plan_tier: isApiKey ? null : 'pro',
     has_secret: true,
-    has_refresh_token: args.mode !== 'token',
-    expires_at: '2026-12-31T23:59:59Z',
+    has_refresh_token: authMode === 'oauth_pkce' || authMode === 'device_code',
+    expires_at: isApiKey ? null : '2026-12-31T23:59:59Z',
     created_at: now,
     updated_at: now,
   };
@@ -2614,8 +2654,14 @@ interface MockPkceSession {
   provider: string;
   account_id: string;
   label?: string;
+  flow: 'pkce' | 'device_code';
   authorize_url: string;
   redirect_uri: string;
+  user_code: string | null;
+  verification_uri: string | null;
+  verification_uri_complete: string | null;
+  interval: number | null;
+  expires_in: number | null;
   state: PkceSessionState;
   account: AccountSummary | null;
   error: string | null;
@@ -2627,6 +2673,7 @@ const mockPkceSessions = new Map<string, MockPkceSession>();
 export function startPkceLogin(args: {
   provider: string;
   account_id: string;
+  mode?: 'pkce' | 'device_code';
   label?: string;
   no_browser?: boolean;
 }): Promise<HttpReply<PkceLoginStartData>> {
@@ -2635,16 +2682,35 @@ export function startPkceLogin(args: {
     return client.post<PkceLoginStartData>('/api/v1/accounts/login/start', args, 30);
   }
   mockPkceSeq += 1;
-  const session_id = `pkce${mockPkceSeq}${'a'.repeat(40)}`.slice(0, 43);
-  const authorize_url = `https://oauth.example.test/authorize?provider=${encodeURIComponent(args.provider)}&state=${session_id}`;
-  const redirect_uri = 'http://127.0.0.1:54545/callback';
+  const isDeviceCode = args.mode === 'device_code';
+  const session_id = `${isDeviceCode ? 'devc' : 'pkce'}${mockPkceSeq}${'a'.repeat(40)}`.slice(0, 43);
+  const user_code = isDeviceCode ? 'MOCK-4821' : null;
+  const verification_uri = isDeviceCode
+    ? `https://oauth.example.test/device?provider=${encodeURIComponent(args.provider)}`
+    : null;
+  const verification_uri_complete = isDeviceCode
+    ? `${verification_uri}&user_code=${encodeURIComponent(user_code!)}`
+    : null;
+  const authorize_url = isDeviceCode
+    ? verification_uri_complete!
+    : `https://oauth.example.test/authorize?provider=${encodeURIComponent(args.provider)}&state=${session_id}`;
+  const redirect_uri = isDeviceCode ? '' : 'http://127.0.0.1:54545/callback';
+  const interval = isDeviceCode ? 5 : null;
+  const expires_in = isDeviceCode ? 900 : null;
+  const flow: 'pkce' | 'device_code' = isDeviceCode ? 'device_code' : 'pkce';
   const session: MockPkceSession = {
     session_id,
     provider: args.provider,
     account_id: args.account_id,
     label: args.label,
+    flow,
     authorize_url,
     redirect_uri,
+    user_code,
+    verification_uri,
+    verification_uri_complete,
+    interval,
+    expires_in,
     state: 'pending',
     account: null,
     error: null,
@@ -2659,6 +2725,12 @@ export function startPkceLogin(args: {
       provider: args.provider,
       account_id: args.account_id,
       state: 'pending',
+      flow,
+      user_code,
+      verification_uri,
+      verification_uri_complete,
+      interval,
+      expires_in,
     }),
   });
 }
@@ -2698,6 +2770,12 @@ export function getPkceLoginStatus(sessionId: string): Promise<HttpReply<PkceLog
       authorize_url: session.authorize_url,
       account: session.account ? clone(session.account) : null,
       error: session.error,
+      flow: session.flow,
+      user_code: session.user_code,
+      verification_uri: session.verification_uri,
+      verification_uri_complete: session.verification_uri_complete,
+      interval: session.interval,
+      expires_in: session.expires_in,
     }),
   });
 }
@@ -2744,7 +2822,7 @@ export function completePkceLogin(sessionId: string, code: string): Promise<Http
   const next: AccountSummary = {
     account_id: session.account_id,
     provider: session.provider,
-    auth_mode: 'oauth_pkce',
+    auth_mode: session.flow === 'device_code' ? 'device_code' : 'oauth_pkce',
     status: 'active',
     label: session.label ?? null,
     plan_tier: 'pro',
@@ -2765,6 +2843,12 @@ export function completePkceLogin(sessionId: string, code: string): Promise<Http
       authorize_url: session.authorize_url,
       account: clone(next),
       error: null,
+      flow: session.flow,
+      user_code: session.user_code,
+      verification_uri: session.verification_uri,
+      verification_uri_complete: session.verification_uri_complete,
+      interval: session.interval,
+      expires_in: session.expires_in,
     }),
   });
 }
@@ -2802,6 +2886,12 @@ export function cancelPkceLogin(sessionId: string): Promise<HttpReply<PkceLoginS
       authorize_url: session.authorize_url,
       account: null,
       error: null,
+      flow: session.flow,
+      user_code: session.user_code,
+      verification_uri: session.verification_uri,
+      verification_uri_complete: session.verification_uri_complete,
+      interval: session.interval,
+      expires_in: session.expires_in,
     }),
   });
 }

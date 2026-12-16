@@ -200,7 +200,9 @@ function helpText(): string {
     "",
     "日志 / 配置 / 认证 / 插件 / Hub / 安装 / 管理台:",
     "  logs list|show|cat|search|usage ...",
-    "  auth providers|login|list|usage|refresh|logout ...",
+    "  auth providers [--json]  (14 提供方：claude-sub|codex-sub|gemini-oauth|copilot-oauth|qwen-oauth|cursor-sub|windsurf-sub|antigravity-oauth|openai-api|anthropic-api|deepseek-api|stepfun-api|minimax-api|glm-api)",
+    "  auth login --provider <ID> [--account ID] [--mode pkce|device_code|token|api_key] [--token TOKEN | --api-key KEY] [--label LABEL] [--no-browser] [--code CODE] [--json]",
+    "  auth list|usage|refresh|logout ...",
     "  config [--global] show|validate|set|unset|history|rollback|init|decisions|secret|runtime|models|profile|role|preset|doctor|quizs|hub ...",
     "  config role match [--answers JSON|PATH] [--scope all|hub|dispatcher] [--include-all-dispatcher] [--apply] [--global] [--json]",
     "  config role apply-all --profile ID [--include-all-dispatcher] [--global] [--json]",
@@ -1490,7 +1492,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
     return 0;
   }
   const [
-    { listAccountProviders },
+    { listAccountProviders, resolveAccountProvider },
     { AccountStore },
     { readHiddenSecret },
     { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount },
@@ -1517,7 +1519,9 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           out.print(JSON.stringify({ ok: true, config_home: configHome, providers }, null, 2));
         } else {
           for (const item of providers) {
-            out.print(`${item.id.padEnd(20)} ${item.category.padEnd(13)} ${item.tier1Implemented ? "Tier1" : "Tier2(可扩展)"}  ${item.displayName}`);
+            const statusLabel = item.tier1Implemented ? "已接入" : "未接入";
+            const modesLabel = item.authModes.join("/");
+            out.print(`${item.id.padEnd(20)} ${item.category.padEnd(13)} ${statusLabel.padEnd(6)} ${modesLabel.padEnd(32)} ${item.displayName}`);
           }
         }
         return 0;
@@ -1528,6 +1532,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           account: { type: "string" },
           mode: { type: "string" },
           token: { type: "string" },
+          "api-key": { type: "string" },
           label: { type: "string" },
           code: { type: "string" },
           "no-browser": { type: "boolean" },
@@ -1535,14 +1540,32 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
         });
         noExtraPos(p.positionals, 0);
         const provider = reqOpt(p, "provider");
-        const accountId = strOpt(p, "account") ?? `${provider}-default`;
+        const descriptor = resolveAccountProvider(provider);
+        const accountId = strOpt(p, "account") ?? `${descriptor?.id ?? provider}-default`;
         const explicitToken = strOpt(p, "token");
-        const rawMode = strOpt(p, "mode") ?? (explicitToken !== null ? "token" : "pkce");
-        if (rawMode !== "pkce" && rawMode !== "token") {
-          throw new CliUsageError(`--mode 必须是 pkce 或 token：${rawMode}`);
+        const explicitApiKey = strOpt(p, "api-key");
+        const explicitMode = strOpt(p, "mode");
+        const rawMode =
+          explicitMode ??
+          (descriptor?.category === "api_key"
+            ? "api_key"
+            : explicitApiKey !== null
+              ? "api_key"
+              : explicitToken !== null
+                ? "token"
+                : descriptor?.authModes[0] === "device_code"
+                  ? "device_code"
+                  : "pkce");
+        if (rawMode !== "pkce" && rawMode !== "device_code" && rawMode !== "token" && rawMode !== "api_key") {
+          throw new CliUsageError(`--mode 必须是 pkce、device_code、token 或 api_key：${rawMode}`);
         }
         let tokenValue: string | undefined;
-        if (rawMode === "token") {
+        let apiKeyValue: string | undefined;
+        if (rawMode === "api_key") {
+          const given = explicitApiKey ?? explicitToken;
+          apiKeyValue = given !== null && given.length > 0 ? given : await readHiddenSecret();
+          secrets.register(apiKeyValue);
+        } else if (rawMode === "token") {
           tokenValue = explicitToken !== null && explicitToken.length > 0 ? explicitToken : await readHiddenSecret();
           secrets.register(tokenValue);
         }
@@ -1558,12 +1581,22 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           accountId,
           mode: rawMode,
           ...(tokenValue !== undefined ? { token: tokenValue } : {}),
+          ...(apiKeyValue !== undefined ? { apiKey: apiKeyValue } : {}),
           ...(codeValue !== undefined ? { code: codeValue } : {}),
           ...(label !== undefined ? { label } : {}),
           noBrowser,
           guard: secrets,
           onAuthorizeUrl: (url) => {
             if (!asJson) out.printErr(`请在浏览器打开授权链接：${url}`);
+          },
+          onDeviceCode: (info) => {
+            if (!asJson) {
+              out.printErr(`请在浏览器打开设备授权页面：${info.verification_uri}`);
+              if (info.verification_uri_complete) {
+                out.printErr(`快捷授权链接：${info.verification_uri_complete}`);
+              }
+              out.printErr(`并输入设备验证码：${info.user_code}`);
+            }
           },
           onRiskWarning: (w) => {
             if (!asJson) out.printErr(`WARN: ${w}`);
@@ -1572,7 +1605,8 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
         if (asJson) {
           out.print(JSON.stringify({ ok: true, account }, null, 2));
         } else {
-          out.print(`已登录订阅账号 ${account.account_id}（${account.provider}，模式 ${account.auth_mode}，状态 ${account.status}）`);
+          const acctKind = account.auth_mode === "api_key" ? "API 账号" : "订阅账号";
+          out.print(`已登录${acctKind} ${account.account_id}（${account.provider}，模式 ${account.auth_mode}，状态 ${account.status}）`);
         }
         return 0;
       }
@@ -1584,9 +1618,9 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
         if (boolOpt(p, "json")) {
           out.print(JSON.stringify({ ok: true, config_home: store.configHome, accounts }, null, 2));
         } else {
-          if (accounts.length === 0) out.print("还没有已登录的订阅账号：themis auth login --provider claude-sub");
+          if (accounts.length === 0) out.print("还没有已登录的账号：themis auth login --provider claude-sub");
           for (const acct of accounts) {
-            out.print(`${acct.account_id.padEnd(20)} ${acct.provider.padEnd(12)} ${acct.auth_mode.padEnd(12)} ${acct.status}${acct.expires_at ? `  expires=${acct.expires_at}` : ""}`);
+            out.print(`${acct.account_id.padEnd(20)} ${acct.provider.padEnd(18)} ${acct.auth_mode.padEnd(12)} ${acct.status}${acct.expires_at ? `  expires=${acct.expires_at}` : ""}`);
           }
         }
         return 0;

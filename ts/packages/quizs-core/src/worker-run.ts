@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { parseJson } from '@themis/base/jcs';
 import { readInheritedPipe } from '@themis/base/native';
+import { resolveAccountProviderId } from '@themis/quizs-auth/account-registry';
 import { SecretGuard } from '@themis/quizs-auth/secrets';
 import { CredentialVault } from '@themis/quizs-auth/credentials';
 import { providerPermitScope } from '@themis/quizs-base/permit-scope';
@@ -177,14 +178,20 @@ function subscriptionContextFromEnvelope(envelope: V2LaunchEnvelope): {
     bundle.account_id ??
     (credRef && credRef.startsWith('quizs:account:') ? credRef.slice('quizs:account:'.length) : undefined);
   const rawProfileId = typeof profile?.['id'] === 'string' ? profile['id'] : undefined;
+  const resolvedProfileId = rawProfileId ? resolveAccountProviderId(rawProfileId) : null;
+  const resolvedManifestProvider = resolveAccountProviderId(envelope.manifest.provider_ref);
   const endpointRoute =
     typeof plan?.['endpoint'] === 'string' ? subscriptionRouteByEndpoint(plan['endpoint']) : undefined;
   const providerId: SubscriptionProviderId | undefined =
     rawProfileId && isSubscriptionProviderId(rawProfileId)
       ? rawProfileId
-      : isSubscriptionProviderId(envelope.manifest.provider_ref)
-        ? envelope.manifest.provider_ref
-        : endpointRoute?.provider;
+      : resolvedProfileId && isSubscriptionProviderId(resolvedProfileId)
+        ? resolvedProfileId
+        : isSubscriptionProviderId(envelope.manifest.provider_ref)
+          ? envelope.manifest.provider_ref
+          : resolvedManifestProvider && isSubscriptionProviderId(resolvedManifestProvider)
+            ? resolvedManifestProvider
+            : endpointRoute?.provider;
   return {
     isSubscription: true,
     ...(providerId ? { providerId } : {}),

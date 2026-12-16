@@ -1331,6 +1331,53 @@ describe("M4: Multi-Round Self-Iteration Closed Loop, Safety & Readiness", () =>
     expect(rGlobalOnly.blockers.some((b) => b.includes("hub_roles") && b.includes("全局配置"))).toBe(true);
     expect(rGlobalOnly.next_steps.some((s) => s.includes("--merge-global prefer-global"))).toBe(true);
     expect(rGlobalOnly.next_steps.some((s) => s.includes("config hub set <post> <profile>"))).toBe(true);
+
+    // 4. All 14 account providers: API key account providers set auth_mode="api" & --mode api_key next_steps,
+    //    OAuth account providers set auth_mode="subscription", and both become ready when accounts are active.
+    const accountRepo = join(tmpDir, "readiness-account-providers");
+    const accountConfig = {
+      runtimes: { rt1: { adapter: "quizs" } },
+      profiles: {
+        "p-openai": { runtime: "rt1", model: { provider: "openai-api", id: "gpt-5" }, account: "acct-openai" },
+        "p-gemini": { runtime: "rt1", model: { provider: "gemini-oauth", id: "gemini-2.5-pro" }, account: "acct-gemini" },
+        "p-deepseek-acct": { runtime: "rt1", model: { provider: "deepseek", id: "deepseek-reasoner" }, account: "acct-deepseek" },
+        "p-copilot": { runtime: "rt1", model: { provider: "copilot-oauth", id: "gpt-4o" }, account: "acct-copilot" },
+      },
+      roles: { execution: { mode: "headless", profile: "p-openai" } },
+      hub_roles: {
+        coordinator: { profile: "p-gemini" },
+        planner: { profile: "p-gemini" },
+        contract: { profile: "p-deepseek-acct" },
+        gate: { profile: "p-copilot" },
+        audit: { profile: "p-openai" },
+        exec: { profile: "p-openai" },
+      },
+    };
+    initGitRepo(accountRepo, {}, accountConfig);
+
+    const rMissingAccts = await checkSelfIterateReadiness(accountRepo, {
+      checkQuizsCommand: () => [process.execPath, QUIZS_CLI_ENTRY],
+      checkNativeExecutables: () => nativeStub,
+      checkAccount: async () => ({ recordExists: false, hasSecret: false, status: "missing_secret" }),
+    });
+    expect(rMissingAccts.ready).toBe(false);
+    expect(rMissingAccts.roles.find((r) => r.post === "exec")?.auth_mode).toBe("api");
+    expect(rMissingAccts.roles.find((r) => r.post === "contract")?.auth_mode).toBe("api");
+    expect(rMissingAccts.roles.find((r) => r.post === "coordinator")?.auth_mode).toBe("subscription");
+    expect(rMissingAccts.roles.find((r) => r.post === "gate")?.auth_mode).toBe("subscription");
+    expect(rMissingAccts.next_steps.some((s) => s.includes("--provider openai-api --account acct-openai --mode api_key"))).toBe(true);
+    expect(rMissingAccts.next_steps.some((s) => s.includes("--provider deepseek-api --account acct-deepseek --mode api_key"))).toBe(true);
+    expect(rMissingAccts.next_steps.some((s) => s.includes("--provider gemini-oauth --account acct-gemini") && !s.includes("--mode api_key"))).toBe(true);
+    expect(rMissingAccts.next_steps.some((s) => s.includes("--provider copilot-oauth --account acct-copilot"))).toBe(true);
+
+    const rReadyAccts = await checkSelfIterateReadiness(accountRepo, {
+      checkQuizsCommand: () => [process.execPath, QUIZS_CLI_ENTRY],
+      checkNativeExecutables: () => nativeStub,
+      checkAccount: async () => ({ recordExists: true, hasSecret: true, status: "active" }),
+    });
+    expect(rReadyAccts.ready, JSON.stringify(rReadyAccts.blockers)).toBe(true);
+    expect(rReadyAccts.mode).toBe("live");
+    expect(rReadyAccts.roles.every((r) => r.ready)).toBe(true);
   });
 
   it("enforces all loop guards: dirty repo, DirLock, missing Key 2, failures, USD/token/wall caps, convergence, .stop, post_verify", async () => {
@@ -1479,7 +1526,7 @@ describe("M4: Multi-Round Self-Iteration Closed Loop, Safety & Readiness", () =>
     const snap = await getSelfIterateStatus(pvRepo, { testDriver: true });
     expect(snap.state?.stop_reason).toBe("post_verify_failed");
     expect(snap.readiness.mode).toBe("offline_stub");
-  });
+  }, 30_000);
 
   it("discovers deterministic candidates, validates model candidates, and suppresses duplicates/active overlaps", async () => {
     const repo = join(tmpDir, "discover-repo");

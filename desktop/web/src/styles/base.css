@@ -5,7 +5,7 @@
   font: var(--tt-text-md);
   color: var(--tt-text-1);
   background: var(--tt-bg);
-  -webkit-font-smoothing: antialiased;
+  -webkit-font-smoothing: auto;
   font-variant-ligatures: none;
 }
 .tt-app *, .tt-app *::before, .tt-app *::after { box-sizing: border-box; }

@@ -4,9 +4,12 @@ import { QuizsError } from '@themis/quizs-contracts';
 import {
   SUBSCRIPTION_OAUTH_RISK_WARNING,
   getAccountProvider,
-  isTier1AccountProvider,
+  isApiKeyAccountProvider,
+  isOAuthAccountProvider,
+  resolveAccountProviderId,
+  type AccountProviderId,
   type AccountRecord,
-  type Tier1AccountProviderId,
+  type AuthMode,
   type UsageSnapshot,
 } from './account-registry.ts';
 import {
@@ -24,7 +27,7 @@ export interface PkcePair {
 }
 
 export interface PkceLoopbackSession {
-  readonly provider: Tier1AccountProviderId;
+  readonly provider: AccountProviderId;
   readonly account_id: string;
   readonly authorize_url: string;
   readonly redirect_uri: string;
@@ -33,6 +36,20 @@ export interface PkceLoopbackSession {
   readonly code_verifier: string;
   waitForCallback(timeoutMs?: number): Promise<{ code: string; state: string }>;
   close(): Promise<void>;
+}
+
+export interface DeviceCodeSession {
+  readonly provider: AccountProviderId;
+  readonly account_id: string;
+  readonly device_code: string;
+  readonly user_code: string;
+  readonly verification_uri: string;
+  readonly verification_uri_complete?: string | undefined;
+  readonly expires_in: number;
+  readonly interval: number;
+  readonly code_verifier?: string | undefined;
+  pollForToken(signal?: AbortSignal): Promise<OAuthTokenResult>;
+  cancel(): void;
 }
 
 export interface OAuthTokenResult {
@@ -44,54 +61,82 @@ export interface OAuthTokenResult {
   email?: string | undefined;
   plan_tier?: string | undefined;
   label?: string | undefined;
+  resource_url?: string | undefined;
 }
 
 export interface OAuthDriver {
   startPkceLoopback(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     no_browser?: boolean | undefined;
     port?: number | undefined;
   }): Promise<PkceLoopbackSession>;
   completePkceCode(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     code: string;
     code_verifier?: string | undefined;
     redirect_uri: string;
   }): Promise<OAuthTokenResult>;
+  startDeviceCode(input: {
+    provider: AccountProviderId;
+    account_id: string;
+  }): Promise<DeviceCodeSession>;
   refreshToken(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     refresh_token: string;
   }): Promise<OAuthTokenResult>;
   fetchUsage(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     access_token: string;
   }): Promise<UsageSnapshot>;
   importSetupToken(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     token: string;
   }): Promise<OAuthTokenResult>;
+  importApiKey(input: {
+    provider: AccountProviderId;
+    account_id: string;
+    apiKey: string;
+  }): Promise<OAuthTokenResult>;
 }
 
-interface ProviderOAuthConfig {
+export type OAuthAccountProviderId =
+  | 'claude-sub'
+  | 'codex-sub'
+  | 'gemini-oauth'
+  | 'copilot-oauth'
+  | 'qwen-oauth'
+  | 'cursor-sub'
+  | 'windsurf-sub'
+  | 'antigravity-oauth';
+
+export interface ProviderOAuthConfig {
   readonly authorizeUrl: string;
   readonly tokenUrl: string;
-  readonly usageUrl: string;
+  readonly deviceCodeUrl?: string | undefined;
+  readonly pollUrl?: string | undefined;
+  readonly usageUrl: string | null;
   readonly clientId: string;
+  readonly clientSecret?: string | undefined;
+  readonly clientIdEnv?: string | undefined;
+  readonly clientSecretEnv?: string | undefined;
   readonly scopes: readonly string[];
+  readonly extraAuthParams?: Readonly<Record<string, string>> | undefined;
+  readonly deviceCodePkce?: boolean | undefined;
   readonly defaultPlanTier: string;
 }
 
-const PROVIDER_OAUTH_CONFIGS: Readonly<Record<Tier1AccountProviderId, ProviderOAuthConfig>> = {
+export const PROVIDER_OAUTH_CONFIGS: Readonly<Record<OAuthAccountProviderId, ProviderOAuthConfig>> = {
   'claude-sub': {
     authorizeUrl: 'https://claude.ai/oauth/authorize',
     tokenUrl: 'https://console.anthropic.com/v1/oauth/token',
     usageUrl: 'https://api.anthropic.com/api/oauth/usage',
-    clientId: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
+    clientId: process.env['THEMIS_CLAUDE_OAUTH_CLIENT_ID'] || '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
+    clientIdEnv: 'THEMIS_CLAUDE_OAUTH_CLIENT_ID',
     scopes: ['org:create_api_key', 'user:profile', 'user:inference'],
     defaultPlanTier: 'max',
   },
@@ -99,11 +144,103 @@ const PROVIDER_OAUTH_CONFIGS: Readonly<Record<Tier1AccountProviderId, ProviderOA
     authorizeUrl: 'https://auth.openai.com/oauth/authorize',
     tokenUrl: 'https://auth.openai.com/oauth/token',
     usageUrl: 'https://chatgpt.com/backend-api/wham/usage',
-    clientId: 'app_EMoamEEZ73f0CkXaXp7hrann',
+    clientId: process.env['THEMIS_CODEX_OAUTH_CLIENT_ID'] || 'app_EMoamEEZ73f0CkXaXp7hrann',
+    clientIdEnv: 'THEMIS_CODEX_OAUTH_CLIENT_ID',
     scopes: ['openid', 'profile', 'email', 'offline_access'],
     defaultPlanTier: 'pro',
   },
+  'gemini-oauth': {
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    deviceCodeUrl: 'https://oauth2.googleapis.com/device/code',
+    usageUrl: 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota',
+    clientId:
+      process.env['THEMIS_GEMINI_OAUTH_CLIENT_ID'] ||
+      '681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com',
+    clientSecret: process.env['THEMIS_GEMINI_OAUTH_CLIENT_SECRET'],
+    clientIdEnv: 'THEMIS_GEMINI_OAUTH_CLIENT_ID',
+    clientSecretEnv: 'THEMIS_GEMINI_OAUTH_CLIENT_SECRET',
+    scopes: [
+      'https://www.googleapis.com/auth/cloud-platform',
+      'https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/userinfo.profile',
+    ],
+    extraAuthParams: { access_type: 'offline', prompt: 'consent' },
+    defaultPlanTier: 'code_assist',
+  },
+  'copilot-oauth': {
+    authorizeUrl: 'https://github.com/login/oauth/authorize',
+    tokenUrl: 'https://github.com/login/oauth/access_token',
+    deviceCodeUrl: 'https://github.com/login/device/code',
+    usageUrl: 'https://api.github.com/copilot_internal/user',
+    clientId: process.env['THEMIS_COPILOT_OAUTH_CLIENT_ID'] || 'Iv1.b507a08c87ecfe98',
+    clientIdEnv: 'THEMIS_COPILOT_OAUTH_CLIENT_ID',
+    scopes: ['read:user'],
+    defaultPlanTier: 'copilot',
+  },
+  'qwen-oauth': {
+    authorizeUrl: 'https://chat.qwen.ai/api/v1/oauth2/authorize',
+    tokenUrl: 'https://chat.qwen.ai/api/v1/oauth2/token',
+    deviceCodeUrl: 'https://chat.qwen.ai/api/v1/oauth2/device/code',
+    usageUrl: null,
+    clientId: process.env['THEMIS_QWEN_OAUTH_CLIENT_ID'] || 'f0304373b74a44d2b584a3fb70ca9e56',
+    clientIdEnv: 'THEMIS_QWEN_OAUTH_CLIENT_ID',
+    scopes: ['openid', 'profile', 'email', 'model.completion'],
+    deviceCodePkce: true,
+    defaultPlanTier: 'qwen_oauth',
+  },
+  'cursor-sub': {
+    authorizeUrl: 'https://cursor.com/loginDeepControl',
+    tokenUrl: 'https://api2.cursor.sh/auth/exchange_user_api_key',
+    pollUrl: 'https://api2.cursor.sh/auth/poll',
+    usageUrl: null,
+    clientId: process.env['THEMIS_CURSOR_OAUTH_CLIENT_ID'] || 'cursor-cli',
+    clientIdEnv: 'THEMIS_CURSOR_OAUTH_CLIENT_ID',
+    scopes: ['openid', 'profile'],
+    defaultPlanTier: 'pro',
+  },
+  'windsurf-sub': {
+    authorizeUrl: 'https://www.codeium.com/profile',
+    tokenUrl: 'https://api.codeium.com/register_user/',
+    usageUrl: null,
+    clientId: process.env['THEMIS_WINDSURF_OAUTH_CLIENT_ID'] || 'windsurf-cli',
+    clientIdEnv: 'THEMIS_WINDSURF_OAUTH_CLIENT_ID',
+    scopes: ['openid', 'profile', 'email'],
+    defaultPlanTier: 'pro',
+  },
+  'antigravity-oauth': {
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    usageUrl: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuota',
+    clientId:
+      process.env['THEMIS_ANTIGRAVITY_OAUTH_CLIENT_ID'] ||
+      '681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com',
+    clientSecret: process.env['THEMIS_ANTIGRAVITY_OAUTH_CLIENT_SECRET'],
+    clientIdEnv: 'THEMIS_ANTIGRAVITY_OAUTH_CLIENT_ID',
+    clientSecretEnv: 'THEMIS_ANTIGRAVITY_OAUTH_CLIENT_SECRET',
+    scopes: [
+      'https://www.googleapis.com/auth/cloud-platform',
+      'https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/userinfo.profile',
+    ],
+    extraAuthParams: { access_type: 'offline', prompt: 'consent' },
+    defaultPlanTier: 'antigravity',
+  },
 };
+
+export function getProviderOAuthConfig(
+  provider: OAuthAccountProviderId,
+  env: NodeJS.ProcessEnv = process.env,
+): ProviderOAuthConfig {
+  const base = PROVIDER_OAUTH_CONFIGS[provider];
+  const envClientId = base.clientIdEnv ? env[base.clientIdEnv]?.trim() : undefined;
+  const envClientSecret = base.clientSecretEnv ? env[base.clientSecretEnv]?.trim() : undefined;
+  return {
+    ...base,
+    clientId: envClientId || base.clientId,
+    ...(envClientSecret || base.clientSecret ? { clientSecret: envClientSecret || base.clientSecret } : {}),
+  };
+}
 
 export function computeCodeChallenge(codeVerifier: string): string {
   return createHash('sha256').update(codeVerifier, 'ascii').digest('base64url');
@@ -116,15 +253,28 @@ export function generatePkcePair(): PkcePair {
   return { code_verifier, code_challenge, state };
 }
 
-function assertTier1Provider(provider: string): Tier1AccountProviderId {
-  if (!isTier1AccountProvider(provider)) {
+function assertAccountProvider(provider: string): AccountProviderId {
+  const resolved = resolveAccountProviderId(provider);
+  if (!resolved) {
     throw new QuizsError(
       'UNSUPPORTED_PROVIDER',
-      `Subscription OAuth supports only Tier 1 providers (claude-sub, codex-sub); got "${provider}"`,
+      `Unsupported account provider: "${provider}"`,
       2,
     );
   }
-  return provider;
+  return resolved;
+}
+
+function assertOAuthProvider(provider: string): OAuthAccountProviderId {
+  const resolved = assertAccountProvider(provider);
+  if (!isOAuthAccountProvider(resolved)) {
+    throw new QuizsError(
+      'USAGE',
+      `Provider "${resolved}" uses API key authentication and does not support OAuth flows`,
+      2,
+    );
+  }
+  return resolved as OAuthAccountProviderId;
 }
 
 function extractCodeFromInput(rawCode: string, expectedState?: string): string {
@@ -183,7 +333,7 @@ function parseJwtExpiry(token: string): string | undefined {
 }
 
 async function createLoopbackListener(options: {
-  provider: Tier1AccountProviderId;
+  provider: AccountProviderId;
   accountId: string;
   pkce: PkcePair;
   port: number;
@@ -321,14 +471,15 @@ export class StubOAuthDriver implements OAuthDriver {
   readonly #pending = new Map<string, { code_verifier: string; code_challenge: string; state: string }>();
 
   async startPkceLoopback(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     no_browser?: boolean | undefined;
     port?: number | undefined;
   }): Promise<PkceLoopbackSession> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertOAuthProvider(input.provider);
     const accountId = validateAccountId(input.account_id);
     const pkce = generatePkcePair();
+    const cfg = getProviderOAuthConfig(provider);
     const session = await createLoopbackListener({
       provider,
       accountId,
@@ -339,7 +490,7 @@ export class StubOAuthDriver implements OAuthDriver {
         const origin = new URL(redirectUri).origin;
         const url = new URL(`${origin}/stub-authorize`);
         url.searchParams.set('response_type', 'code');
-        url.searchParams.set('client_id', PROVIDER_OAUTH_CONFIGS[provider].clientId);
+        url.searchParams.set('client_id', cfg.clientId);
         url.searchParams.set('redirect_uri', redirectUri);
         url.searchParams.set('state', pkce.state);
         url.searchParams.set('code_challenge', pkce.code_challenge);
@@ -356,13 +507,13 @@ export class StubOAuthDriver implements OAuthDriver {
   }
 
   async completePkceCode(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     code: string;
     code_verifier?: string | undefined;
     redirect_uri: string;
   }): Promise<OAuthTokenResult> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertOAuthProvider(input.provider);
     const accountId = validateAccountId(input.account_id);
     const key = `${provider}:${accountId}:${input.redirect_uri}`;
     const pending = this.#pending.get(key);
@@ -376,7 +527,7 @@ export class StubOAuthDriver implements OAuthDriver {
     if (pending && verifier !== undefined && computeCodeChallenge(verifier) !== pending.code_challenge) {
       throw new QuizsError('AUTH', 'PKCE code_verifier does not match code_challenge', 2);
     }
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(provider);
     return {
       access_token: `themis_stub_atok_${provider}_${accountId}_v1`,
       refresh_token: `themis_stub_rtok_${provider}_${accountId}_v1`,
@@ -385,37 +536,96 @@ export class StubOAuthDriver implements OAuthDriver {
       scopes: [...cfg.scopes],
       email: `${accountId}@stub.themis.local`,
       plan_tier: cfg.defaultPlanTier,
+      ...(provider === 'qwen-oauth' ? { resource_url: 'https://portal.qwen.ai/v1' } : {}),
+    };
+  }
+
+  async startDeviceCode(input: {
+    provider: AccountProviderId;
+    account_id: string;
+  }): Promise<DeviceCodeSession> {
+    const provider = assertOAuthProvider(input.provider);
+    const accountId = validateAccountId(input.account_id);
+    const cfg = getProviderOAuthConfig(provider);
+    if (!cfg.deviceCodeUrl) {
+      throw new QuizsError('USAGE', `Provider "${provider}" does not support OAuth device_code flow`, 2);
+    }
+    const pkce = cfg.deviceCodePkce ? generatePkcePair() : undefined;
+    let cancelled = false;
+    const userCode = 'STUB-1234';
+    const verificationUri = `https://stub.themis.local/device/${provider}`;
+    return {
+      provider,
+      account_id: accountId,
+      device_code: `stub_dcode_${provider}_${accountId}`,
+      user_code: userCode,
+      verification_uri: verificationUri,
+      verification_uri_complete: `${verificationUri}?user_code=${encodeURIComponent(userCode)}`,
+      expires_in: 900,
+      interval: 1,
+      ...(pkce ? { code_verifier: pkce.code_verifier } : {}),
+      async pollForToken(signal?: AbortSignal): Promise<OAuthTokenResult> {
+        if (cancelled || signal?.aborted) {
+          throw new QuizsError('CANCELLED', 'OAuth device code flow cancelled', 5);
+        }
+        return {
+          access_token: `themis_stub_atok_${provider}_${accountId}_device_v1`,
+          refresh_token: `themis_stub_rtok_${provider}_${accountId}_device_v1`,
+          token_type: 'Bearer',
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          scopes: [...cfg.scopes],
+          email: `${accountId}@stub.themis.local`,
+          plan_tier: cfg.defaultPlanTier,
+          ...(provider === 'qwen-oauth' ? { resource_url: 'https://portal.qwen.ai/v1' } : {}),
+        };
+      },
+      cancel(): void {
+        cancelled = true;
+      },
     };
   }
 
   async refreshToken(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     refresh_token: string;
   }): Promise<OAuthTokenResult> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertAccountProvider(input.provider);
+    if (isApiKeyAccountProvider(provider)) {
+      throw new QuizsError('AUTH', 'API key accounts do not use OAuth refresh tokens', 2);
+    }
+    const oauthProvider = provider as OAuthAccountProviderId;
     const accountId = validateAccountId(input.account_id);
     validateSecret(input.refresh_token);
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(oauthProvider);
     return {
-      access_token: `themis_stub_atok_${provider}_${accountId}_refreshed`,
+      access_token: `themis_stub_atok_${oauthProvider}_${accountId}_refreshed`,
       refresh_token: input.refresh_token,
       token_type: 'Bearer',
       expires_at: new Date(Date.now() + 3600_000).toISOString(),
       scopes: [...cfg.scopes],
       email: `${accountId}@stub.themis.local`,
       plan_tier: cfg.defaultPlanTier,
+      ...(oauthProvider === 'qwen-oauth' ? { resource_url: 'https://portal.qwen.ai/v1' } : {}),
     };
   }
 
   async fetchUsage(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     access_token: string;
   }): Promise<UsageSnapshot> {
-    assertTier1Provider(input.provider);
+    const provider = assertAccountProvider(input.provider);
     validateAccountId(input.account_id);
     validateSecret(input.access_token);
+    const descriptor = getAccountProvider(provider);
+    if (!descriptor?.supportsUsage || descriptor.category === 'api_key') {
+      return {
+        checked_at: new Date().toISOString(),
+        status: 'unsupported',
+        note: `Usage quota lookup is not supported for ${provider}`,
+      };
+    }
     return {
       checked_at: new Date().toISOString(),
       window_5h_remaining_pct: 92,
@@ -427,14 +637,14 @@ export class StubOAuthDriver implements OAuthDriver {
   }
 
   async importSetupToken(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     token: string;
   }): Promise<OAuthTokenResult> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertOAuthProvider(input.provider);
     validateAccountId(input.account_id);
     validateSecret(input.token);
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(provider);
     const exp = parseJwtExpiry(input.token);
     return {
       access_token: input.token,
@@ -442,6 +652,29 @@ export class StubOAuthDriver implements OAuthDriver {
       ...(exp ? { expires_at: exp } : {}),
       scopes: ['setup_token'],
       plan_tier: cfg.defaultPlanTier,
+    };
+  }
+
+  async importApiKey(input: {
+    provider: AccountProviderId;
+    account_id: string;
+    apiKey: string;
+  }): Promise<OAuthTokenResult> {
+    const provider = assertAccountProvider(input.provider);
+    if (!isApiKeyAccountProvider(provider)) {
+      throw new QuizsError(
+        'USAGE',
+        `Provider "${provider}" does not accept API key login; use OAuth or setup token mode`,
+        2,
+      );
+    }
+    validateAccountId(input.account_id);
+    validateSecret(input.apiKey);
+    return {
+      access_token: input.apiKey,
+      token_type: 'Bearer',
+      scopes: ['api_key'],
+      plan_tier: 'api',
     };
   }
 }
@@ -541,15 +774,15 @@ export class DefaultOAuthDriver implements OAuthDriver {
   }
 
   async startPkceLoopback(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     no_browser?: boolean | undefined;
     port?: number | undefined;
   }): Promise<PkceLoopbackSession> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertOAuthProvider(input.provider);
     const accountId = validateAccountId(input.account_id);
     const pkce = generatePkcePair();
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(provider);
     const session = await createLoopbackListener({
       provider,
       accountId,
@@ -565,6 +798,11 @@ export class DefaultOAuthDriver implements OAuthDriver {
         url.searchParams.set('state', pkce.state);
         url.searchParams.set('code_challenge', pkce.code_challenge);
         url.searchParams.set('code_challenge_method', 'S256');
+        if (cfg.extraAuthParams) {
+          for (const [k, v] of Object.entries(cfg.extraAuthParams)) {
+            url.searchParams.set(k, v);
+          }
+        }
         return url.toString();
       },
     });
@@ -577,15 +815,15 @@ export class DefaultOAuthDriver implements OAuthDriver {
   }
 
   async completePkceCode(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     code: string;
     code_verifier?: string | undefined;
     redirect_uri: string;
   }): Promise<OAuthTokenResult> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertOAuthProvider(input.provider);
     const accountId = validateAccountId(input.account_id);
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(provider);
     const key = `${provider}:${accountId}:${input.redirect_uri}`;
     const pending = this.#pending.get(key);
 
@@ -595,6 +833,17 @@ export class DefaultOAuthDriver implements OAuthDriver {
       throw new QuizsError('USAGE', 'PKCE code_verifier is required to exchange authorization code', 2);
     }
     this.#pending.delete(key);
+
+    const formParams = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: cfg.clientId,
+      redirect_uri: input.redirect_uri,
+      code_verifier: codeVerifier,
+    });
+    if (cfg.clientSecret) {
+      formParams.set('client_secret', cfg.clientSecret);
+    }
 
     const body =
       provider === 'claude-sub'
@@ -606,13 +855,7 @@ export class DefaultOAuthDriver implements OAuthDriver {
             redirect_uri: input.redirect_uri,
             code_verifier: codeVerifier,
           })
-        : new URLSearchParams({
-            grant_type: 'authorization_code',
-            code,
-            client_id: cfg.clientId,
-            redirect_uri: input.redirect_uri,
-            code_verifier: codeVerifier,
-          }).toString();
+        : formParams.toString();
 
     const response = await fetchWithBackoff(
       cfg.tokenUrl,
@@ -639,6 +882,10 @@ export class DefaultOAuthDriver implements OAuthDriver {
     const expiresAt = expiresIn
       ? new Date(Date.now() + expiresIn * 1000).toISOString()
       : parseJwtExpiry(accessToken);
+    const resourceUrl =
+      typeof json['resource_url'] === 'string' && json['resource_url'].trim().length > 0
+        ? json['resource_url'].trim()
+        : undefined;
     return {
       access_token: accessToken,
       ...(typeof json['refresh_token'] === 'string' && json['refresh_token'].length > 0
@@ -648,34 +895,258 @@ export class DefaultOAuthDriver implements OAuthDriver {
       ...(expiresAt ? { expires_at: expiresAt } : {}),
       scopes:
         typeof json['scope'] === 'string'
-          ? json['scope'].split(/\s+/).filter(Boolean)
+          ? json['scope'].split(/[\s,]+/).filter(Boolean)
           : [...cfg.scopes],
       plan_tier: cfg.defaultPlanTier,
+      ...(resourceUrl ? { resource_url: resourceUrl } : {}),
+    };
+  }
+
+  async startDeviceCode(input: {
+    provider: AccountProviderId;
+    account_id: string;
+  }): Promise<DeviceCodeSession> {
+    const provider = assertOAuthProvider(input.provider);
+    const accountId = validateAccountId(input.account_id);
+    const cfg = getProviderOAuthConfig(provider);
+    if (!cfg.deviceCodeUrl) {
+      throw new QuizsError('USAGE', `Provider "${provider}" does not support OAuth device_code flow`, 2);
+    }
+
+    const pkce = cfg.deviceCodePkce ? generatePkcePair() : undefined;
+    const reqParams = new URLSearchParams({
+      client_id: cfg.clientId,
+      scope: cfg.scopes.join(' '),
+    });
+    if (pkce) {
+      reqParams.set('code_challenge', pkce.code_challenge);
+      reqParams.set('code_challenge_method', 'S256');
+    }
+
+    const initResponse = await fetchWithBackoff(
+      cfg.deviceCodeUrl,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: reqParams.toString(),
+      },
+      this.#backoff,
+    );
+    if (!initResponse.ok) {
+      throw new QuizsError('AUTH', `OAuth device code request failed (HTTP ${initResponse.status})`, 2);
+    }
+    const initJson = (await initResponse.json()) as Record<string, unknown>;
+    const deviceCode = typeof initJson['device_code'] === 'string' ? initJson['device_code'].trim() : '';
+    const userCode = typeof initJson['user_code'] === 'string' ? initJson['user_code'].trim() : '';
+    const verificationUri =
+      typeof initJson['verification_uri'] === 'string' && initJson['verification_uri'].trim().length > 0
+        ? initJson['verification_uri'].trim()
+        : typeof initJson['verification_url'] === 'string' && initJson['verification_url'].trim().length > 0
+          ? initJson['verification_url'].trim()
+          : '';
+    if (!deviceCode || !userCode || !verificationUri) {
+      throw new QuizsError('AUTH', 'OAuth device code response missing required fields', 2);
+    }
+    const verificationUriComplete =
+      typeof initJson['verification_uri_complete'] === 'string' &&
+      initJson['verification_uri_complete'].trim().length > 0
+        ? initJson['verification_uri_complete'].trim()
+        : undefined;
+    const expiresIn =
+      typeof initJson['expires_in'] === 'number' && Number.isFinite(initJson['expires_in']) && initJson['expires_in'] > 0
+        ? initJson['expires_in']
+        : 900;
+    const initialInterval =
+      typeof initJson['interval'] === 'number' && Number.isFinite(initJson['interval']) && initJson['interval'] >= 0
+        ? initJson['interval']
+        : 5;
+
+    const backoffOpts = this.#backoff;
+    const sleepFn = backoffOpts.sleep ?? defaultBackoffSleep;
+    const nowFn = backoffOpts.now ?? Date.now;
+    const cancelController = new AbortController();
+    const createdAtMs = nowFn();
+    const deadlineMs = createdAtMs + expiresIn * 1000;
+
+    return {
+      provider,
+      account_id: accountId,
+      device_code: deviceCode,
+      user_code: userCode,
+      verification_uri: verificationUri,
+      ...(verificationUriComplete ? { verification_uri_complete: verificationUriComplete } : {}),
+      expires_in: expiresIn,
+      interval: initialInterval,
+      ...(pkce ? { code_verifier: pkce.code_verifier } : {}),
+      async pollForToken(signal?: AbortSignal): Promise<OAuthTokenResult> {
+        const combinedSignal = signal
+          ? AbortSignal.any([cancelController.signal, signal])
+          : cancelController.signal;
+        let currentIntervalSec = initialInterval;
+
+        while (true) {
+          if (combinedSignal.aborted) {
+            throw new QuizsError('CANCELLED', 'OAuth device code flow cancelled', 5);
+          }
+          if (nowFn() >= deadlineMs) {
+            throw new QuizsError('TIMEOUT', 'OAuth device code expired before authorization completed', 4);
+          }
+
+          const pollParams = new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+            device_code: deviceCode,
+            client_id: cfg.clientId,
+          });
+          if (cfg.clientSecret) {
+            pollParams.set('client_secret', cfg.clientSecret);
+          }
+          if (pkce) {
+            pollParams.set('code_verifier', pkce.code_verifier);
+          }
+
+          let pollRes: Response;
+          try {
+            pollRes = await fetchWithBackoff(
+              cfg.tokenUrl,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/x-www-form-urlencoded',
+                  Accept: 'application/json',
+                },
+                body: pollParams.toString(),
+                signal: combinedSignal,
+              },
+              backoffOpts,
+            );
+          } catch (err) {
+            if (combinedSignal.aborted) {
+              throw new QuizsError('CANCELLED', 'OAuth device code flow cancelled', 5);
+            }
+            throw err;
+          }
+
+          let json: Record<string, unknown> = {};
+          try {
+            json = (await pollRes.json()) as Record<string, unknown>;
+          } catch {
+            if (!pollRes.ok) {
+              throw new QuizsError('AUTH', `OAuth device token polling failed (HTTP ${pollRes.status})`, 2);
+            }
+          }
+
+          const oauthError = typeof json['error'] === 'string' ? json['error'] : null;
+          if (oauthError === 'authorization_pending') {
+            try {
+              await sleepFn(currentIntervalSec * 1000, combinedSignal);
+            } catch {
+              if (combinedSignal.aborted) {
+                throw new QuizsError('CANCELLED', 'OAuth device code flow cancelled', 5);
+              }
+              throw new QuizsError('CANCELLED', 'OAuth device code polling interrupted', 5);
+            }
+            continue;
+          }
+          if (oauthError === 'slow_down') {
+            const serverInterval =
+              typeof json['interval'] === 'number' && Number.isFinite(json['interval'])
+                ? json['interval']
+                : 0;
+            currentIntervalSec = Math.max(currentIntervalSec + 5, serverInterval);
+            try {
+              await sleepFn(currentIntervalSec * 1000, combinedSignal);
+            } catch {
+              if (combinedSignal.aborted) {
+                throw new QuizsError('CANCELLED', 'OAuth device code flow cancelled', 5);
+              }
+              throw new QuizsError('CANCELLED', 'OAuth device code polling interrupted', 5);
+            }
+            continue;
+          }
+          if (oauthError === 'expired_token') {
+            throw new QuizsError('TIMEOUT', 'OAuth device code expired', 4);
+          }
+          if (oauthError === 'access_denied') {
+            throw new QuizsError('AUTH', 'OAuth device authorization denied by user', 2);
+          }
+          if (oauthError !== null) {
+            throw new QuizsError('AUTH', `OAuth device token polling failed: ${oauthError}`, 2);
+          }
+
+          if (!pollRes.ok) {
+            throw new QuizsError('AUTH', `OAuth device token polling failed (HTTP ${pollRes.status})`, 2);
+          }
+
+          const accessToken = typeof json['access_token'] === 'string' ? json['access_token'] : '';
+          if (!accessToken) {
+            throw new QuizsError('AUTH', 'OAuth device token response missing access_token', 2);
+          }
+          const expiresSec = typeof json['expires_in'] === 'number' ? json['expires_in'] : undefined;
+          const expiresAt = expiresSec
+            ? new Date(nowFn() + expiresSec * 1000).toISOString()
+            : parseJwtExpiry(accessToken);
+          const resourceUrl =
+            typeof json['resource_url'] === 'string' && json['resource_url'].trim().length > 0
+              ? json['resource_url'].trim()
+              : undefined;
+          return {
+            access_token: accessToken,
+            ...(typeof json['refresh_token'] === 'string' && json['refresh_token'].length > 0
+              ? { refresh_token: json['refresh_token'] }
+              : {}),
+            token_type: typeof json['token_type'] === 'string' ? json['token_type'] : 'Bearer',
+            ...(expiresAt ? { expires_at: expiresAt } : {}),
+            scopes:
+              typeof json['scope'] === 'string'
+                ? json['scope'].split(/[\s,]+/).filter(Boolean)
+                : [...cfg.scopes],
+            plan_tier: cfg.defaultPlanTier,
+            ...(resourceUrl ? { resource_url: resourceUrl } : {}),
+          };
+        }
+      },
+      cancel(): void {
+        if (!cancelController.signal.aborted) {
+          cancelController.abort();
+        }
+      },
     };
   }
 
   async refreshToken(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     refresh_token: string;
   }): Promise<OAuthTokenResult> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertAccountProvider(input.provider);
+    if (isApiKeyAccountProvider(provider)) {
+      throw new QuizsError('AUTH', 'API key accounts do not use OAuth refresh tokens', 2);
+    }
+    const oauthProvider = provider as OAuthAccountProviderId;
     validateAccountId(input.account_id);
     validateSecret(input.refresh_token);
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(oauthProvider);
+
+    const refreshParams = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: input.refresh_token,
+      client_id: cfg.clientId,
+    });
+    if (cfg.clientSecret) {
+      refreshParams.set('client_secret', cfg.clientSecret);
+    }
 
     const body =
-      provider === 'claude-sub'
+      oauthProvider === 'claude-sub'
         ? JSON.stringify({
             grant_type: 'refresh_token',
             refresh_token: input.refresh_token,
             client_id: cfg.clientId,
           })
-        : new URLSearchParams({
-            grant_type: 'refresh_token',
-            refresh_token: input.refresh_token,
-            client_id: cfg.clientId,
-          }).toString();
+        : refreshParams.toString();
 
     const response = await fetchWithBackoff(
       cfg.tokenUrl,
@@ -683,7 +1154,7 @@ export class DefaultOAuthDriver implements OAuthDriver {
         method: 'POST',
         headers: {
           'Content-Type':
-            provider === 'claude-sub' ? 'application/json' : 'application/x-www-form-urlencoded',
+            oauthProvider === 'claude-sub' ? 'application/json' : 'application/x-www-form-urlencoded',
           Accept: 'application/json',
         },
         body,
@@ -702,6 +1173,10 @@ export class DefaultOAuthDriver implements OAuthDriver {
     const expiresAt = expiresIn
       ? new Date(Date.now() + expiresIn * 1000).toISOString()
       : parseJwtExpiry(accessToken);
+    const resourceUrl =
+      typeof json['resource_url'] === 'string' && json['resource_url'].trim().length > 0
+        ? json['resource_url'].trim()
+        : undefined;
     return {
       access_token: accessToken,
       refresh_token:
@@ -711,27 +1186,54 @@ export class DefaultOAuthDriver implements OAuthDriver {
       token_type: typeof json['token_type'] === 'string' ? json['token_type'] : 'Bearer',
       ...(expiresAt ? { expires_at: expiresAt } : {}),
       plan_tier: cfg.defaultPlanTier,
+      ...(resourceUrl ? { resource_url: resourceUrl } : {}),
     };
   }
 
   async fetchUsage(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     access_token: string;
   }): Promise<UsageSnapshot> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertAccountProvider(input.provider);
     validateAccountId(input.account_id);
     validateSecret(input.access_token);
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const nowIso = new Date().toISOString();
+    const descriptor = getAccountProvider(provider);
+    if (!descriptor?.supportsUsage || descriptor.category === 'api_key') {
+      return {
+        checked_at: nowIso,
+        status: 'unsupported',
+        note: `Usage quota lookup is not supported for ${provider}`,
+      };
+    }
+    const oauthProvider = provider as OAuthAccountProviderId;
+    const cfg = getProviderOAuthConfig(oauthProvider);
+    if (!cfg.usageUrl) {
+      return {
+        checked_at: nowIso,
+        status: 'unsupported',
+        note: `Usage quota endpoint is not available for ${provider}`,
+      };
+    }
+
+    const isGoogleQuota = oauthProvider === 'gemini-oauth' || oauthProvider === 'antigravity-oauth';
     const headers: Record<string, string> = {
       Authorization: `Bearer ${input.access_token}`,
       Accept: 'application/json',
-      ...(provider === 'claude-sub' ? { 'anthropic-beta': 'oauth-2025-04-20' } : {}),
+      ...(oauthProvider === 'claude-sub' ? { 'anthropic-beta': 'oauth-2025-04-20' } : {}),
+      ...(oauthProvider === 'copilot-oauth'
+        ? {
+            'Editor-Version': 'vscode/1.99.0',
+            'Editor-Plugin-Version': 'copilot-chat/0.26.0',
+            'User-Agent': 'GitHubCopilotChat/0.26.0',
+          }
+        : {}),
+      ...(isGoogleQuota ? { 'Content-Type': 'application/json' } : {}),
     };
-    const nowIso = new Date().toISOString();
     const response = await fetchWithBackoff(
       cfg.usageUrl,
-      { method: 'GET', headers },
+      isGoogleQuota ? { method: 'POST', headers, body: '{}' } : { method: 'GET', headers },
       this.#backoff,
     );
     if (response.status === 401 || response.status === 403) {
@@ -744,7 +1246,7 @@ export class DefaultOAuthDriver implements OAuthDriver {
       return { checked_at: nowIso, status: 'unsupported', note: `HTTP ${response.status}` };
     }
     const json = (await response.json()) as Record<string, unknown>;
-    if (provider === 'claude-sub') {
+    if (oauthProvider === 'claude-sub') {
       const fiveHour = json['five_hour'] as Record<string, unknown> | undefined;
       const sevenDay = json['seven_day'] as Record<string, unknown> | undefined;
       const util5h = typeof fiveHour?.['utilization'] === 'number' ? fiveHour['utilization'] : undefined;
@@ -755,6 +1257,47 @@ export class DefaultOAuthDriver implements OAuthDriver {
         ...(util5h !== undefined ? { window_5h_remaining_pct: Math.max(0, Math.min(100, 100 - util5h)) } : {}),
         ...(util7d !== undefined ? { window_7d_remaining_pct: Math.max(0, Math.min(100, 100 - util7d)) } : {}),
         ...(resetAt ? { reset_at: resetAt } : {}),
+        status: 'ok',
+      };
+    }
+    if (oauthProvider === 'copilot-oauth') {
+      const snapshots = json['quota_snapshots'] as Record<string, unknown> | undefined;
+      const premium = snapshots?.['premium_interactions'] as Record<string, unknown> | undefined;
+      const chat = snapshots?.['chat'] as Record<string, unknown> | undefined;
+      const pct =
+        typeof premium?.['percent_remaining'] === 'number'
+          ? premium['percent_remaining']
+          : typeof chat?.['percent_remaining'] === 'number'
+            ? chat['percent_remaining']
+            : undefined;
+      const resetAt =
+        typeof json['quota_reset_date_utc'] === 'string' ? json['quota_reset_date_utc'] : undefined;
+      return {
+        checked_at: nowIso,
+        ...(pct !== undefined ? { window_7d_remaining_pct: Math.max(0, Math.min(100, pct)) } : {}),
+        ...(resetAt ? { reset_at: resetAt } : {}),
+        status: 'ok',
+      };
+    }
+    if (isGoogleQuota) {
+      const buckets = Array.isArray(json['buckets']) ? json['buckets'] : [];
+      let minRemainingPct: number | undefined;
+      let earliestReset: string | undefined;
+      for (const b of buckets) {
+        if (!b || typeof b !== 'object') continue;
+        const rec = b as Record<string, unknown>;
+        if (typeof rec['remainingFraction'] === 'number') {
+          const pct = Math.max(0, Math.min(100, Math.round(rec['remainingFraction'] * 100)));
+          minRemainingPct = minRemainingPct === undefined ? pct : Math.min(minRemainingPct, pct);
+        }
+        if (typeof rec['resetTime'] === 'string' && (!earliestReset || rec['resetTime'] < earliestReset)) {
+          earliestReset = rec['resetTime'];
+        }
+      }
+      return {
+        checked_at: nowIso,
+        ...(minRemainingPct !== undefined ? { window_5h_remaining_pct: minRemainingPct } : {}),
+        ...(earliestReset ? { reset_at: earliestReset } : {}),
         status: 'ok',
       };
     }
@@ -774,14 +1317,14 @@ export class DefaultOAuthDriver implements OAuthDriver {
   }
 
   async importSetupToken(input: {
-    provider: Tier1AccountProviderId;
+    provider: AccountProviderId;
     account_id: string;
     token: string;
   }): Promise<OAuthTokenResult> {
-    const provider = assertTier1Provider(input.provider);
+    const provider = assertOAuthProvider(input.provider);
     validateAccountId(input.account_id);
     validateSecret(input.token);
-    const cfg = PROVIDER_OAUTH_CONFIGS[provider];
+    const cfg = getProviderOAuthConfig(provider);
     const exp = parseJwtExpiry(input.token);
     return {
       access_token: input.token,
@@ -789,6 +1332,29 @@ export class DefaultOAuthDriver implements OAuthDriver {
       ...(exp ? { expires_at: exp } : {}),
       scopes: ['setup_token'],
       plan_tier: cfg.defaultPlanTier,
+    };
+  }
+
+  async importApiKey(input: {
+    provider: AccountProviderId;
+    account_id: string;
+    apiKey: string;
+  }): Promise<OAuthTokenResult> {
+    const provider = assertAccountProvider(input.provider);
+    if (!isApiKeyAccountProvider(provider)) {
+      throw new QuizsError(
+        'USAGE',
+        `Provider "${provider}" does not accept API key login; use OAuth or setup token mode`,
+        2,
+      );
+    }
+    validateAccountId(input.account_id);
+    validateSecret(input.apiKey);
+    return {
+      access_token: input.apiKey,
+      token_type: 'Bearer',
+      scopes: ['api_key'],
+      plan_tier: 'api',
     };
   }
 }
@@ -804,19 +1370,30 @@ export function createOAuthDriver(env: NodeJS.ProcessEnv = process.env): OAuthDr
 export async function loginAccount(input: {
   provider: string;
   accountId: string;
-  mode?: 'pkce' | 'token' | undefined;
+  mode?: 'pkce' | 'device_code' | 'token' | 'api_key' | undefined;
   token?: string | undefined;
+  apiKey?: string | undefined;
   code?: string | undefined;
   label?: string | undefined;
   noBrowser?: boolean | undefined;
   port?: number | undefined;
+  signal?: AbortSignal | undefined;
   store?: AccountStore | undefined;
   driver?: OAuthDriver | undefined;
   guard?: SecretGuard | undefined;
   onAuthorizeUrl?: ((url: string) => void | Promise<void>) | undefined;
+  onDeviceCode?:
+    | ((info: {
+        user_code: string;
+        verification_uri: string;
+        verification_uri_complete?: string | undefined;
+        expires_in: number;
+        interval: number;
+      }) => void | Promise<void>)
+    | undefined;
   onRiskWarning?: ((warning: string) => void | Promise<void>) | undefined;
 }): Promise<AccountSummary> {
-  const provider = assertTier1Provider(input.provider);
+  const provider = assertAccountProvider(input.provider);
   const accountId = validateAccountId(input.accountId);
   const descriptor = getAccountProvider(provider);
   if (descriptor?.riskTier === 'subscription_oauth_unofficial' && input.onRiskWarning) {
@@ -825,10 +1402,49 @@ export async function loginAccount(input: {
   const store = input.store ?? new AccountStore();
   const driver = input.driver ?? createOAuthDriver();
   const guard = input.guard ?? new SecretGuard();
-  const mode = input.mode ?? (input.token ? 'token' : 'pkce');
+
+  let mode: 'pkce' | 'device_code' | 'token' | 'api_key';
+  if (descriptor?.category === 'api_key') {
+    if (input.mode === 'pkce' || input.mode === 'device_code') {
+      throw new QuizsError(
+        'USAGE',
+        `Provider "${provider}" is an API key provider and does not support "${input.mode}" mode`,
+        2,
+      );
+    }
+    mode = 'api_key';
+  } else {
+    if (input.mode === 'api_key') {
+      throw new QuizsError(
+        'USAGE',
+        `Provider "${provider}" is a subscription OAuth provider and does not support "api_key" mode`,
+        2,
+      );
+    }
+    if (input.mode) {
+      mode = input.mode;
+    } else if (input.token) {
+      mode = 'token';
+    } else if (descriptor?.authModes[0] === 'device_code') {
+      mode = 'device_code';
+    } else {
+      mode = 'pkce';
+    }
+  }
 
   let tokenResult: OAuthTokenResult;
-  if (mode === 'token') {
+  if (mode === 'api_key') {
+    const rawApiKey = input.apiKey ?? input.token;
+    if (!rawApiKey) {
+      throw new QuizsError('USAGE', 'API key mode requires an apiKey value', 2);
+    }
+    guard.register(rawApiKey);
+    tokenResult = await driver.importApiKey({
+      provider,
+      account_id: accountId,
+      apiKey: rawApiKey,
+    });
+  } else if (mode === 'token') {
     if (!input.token) {
       throw new QuizsError('USAGE', 'Setup token mode requires a token value', 2);
     }
@@ -838,6 +1454,27 @@ export async function loginAccount(input: {
       account_id: accountId,
       token: input.token,
     });
+  } else if (mode === 'device_code') {
+    const session = await driver.startDeviceCode({
+      provider,
+      account_id: accountId,
+    });
+    try {
+      if (input.onDeviceCode) {
+        await input.onDeviceCode({
+          user_code: session.user_code,
+          verification_uri: session.verification_uri,
+          ...(session.verification_uri_complete
+            ? { verification_uri_complete: session.verification_uri_complete }
+            : {}),
+          expires_in: session.expires_in,
+          interval: session.interval,
+        });
+      }
+      tokenResult = await session.pollForToken(input.signal);
+    } finally {
+      session.cancel();
+    }
   } else {
     const session = await driver.startPkceLoopback({
       provider,
@@ -877,12 +1514,21 @@ export async function loginAccount(input: {
   guard.register(tokenResult.access_token);
   if (tokenResult.refresh_token) guard.register(tokenResult.refresh_token);
 
+  const authMode: AuthMode =
+    mode === 'api_key'
+      ? 'api_key'
+      : mode === 'token'
+        ? 'setup_token'
+        : mode === 'device_code'
+          ? 'device_code'
+          : 'oauth_pkce';
+
   const nowIso = new Date().toISOString();
   const existing = await store.get(accountId);
   const record: AccountRecord = {
     account_id: accountId,
     provider,
-    auth_mode: mode === 'token' ? 'setup_token' : 'oauth_pkce',
+    auth_mode: authMode,
     ...(input.label ?? tokenResult.label ?? existing?.label
       ? { label: input.label ?? tokenResult.label ?? existing?.label }
       : {}),
@@ -903,6 +1549,8 @@ export async function loginAccount(input: {
     token_type: tokenResult.token_type,
     ...(tokenResult.expires_at ? { expires_at: tokenResult.expires_at } : {}),
     ...(mode === 'token' ? { setup_token: tokenResult.access_token } : {}),
+    ...(mode === 'api_key' ? { api_key: tokenResult.access_token } : {}),
+    ...(tokenResult.resource_url ? { resource_url: tokenResult.resource_url } : {}),
   };
 
   await store.upsert(record, secretPayload);
@@ -925,11 +1573,16 @@ export async function refreshAccount(input: {
   if (!existing) {
     throw new QuizsError('CREDENTIAL_MISSING', `Account "${accountId}" not found`, 2);
   }
-  const provider = assertTier1Provider(existing.provider);
+  const provider = assertAccountProvider(existing.provider);
+  if (isApiKeyAccountProvider(provider) || existing.auth_mode === 'api_key') {
+    throw new QuizsError('AUTH', 'API key accounts do not use OAuth refresh tokens', 2);
+  }
 
   let refreshed: OAuthTokenResult | undefined;
   let missingRefresh = false;
+  let existingResourceUrl: string | undefined;
   await store.useSecret(accountId, guard, async (secret) => {
+    existingResourceUrl = secret.resource_url;
     if (!secret.refresh_token) {
       missingRefresh = true;
       return;
@@ -959,11 +1612,13 @@ export async function refreshAccount(input: {
     ...(refreshed.expires_at ? { expires_at: refreshed.expires_at } : {}),
     ...(refreshed.scopes ? { scopes: refreshed.scopes } : {}),
   };
+  const resourceUrl = refreshed.resource_url ?? existingResourceUrl;
   const nextSecret: AccountSecretPayload = {
     access_token: refreshed.access_token,
     ...(refreshed.refresh_token ? { refresh_token: refreshed.refresh_token } : {}),
     token_type: refreshed.token_type,
     ...(refreshed.expires_at ? { expires_at: refreshed.expires_at } : {}),
+    ...(resourceUrl ? { resource_url: resourceUrl } : {}),
   };
   await store.upsert(updatedRecord, nextSecret);
   return (await store.getWithStatus(accountId))!;
@@ -984,16 +1639,25 @@ export async function fetchAccountUsage(input: {
   if (!existing) {
     throw new QuizsError('CREDENTIAL_MISSING', `Account "${accountId}" not found`, 2);
   }
-  const provider = assertTier1Provider(existing.provider);
+  const provider = assertAccountProvider(existing.provider);
+  const descriptor = getAccountProvider(provider);
 
   let snapshot: UsageSnapshot | undefined;
-  await store.useSecret(accountId, guard, async (secret) => {
-    snapshot = await driver.fetchUsage({
-      provider,
-      account_id: accountId,
-      access_token: secret.access_token,
+  if (!descriptor?.supportsUsage || descriptor.category === 'api_key') {
+    snapshot = {
+      checked_at: new Date().toISOString(),
+      status: 'unsupported',
+      note: `Usage quota lookup is not supported for ${provider}`,
+    };
+  } else {
+    await store.useSecret(accountId, guard, async (secret) => {
+      snapshot = await driver.fetchUsage({
+        provider,
+        account_id: accountId,
+        access_token: secret.access_token,
+      });
     });
-  });
+  }
 
   if (snapshot) {
     await store.updateUsage(accountId, snapshot);

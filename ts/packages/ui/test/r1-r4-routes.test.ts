@@ -71,6 +71,9 @@ function assertNoSecrets(text: string, forbidden: readonly string[], label: stri
   }
   expect(text, `${label} leaked stub_access`).not.toContain("stub_access");
   expect(text, `${label} leaked stub_refresh`).not.toContain("stub_refresh");
+  expect(text, `${label} leaked themis_stub_atok`).not.toContain("themis_stub_atok");
+  expect(text, `${label} leaked themis_stub_rtok`).not.toContain("themis_stub_rtok");
+  expect(text, `${label} leaked stub_dcode_`).not.toContain("stub_dcode_");
   expect(text, `${label} leaked Bearer token`).not.toMatch(/Bearer\s+[A-Za-z0-9._-]{8,}/u);
 }
 
@@ -132,6 +135,9 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
     const configHome = join(tmp, "config-home");
     mkdirSync(configHome, { recursive: true });
     const setupSecret = "sk-ant-oat01-ui-acceptance-setup-token-9876543210";
+    const openaiApiSecret = "sk-proj-ui-acceptance-openai-key-1234567890abcdef";
+    const deepseekApiSecret = "sk-ui-acceptance-deepseek-key-fedcba0987654321";
+    const allSecrets = [setupSecret, openaiApiSecret, deepseekApiSecret];
 
     const env: Record<string, string> = {
       THEMIS_CONFIG_HOME: configHome,
@@ -162,16 +168,22 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
       global_has_customizations: false,
     });
 
-    // 2. /api/v1/accounts/providers: Tier 1 + Tier 2 extensible descriptors
+    // 2. /api/v1/accounts/providers: all 14 providers (6 API key + 8 OAuth/subscription) implemented
     const provRes = await getJson(svc.port, cookie, "/api/v1/accounts/providers");
     expect(provRes.status).toBe(200);
     assertEnvelopeShape(provRes.body, "accounts providers");
     const provData = provRes.body["data"] as { stub_enabled: boolean; providers: Array<{ id: string; tier1Implemented: boolean }> };
     expect(provData.stub_enabled).toBe(true);
+    expect(provData.providers).toHaveLength(14);
+    expect(provData.providers.every((p) => p.tier1Implemented === true)).toBe(true);
     expect(provData.providers.find((p) => p.id === "claude-sub")?.tier1Implemented).toBe(true);
     expect(provData.providers.find((p) => p.id === "codex-sub")?.tier1Implemented).toBe(true);
-    expect(provData.providers.some((p) => p.id === "gemini-oauth" && !p.tier1Implemented)).toBe(true);
-    expect(provData.providers.some((p) => p.id === "openai-api" && !p.tier1Implemented)).toBe(true);
+    expect(provData.providers.find((p) => p.id === "gemini-oauth")?.tier1Implemented).toBe(true);
+    expect(provData.providers.find((p) => p.id === "copilot-oauth")?.tier1Implemented).toBe(true);
+    expect(provData.providers.find((p) => p.id === "qwen-oauth")?.tier1Implemented).toBe(true);
+    expect(provData.providers.find((p) => p.id === "antigravity-oauth")?.tier1Implemented).toBe(true);
+    expect(provData.providers.find((p) => p.id === "openai-api")?.tier1Implemented).toBe(true);
+    expect(provData.providers.find((p) => p.id === "deepseek-api")?.tier1Implemented).toBe(true);
 
     // 3. /api/v1/accounts initially empty
     const list0 = await getJson(svc.port, cookie, "/api/v1/accounts");
@@ -272,9 +284,187 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
     expect(pkceCancel.status).toBe(200);
     expect((pkceCancel.body["data"] as { state: string }).state).toBe("cancelled");
 
+    // 4c. API key login (openai-api explicit mode + deepseek-api smart default mode) & rejection on /login/start
+    const apiStartReject = await postJson(svc.port, cookie, "/api/v1/accounts/login/start", {
+      provider: "openai-api",
+      account_id: "ui-openai-bad",
+    });
+    expect(apiStartReject.status).toBe(400);
+    expect(JSON.stringify(apiStartReject.body["messages"])).toContain("该提供方仅支持 API Key");
+
+    const loginOpenAi = await postJson(svc.port, cookie, "/api/v1/accounts/login", {
+      provider: "openai-api",
+      account_id: "ui-openai-key",
+      mode: "api_key",
+      api_key: openaiApiSecret,
+      label: "UI OpenAI Key",
+    });
+    expect(loginOpenAi.status).toBe(200);
+    assertEnvelopeShape(loginOpenAi.body, "login openai-api api_key");
+    assertNoSecrets(loginOpenAi.raw, allSecrets, "login openai-api api_key");
+    const openAiAcct = (loginOpenAi.body["data"] as { account: Record<string, unknown> }).account;
+    expect(openAiAcct["account_id"]).toBe("ui-openai-key");
+    expect(openAiAcct["provider"]).toBe("openai-api");
+    expect(openAiAcct["auth_mode"]).toBe("api_key");
+    expect(openAiAcct["has_secret"]).toBe(true);
+    expect(openAiAcct["has_refresh_token"]).toBe(false);
+
+    const loginDeepSeek = await postJson(svc.port, cookie, "/api/v1/accounts/login", {
+      provider: "deepseek-api",
+      account_id: "ui-deepseek-key",
+      api_key: deepseekApiSecret,
+      label: "UI DeepSeek Key",
+    });
+    expect(loginDeepSeek.status).toBe(200);
+    assertEnvelopeShape(loginDeepSeek.body, "login deepseek-api api_key default mode");
+    assertNoSecrets(loginDeepSeek.raw, allSecrets, "login deepseek-api api_key default mode");
+    const deepSeekAcct = (loginDeepSeek.body["data"] as { account: Record<string, unknown> }).account;
+    expect(deepSeekAcct["account_id"]).toBe("ui-deepseek-key");
+    expect(deepSeekAcct["provider"]).toBe("deepseek-api");
+    expect(deepSeekAcct["auth_mode"]).toBe("api_key");
+    expect(deepSeekAcct["has_secret"]).toBe(true);
+    expect(deepSeekAcct["has_refresh_token"]).toBe(false);
+
+    // 4d. Non-blocking 2-phase Device Code login: copilot-oauth (default device_code) & qwen-oauth (explicit device_code)
+    const pollUntilCompleted = async (sessionId: string, label: string): Promise<Record<string, unknown>> => {
+      const deadline = Date.now() + 5000;
+      let last: Record<string, unknown> = {};
+      while (Date.now() < deadline) {
+        const st = await getJson(svc.port, cookie, `/api/v1/accounts/login/${sessionId}`);
+        expect(st.status, `${label} poll status`).toBe(200);
+        assertEnvelopeShape(st.body, `${label} poll`);
+        assertNoSecrets(st.raw, allSecrets, `${label} poll`);
+        expect(st.raw).not.toContain("code_verifier");
+        last = st.body["data"] as Record<string, unknown>;
+        if (last["state"] === "completed") return last;
+        if (last["state"] === "failed" || last["state"] === "expired" || last["state"] === "cancelled") {
+          throw new Error(`${label} ended in state=${String(last["state"])}: ${String(last["error"] ?? "")}`);
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`${label} did not complete in time; last=${JSON.stringify(last)}`);
+    };
+
+    for (const { provider, accountId, explicitMode } of [
+      { provider: "copilot-oauth", accountId: "ui-copilot-dev", explicitMode: false },
+      { provider: "qwen-oauth", accountId: "ui-qwen-dev", explicitMode: true },
+    ]) {
+      const devStart = await postJson(svc.port, cookie, "/api/v1/accounts/login/start", {
+        provider,
+        account_id: accountId,
+        ...(explicitMode ? { mode: "device_code" } : {}),
+        label: `UI ${provider} Device`,
+      });
+      expect(devStart.status, `${provider} device start`).toBe(200);
+      assertEnvelopeShape(devStart.body, `${provider} device start`);
+      assertNoSecrets(devStart.raw, allSecrets, `${provider} device start`);
+      expect(devStart.raw).not.toContain("code_verifier");
+      const devData = devStart.body["data"] as {
+        session_id: string;
+        flow: string;
+        authorize_url: string;
+        redirect_uri: string | null;
+        verification_uri: string;
+        verification_uri_complete: string | null;
+        user_code: string;
+        interval: number;
+        expires_in: number;
+        provider: string;
+        account_id: string;
+        state: string;
+      };
+      expect(devData.session_id).toHaveLength(43);
+      expect(devData.flow).toBe("device_code");
+      expect(devData.state).toBe("pending");
+      expect(devData.provider).toBe(provider);
+      expect(devData.account_id).toBe(accountId);
+      expect(devData.redirect_uri).toBeNull();
+      expect(devData.user_code).toBe("STUB-1234");
+      expect(devData.verification_uri).toMatch(/^https:\/\//u);
+      expect(devData.verification_uri_complete).toMatch(/^https:\/\//u);
+      expect(devData.authorize_url).toBe(devData.verification_uri_complete);
+      expect(typeof devData.interval).toBe("number");
+      expect(typeof devData.expires_in).toBe("number");
+
+      // /complete is rejected with 409 for device_code sessions
+      const devCompleteReject = await postJson(svc.port, cookie, `/api/v1/accounts/login/${devData.session_id}/complete`, {
+        code: "unused",
+      });
+      expect(devCompleteReject.status).toBe(409);
+
+      const devDone = await pollUntilCompleted(devData.session_id, `${provider} device`);
+      expect(devDone["flow"]).toBe("device_code");
+      expect(devDone["user_code"]).toBe("STUB-1234");
+      const devAcct = devDone["account"] as Record<string, unknown>;
+      expect(devAcct["account_id"]).toBe(accountId);
+      expect(devAcct["provider"]).toBe(provider);
+      expect(devAcct["auth_mode"]).toBe("device_code");
+      expect(devAcct["has_secret"]).toBe(true);
+      expect(devAcct["has_refresh_token"]).toBe(true);
+    }
+
+    // 4e. Non-blocking 2-phase PKCE login with gemini-oauth & antigravity-oauth
+    for (const { provider, accountId } of [
+      { provider: "gemini-oauth", accountId: "ui-gemini-pkce" },
+      { provider: "antigravity-oauth", accountId: "ui-antigravity-pkce" },
+    ]) {
+      const pStart = await postJson(svc.port, cookie, "/api/v1/accounts/login/start", {
+        provider,
+        account_id: accountId,
+        mode: "pkce",
+        label: `UI ${provider} PKCE`,
+      });
+      expect(pStart.status, `${provider} pkce start`).toBe(200);
+      assertEnvelopeShape(pStart.body, `${provider} pkce start`);
+      assertNoSecrets(pStart.raw, allSecrets, `${provider} pkce start`);
+      expect(pStart.raw).not.toContain("code_verifier");
+      const pStartData = pStart.body["data"] as {
+        session_id: string;
+        flow: string;
+        authorize_url: string;
+        redirect_uri: string;
+        provider: string;
+        account_id: string;
+        state: string;
+      };
+      expect(pStartData.flow).toBe("pkce");
+      expect(pStartData.state).toBe("pending");
+      expect(pStartData.provider).toBe(provider);
+      expect(pStartData.redirect_uri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/u);
+      const pState = new URL(pStartData.authorize_url).searchParams.get("state") ?? "";
+      expect(pState.length).toBeGreaterThan(0);
+
+      const pComplete = await postJson(svc.port, cookie, `/api/v1/accounts/login/${pStartData.session_id}/complete`, {
+        code: `${pStartData.redirect_uri}?code=stub_code_${provider}&state=${encodeURIComponent(pState)}`,
+      });
+      expect(pComplete.status, `${provider} pkce complete`).toBe(200);
+      assertEnvelopeShape(pComplete.body, `${provider} pkce complete`);
+      assertNoSecrets(pComplete.raw, allSecrets, `${provider} pkce complete`);
+      expect(pComplete.raw).not.toContain("code_verifier");
+      const pCompleteData = pComplete.body["data"] as { state: string; flow: string; account: Record<string, unknown> };
+      expect(pCompleteData.state).toBe("completed");
+      expect(pCompleteData.flow).toBe("pkce");
+      expect(pCompleteData.account["account_id"]).toBe(accountId);
+      expect(pCompleteData.account["provider"]).toBe(provider);
+      expect(pCompleteData.account["auth_mode"]).toBe("oauth_pkce");
+      expect(pCompleteData.account["has_secret"]).toBe(true);
+    }
+
+    // Verify GET /api/v1/accounts lists API key, Device Code, and PKCE accounts cleanly without leaking secrets
+    const listAll = await getJson(svc.port, cookie, "/api/v1/accounts");
+    expect(listAll.status).toBe(200);
+    assertNoSecrets(listAll.raw, allSecrets, "accounts list all");
+    const listedAccounts = (listAll.body["data"] as { accounts: Array<Record<string, unknown>> }).accounts;
+    expect(listedAccounts.find((a) => a["account_id"] === "ui-openai-key")?.["auth_mode"]).toBe("api_key");
+    expect(listedAccounts.find((a) => a["account_id"] === "ui-deepseek-key")?.["auth_mode"]).toBe("api_key");
+    expect(listedAccounts.find((a) => a["account_id"] === "ui-copilot-dev")?.["auth_mode"]).toBe("device_code");
+    expect(listedAccounts.find((a) => a["account_id"] === "ui-qwen-dev")?.["auth_mode"]).toBe("device_code");
+    expect(listedAccounts.find((a) => a["account_id"] === "ui-gemini-pkce")?.["auth_mode"]).toBe("oauth_pkce");
+    expect(listedAccounts.find((a) => a["account_id"] === "ui-antigravity-pkce")?.["auth_mode"]).toBe("oauth_pkce");
+
     // Verify accounts/index.json has zero secrets
     const indexRaw = readFileSync(join(configHome, "accounts", "index.json"), "utf8");
-    assertNoSecrets(indexRaw, [setupSecret], "accounts/index.json");
+    assertNoSecrets(indexRaw, allSecrets, "accounts/index.json");
 
     // 5. /api/v1/accounts/usage & /api/v1/accounts/refresh
     const usageRes = await postJson(svc.port, cookie, "/api/v1/accounts/usage", { account_id: "ui-claude-pkce" });

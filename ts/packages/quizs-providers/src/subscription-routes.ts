@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { createParser } from 'eventsource-parser';
 import {
+  isAccountProviderId,
+  isApiKeyAccountProvider,
+  type AccountProviderId,
+} from '@themis/quizs-auth/account-registry';
+import {
   AccountStore,
   accountCredentialRef,
   type AccountSecretPayload,
@@ -30,13 +35,19 @@ import { retryAt } from './http-transport.ts';
 import type { LivePlan } from './live-plan.ts';
 import { freezeJson, validatePrepared } from './prepared.ts';
 
-export type SubscriptionProviderId = 'claude-sub' | 'codex-sub';
+export type SubscriptionProviderId = AccountProviderId;
+
+export type SubscriptionProtocol =
+  | 'anthropic.messages.v1'
+  | 'codex.responses.v1'
+  | 'openai.chat.v1'
+  | 'gemini.codeassist.v1';
 
 export interface SubscriptionRouteSpec {
   readonly provider: SubscriptionProviderId;
   readonly profileId: SubscriptionProviderId;
   readonly endpoint: string;
-  readonly protocol: 'anthropic.messages.v1' | 'codex.responses.v1';
+  readonly protocol: SubscriptionProtocol;
   readonly concurrencyScope: string;
   readonly defaultModels: readonly string[];
   readonly thinking: readonly Thinking[];
@@ -44,6 +55,18 @@ export interface SubscriptionRouteSpec {
   readonly outputLimitTokens: number;
   readonly defaultConcurrencyLimit: number;
   readonly defaultQueueTimeoutMs: number;
+}
+
+function stripEndpointQuery(raw: string | undefined): string | undefined {
+  if (!raw || raw.trim().length === 0) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return raw.trim();
+  }
 }
 
 export const SUBSCRIPTION_ROUTES: Readonly<Record<SubscriptionProviderId, SubscriptionRouteSpec>> = Object.freeze({
@@ -80,10 +103,177 @@ export const SUBSCRIPTION_ROUTES: Readonly<Record<SubscriptionProviderId, Subscr
     defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
     defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
   }),
+  'gemini-oauth': Object.freeze({
+    provider: 'gemini-oauth',
+    profileId: 'gemini-oauth',
+    endpoint:
+      stripEndpointQuery(process.env['THEMIS_GEMINI_ENDPOINT']) ||
+      'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent',
+    protocol: 'gemini.codeassist.v1',
+    concurrencyScope: 'gemini-oauth:account-authority',
+    defaultModels: Object.freeze(['gemini-2.5-pro', 'gemini-2.5-flash']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 1_000_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'copilot-oauth': Object.freeze({
+    provider: 'copilot-oauth',
+    profileId: 'copilot-oauth',
+    endpoint: 'https://api.githubcopilot.com/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'copilot-oauth:account-authority',
+    defaultModels: Object.freeze(['gpt-4o', 'claude-sonnet-4', 'gpt-5']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high'] as const),
+    contextLimitTokens: 128_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'openai-api': Object.freeze({
+    provider: 'openai-api',
+    profileId: 'openai-api',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'openai-api:account-authority',
+    defaultModels: Object.freeze(['gpt-5', 'o3', 'gpt-4o', 'gpt-4.1']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 200_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'anthropic-api': Object.freeze({
+    provider: 'anthropic-api',
+    profileId: 'anthropic-api',
+    endpoint: 'https://api.anthropic.com/v1/messages',
+    protocol: 'anthropic.messages.v1',
+    concurrencyScope: 'anthropic-api:account-authority',
+    defaultModels: Object.freeze([
+      'claude-sonnet-4-20250514',
+      'claude-opus-4-20250514',
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4',
+      'claude-opus-4',
+      'claude-haiku-4',
+    ]),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 200_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'deepseek-api': Object.freeze({
+    provider: 'deepseek-api',
+    profileId: 'deepseek-api',
+    endpoint: 'https://api.deepseek.com/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'deepseek-api:account-authority',
+    defaultModels: Object.freeze(['deepseek-flash', 'deepseek-reasoner', 'deepseek-chat']),
+    thinking: Object.freeze(['off', 'low', 'high'] as const),
+    contextLimitTokens: 128_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'stepfun-api': Object.freeze({
+    provider: 'stepfun-api',
+    profileId: 'stepfun-api',
+    endpoint: 'https://api.stepfun.com/step_plan/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'stepfun-api:account-authority',
+    defaultModels: Object.freeze(['step-5']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high'] as const),
+    contextLimitTokens: 1_000_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'minimax-api': Object.freeze({
+    provider: 'minimax-api',
+    profileId: 'minimax-api',
+    endpoint: 'https://api.minimax.cn/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'minimax-api:account-authority',
+    defaultModels: Object.freeze(['MiniMax-M3.1-Flash']),
+    thinking: Object.freeze(['off', 'high', 'max'] as const),
+    contextLimitTokens: 1_000_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'glm-api': Object.freeze({
+    provider: 'glm-api',
+    profileId: 'glm-api',
+    endpoint: 'https://open.bigmodel.cn/api/coding/paas/v4/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'glm-api:account-authority',
+    defaultModels: Object.freeze(['glm-5.4']),
+    thinking: Object.freeze(['off', 'high'] as const),
+    contextLimitTokens: 128_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'qwen-oauth': Object.freeze({
+    provider: 'qwen-oauth',
+    profileId: 'qwen-oauth',
+    endpoint: 'https://portal.qwen.ai/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'qwen-oauth:account-authority',
+    defaultModels: Object.freeze(['qwen3-coder-plus', 'qwen3-max']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high'] as const),
+    contextLimitTokens: 128_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'cursor-sub': Object.freeze({
+    provider: 'cursor-sub',
+    profileId: 'cursor-sub',
+    endpoint: process.env['THEMIS_CURSOR_ENDPOINT'] || 'https://api2.cursor.sh/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'cursor-sub:account-authority',
+    defaultModels: Object.freeze(['claude-sonnet-4', 'gpt-5']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 200_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'windsurf-sub': Object.freeze({
+    provider: 'windsurf-sub',
+    profileId: 'windsurf-sub',
+    endpoint: process.env['THEMIS_WINDSURF_ENDPOINT'] || 'https://server.codeium.com/v1/chat/completions',
+    protocol: 'openai.chat.v1',
+    concurrencyScope: 'windsurf-sub:account-authority',
+    defaultModels: Object.freeze(['claude-sonnet-4', 'gpt-5']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 200_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
+  'antigravity-oauth': Object.freeze({
+    provider: 'antigravity-oauth',
+    profileId: 'antigravity-oauth',
+    endpoint:
+      stripEndpointQuery(process.env['THEMIS_ANTIGRAVITY_ENDPOINT']) ||
+      'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:streamGenerateContent',
+    protocol: 'gemini.codeassist.v1',
+    concurrencyScope: 'antigravity-oauth:account-authority',
+    defaultModels: Object.freeze(['gemini-2.5-pro', 'gemini-2.5-flash', 'claude-sonnet-4']),
+    thinking: Object.freeze(['off', 'low', 'medium', 'high', 'max'] as const),
+    contextLimitTokens: 1_000_000,
+    outputLimitTokens: 64_000,
+    defaultConcurrencyLimit: DEFAULT_SUBSCRIPTION_CONCURRENCY,
+    defaultQueueTimeoutMs: DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS,
+  }),
 });
 
 export function isSubscriptionProviderId(id: string): id is SubscriptionProviderId {
-  return id === 'claude-sub' || id === 'codex-sub';
+  return isAccountProviderId(id);
 }
 
 export function getSubscriptionRoute(id: string): SubscriptionRouteSpec | undefined {
@@ -91,8 +281,9 @@ export function getSubscriptionRoute(id: string): SubscriptionRouteSpec | undefi
 }
 
 export function subscriptionRouteByEndpoint(endpoint: string): SubscriptionRouteSpec | undefined {
+  const normalized = stripEndpointQuery(endpoint) ?? endpoint;
   for (const route of Object.values(SUBSCRIPTION_ROUTES)) {
-    if (route.endpoint === endpoint) return route;
+    if (route.endpoint === endpoint || route.endpoint === normalized) return route;
   }
   return undefined;
 }
@@ -103,7 +294,96 @@ export function isKnownSubscriptionModel(model: string): boolean {
   for (const route of Object.values(SUBSCRIPTION_ROUTES)) {
     if (route.defaultModels.includes(trimmed)) return true;
   }
-  return /^(?:claude-|gpt-|codex|o[134])/i.test(trimmed);
+  return /^(?:claude-|gpt-|codex|o[134]|gemini-|qwen|deepseek-|step-|minimax-|glm-)/i.test(trimmed);
+}
+
+export function normalizeQwenResourceEndpoint(resourceUrl: string): string {
+  const trimmed = resourceUrl.trim();
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  const path = parsed.pathname.replace(/\/+$/, '');
+  if (path.endsWith('/chat/completions')) {
+    parsed.pathname = path;
+  } else if (path.endsWith('/v1')) {
+    parsed.pathname = `${path}/chat/completions`;
+  } else {
+    parsed.pathname = `${path}/v1/chat/completions`;
+  }
+  return parsed.href;
+}
+
+function normalizeCopilotApiEndpoint(apiBase: string): string {
+  const trimmed = apiBase.trim();
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  const path = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = path.endsWith('/chat/completions') ? path : `${path}/chat/completions`;
+  return parsed.href;
+}
+
+export interface CopilotSessionResult {
+  readonly token: string;
+  readonly endpoint: string;
+  readonly expires_at?: number | undefined;
+}
+
+export async function copilotSessionExchange(options: {
+  githubToken: string;
+  tokenExchangeUrl?: string | undefined;
+  fetchImpl?: typeof fetch | undefined;
+  signal?: AbortSignal | undefined;
+}): Promise<CopilotSessionResult> {
+  validateSecret(options.githubToken);
+  const exchangeUrl = options.tokenExchangeUrl ?? 'https://api.github.com/copilot_internal/v2/token';
+  const fetchFn = options.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchFn(exchangeUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `token ${options.githubToken}`,
+        Accept: 'application/json',
+        'Editor-Version': 'vscode/1.99.0',
+        'Editor-Plugin-Version': 'copilot-chat/0.26.0',
+        'User-Agent': 'GitHubCopilotChat/0.26.0',
+      },
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw new ProviderFailure('CANCELLED', 'Copilot session exchange cancelled', 5, 'not_sent');
+    }
+    throw new ProviderFailure(
+      'UPSTREAM_CONNECTION',
+      err instanceof Error ? err.message : 'Copilot session exchange connection failed',
+      4,
+      'not_sent',
+    );
+  }
+  if (!res.ok) {
+    throw new ProviderFailure(
+      res.status === 401 || res.status === 403 ? 'AUTH' : 'UPSTREAM',
+      `Copilot session token exchange failed (HTTP ${res.status})`,
+      res.status === 401 || res.status === 403 ? 2 : 4,
+      'not_sent',
+    );
+  }
+  const json = (await res.json()) as Record<string, unknown>;
+  const token = typeof json['token'] === 'string' ? json['token'].trim() : '';
+  if (!token) {
+    throw new ProviderFailure('AUTH', 'Copilot session exchange response missing token', 2, 'not_sent');
+  }
+  const endpoints = json['endpoints'] as Record<string, unknown> | undefined;
+  const rawApi = typeof endpoints?.['api'] === 'string' ? endpoints['api'].trim() : '';
+  const endpoint = rawApi
+    ? normalizeCopilotApiEndpoint(rawApi)
+    : SUBSCRIPTION_ROUTES['copilot-oauth'].endpoint;
+  const expiresAt = typeof json['expires_at'] === 'number' ? json['expires_at'] : undefined;
+  return {
+    token,
+    endpoint,
+    ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+  };
 }
 
 export function makeSubscriptionProfile(options: {
@@ -299,6 +579,127 @@ function prepareCodexBody(input: ProviderInput): JsonObject {
   };
 }
 
+export function prepareOpenAiChatBody(input: ProviderInput, maxOutputTokens = 16384): JsonObject {
+  const messages: JsonObject[] = [{ role: 'system', content: input.system }];
+  for (const msg of input.messages) {
+    if (msg.role === 'user') {
+      messages.push({ role: 'user', content: msg.content });
+    } else if (msg.role === 'tool') {
+      messages.push({
+        role: 'tool',
+        tool_call_id: msg.call_id ?? '',
+        content: msg.content,
+      });
+    } else if (msg.role === 'assistant') {
+      const toolCalls = (msg.tool_calls ?? []).map((tc) => ({
+        id: tc.id,
+        type: 'function',
+        function: { name: tc.name, arguments: tc.arguments },
+      }));
+      messages.push({
+        role: 'assistant',
+        content: msg.content || (toolCalls.length > 0 ? null : ''),
+        ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+      });
+    }
+  }
+  const effort =
+    input.thinking === 'off'
+      ? undefined
+      : input.thinking === 'max' || input.thinking === 'xhigh'
+        ? 'high'
+        : input.thinking;
+  return {
+    model: input.model,
+    messages,
+    stream: true,
+    stream_options: { include_usage: true },
+    max_tokens: maxOutputTokens,
+    ...(effort ? { reasoning_effort: effort } : {}),
+    ...(input.tools.length > 0
+      ? {
+          tools: input.tools.map((t) => ({
+            type: 'function',
+            function: {
+              name: t.name,
+              description: t.description,
+              parameters: t.schema,
+            },
+          })),
+        }
+      : {}),
+  };
+}
+
+export function prepareGeminiCodeAssistBody(input: ProviderInput, maxOutputTokens = 16384): JsonObject {
+  const callNamesById = new Map<string, string>();
+  const contents: JsonObject[] = [];
+  for (const msg of input.messages) {
+    if (msg.role === 'user') {
+      contents.push({ role: 'user', parts: [{ text: msg.content }] });
+    } else if (msg.role === 'assistant') {
+      const parts: JsonObject[] = [];
+      if (msg.content) parts.push({ text: msg.content });
+      for (const tc of msg.tool_calls ?? []) {
+        callNamesById.set(tc.id, tc.name);
+        let parsedArgs: unknown = {};
+        try {
+          parsedArgs = parseJson(tc.arguments || '{}');
+        } catch {
+          parsedArgs = { raw: tc.arguments };
+        }
+        parts.push({
+          functionCall: {
+            ...(tc.id ? { id: tc.id } : {}),
+            name: tc.name,
+            args: parsedArgs,
+          },
+        });
+      }
+      contents.push({ role: 'model', parts: parts.length > 0 ? parts : [{ text: '' }] });
+    } else if (msg.role === 'tool') {
+      const fnName = (msg.call_id ? callNamesById.get(msg.call_id) : undefined) ?? msg.call_id ?? 'tool';
+      contents.push({
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              ...(msg.call_id ? { id: msg.call_id } : {}),
+              name: fnName,
+              response: { output: msg.content },
+            },
+          },
+        ],
+      });
+    }
+  }
+  const budget = THINKING_BUDGETS[input.thinking] ?? 0;
+  return {
+    model: input.model,
+    request: {
+      systemInstruction: { role: 'user', parts: [{ text: input.system }] },
+      contents,
+      generationConfig: {
+        maxOutputTokens,
+        ...(budget > 0 ? { thinkingConfig: { thinkingBudget: Math.min(budget, maxOutputTokens - 1) } } : {}),
+      },
+      ...(input.tools.length > 0
+        ? {
+            tools: [
+              {
+                functionDeclarations: input.tools.map((t) => ({
+                  name: t.name,
+                  description: t.description,
+                  parameters: t.schema,
+                })),
+              },
+            ],
+          }
+        : {}),
+    },
+  };
+}
+
 export function prepareSubscriptionRequest(
   provider: SubscriptionProviderId,
   input: ProviderInput,
@@ -308,10 +709,23 @@ export function prepareSubscriptionRequest(
   if (!Number.isSafeInteger(input.output_limit_bytes) || input.output_limit_bytes < 1) {
     throw new QuizsError('USAGE', 'Response byte limit must be a positive integer', 2);
   }
-  const native =
-    provider === 'claude-sub'
-      ? prepareClaudeBody(input, maxOutputTokens)
-      : prepareCodexBody(input);
+  const route = SUBSCRIPTION_ROUTES[provider];
+  let native: JsonObject;
+  switch (route.protocol) {
+    case 'anthropic.messages.v1':
+      native = prepareClaudeBody(input, maxOutputTokens);
+      break;
+    case 'codex.responses.v1':
+      native = prepareCodexBody(input);
+      break;
+    case 'gemini.codeassist.v1':
+      native = prepareGeminiCodeAssistBody(input, maxOutputTokens);
+      break;
+    case 'openai.chat.v1':
+    default:
+      native = prepareOpenAiChatBody(input, maxOutputTokens);
+      break;
+  }
   const body = canonicalJson(native);
   const bytes = Buffer.from(body, 'utf8');
   const hash = byteDigest(bytes);
@@ -643,6 +1057,282 @@ export function parseCodexResponsesSse(rawText: string, defaultModel: string): P
   };
 }
 
+export function parseOpenAiChatSse(rawText: string, defaultModel: string): ProviderResponse {
+  let model: string | null = defaultModel;
+  let responseId = 'chatcmpl_sub';
+  const texts: string[] = [];
+  const toolCallsMap = new Map<number, { id: string; name: string; args: string[] }>();
+  let totalInput: number | null = null;
+  let outputTokens: number | null = null;
+  let cacheRead: number | null = null;
+  let reasoningTokens: number | null = null;
+  let sawDone = false;
+  let finishReason: string | null = null;
+  let explicitIncomplete = false;
+  let streamError: string | null = null;
+
+  const parser = createParser({
+    onEvent(ev) {
+      if (!ev.data) return;
+      if (ev.data === '[DONE]') {
+        sawDone = true;
+        return;
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (parsed['error']) {
+        const err = parsed['error'] as Record<string, unknown> | string;
+        streamError =
+          typeof err === 'string'
+            ? err
+            : typeof err['message'] === 'string'
+              ? err['message']
+              : 'OpenAI chat stream error';
+        return;
+      }
+      if (typeof parsed['id'] === 'string' && parsed['id'].length > 0) responseId = parsed['id'];
+      if (typeof parsed['model'] === 'string' && parsed['model'].length > 0) model = parsed['model'];
+
+      if (Array.isArray(parsed['choices']) && parsed['choices'].length > 0) {
+        const choice = parsed['choices'][0] as Record<string, unknown>;
+        const delta =
+          (choice['delta'] as Record<string, unknown> | undefined) ??
+          (choice['message'] as Record<string, unknown> | undefined);
+        if (typeof delta?.['content'] === 'string') {
+          texts.push(delta['content']);
+        }
+        if (Array.isArray(delta?.['tool_calls'])) {
+          for (const tc of delta['tool_calls']) {
+            if (!tc || typeof tc !== 'object') continue;
+            const rec = tc as Record<string, unknown>;
+            const idx = typeof rec['index'] === 'number' ? rec['index'] : toolCallsMap.size;
+            let entry = toolCallsMap.get(idx);
+            if (!entry) {
+              entry = {
+                id: typeof rec['id'] === 'string' && rec['id'].length > 0 ? rec['id'] : `call_${idx}`,
+                name: '',
+                args: [],
+              };
+              toolCallsMap.set(idx, entry);
+            } else if (typeof rec['id'] === 'string' && rec['id'].length > 0) {
+              entry.id = rec['id'];
+            }
+            const fn = rec['function'] as Record<string, unknown> | undefined;
+            if (typeof fn?.['name'] === 'string') entry.name += fn['name'];
+            if (typeof fn?.['arguments'] === 'string') entry.args.push(fn['arguments']);
+          }
+        }
+        if (typeof choice['finish_reason'] === 'string' && choice['finish_reason'].length > 0) {
+          finishReason = choice['finish_reason'];
+          if (finishReason === 'length') {
+            explicitIncomplete = true;
+          }
+        }
+      }
+
+      const u = parsed['usage'] as Record<string, unknown> | undefined;
+      if (u) {
+        if (typeof u['prompt_tokens'] === 'number') totalInput = u['prompt_tokens'];
+        if (typeof u['completion_tokens'] === 'number') outputTokens = u['completion_tokens'];
+        const promptDetails = u['prompt_tokens_details'] as Record<string, unknown> | undefined;
+        if (typeof promptDetails?.['cached_tokens'] === 'number') {
+          cacheRead = promptDetails['cached_tokens'];
+        } else if (typeof u['prompt_cache_hit_tokens'] === 'number') {
+          cacheRead = u['prompt_cache_hit_tokens'];
+        }
+        const compDetails = u['completion_tokens_details'] as Record<string, unknown> | undefined;
+        if (typeof compDetails?.['reasoning_tokens'] === 'number') {
+          reasoningTokens = compDetails['reasoning_tokens'];
+        }
+      }
+    },
+  });
+  parser.feed(rawText);
+
+  if (streamError !== null) {
+    throw new ProviderFailure('UPSTREAM', streamError, 4, 'unknown');
+  }
+
+  const toolCalls: ToolCall[] = [];
+  for (const [, entry] of [...toolCallsMap.entries()].sort((a, b) => a[0] - b[0])) {
+    if (entry.name) {
+      toolCalls.push({
+        id: entry.id,
+        name: entry.name,
+        arguments: entry.args.join('') || '{}',
+      });
+    }
+  }
+
+  const usage: UsageObservation[] =
+    totalInput !== null || outputTokens !== null
+      ? [
+          {
+            observation_id: digest('openai-chat-usage', {
+              responseId,
+              totalInput,
+              outputTokens,
+              cacheRead,
+              reasoningTokens,
+            }),
+            counter_epoch: responseId,
+            mode: 'final',
+            total_input: totalInput,
+            cache_read: cacheRead,
+            cache_write: null,
+            output: outputTokens,
+            reasoning: reasoningTokens,
+            cost_microusd: null,
+          },
+        ]
+      : [];
+
+  return {
+    model,
+    thinking: null,
+    text: texts.join(''),
+    tool_calls: toolCalls,
+    usage,
+    complete: !explicitIncomplete && (finishReason !== null || sawDone || texts.length > 0 || toolCalls.length > 0),
+  };
+}
+
+export function parseGeminiCodeAssistSse(rawText: string, defaultModel: string): ProviderResponse {
+  let model: string | null = defaultModel;
+  let responseId = 'gemini_sub';
+  const texts: string[] = [];
+  const toolCalls: ToolCall[] = [];
+  let totalInput: number | null = null;
+  let outputTokens: number | null = null;
+  let cacheRead: number | null = null;
+  let reasoningTokens: number | null = null;
+  let finishReason: string | null = null;
+  let explicitIncomplete = false;
+  let streamError: string | null = null;
+
+  const parser = createParser({
+    onEvent(ev) {
+      if (!ev.data || ev.data === '[DONE]') return;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (parsed['error']) {
+        const err = parsed['error'] as Record<string, unknown> | string;
+        streamError =
+          typeof err === 'string'
+            ? err
+            : typeof err['message'] === 'string'
+              ? err['message']
+              : 'Gemini stream error';
+        return;
+      }
+      const payload = (
+        parsed['response'] && typeof parsed['response'] === 'object' ? parsed['response'] : parsed
+      ) as Record<string, unknown>;
+      if (payload['error']) {
+        const err = payload['error'] as Record<string, unknown> | string;
+        streamError =
+          typeof err === 'string'
+            ? err
+            : typeof err['message'] === 'string'
+              ? err['message']
+              : 'Gemini stream error';
+        return;
+      }
+      if (typeof payload['responseId'] === 'string' && payload['responseId'].length > 0) {
+        responseId = payload['responseId'];
+      }
+      if (typeof payload['modelVersion'] === 'string' && payload['modelVersion'].length > 0) {
+        model = payload['modelVersion'];
+      }
+
+      const candidates = Array.isArray(payload['candidates']) ? payload['candidates'] : [];
+      if (candidates.length > 0 && candidates[0] && typeof candidates[0] === 'object') {
+        const cand = candidates[0] as Record<string, unknown>;
+        const content = cand['content'] as Record<string, unknown> | undefined;
+        const parts = Array.isArray(content?.['parts']) ? content['parts'] : [];
+        for (const rawPart of parts) {
+          if (!rawPart || typeof rawPart !== 'object') continue;
+          const part = rawPart as Record<string, unknown>;
+          if (typeof part['text'] === 'string' && part['thought'] !== true) {
+            texts.push(part['text']);
+          }
+          if (part['functionCall'] && typeof part['functionCall'] === 'object') {
+            const fc = part['functionCall'] as Record<string, unknown>;
+            const name = typeof fc['name'] === 'string' ? fc['name'] : '';
+            if (name) {
+              const id =
+                typeof fc['id'] === 'string' && fc['id'].length > 0
+                  ? fc['id']
+                  : `gemini_call_${toolCalls.length + 1}`;
+              const args = fc['args'] !== undefined ? JSON.stringify(fc['args']) : '{}';
+              toolCalls.push({ id, name, arguments: args });
+            }
+          }
+        }
+        if (typeof cand['finishReason'] === 'string' && cand['finishReason'].length > 0) {
+          finishReason = cand['finishReason'];
+          if (finishReason === 'MAX_TOKENS') {
+            explicitIncomplete = true;
+          }
+        }
+      }
+
+      const um = payload['usageMetadata'] as Record<string, unknown> | undefined;
+      if (um) {
+        if (typeof um['promptTokenCount'] === 'number') totalInput = um['promptTokenCount'];
+        if (typeof um['candidatesTokenCount'] === 'number') outputTokens = um['candidatesTokenCount'];
+        if (typeof um['cachedContentTokenCount'] === 'number') cacheRead = um['cachedContentTokenCount'];
+        if (typeof um['thoughtsTokenCount'] === 'number') reasoningTokens = um['thoughtsTokenCount'];
+      }
+    },
+  });
+  parser.feed(rawText);
+
+  if (streamError !== null) {
+    throw new ProviderFailure('UPSTREAM', streamError, 4, 'unknown');
+  }
+
+  const usage: UsageObservation[] =
+    totalInput !== null || outputTokens !== null
+      ? [
+          {
+            observation_id: digest('gemini-codeassist-usage', {
+              responseId,
+              totalInput,
+              outputTokens,
+              cacheRead,
+              reasoningTokens,
+            }),
+            counter_epoch: responseId,
+            mode: 'final',
+            total_input: totalInput,
+            cache_read: cacheRead,
+            cache_write: null,
+            output: outputTokens,
+            reasoning: reasoningTokens,
+            cost_microusd: null,
+          },
+        ]
+      : [];
+
+  return {
+    model,
+    thinking: null,
+    text: texts.join(''),
+    tool_calls: toolCalls,
+    usage,
+    complete: !explicitIncomplete && (finishReason !== null || texts.length > 0 || toolCalls.length > 0),
+  };
+}
+
 function validateSubscriptionEndpoint(endpoint: string, allowLoopback: boolean): string {
   let url: URL;
   try {
@@ -674,21 +1364,71 @@ export async function postSubscriptionSse(
     throw new ProviderFailure('CANCELLED', 'Request cancelled before dispatch', 5, 'not_sent');
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${input.access_token}`,
-    'Content-Type': 'application/json; charset=utf-8',
-    Accept: 'text/event-stream',
-    ...(input.provider === 'claude-sub'
-      ? {
-          'anthropic-version': '2023-06-01',
-          'anthropic-beta': 'oauth-2025-04-20',
-        }
-      : {}),
-  };
+  const route = SUBSCRIPTION_ROUTES[input.provider];
+  let effectiveToken = input.access_token;
+  let effectiveTarget = target;
+
+  if (
+    input.provider === 'copilot-oauth' &&
+    !allowLoopback &&
+    /^(?:gho_|ghu_)/i.test(effectiveToken)
+  ) {
+    const exchanged = await copilotSessionExchange({
+      githubToken: effectiveToken,
+      signal: input.signal,
+    });
+    input.guard.register(exchanged.token);
+    effectiveToken = exchanged.token;
+    if (effectiveTarget === route.endpoint) {
+      effectiveTarget = validateSubscriptionEndpoint(exchanged.endpoint, allowLoopback);
+    }
+  }
+
+  let fetchTarget = effectiveTarget;
+  if (route.protocol === 'gemini.codeassist.v1') {
+    const parsedTarget = new URL(effectiveTarget);
+    if (!parsedTarget.searchParams.has('alt')) {
+      parsedTarget.searchParams.set('alt', 'sse');
+    }
+    fetchTarget = parsedTarget.href;
+  }
+
+  let headers: Record<string, string>;
+  if (input.provider === 'anthropic-api') {
+    headers = {
+      'x-api-key': effectiveToken,
+      'anthropic-version': '2023-06-01',
+      'Content-Type': 'application/json; charset=utf-8',
+      Accept: 'text/event-stream',
+    };
+  } else if (input.provider === 'claude-sub') {
+    headers = {
+      Authorization: `Bearer ${effectiveToken}`,
+      'Content-Type': 'application/json; charset=utf-8',
+      Accept: 'text/event-stream',
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'oauth-2025-04-20',
+    };
+  } else if (input.provider === 'copilot-oauth') {
+    headers = {
+      Authorization: `Bearer ${effectiveToken}`,
+      'Content-Type': 'application/json; charset=utf-8',
+      Accept: 'text/event-stream',
+      'Editor-Version': 'vscode/1.99.0',
+      'Editor-Plugin-Version': 'copilot-chat/0.26.0',
+      'Copilot-Integration-Id': 'vscode-chat',
+    };
+  } else {
+    headers = {
+      Authorization: `Bearer ${effectiveToken}`,
+      'Content-Type': 'application/json; charset=utf-8',
+      Accept: 'text/event-stream',
+    };
+  }
 
   let res: Response;
   try {
-    res = await fetch(target, {
+    res = await fetch(fetchTarget, {
       method: 'POST',
       headers,
       body: input.prepared.body,
@@ -718,8 +1458,8 @@ export async function postSubscriptionSse(
   input.guard.assertSafe(rawBytes);
 
   const evidence: TransportEvidence = {
-    transport: target.startsWith('https://') ? 'https_sse' : 'http_sse',
-    endpoint_digest: digest('endpoint', target),
+    transport: effectiveTarget.startsWith('https://') ? 'https_sse' : 'http_sse',
+    endpoint_digest: digest('endpoint', effectiveTarget),
     sent_body_digest: input.prepared.body_digest,
     response_body_digest: createHash('sha256').update(rawBytes).digest('hex'),
     response_bytes: rawBytes.byteLength,
@@ -756,10 +1496,22 @@ export async function postSubscriptionSse(
   }
 
   const text = rawBytes.toString('utf8');
-  const parsed =
-    input.provider === 'claude-sub'
-      ? parseClaudeMessagesSse(text, input.model)
-      : parseCodexResponsesSse(text, input.model);
+  let parsed: ProviderResponse;
+  switch (route.protocol) {
+    case 'anthropic.messages.v1':
+      parsed = parseClaudeMessagesSse(text, input.model);
+      break;
+    case 'codex.responses.v1':
+      parsed = parseCodexResponsesSse(text, input.model);
+      break;
+    case 'gemini.codeassist.v1':
+      parsed = parseGeminiCodeAssistSse(text, input.model);
+      break;
+    case 'openai.chat.v1':
+    default:
+      parsed = parseOpenAiChatSse(text, input.model);
+      break;
+  }
   input.guard.assertSafe(parsed);
   return { ...parsed, transport_evidence: evidence };
 }
@@ -842,9 +1594,11 @@ function parseAccountSecret(raw: string): AccountSecretPayload {
       const accessToken =
         typeof obj['access_token'] === 'string' && obj['access_token'].length > 0
           ? obj['access_token']
-          : typeof obj['setup_token'] === 'string' && obj['setup_token'].length > 0
-            ? obj['setup_token']
-            : null;
+          : typeof obj['api_key'] === 'string' && obj['api_key'].length > 0
+            ? obj['api_key']
+            : typeof obj['setup_token'] === 'string' && obj['setup_token'].length > 0
+              ? obj['setup_token']
+              : null;
       if (accessToken) {
         return {
           access_token: accessToken,
@@ -854,6 +1608,10 @@ function parseAccountSecret(raw: string): AccountSecretPayload {
           token_type: typeof obj['token_type'] === 'string' ? obj['token_type'] : 'Bearer',
           ...(typeof obj['expires_at'] === 'string' ? { expires_at: obj['expires_at'] } : {}),
           ...(typeof obj['setup_token'] === 'string' ? { setup_token: obj['setup_token'] } : {}),
+          ...(typeof obj['api_key'] === 'string' && obj['api_key'].length > 0 ? { api_key: obj['api_key'] } : {}),
+          ...(typeof obj['resource_url'] === 'string' && obj['resource_url'].length > 0
+            ? { resource_url: obj['resource_url'] }
+            : {}),
         };
       }
     } catch {
@@ -943,8 +1701,9 @@ export class SubscriptionProvider implements ProviderAdapter {
     options.guard.register(secretPayload.access_token);
     if (secretPayload.refresh_token) options.guard.register(secretPayload.refresh_token);
     if (secretPayload.setup_token) options.guard.register(secretPayload.setup_token);
+    if (secretPayload.api_key) options.guard.register(secretPayload.api_key);
 
-    if (secretPayload.expires_at && secretPayload.refresh_token) {
+    if (!isApiKeyAccountProvider(options.provider) && secretPayload.expires_at && secretPayload.refresh_token) {
       const expMs = Date.parse(secretPayload.expires_at);
       if (Number.isFinite(expMs) && expMs <= Date.now() + 60_000) {
         const driver = options.oauthDriver ?? createOAuthDriver();
@@ -955,11 +1714,13 @@ export class SubscriptionProvider implements ProviderAdapter {
         });
         options.guard.register(refreshed.access_token);
         if (refreshed.refresh_token) options.guard.register(refreshed.refresh_token);
+        const preservedResourceUrl = refreshed.resource_url ?? secretPayload.resource_url;
         secretPayload = {
           access_token: refreshed.access_token,
           ...(refreshed.refresh_token ? { refresh_token: refreshed.refresh_token } : {}),
           token_type: refreshed.token_type,
           ...(refreshed.expires_at ? { expires_at: refreshed.expires_at } : {}),
+          ...(preservedResourceUrl ? { resource_url: preservedResourceUrl } : {}),
         };
         const existingRecord = await accountStore.get(options.accountId);
         if (existingRecord) {
@@ -987,7 +1748,34 @@ export class SubscriptionProvider implements ProviderAdapter {
       });
 
     const allowLoopback = Boolean(options.loopbackEndpoint);
-    const endpoint = options.loopbackEndpoint ?? options.plan?.endpoint ?? route.endpoint;
+    let endpoint = options.loopbackEndpoint ?? options.plan?.endpoint ?? route.endpoint;
+    if (
+      options.provider === 'qwen-oauth' &&
+      !options.loopbackEndpoint &&
+      !options.plan?.endpoint &&
+      secretPayload.resource_url
+    ) {
+      endpoint = normalizeQwenResourceEndpoint(secretPayload.resource_url);
+    }
+    if (
+      options.provider === 'copilot-oauth' &&
+      !options.loopbackEndpoint &&
+      !options.testMode &&
+      !options.transport &&
+      /^(?:gho_|ghu_)/i.test(secretPayload.access_token)
+    ) {
+      const exchanged = await copilotSessionExchange({
+        githubToken: secretPayload.access_token,
+      });
+      options.guard.register(exchanged.token);
+      secretPayload = {
+        ...secretPayload,
+        access_token: exchanged.token,
+      };
+      if (!options.plan?.endpoint) {
+        endpoint = exchanged.endpoint;
+      }
+    }
     validateSubscriptionEndpoint(endpoint, allowLoopback);
 
     const transport: SubscriptionTransport =

@@ -62,17 +62,39 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
     const env = makeEnv(configHome);
     const setupToken = "sk-ant-oat01-cli-acceptance-setup-token-1234567890";
 
-    // 1. providers
+    // 1. providers (all 14 account providers implemented)
     const prov = runCli(["auth", "providers", "--json"], env, tmp);
     expect(prov.status, prov.stderr).toBe(0);
     const provJson = JSON.parse(prov.stdout) as { ok: boolean; providers: Array<{ id: string; tier1Implemented: boolean }> };
     expect(provJson.ok).toBe(true);
-    expect(provJson.providers.find((p) => p.id === "claude-sub")?.tier1Implemented).toBe(true);
-    expect(provJson.providers.find((p) => p.id === "codex-sub")?.tier1Implemented).toBe(true);
-    expect(provJson.providers.some((p) => p.id === "gemini-oauth" && !p.tier1Implemented)).toBe(true);
-    expect(provJson.providers.some((p) => p.id === "openai-api" && !p.tier1Implemented)).toBe(true);
+    expect(provJson.providers).toHaveLength(14);
+    expect(provJson.providers.every((p) => p.tier1Implemented)).toBe(true);
+    for (const id of [
+      "claude-sub",
+      "codex-sub",
+      "gemini-oauth",
+      "copilot-oauth",
+      "openai-api",
+      "anthropic-api",
+      "deepseek-api",
+      "stepfun-api",
+      "minimax-api",
+      "glm-api",
+      "qwen-oauth",
+      "cursor-sub",
+      "windsurf-sub",
+      "antigravity-oauth",
+    ]) {
+      expect(provJson.providers.some((p) => p.id === id && p.tier1Implemented)).toBe(true);
+    }
 
-    // 2. login (claude-sub PKCE, claude-sub setup-token, codex-sub PKCE)
+    const provText = runCli(["auth", "providers"], env, tmp);
+    expect(provText.status, provText.stderr).toBe(0);
+    expect(provText.stdout).toContain("已接入");
+    expect(provText.stdout).toContain("gemini-oauth");
+    expect(provText.stdout).toContain("openai-api");
+
+    // 2. login (claude-sub PKCE, claude-sub setup-token, codex-sub PKCE, openai-api api_key, copilot-oauth device_code)
     const loginClaude = runCli(["auth", "login", "--provider", "claude-sub", "--account", "cli-claude", "--label", "CLI Claude", "--json"], env, tmp);
     expect(loginClaude.status, loginClaude.stderr).toBe(0);
     expect(loginClaude.stdout).not.toContain("stub_access");
@@ -88,12 +110,69 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
     const loginCodex = runCli(["auth", "login", "--provider", "codex-sub", "--account", "cli-codex", "--json"], env, tmp);
     expect(loginCodex.status, loginCodex.stderr).toBe(0);
 
+    const apiKeySecret = "sk-proj-cli-acceptance-openai-secret-9876543210";
+    const loginOpenAi = runCli(
+      ["auth", "login", "--provider", "openai-api", "--account", "cli-openai", "--mode", "api_key", "--token", apiKeySecret, "--json"],
+      env,
+      tmp,
+    );
+    expect(loginOpenAi.status, loginOpenAi.stderr).toBe(0);
+    const openAiJson = JSON.parse(loginOpenAi.stdout) as { ok: boolean; account: { provider: string; auth_mode: string; status: string } };
+    expect(openAiJson.ok).toBe(true);
+    expect(openAiJson.account.provider).toBe("openai-api");
+    expect(openAiJson.account.auth_mode).toBe("api_key");
+    expect(openAiJson.account.status).toBe("active");
+    expect(loginOpenAi.stdout).not.toContain(apiKeySecret);
+
+    // Smart default mode for api_key provider + --api-key alias
+    const dsKeySecret = "sk-ds-cli-acceptance-secret-1122334455";
+    const loginDeepSeek = runCli(
+      ["auth", "login", "--provider", "deepseek-api", "--account", "cli-deepseek", "--api-key", dsKeySecret, "--json"],
+      env,
+      tmp,
+    );
+    expect(loginDeepSeek.status, loginDeepSeek.stderr).toBe(0);
+    expect(JSON.parse(loginDeepSeek.stdout).account.auth_mode).toBe("api_key");
+    expect(loginDeepSeek.stdout).not.toContain(dsKeySecret);
+
+    // Device code login (copilot-oauth explicit --mode device_code --json and default mode non-JSON stderr instructions)
+    const loginCopilot = runCli(
+      ["auth", "login", "--provider", "copilot-oauth", "--account", "cli-copilot", "--mode", "device_code", "--json"],
+      env,
+      tmp,
+    );
+    expect(loginCopilot.status, loginCopilot.stderr).toBe(0);
+    const copilotJson = JSON.parse(loginCopilot.stdout) as { ok: boolean; account: { provider: string; auth_mode: string; status: string } };
+    expect(copilotJson.ok).toBe(true);
+    expect(copilotJson.account.provider).toBe("copilot-oauth");
+    expect(copilotJson.account.auth_mode).toBe("device_code");
+    expect(copilotJson.account.status).toBe("active");
+
+    const loginCopilotText = runCli(
+      ["auth", "login", "--provider", "copilot-oauth", "--account", "cli-copilot-text"],
+      env,
+      tmp,
+    );
+    expect(loginCopilotText.status, loginCopilotText.stderr).toBe(0);
+    expect(loginCopilotText.stderr).toContain("STUB-1234");
+    expect(loginCopilotText.stderr).toContain("https://stub.themis.local/device/copilot-oauth");
+
     // 3. list, usage, refresh
     const listRes = runCli(["auth", "list", "--json"], env, tmp);
     expect(listRes.status, listRes.stderr).toBe(0);
     const listJson = JSON.parse(listRes.stdout) as { ok: boolean; accounts: Array<{ account_id: string }> };
-    expect(listJson.accounts.map((a) => a.account_id).sort()).toEqual(["cli-claude", "cli-codex", "cli-setup"]);
+    expect(listJson.accounts.map((a) => a.account_id).sort()).toEqual([
+      "cli-claude",
+      "cli-codex",
+      "cli-copilot",
+      "cli-copilot-text",
+      "cli-deepseek",
+      "cli-openai",
+      "cli-setup",
+    ]);
     expect(listRes.stdout).not.toContain(setupToken);
+    expect(listRes.stdout).not.toContain(apiKeySecret);
+    expect(listRes.stdout).not.toContain(dsKeySecret);
 
     const usageRes = runCli(["auth", "usage", "--account", "cli-claude", "--json"], env, tmp);
     expect(usageRes.status, usageRes.stderr).toBe(0);
@@ -108,6 +187,8 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
     // index.json must contain zero secrets
     const indexRaw = readFileSync(join(configHome, "accounts", "index.json"), "utf8");
     expect(indexRaw).not.toContain(setupToken);
+    expect(indexRaw).not.toContain(apiKeySecret);
+    expect(indexRaw).not.toContain(dsKeySecret);
     expect(indexRaw).not.toContain("stub_access");
     expect(indexRaw).not.toContain("stub_refresh");
 

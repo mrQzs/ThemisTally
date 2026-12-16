@@ -93,6 +93,8 @@
 }
 .tt-accounts__head-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--tt-space-2);
 }
 .tt-accounts__hint {
@@ -284,6 +286,24 @@
 .tt-accounts__pkce-copy {
   font: var(--tt-text-caption);
   color: var(--tt-text-2);
+}
+.tt-accounts__device-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tt-space-3);
+  padding: var(--tt-space-3) var(--tt-space-4);
+  border-radius: var(--tt-radius-md);
+  border: 1px solid var(--tt-border-strong);
+  background: var(--tt-surface-2);
+}
+.tt-accounts__device-code-value {
+  font: var(--tt-title-lg);
+  font-family: var(--tt-font-mono);
+  letter-spacing: 0.14em;
+  color: var(--tt-text-1);
+  user-select: all;
 }
 .tt-hub-wf__grid {
   display: grid;

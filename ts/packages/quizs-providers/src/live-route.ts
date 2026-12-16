@@ -11,8 +11,15 @@ import {
   type SubscriptionRouteSpec,
 } from './subscription-routes.ts';
 
+const LEGACY_LIVE_PROTOCOLS = new Set(['stepfun.chat.v1', 'deepseek.chat.v1', 'minimax.chat.v1', 'glm.chat.v1']);
+
 export function isSubscriptionProfile(profile: Partial<ProviderProfile> | undefined | null): boolean {
-  return typeof profile?.id === 'string' && isSubscriptionProviderId(profile.id);
+  if (typeof profile?.id !== 'string' || !isSubscriptionProviderId(profile.id)) return false;
+  if (typeof profile.protocol === 'string' && LEGACY_LIVE_PROTOCOLS.has(profile.protocol)) return false;
+  if (typeof profile.concurrency_scope === 'string' && profile.concurrency_scope.endsWith(':local-authority')) {
+    return false;
+  }
+  return true;
 }
 
 export function isSubscriptionRoute(

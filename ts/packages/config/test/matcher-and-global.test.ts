@@ -971,20 +971,49 @@ describe("IT-05, IT-07, IT-08, IT-09: HUB_TURN_LIMITS, Matcher Closure, Roles-Pr
       expect(rec.candidates).toEqual([]);
     }
 
-    // Seeded capabilities for gpt-4o & qwen3-coder-plus, plus alias resolution in classifyProfilePool
+    // Seeded capabilities for gpt-4o, gpt-4.1, deepseek-chat, qwen3-coder-plus & qwen3-max, plus pool classification
     const gpt4o = lookupModelCapabilities("gpt-4o");
     expect(gpt4o.pattern).toBe("gpt-4o");
     expect(gpt4o.capabilities.code_execution).toBeGreaterThan(6);
+    const gpt41 = lookupModelCapabilities("gpt-4.1");
+    expect(gpt41.pattern).toBe("gpt-4.1");
+    expect(gpt41.capabilities.code_execution).toBeGreaterThan(8);
+    const dsChat = lookupModelCapabilities("deepseek-chat");
+    expect(dsChat.pattern).toBe("deepseek-chat");
+    expect(dsChat.capabilities.code_execution).toBeGreaterThan(8);
     const qwen = lookupModelCapabilities("qwen3-coder-plus");
     expect(qwen.pattern).toBe("qwen3-coder-plus");
     expect(qwen.capabilities.code_execution).toBeGreaterThan(8);
+    const qwenMax = lookupModelCapabilities("qwen3-max");
+    expect(qwenMax.pattern).toBe("qwen3-max");
+    expect(qwenMax.capabilities.architecture_planning).toBeGreaterThan(8);
 
+    // Supported thinking for newly implemented account providers
+    expect(supportedThinkingForCandidate({ provider: "openai-api", model: "gpt-5" })).toEqual(["off", "low", "medium", "high", "max"]);
+    expect(supportedThinkingForCandidate({ provider: "anthropic-api", model: "claude-sonnet-4-20250514" })).toEqual(["off", "low", "medium", "high", "max"]);
+    expect(supportedThinkingForCandidate({ provider: "gemini-oauth", model: "gemini-2.5-pro" })).toEqual(["off", "low", "medium", "high", "max"]);
+    expect(supportedThinkingForCandidate({ provider: "copilot-oauth", model: "gpt-4o" })).toEqual(["off", "low", "medium", "high"]);
+    expect(supportedThinkingForCandidate({ provider: "qwen-oauth", model: "qwen3-coder-plus" })).toEqual(["off", "low", "medium", "high"]);
+    expect(supportedThinkingForCandidate({ provider: "antigravity-oauth", model: "gemini-2.5-pro" })).toEqual(["off", "low", "medium", "high", "max"]);
+
+    // API key providers stay in "api" pool even when bound to an AccountStore account
+    expect(classifyProfilePool({ provider: "openai-api", account: "oa-key" })).toBe("api");
+    expect(classifyProfilePool({ provider: "anthropic-api", account: "anth-key" })).toBe("api");
     expect(classifyProfilePool({ provider: "deepseek-api" })).toBe("api");
+    expect(classifyProfilePool({ provider: "deepseek-api", account: "ds-key" })).toBe("api");
+    expect(classifyProfilePool({ provider: "stepfun-api", account: "sf-key" })).toBe("api");
+    expect(classifyProfilePool({ provider: "minimax-api", account: "mm-key" })).toBe("api");
+    expect(classifyProfilePool({ provider: "glm-api", account: "glm-key" })).toBe("api");
     expect(classifyProfilePool({ provider: "stepfun-cn-step-plan" })).toBe("api");
     expect(classifyProfilePool({ provider: "minimax-m-plan" })).toBe("api");
     expect(classifyProfilePool({ provider: "glm-coding-plan" })).toBe("api");
-    expect(classifyProfilePool({ provider: "qwen-oauth" })).toBe("subscription");
+    // Subscription OAuth providers stay in "subscription" pool
+    expect(classifyProfilePool({ provider: "gemini-oauth" })).toBe("subscription");
     expect(classifyProfilePool({ provider: "copilot-oauth" })).toBe("subscription");
+    expect(classifyProfilePool({ provider: "qwen-oauth" })).toBe("subscription");
+    expect(classifyProfilePool({ provider: "cursor-sub" })).toBe("subscription");
+    expect(classifyProfilePool({ provider: "windsurf-sub" })).toBe("subscription");
+    expect(classifyProfilePool({ provider: "antigravity-oauth" })).toBe("subscription");
   });
 
   test("IT-07: roles-probe validates model_listed & thinking_supported in globalMode and repo subscription mode", () => {
@@ -1084,6 +1113,87 @@ describe("IT-05, IT-07, IT-08, IT-09: HUB_TURN_LIMITS, Matcher Closure, Roles-Pr
       const repoExec = repoJson.roles.find((r) => r.role === "execution")!;
       expect(repoExec.thinking_supported).toBe(false);
       expect(repoExec.problems.some((p) => p.includes("xhigh"))).toBe(true);
+
+      // 4. Global & repo doctor readiness for new API key (openai-api) and OAuth (gemini-oauth) account providers
+      expect(
+        runThemisCli(
+          ["auth", "login", "--provider", "openai-api", "--account", "oa-acct", "--mode", "api_key", "--api-key", "sk-test-openai-probe-1234", "--json"],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["auth", "login", "--provider", "gemini-oauth", "--account", "gem-acct", "--json"], { cwd: nonGitDir, env }).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(
+          [
+            "config",
+            "profile",
+            "add",
+            "oa-prof",
+            "--runtime",
+            "quizs-g",
+            "--model",
+            "openai-api/gpt-5",
+            "--account",
+            "oa-acct",
+            "--thinking",
+            "high",
+            "--global",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["config", "role", "set", "execution", "oa-prof", "--global"], { cwd: nonGitDir, env }).status,
+      ).toBe(0);
+      const docOa = runThemisCli(["config", "doctor", "--global", "--json"], { cwd: nonGitDir, env });
+      expect(docOa.status, docOa.stderr).toBe(0);
+      const oaExec = (JSON.parse(docOa.stdout) as {
+        ready: boolean;
+        roles: Array<{ role: string; model_listed: boolean; thinking_supported: boolean; auth_ready: boolean; account: string; account_status: string }>;
+      }).roles.find((r) => r.role === "execution")!;
+      expect(oaExec.model_listed).toBe(true);
+      expect(oaExec.thinking_supported).toBe(true);
+      expect(oaExec.auth_ready).toBe(true);
+      expect(oaExec.account).toBe("oa-acct");
+      expect(oaExec.account_status).toBe("active");
+
+      expect(
+        runThemisCli(
+          [
+            "--repo",
+            repo,
+            "config",
+            "profile",
+            "add",
+            "gem-prof",
+            "--runtime",
+            "quizs-r",
+            "--model",
+            "gemini-oauth/gemini-2.5-pro",
+            "--account",
+            "gem-acct",
+            "--thinking",
+            "high",
+          ],
+          { cwd: repo, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["--repo", repo, "config", "role", "set", "execution", "gem-prof"], { cwd: repo, env }).status,
+      ).toBe(0);
+      const docGem = runThemisCli(["--repo", repo, "config", "doctor", "--json"], { cwd: repo, env });
+      expect(docGem.status, docGem.stderr).toBe(0);
+      const gemExec = (JSON.parse(docGem.stdout) as {
+        ready: boolean;
+        roles: Array<{ role: string; model_listed: boolean; thinking_supported: boolean; auth_ready: boolean; account: string; account_status: string }>;
+      }).roles.find((r) => r.role === "execution")!;
+      expect(gemExec.model_listed).toBe(true);
+      expect(gemExec.thinking_supported).toBe(true);
+      expect(gemExec.auth_ready).toBe(true);
+      expect(gemExec.account).toBe("gem-acct");
+      expect(gemExec.account_status).toBe("active");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

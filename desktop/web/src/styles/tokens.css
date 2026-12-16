@@ -18,9 +18,9 @@
   --tt-gray-600: #4F596C; --tt-gray-700: #3A4354; --tt-gray-800: #262E3C; --tt-gray-850: #1C2330;
   --tt-gray-900: #141A25; --tt-gray-950: #0C111A;
 
-  /* 3.6 字体：中英文统一等宽 */
-  --tt-font-sans: "TT Sarasa Mono SC", "Sarasa Mono SC", "等距更纱黑体 SC", "Sarasa Term SC", "Maple Mono NF CN", "Cascadia Mono", "Noto Sans Mono CJK SC", monospace;
-  --tt-font-mono: var(--tt-font-sans);
+  /* 3.6 字体：界面正文优先系统清晰无衬线字体（Windows ClearType 友好），代码与等宽内容使用随包等距更纱黑体 SC */
+  --tt-font-sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", "Noto Sans CJK SC", "TT Sarasa Mono SC", system-ui, -apple-system, sans-serif;
+  --tt-font-mono: "TT Sarasa Mono SC", "Sarasa Mono SC", "等距更纱黑体 SC", "Sarasa Term SC", "Maple Mono NF CN", "Cascadia Mono", "Consolas", "Noto Sans Mono CJK SC", monospace;
   --tt-text-caption: 400 12px/16px var(--tt-font-sans);
   --tt-text-caption-strong: 600 12px/16px var(--tt-font-sans);
   --tt-text-sm: 400 13px/20px var(--tt-font-sans);

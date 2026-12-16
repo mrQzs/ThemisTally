@@ -9,13 +9,13 @@ import path from "node:path";
 import { BrokerKernel } from "@themis/broker";
 import type { V2ThinkingLevel } from "@themis/contracts/quizs/v2-launch-manifest";
 import { V2_TOOLS, type V2ToolName } from "@themis/contracts/quizs/v2-tools";
+import { isApiKeyAccountProvider } from "@themis/quizs-auth/account-registry";
 import { AccountStore, computeAccountStatus } from "@themis/quizs-auth/accounts";
 import { CredentialVault } from "@themis/quizs-auth/credentials";
 import { DEFAULT_SUBSCRIPTION_CONCURRENCY, ProviderPermitStore } from "@themis/quizs-base/permits";
 import {
   SUBSCRIPTION_ROUTES,
   type SubscriptionProviderId,
-  isSubscriptionProviderId,
 } from "@themis/quizs-providers/subscription-routes";
 import { utcNow } from "@themis/base/clock";
 import { type PyOut, pyFloatOf, pyGet, pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
@@ -43,7 +43,7 @@ import {
   QUIZS_CERT_MARGIN, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
   QUIZS_TURN_PLAN, buildQuizsProviderBundle, buildQuizsRunnerProfiles, isSubscriptionRouteProvider,
   quizsCacheRoot, quizsLiveFiles, quizsLivePlan, quizsNativeExecutables, quizsWorktreeUnready,
-  resolveQuizsCommand, subscriptionPermitScope,
+  resolveQuizsCommand, resolveSubscriptionRouteProvider, subscriptionPermitScope,
 } from "./quizs.ts";
 import { DispatchError, EXIT_FAIL, EXIT_OK, type Repo, readJsonOr } from "./repo.ts";
 import type { RunContext } from "./run.ts";
@@ -599,8 +599,10 @@ async function subscriptionAccountReadiness(
   model: string,
   mailbox: string,
 ): Promise<{ problems: string[]; status: PyDict }> {
-  const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+  const subProvider: SubscriptionProviderId = resolveSubscriptionRouteProvider(provider);
   const route = SUBSCRIPTION_ROUTES[subProvider];
+  const isApiKey = isApiKeyAccountProvider(subProvider);
+  const acctKind = isApiKey ? "API 账号" : "订阅账号";
   const problems: string[] = [];
   const vault = new CredentialVault();
   const store = new AccountStore({ vault });
@@ -608,9 +610,13 @@ async function subscriptionAccountReadiness(
   const hasSecret = await store.hasSecret(accountId);
   const accountStatus = record ? computeAccountStatus(record, hasSecret) : (hasSecret ? "active" : "missing_secret");
   if (record === null && !hasSecret) {
-    problems.push(`订阅账号 ${accountId} 未登录或未登记（运行 themis auth login）`);
+    problems.push(
+      `${acctKind} ${accountId} 未登录或未登记（运行 themis auth login --provider ${subProvider} --account ${accountId}${isApiKey ? " --mode api_key" : ""}）`,
+    );
   } else if (accountStatus === "missing_secret" || accountStatus === "expired") {
-    problems.push(`订阅账号 ${accountId} 状态不可用（${accountStatus}，运行 themis auth refresh 或重新登录）`);
+    problems.push(
+      `${acctKind} ${accountId} 状态不可用（${accountStatus}，${isApiKey ? `运行 themis auth login --provider ${subProvider} --account ${accountId} --mode api_key` : "运行 themis auth refresh 或重新登录"}）`,
+    );
   }
 
   let permitsDict: PyDict | null = null;
@@ -631,7 +637,7 @@ async function subscriptionAccountReadiness(
 
   const status: PyDict = new Map<string, PyValue>([
     ["schema_version", "quizs.live-status.v1"],
-    ["auth_mode", "subscription"],
+    ["auth_mode", isApiKey ? "api" : "subscription"],
     ["account_id", accountId],
     ["account_status", accountStatus],
     ["state", problems.length === 0 ? "ready" : "invalid"],
@@ -669,7 +675,7 @@ async function quizsPreflight(quizsCmd: readonly string[], workDir: string, exec
   let live: Map<string, string> | null = null;
   let plan: PyDict | null = null;
   if (isSub) {
-    const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+    const subProvider: SubscriptionProviderId = resolveSubscriptionRouteProvider(provider);
     const accountId = account ?? `${subProvider}-default`;
     const subReady = await subscriptionAccountReadiness(subProvider, accountId, model, mailbox);
     problems.push(...subReady.problems);
@@ -734,7 +740,7 @@ export async function quizsReadiness(quizsCmd: readonly string[], executor: PyDi
   const account = executorAccount(executor);
   let status: PyDict | null = null;
   if (isSubscriptionRouteProvider(provider, account)) {
-    const subProvider: SubscriptionProviderId = isSubscriptionProviderId(provider) ? provider : "claude-sub";
+    const subProvider: SubscriptionProviderId = resolveSubscriptionRouteProvider(provider);
     const accountId = account ?? `${subProvider}-default`;
     const subReady = await subscriptionAccountReadiness(subProvider, accountId, model, mailbox);
     problems.push(...subReady.problems);
@@ -770,7 +776,7 @@ function carrierProblems(executor: PyDict): string[] {
   const provider = pyItem(executor, "provider") as string;
   const account = executorAccount(executor);
   if (!isSubscriptionRouteProvider(provider, account) && !Object.hasOwn(QUIZS_PROFILE_IDS, provider)) {
-    problems.push(`Quizs 没有 ${provider} 这条路由（认的是 ${Object.keys(QUIZS_PROFILE_IDS).join("、")} 及 claude-sub、codex-sub）`);
+    problems.push(`Quizs 没有 ${provider} 这条路由（认的是 ${Object.keys(QUIZS_PROFILE_IDS).join("、")} 及全部账号提供方）`);
   }
   const allowedTools = new Set<string>([...QUIZS_WORKTREE_TOOLS, ...V2_TOOLS]);
   const extra = (pyItem(executor, "tools") as string[]).filter((tool) => !allowedTools.has(tool));

@@ -25,12 +25,16 @@ import { V2_NORMALIZED_EXIT_CODES } from '@themis/contracts/quizs/v2-launch-mani
 import { V2_TOOLS } from '@themis/contracts/quizs/v2-tools';
 import {
   ACCOUNT_PROVIDERS,
+  ALL_ACCOUNT_PROVIDER_IDS,
   PROVIDER_ID_ALIASES,
   SUBSCRIPTION_OAUTH_RISK_WARNING,
   TIER1_ACCOUNT_PROVIDERS,
   canonicalRuntimeProviderId,
   getAccountProvider,
   isAccountProviderId,
+  isApiKeyAccountProvider,
+  isImplementedAccountProvider,
+  isOAuthAccountProvider,
   isTier1AccountProvider,
   listAccountProviders,
   resolveAccountProvider,
@@ -202,18 +206,23 @@ describe('M1 Subscription Accounts, PKCE OAuth, Vault & Redaction Acceptance', (
       { id: 'windsurf-sub', category: 'subscription' },
       { id: 'antigravity-oauth', category: 'subscription' },
     ];
+    expect(ALL_ACCOUNT_PROVIDER_IDS).toHaveLength(14);
     for (const item of expectedTier2) {
       expect(isAccountProviderId(item.id)).toBe(true);
       expect(isTier1AccountProvider(item.id)).toBe(false);
+      expect(isImplementedAccountProvider(item.id)).toBe(true);
+      expect(isApiKeyAccountProvider(item.id)).toBe(item.category === 'api_key');
+      expect(isOAuthAccountProvider(item.id)).toBe(item.category === 'subscription');
       const desc = getAccountProvider(item.id);
       expect(desc).toBeDefined();
-      expect(desc!.tier1Implemented).toBe(false);
+      expect(desc!.tier1Implemented).toBe(true);
       expect(desc!.category).toBe(item.category);
       expect(desc!.authModes.length).toBeGreaterThan(0);
       expect(desc!.defaultModels.length).toBeGreaterThan(0);
     }
 
     expect(isAccountProviderId('nonexistent-provider')).toBe(false);
+    expect(isImplementedAccountProvider('nonexistent-provider')).toBe(false);
     expect(getAccountProvider('nonexistent-provider')).toBeUndefined();
 
     // CLI auth providers --json matches catalog
@@ -237,9 +246,9 @@ describe('M1 Subscription Accounts, PKCE OAuth, Vault & Redaction Acceptance', (
         const driver = createOAuthDriver();
         expect(driver).toBeInstanceOf(StubOAuthDriver);
 
-        // Non-Tier-1 provider rejected
+        // Unknown provider rejected
         await expect(
-          loginAccount({ provider: 'gemini-oauth', accountId: 'gem-1' }),
+          loginAccount({ provider: 'nonexistent-provider', accountId: 'bad-1' }),
         ).rejects.toMatchObject({ errorClass: 'UNSUPPORTED_PROVIDER' });
 
         for (const provider of TIER1_ACCOUNT_PROVIDERS) {
@@ -1055,6 +1064,8 @@ describe('M1 Subscription Accounts, PKCE OAuth, Vault & Redaction Acceptance', (
 
 describe('IT-07: Provider Naming Unification, OAuth Risk Warning & Backoff', () => {
   test('PROVIDER_ID_ALIASES and bidirectional provider resolution preserve strict isAccountProviderId', () => {
+    expect(PROVIDER_ID_ALIASES['openai']).toBe('openai-api');
+    expect(PROVIDER_ID_ALIASES['anthropic']).toBe('anthropic-api');
     expect(PROVIDER_ID_ALIASES['deepseek']).toBe('deepseek-api');
     expect(PROVIDER_ID_ALIASES['stepfun']).toBe('stepfun-api');
     expect(PROVIDER_ID_ALIASES['stepfun-cn-step-plan']).toBe('stepfun-api');
@@ -1064,6 +1075,10 @@ describe('IT-07: Provider Naming Unification, OAuth Risk Warning & Backoff', () 
     expect(PROVIDER_ID_ALIASES['glm-coding-plan']).toBe('glm-api');
 
     // Strict canonical check rejects runtime/profile aliases
+    expect(isAccountProviderId('openai-api')).toBe(true);
+    expect(isAccountProviderId('openai')).toBe(false);
+    expect(isAccountProviderId('anthropic-api')).toBe(true);
+    expect(isAccountProviderId('anthropic')).toBe(false);
     expect(isAccountProviderId('deepseek-api')).toBe(true);
     expect(isAccountProviderId('deepseek')).toBe(false);
     expect(isAccountProviderId('stepfun-cn-step-plan')).toBe(false);
@@ -1071,6 +1086,10 @@ describe('IT-07: Provider Naming Unification, OAuth Risk Warning & Backoff', () 
     expect(isAccountProviderId('glm-coding-plan')).toBe(false);
 
     // Alias resolution -> AccountProviderId
+    expect(resolveAccountProviderId('openai')).toBe('openai-api');
+    expect(resolveAccountProviderId('openai-api')).toBe('openai-api');
+    expect(resolveAccountProviderId('anthropic')).toBe('anthropic-api');
+    expect(resolveAccountProviderId('anthropic-api')).toBe('anthropic-api');
     expect(resolveAccountProviderId('deepseek')).toBe('deepseek-api');
     expect(resolveAccountProviderId('deepseek-api')).toBe('deepseek-api');
     expect(resolveAccountProviderId('stepfun')).toBe('stepfun-api');
@@ -1083,6 +1102,10 @@ describe('IT-07: Provider Naming Unification, OAuth Risk Warning & Backoff', () 
     expect(resolveAccountProviderId('nonexistent')).toBeNull();
 
     // Canonical runtime provider ID
+    expect(canonicalRuntimeProviderId('openai-api')).toBe('openai');
+    expect(canonicalRuntimeProviderId('openai')).toBe('openai');
+    expect(canonicalRuntimeProviderId('anthropic-api')).toBe('anthropic');
+    expect(canonicalRuntimeProviderId('anthropic')).toBe('anthropic');
     expect(canonicalRuntimeProviderId('deepseek-api')).toBe('deepseek');
     expect(canonicalRuntimeProviderId('deepseek')).toBe('deepseek');
     expect(canonicalRuntimeProviderId('stepfun-api')).toBe('stepfun');
@@ -1301,6 +1324,314 @@ describe('IT-07: Provider Naming Unification, OAuth Risk Warning & Backoff', () 
       expect(ok.access_token).toBe('atok_retry_ok_123456');
     } finally {
       await session.close();
+    }
+  });
+});
+
+describe('All-14 Account Providers: API Key, Device Code (RFC 8628), and Extended PKCE Flows', () => {
+  test('API key login works for all 6 API key providers, rejects OAuth modes, blocks refresh, and returns unsupported usage', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'themis-all14-apikey-'));
+    try {
+      await withEnv({ THEMIS_OAUTH_STUB: '1', THEMIS_CONFIG_HOME: tmp, THEMIS_VAULT_BACKEND: 'file' }, async () => {
+        const store = new AccountStore({ configHome: tmp });
+        const apiProviders = [
+          'openai-api',
+          'anthropic-api',
+          'deepseek-api',
+          'stepfun-api',
+          'minimax-api',
+          'glm-api',
+        ] as const;
+
+        for (const provider of apiProviders) {
+          const accountId = `${provider}-acct`;
+          const secretKey = `sk_test_${provider.replace('-', '_')}_${randomUUID().replaceAll('-', '')}`;
+          const warnings: string[] = [];
+
+          // Smart default mode resolves to api_key; official_api emits no risk warning
+          const summary = await loginAccount({
+            provider,
+            accountId,
+            apiKey: secretKey,
+            store,
+            onRiskWarning(w) {
+              warnings.push(w);
+            },
+          });
+          expect(warnings).toEqual([]);
+          expect(summary.provider).toBe(provider);
+          expect(summary.auth_mode).toBe('api_key');
+          expect(summary.plan_tier).toBe('api');
+          expect(summary.status).toBe('active');
+
+          // Stored secret preserves api_key and registers with SecretGuard
+          const guard = new SecretGuard();
+          await store.useSecret(accountId, guard, (sec) => {
+            expect(sec.access_token).toBe(secretKey);
+            expect(sec.api_key).toBe(secretKey);
+            expect(() => guard.assertSafe({ leaked: secretKey })).toThrow(QuizsError);
+          });
+
+          // Refresh throws AUTH for API key accounts
+          await expect(refreshAccount({ accountId, store })).rejects.toMatchObject({
+            errorClass: 'AUTH',
+            message: 'API key accounts do not use OAuth refresh tokens',
+          });
+
+          // Usage returns unsupported cleanly without crashing
+          const usageSummary = await fetchAccountUsage({ accountId, store });
+          expect(usageSummary.last_usage?.status).toBe('unsupported');
+          expect(usageSummary.last_usage?.note).toContain(provider);
+
+          // Reject PKCE and device_code modes on API key providers
+          await expect(
+            loginAccount({ provider, accountId, mode: 'pkce', store }),
+          ).rejects.toMatchObject({ errorClass: 'USAGE' });
+          await expect(
+            loginAccount({ provider, accountId, mode: 'device_code', store }),
+          ).rejects.toMatchObject({ errorClass: 'USAGE' });
+        }
+
+        // Subscription providers reject api_key mode
+        await expect(
+          loginAccount({
+            provider: 'claude-sub',
+            accountId: 'bad-apikey-sub',
+            mode: 'api_key',
+            apiKey: 'sk-invalid-for-sub-1234',
+            store,
+          }),
+        ).rejects.toMatchObject({ errorClass: 'USAGE' });
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('Stub device_code login works for copilot-oauth (default), qwen-oauth (persists resource_url), and gemini-oauth', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'themis-all14-device-stub-'));
+    try {
+      await withEnv({ THEMIS_OAUTH_STUB: '1', THEMIS_CONFIG_HOME: tmp, THEMIS_VAULT_BACKEND: 'file' }, async () => {
+        const store = new AccountStore({ configHome: tmp });
+
+        // copilot-oauth defaults to device_code because authModes[0] === 'device_code'
+        const copilotCodes: Array<{ user_code: string; verification_uri: string }> = [];
+        const copilot = await loginAccount({
+          provider: 'copilot-oauth',
+          accountId: 'copilot-main',
+          store,
+          onDeviceCode(info) {
+            copilotCodes.push({ user_code: info.user_code, verification_uri: info.verification_uri });
+          },
+        });
+        expect(copilot.auth_mode).toBe('device_code');
+        expect(copilot.status).toBe('active');
+        expect(copilotCodes).toEqual([
+          { user_code: 'STUB-1234', verification_uri: 'https://stub.themis.local/device/copilot-oauth' },
+        ]);
+        const copilotUsage = await fetchAccountUsage({ accountId: 'copilot-main', store });
+        expect(copilotUsage.last_usage?.status).toBe('stub');
+
+        // qwen-oauth device_code persists resource_url and reports unsupported usage
+        const qwen = await loginAccount({
+          provider: 'qwen-oauth',
+          accountId: 'qwen-dev',
+          mode: 'device_code',
+          store,
+        });
+        expect(qwen.auth_mode).toBe('device_code');
+        await store.useSecret('qwen-dev', new SecretGuard(), (sec) => {
+          expect(sec.access_token).toContain('themis_stub_atok_qwen-oauth_qwen-dev_device_v1');
+          expect(sec.resource_url).toBe('https://portal.qwen.ai/v1');
+        });
+        const qwenUsage = await fetchAccountUsage({ accountId: 'qwen-dev', store });
+        expect(qwenUsage.last_usage?.status).toBe('unsupported');
+
+        // gemini-oauth supports explicit device_code mode as well
+        const gemini = await loginAccount({
+          provider: 'gemini-oauth',
+          accountId: 'gemini-dev',
+          mode: 'device_code',
+          store,
+        });
+        expect(gemini.auth_mode).toBe('device_code');
+        expect(gemini.status).toBe('active');
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('DefaultOAuthDriver RFC 8628 device_code handles authorization_pending -> slow_down (+5s) -> token + Qwen PKCE & resource_url', async () => {
+    const baseNow = Date.UTC(2026, 11, 16, 12, 0, 0);
+    const sleepCalls: number[] = [];
+    const seenRequests: Array<{ url: string; body: string }> = [];
+    const responses = [
+      // 1. Device code initiation
+      new Response(
+        JSON.stringify({
+          device_code: 'dev_code_qwen_1',
+          user_code: 'QWEN-9999',
+          verification_uri: 'https://chat.qwen.ai/activate',
+          verification_uri_complete: 'https://chat.qwen.ai/activate?user_code=QWEN-9999',
+          expires_in: 600,
+          interval: 2,
+        }),
+        { status: 200 },
+      ),
+      // 2. Poll 1: authorization_pending
+      new Response(JSON.stringify({ error: 'authorization_pending' }), { status: 400 }),
+      // 3. Poll 2: slow_down (+5s => 7s)
+      new Response(JSON.stringify({ error: 'slow_down' }), { status: 400 }),
+      // 4. Poll 3: success with resource_url
+      new Response(
+        JSON.stringify({
+          access_token: 'qwen_real_access_tok_123456',
+          refresh_token: 'qwen_real_refresh_tok_123456',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          resource_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        }),
+        { status: 200 },
+      ),
+    ];
+    let idx = 0;
+    const driver = new DefaultOAuthDriver({
+      maxRetries: 0,
+      now: () => baseNow,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        seenRequests.push({ url: String(url), body: String(init?.body ?? '') });
+        return responses[idx++]!;
+      }) as unknown as typeof fetch,
+    });
+
+    const session = await driver.startDeviceCode({ provider: 'qwen-oauth', account_id: 'qwen-real' });
+    expect(session.user_code).toBe('QWEN-9999');
+    expect(session.verification_uri).toBe('https://chat.qwen.ai/activate');
+    expect(session.code_verifier).toBeTruthy();
+    // Qwen device code init carries PKCE S256 code_challenge
+    const initParams = new URLSearchParams(seenRequests[0]!.body);
+    expect(initParams.get('code_challenge_method')).toBe('S256');
+    expect(initParams.get('code_challenge')).toBe(computeCodeChallenge(session.code_verifier!));
+
+    const tok = await session.pollForToken();
+    expect(tok.access_token).toBe('qwen_real_access_tok_123456');
+    expect(tok.refresh_token).toBe('qwen_real_refresh_tok_123456');
+    expect(tok.resource_url).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1');
+    // Interval 2s on pending, then +5s = 7s on slow_down
+    expect(sleepCalls).toEqual([2000, 7000]);
+    // Token poll includes code_verifier
+    const pollParams = new URLSearchParams(seenRequests[1]!.body);
+    expect(pollParams.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:device_code');
+    expect(pollParams.get('code_verifier')).toBe(session.code_verifier!);
+
+    // expired_token, access_denied, and AbortSignal handling
+    const errDriver = new DefaultOAuthDriver({
+      maxRetries: 0,
+      now: () => baseNow,
+      sleep: async (_ms, sig) => {
+        if (sig?.aborted) throw new Error('aborted');
+      },
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            device_code: 'dc_exp',
+            user_code: 'EXP-1',
+            verification_url: 'https://www.google.com/device',
+            expires_in: 600,
+            interval: 1,
+          }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+    const cancelSession = await errDriver.startDeviceCode({ provider: 'gemini-oauth', account_id: 'gem-cancel' });
+    expect(cancelSession.verification_uri).toBe('https://www.google.com/device');
+    cancelSession.cancel();
+    await expect(cancelSession.pollForToken()).rejects.toMatchObject({ errorClass: 'CANCELLED' });
+
+    for (const [oauthErr, expectedClass] of [
+      ['expired_token', 'TIMEOUT'],
+      ['access_denied', 'AUTH'],
+    ] as const) {
+      let step = 0;
+      const d = new DefaultOAuthDriver({
+        maxRetries: 0,
+        now: () => baseNow,
+        fetchImpl: (async () => {
+          if (step++ === 0) {
+            return new Response(
+              JSON.stringify({
+                device_code: 'dc_err',
+                user_code: 'ERR-1',
+                verification_uri: 'https://github.com/login/device',
+                expires_in: 600,
+                interval: 1,
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ error: oauthErr }), { status: 200 });
+        }) as unknown as typeof fetch,
+      });
+      const s = await d.startDeviceCode({ provider: 'copilot-oauth', account_id: 'cop-err' });
+      await expect(s.pollForToken()).rejects.toMatchObject({ errorClass: expectedClass });
+    }
+  });
+
+  test('PKCE loopback works for gemini-oauth, cursor-sub, windsurf-sub, antigravity-oauth + Google authorize params & env clientId', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'themis-all14-pkce-'));
+    try {
+      await withEnv(
+        {
+          THEMIS_OAUTH_STUB: '1',
+          THEMIS_CONFIG_HOME: tmp,
+          THEMIS_VAULT_BACKEND: 'file',
+          THEMIS_GEMINI_OAUTH_CLIENT_ID: 'custom-gemini-client-id',
+        },
+        async () => {
+          const store = new AccountStore({ configHome: tmp });
+          for (const provider of ['gemini-oauth', 'cursor-sub', 'windsurf-sub', 'antigravity-oauth'] as const) {
+            const summary = await loginAccount({
+              provider,
+              accountId: `${provider}-pkce`,
+              store,
+            });
+            expect(summary.provider).toBe(provider);
+            expect(summary.auth_mode).toBe('oauth_pkce');
+            expect(summary.status).toBe('active');
+
+            const usage = await fetchAccountUsage({ accountId: `${provider}-pkce`, store });
+            if (provider === 'gemini-oauth' || provider === 'antigravity-oauth') {
+              expect(usage.last_usage?.status).toBe('stub');
+            } else {
+              expect(usage.last_usage?.status).toBe('unsupported');
+            }
+          }
+
+          // Verify DefaultOAuthDriver builds Google authorize URL with access_type=offline, prompt=consent, and env clientId
+          const realDriver = new DefaultOAuthDriver({ maxRetries: 0 });
+          const gemSession = await realDriver.startPkceLoopback({
+            provider: 'gemini-oauth',
+            account_id: 'gem-url-check',
+            no_browser: true,
+          });
+          try {
+            const url = new URL(gemSession.authorize_url);
+            expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+            expect(url.searchParams.get('client_id')).toBe('custom-gemini-client-id');
+            expect(url.searchParams.get('access_type')).toBe('offline');
+            expect(url.searchParams.get('prompt')).toBe('consent');
+            expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+          } finally {
+            await gemSession.close();
+          }
+        },
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

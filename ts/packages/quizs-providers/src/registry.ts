@@ -1,4 +1,7 @@
-import { canonicalRuntimeProviderId } from '@themis/quizs-auth/account-registry';
+import {
+  canonicalRuntimeProviderId,
+  resolveAccountProviderId,
+} from '@themis/quizs-auth/account-registry';
 import type { ProviderProfile } from '@themis/quizs-contracts/provider';
 import { makeStepFunProfile } from './stepfun.ts';
 import { makeDeepSeekProfile } from './deepseek.ts';
@@ -51,6 +54,10 @@ export function listSubscriptionProviders() {
   }));
 }
 
+export function listAccountRouteProviders() {
+  return listSubscriptionProviders();
+}
+
 export function listAllProviders() {
   return {
     api_providers: listProviders(),
@@ -59,6 +66,7 @@ export function listAllProviders() {
 }
 
 export function isKnownProviderId(id: string): boolean {
+  if (resolveAccountProviderId(id) !== null) return true;
   const canonical = canonicalRuntimeProviderId(id);
   if (isSubscriptionProviderId(canonical)) return true;
   return listProviders().some((p) => p.provider === canonical || p.id === id || p.id === canonical);

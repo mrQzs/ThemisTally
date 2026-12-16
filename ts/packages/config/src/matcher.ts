@@ -1,5 +1,9 @@
 import type { PyDict, PyKey, PyValue } from "@themis/base/pyjson";
-import { canonicalRuntimeProviderId, resolveAccountProvider } from "@themis/quizs-auth/account-registry";
+import {
+  canonicalRuntimeProviderId,
+  resolveAccountProvider,
+  resolveAccountProviderId,
+} from "@themis/quizs-auth/account-registry";
 import { listProviders, listSubscriptionProviders } from "@themis/quizs-providers/registry";
 import { ADAPTERS, HUB_POSTS, HUB_POST_ADAPTERS, ROLES, adapterOf, entries } from "./roles-check.ts";
 
@@ -199,12 +203,15 @@ const SEEDED_CAPABILITIES: readonly SeededCapabilityRule[] = [
   { pattern: "gpt-5-codex", pool: "subscription", vector: vec(8.7, 8.8, 9.6, 7.2, 8.8) },
   { pattern: "codex", pool: "subscription", vector: vec(8.7, 8.8, 9.6, 7.2, 8.8) },
   { pattern: "gpt-5", pool: "subscription", vector: vec(9.2, 9.0, 8.8, 6.8, 9.0) },
+  { pattern: "gpt-4.1", pool: "api", vector: vec(8.4, 8.4, 8.9, 8.1, 9.2) },
   { pattern: "gpt-4o", pool: "subscription", vector: vec(8.2, 8.1, 8.3, 8.5, 8.2) },
   { pattern: "o3", pool: "subscription", vector: vec(9.5, 9.4, 8.4, 4.2, 8.5) },
   { pattern: "gemini-2.5-pro", pool: "subscription", vector: vec(8.7, 8.4, 8.5, 7.0, 9.8) },
   { pattern: "gemini-2.5-flash", pool: "subscription", vector: vec(6.8, 6.9, 7.2, 9.4, 8.8) },
   { pattern: "qwen3-coder-plus", pool: "subscription", vector: vec(7.9, 8.0, 8.9, 8.4, 8.6) },
+  { pattern: "qwen3-max", pool: "subscription", vector: vec(8.6, 8.5, 8.6, 7.4, 8.8) },
   { pattern: "deepseek-reasoner", pool: "api", vector: vec(8.9, 8.8, 8.2, 6.5, 8.0) },
+  { pattern: "deepseek-chat", pool: "api", vector: vec(7.8, 7.8, 8.3, 8.8, 8.0) },
   { pattern: "deepseek-flash", pool: "api", vector: vec(7.4, 7.5, 7.9, 9.2, 7.8) },
   { pattern: "deepseek", pool: "api", vector: vec(7.4, 7.5, 7.9, 9.2, 7.8) },
   { pattern: "minimax-m3.1-flash", pool: "api", vector: vec(7.3, 7.8, 8.0, 9.0, 8.2) },
@@ -299,13 +306,13 @@ export function lookupModelCapabilities(modelId: string): { pattern: string; cap
 }
 
 export function classifyProfilePool(profile: Pick<CandidateProfile, "provider" | "account">): PoolCategory {
+  const prov = profile.provider.trim().toLowerCase();
+  const desc = resolveAccountProvider(prov);
+  if (desc?.category === "api_key") return "api";
+  if (desc?.category === "subscription") return "subscription";
   if (typeof profile.account === "string" && profile.account.trim().length > 0) {
     return "subscription";
   }
-  const prov = profile.provider.trim().toLowerCase();
-  if (prov === "claude-sub" || prov === "codex-sub") return "subscription";
-  const desc = resolveAccountProvider(prov);
-  if (desc?.category === "subscription") return "subscription";
   return "api";
 }
 
@@ -315,14 +322,20 @@ export function supportedThinkingForCandidate(
   if (!candidate) return [];
   const raw = candidate.provider.trim().toLowerCase();
   const canonical = canonicalRuntimeProviderId(raw);
-  const sub = listSubscriptionProviders().find(
-    (item) => item.provider === canonical || item.id === raw || item.id === canonical,
-  );
-  if (sub) return [...sub.thinking];
   const api = listProviders().find(
     (item) => item.provider === canonical || item.id === raw || item.id === canonical,
   );
   if (api) return [...api.thinking];
+  const resolved = resolveAccountProviderId(raw);
+  const sub = listSubscriptionProviders().find(
+    (item) =>
+      item.provider === raw ||
+      item.provider === canonical ||
+      (resolved !== null && item.provider === resolved) ||
+      item.id === raw ||
+      item.id === canonical,
+  );
+  if (sub) return [...sub.thinking];
   return [];
 }
 

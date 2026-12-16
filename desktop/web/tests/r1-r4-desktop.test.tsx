@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { AccountProviderDescriptor, AccountSummary } from '../src/api';
@@ -135,7 +137,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(textOf(document.body)).toContain('当前处于全局配置模式');
   });
 
-  it('SecretsPage / AccountsSection supports non-blocking 2-phase PKCE, OAuth risk warning, setup_token, threshold alerts, periodic refresh, and Tier 2 filtering', async () => {
+  it('SecretsPage / AccountsSection supports non-blocking 2-phase PKCE, OAuth risk warning, setup_token, threshold alerts, and all implemented providers without stale Tier 2 gate', async () => {
     const openExternalSpy = vi.fn(async () => ({ ok: true }));
     (window as unknown as { themisHost?: unknown }).themisHost = {
       openExternal: openExternalSpy,
@@ -150,7 +152,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
         defaultModels: ['claude-sonnet-4-20250514'],
         supportsUsage: true,
         tier1Implemented: true,
-        riskTier: 'subscription_oauth',
+        riskTier: 'subscription_oauth_unofficial',
         oauthRiskWarning: '风险提示：订阅 OAuth 可能受服务商风控策略限制',
       },
       {
@@ -161,17 +163,19 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
         defaultModels: ['gpt-5-codex'],
         supportsUsage: true,
         tier1Implemented: true,
-        riskTier: 'subscription_oauth',
+        riskTier: 'subscription_oauth_unofficial',
         oauthRiskWarning: '风险提示：Codex 订阅 OAuth 仅限本人使用',
       },
       {
         id: 'gemini-oauth',
-        displayName: 'Gemini Code Assist (Tier 2 Extensible)',
+        displayName: 'Gemini Code Assist / Google OAuth',
         category: 'subscription',
-        authModes: ['oauth_pkce'],
+        authModes: ['oauth_pkce', 'device_code', 'setup_token'],
         defaultModels: ['gemini-2.5-pro'],
-        supportsUsage: false,
-        tier1Implemented: false,
+        supportsUsage: true,
+        tier1Implemented: true,
+        riskTier: 'subscription_oauth_unofficial',
+        oauthRiskWarning: '风险提示：订阅 OAuth 可能受服务商风控策略限制',
       },
     ];
 
@@ -351,13 +355,18 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(textOf(expiringRow)).toContain('7d 配额告警（已用 92%）');
     expect(textOf(expiringRow)).toContain('令牌 24h 内过期');
 
-    // Tier 2 extensible catalog section expands and lists non-Tier-1 providers
-    fireEvent.click(findButton(document, '后续可扩展类型（1）'));
+    // Count tag shows implemented providers and stale "后续接入" section does not appear
+    expect(textOf(document.body)).toContain('账号与凭据管理（订阅 OAuth / API Key）');
+    expect(textOf(document.body)).toContain('已支持 3 家提供方');
+    expect(textOf(document.body)).not.toContain('后续接入');
+
+    // Collapsible catalog lists all implemented providers
+    fireEvent.click(findButton(document, '已支持提供方一览（3）'));
     await settle();
-    const tier2List = document.querySelector('.tt-accounts__tier2-list') as HTMLElement;
-    expect(tier2List).not.toBeNull();
-    expect(textOf(tier2List)).toContain('gemini-oauth');
-    expect(textOf(tier2List)).toContain('后续接入');
+    const catalogList = document.querySelector('.tt-accounts__tier2-list') as HTMLElement;
+    expect(catalogList).not.toBeNull();
+    expect(textOf(catalogList)).toContain('gemini-oauth');
+    expect(textOf(catalogList)).not.toContain('后续接入');
 
     // Open login dialog & verify OAuth risk warning banner
     fireEvent.click(findButton(document, '添加 / 登录账号'));
@@ -366,9 +375,9 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(dialog).not.toBeNull();
     expect(textOf(dialog)).toContain('风险提示：订阅 OAuth 可能受服务商风控策略限制');
 
-    // Tier 1 providers present; Tier 2 excluded
-    const provSelect = controlByLabel(dialog, '订阅提供商') as HTMLSelectElement;
-    expect(Array.from(provSelect.options).map((o) => o.value)).toEqual(['claude-sub', 'codex-sub']);
+    // All implemented providers are directly selectable
+    const provSelect = controlByLabel(dialog, '服务提供商') as HTMLSelectElement;
+    expect(Array.from(provSelect.options).map((o) => o.value)).toEqual(['claude-sub', 'codex-sub', 'gemini-oauth']);
 
     // Login claude-sub via Setup Token
     fireEvent.change(controlByLabel(dialog, '认证方式'), { target: { value: 'token' } });
@@ -384,7 +393,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     fireEvent.click(findButton(document, '添加 / 登录账号'));
     await settle();
     const dialog2 = document.querySelector('[role="dialog"]') as HTMLElement;
-    fireEvent.change(controlByLabel(dialog2, '订阅提供商'), { target: { value: 'codex-sub' } });
+    fireEvent.change(controlByLabel(dialog2, '服务提供商'), { target: { value: 'codex-sub' } });
     expect(textOf(dialog2)).toContain('风险提示：Codex 订阅 OAuth 仅限本人使用');
     fireEvent.click(findButton(dialog2, '打开浏览器授权'));
     await settle();
@@ -427,6 +436,252 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     fireEvent.click(findButton(codexRow, '注销'));
     await settle();
     expect(document.querySelector('[data-account-id="codex-sub-default"]')).toBeNull();
+  });
+
+  it('AccountsSection enables all 14 providers with API Key flow (openai-api / deepseek-api) and Device Code flow (copilot-oauth / qwen-oauth)', async () => {
+    vi.useFakeTimers();
+    const openExternalSpy = vi.fn(async () => ({ ok: true }));
+    (window as unknown as { themisHost?: unknown }).themisHost = {
+      openExternal: openExternalSpy,
+    };
+
+    let store: AccountSummary[] = [];
+    let devicePollDone = false;
+    hoisted.overrides['listSecrets'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: { secrets: [] },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['listAccounts'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: { config_home: '/mock/home', accounts: [...store] },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['loginAccount'] = async (raw: unknown) => {
+      const args = raw as { provider: string; account_id: string; mode?: string; label?: string };
+      const next: AccountSummary = {
+        account_id: args.account_id,
+        provider: args.provider,
+        auth_mode: args.mode === 'api_key' ? 'api_key' : args.mode === 'token' ? 'setup_token' : 'oauth_pkce',
+        status: 'active',
+        label: args.label ?? null,
+        has_secret: true,
+        has_refresh_token: false,
+        expires_at: null,
+      };
+      store = [...store.filter((a) => a.account_id !== args.account_id), next];
+      return { status: 200, body: { ok: true, exit_code: 0, data: { account: next }, output: [], messages: [], command: [], elapsed_ms: 1 } };
+    };
+    hoisted.overrides['getPkceLoginStatus'] = async (sid: unknown) => {
+      const sessionId = String(sid);
+      if (devicePollDone) {
+        const next: AccountSummary = {
+          account_id: 'copilot-oauth-default',
+          provider: 'copilot-oauth',
+          auth_mode: 'device_code',
+          status: 'active',
+          has_secret: true,
+          has_refresh_token: true,
+        };
+        store = [...store.filter((a) => a.account_id !== next.account_id), next];
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            exit_code: 0,
+            data: {
+              session_id: sessionId,
+              state: 'completed',
+              authorize_url: 'https://oauth.example.test/device?provider=copilot-oauth&user_code=MOCK-4821',
+              flow: 'device_code',
+              user_code: 'MOCK-4821',
+              verification_uri: 'https://oauth.example.test/device?provider=copilot-oauth',
+              account: next,
+            },
+            output: [],
+            messages: [],
+            command: [],
+            elapsed_ms: 1,
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          exit_code: 0,
+          data: {
+            session_id: sessionId,
+            state: 'pending',
+            authorize_url: 'https://oauth.example.test/device?provider=copilot-oauth&user_code=MOCK-4821',
+            flow: 'device_code',
+            user_code: 'MOCK-4821',
+            verification_uri: 'https://oauth.example.test/device?provider=copilot-oauth',
+          },
+          output: [],
+          messages: [],
+          command: [],
+          elapsed_ms: 1,
+        },
+      };
+    };
+
+    render(<SecretsPage />);
+    await settle();
+
+    // Default MOCK_PROVIDERS enables all 14 providers with no "后续接入" section
+    expect(textOf(document.body)).toContain('已支持 14 家提供方');
+    expect(textOf(document.body)).not.toContain('后续接入');
+
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const provSelect = controlByLabel(dialog, '服务提供商') as HTMLSelectElement;
+    expect(Array.from(provSelect.options).map((o) => o.value)).toEqual([
+      'claude-sub',
+      'codex-sub',
+      'gemini-oauth',
+      'copilot-oauth',
+      'openai-api',
+      'anthropic-api',
+      'deepseek-api',
+      'stepfun-api',
+      'minimax-api',
+      'glm-api',
+      'qwen-oauth',
+      'cursor-sub',
+      'windsurf-sub',
+      'antigravity-oauth',
+    ]);
+
+    // 1. Official API Key login flow (openai-api) hides OAuth risk warning & saves with API Key tag
+    fireEvent.change(provSelect, { target: { value: 'openai-api' } });
+    expect(textOf(dialog)).toContain('官方 API Key 路由');
+    expect(textOf(dialog)).not.toContain('风控策略');
+    const apiKeyInput = controlByLabel(dialog, 'API Key') as HTMLInputElement;
+    expect(apiKeyInput.type).toBe('password');
+    fireEvent.change(apiKeyInput, { target: { value: 'sk-openai-live-test-key-9876543210' } });
+    fireEvent.click(findButton(dialog, '保存 API Key'));
+    await settle();
+
+    expect(hoisted.spies['loginAccount']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'openai-api',
+        account_id: 'openai-api-default',
+        mode: 'api_key',
+        token: 'sk-openai-live-test-key-9876543210',
+      }),
+    );
+    const openaiRow = document.querySelector('[data-account-id="openai-api-default"]') as HTMLElement;
+    expect(openaiRow).not.toBeNull();
+    expect(textOf(openaiRow)).toContain('API Key');
+    expect(textOf(openaiRow)).not.toContain('查询用量');
+    expect(textOf(openaiRow)).not.toContain('刷新令牌');
+
+    // Also verify deepseek-api uses the same official API Key flow
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dsDialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.change(controlByLabel(dsDialog, '服务提供商'), { target: { value: 'deepseek-api' } });
+    expect(textOf(dsDialog)).toContain('官方 API Key 路由');
+    fireEvent.change(controlByLabel(dsDialog, 'API Key'), { target: { value: 'sk-deepseek-test-key-123456' } });
+    fireEvent.click(findButton(dsDialog, '保存 API Key'));
+    await settle();
+    const dsRow = document.querySelector('[data-account-id="deepseek-api-default"]') as HTMLElement;
+    expect(dsRow).not.toBeNull();
+    expect(textOf(dsRow)).toContain('API Key');
+
+    // 2. Device Code flow for copilot-oauth (defaults to device_code)
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const devDialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.change(controlByLabel(devDialog, '服务提供商'), { target: { value: 'copilot-oauth' } });
+    expect(textOf(devDialog)).toContain('风控策略');
+    const copilotModeSelect = controlByLabel(devDialog, '认证方式') as HTMLSelectElement;
+    expect(copilotModeSelect.value).toBe('device_code');
+    fireEvent.click(findButton(devDialog, '获取设备码'));
+    await settle();
+
+    expect(hoisted.spies['startPkceLogin']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'copilot-oauth',
+        account_id: 'copilot-oauth-default',
+        mode: 'device_code',
+      }),
+    );
+    expect(openExternalSpy).toHaveBeenCalledWith(
+      'https://oauth.example.test/device?provider=copilot-oauth&user_code=MOCK-4821',
+    );
+    expect(textOf(devDialog.querySelector('.tt-accounts__device-code-value'))).toBe('MOCK-4821');
+    expect(findButton(devDialog, '复制设备码')).toBeTruthy();
+    expect(findButton(devDialog, '在浏览器中打开')).toBeTruthy();
+    expect(findButton(devDialog, '复制链接')).toBeTruthy();
+    expect(textOf(devDialog)).toContain('https://oauth.example.test/device?provider=copilot-oauth');
+    expect(textOf(devDialog)).toContain('正在等待浏览器完成设备授权…');
+
+    // Complete via polling and confirm Device Code tag
+    devicePollDone = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    await settle();
+    const copilotRow = document.querySelector('[data-account-id="copilot-oauth-default"]') as HTMLElement;
+    expect(copilotRow).not.toBeNull();
+    expect(textOf(copilotRow)).toContain('Device Code');
+
+    // 3. Device Code flow for qwen-oauth (defaults to pkce, switches to device_code)
+    devicePollDone = false;
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const qwenDialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.change(controlByLabel(qwenDialog, '服务提供商'), { target: { value: 'qwen-oauth' } });
+    const qwenModeSelect = controlByLabel(qwenDialog, '认证方式') as HTMLSelectElement;
+    expect(qwenModeSelect.value).toBe('pkce');
+    fireEvent.change(qwenModeSelect, { target: { value: 'device_code' } });
+    fireEvent.click(findButton(qwenDialog, '获取设备码'));
+    await settle();
+    expect(hoisted.spies['startPkceLogin']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'qwen-oauth',
+        account_id: 'qwen-oauth-default',
+        mode: 'device_code',
+      }),
+    );
+    expect(textOf(qwenDialog.querySelector('.tt-accounts__device-code-value'))).toBe('MOCK-4821');
+    fireEvent.click(findButton(qwenDialog, '取消授权'));
+    await settle();
+  });
+
+  it('Windows typography fix: base.css avoids antialiased grayscale smoothing and tokens.css separates crisp UI sans from monospace', () => {
+    const baseCss = readFileSync(resolve(process.cwd(), 'src/styles/base.css'), 'utf8');
+    const tokensCss = readFileSync(resolve(process.cwd(), 'src/styles/tokens.css'), 'utf8');
+    const showcaseCss = readFileSync(resolve(process.cwd(), 'src/showcase/showcase.css'), 'utf8');
+
+    expect(baseCss).not.toContain('-webkit-font-smoothing: antialiased');
+    expect(baseCss).toContain('-webkit-font-smoothing: auto');
+
+    const sansMatch = tokensCss.match(/--tt-font-sans:\s*([^;]+);/);
+    const monoMatch = tokensCss.match(/--tt-font-mono:\s*([^;]+);/);
+    expect(sansMatch).not.toBeNull();
+    expect(monoMatch).not.toBeNull();
+    expect(sansMatch![1]).toContain('Microsoft YaHei UI');
+    expect(sansMatch![1]).toContain('Segoe UI');
+    expect(monoMatch![1]).toContain('TT Sarasa Mono SC');
+    expect(monoMatch![1]).not.toContain('var(--tt-font-sans)');
+
+    for (const weight of ['400', '500', '600']) {
+      expect(showcaseCss).toMatch(
+        new RegExp(`\\[data-font-weight="${weight}"\\]\\s*\\.showcase__specimen-row\\s*\\{[^}]*font-family:\\s*var\\(--tt-font-mono\\)`),
+      );
+    }
   });
 
   it('AccountsSection runs periodic quota refresh every 5 min in live mode and cleans up on unmount', async () => {

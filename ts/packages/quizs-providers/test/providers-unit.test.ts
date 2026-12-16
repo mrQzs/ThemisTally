@@ -5,13 +5,17 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { ALL_ACCOUNT_PROVIDER_IDS } from '@themis/quizs-auth/account-registry';
 import { AccountStore } from '@themis/quizs-auth/accounts';
 import { SecretGuard } from '@themis/quizs-auth/secrets';
 import { digest } from '@themis/quizs-base/encoding';
 import { QuizsError } from '@themis/quizs-contracts';
 import type { ProviderInput, ProviderResponse } from '@themis/quizs-contracts/provider';
+import { makeDeepSeekProfile } from '@themis/quizs-providers/deepseek';
 import { FakeProvider } from '@themis/quizs-providers/fake';
 import { loopbackEndpoint, retryAt } from '@themis/quizs-providers/http-transport';
+import { assertLivePlan } from '@themis/quizs-providers/live-plan';
+import { isSubscriptionProfile } from '@themis/quizs-providers/live-route';
 import {
   isKnownModelId,
   isKnownProviderId,
@@ -21,11 +25,18 @@ import {
 } from '@themis/quizs-providers/registry';
 import { SseResponseDecoder } from '@themis/quizs-providers/sse-response';
 import {
+  SUBSCRIPTION_ROUTES,
   SubscriptionProvider,
+  copilotSessionExchange,
   makeSubscriptionProfile,
+  normalizeQwenResourceEndpoint,
   parseClaudeMessagesSse,
   parseCodexResponsesSse,
+  parseGeminiCodeAssistSse,
+  parseOpenAiChatSse,
   postSubscriptionSse,
+  prepareGeminiCodeAssistBody,
+  prepareOpenAiChatBody,
   prepareSubscriptionRequest,
 } from '@themis/quizs-providers/subscription-routes';
 
@@ -49,27 +60,25 @@ function makeInput(model: string): ProviderInput {
 }
 
 describe('@themis/quizs-providers unit suite', () => {
-  test('registry lists providers and isKnownProviderId accepts runtime IDs, profile IDs, and Tier-2 *-api aliases', () => {
+  test('registry lists providers and isKnownProviderId accepts all 14 account IDs, runtime IDs, profile IDs, and *-api aliases', () => {
     const api = listProviders();
     const subs = listSubscriptionProviders();
     expect(api.map((p) => p.provider)).toEqual(['stepfun', 'deepseek', 'minimax', 'glm']);
-    expect(subs.map((p) => p.provider)).toEqual(['claude-sub', 'codex-sub']);
+    expect(subs.map((p) => p.provider)).toEqual([...ALL_ACCOUNT_PROVIDER_IDS]);
+    expect(subs).toHaveLength(14);
     expect(listAllProviders().api_providers).toHaveLength(4);
 
     for (const id of [
-      'claude-sub',
-      'codex-sub',
+      ...ALL_ACCOUNT_PROVIDER_IDS,
+      'openai',
+      'anthropic',
       'deepseek',
-      'deepseek-api',
       'stepfun',
       'stepfun-cn-step-plan',
-      'stepfun-api',
       'minimax',
       'minimax-m-plan',
-      'minimax-api',
       'glm',
       'glm-coding-plan',
-      'glm-api',
     ]) {
       expect(isKnownProviderId(id), id).toBe(true);
     }
@@ -79,6 +88,9 @@ describe('@themis/quizs-providers unit suite', () => {
     expect(isKnownModelId('deepseek-flash')).toBe(true);
     expect(isKnownModelId('claude-sonnet-4-20250514')).toBe(true);
     expect(isKnownModelId('gpt-5-codex')).toBe(true);
+    expect(isKnownModelId('gemini-2.5-pro')).toBe(true);
+    expect(isKnownModelId('qwen3-coder-plus')).toBe(true);
+    expect(isKnownModelId('gpt-4o')).toBe(true);
     expect(isKnownModelId('totally-unknown-model-xyz')).toBe(false);
   });
 
@@ -370,6 +382,328 @@ describe('@themis/quizs-providers unit suite', () => {
         server.closeAllConnections?.();
         server.close(() => done());
       });
+    }
+  });
+
+  test('All 14 account routes build valid profiles, prepared requests, and canonical HTTPS live plans', () => {
+    for (const provider of ALL_ACCOUNT_PROVIDER_IDS) {
+      const route = SUBSCRIPTION_ROUTES[provider];
+      expect(route).toBeDefined();
+      const model = route.defaultModels[0]!;
+      const profile = makeSubscriptionProfile({
+        provider,
+        accountId: `acct-${provider}`,
+        model,
+      });
+      expect(profile.id).toBe(provider);
+      expect(profile.endpoint).toBe(route.endpoint);
+      expect(profile.protocol).toBe(route.protocol);
+      expect(isSubscriptionProfile(profile)).toBe(true);
+
+      const prepared = prepareSubscriptionRequest(provider, makeInput(model), profile);
+      expect(prepared.body.length).toBeGreaterThan(0);
+      expect(prepared.count.unit).toBe('http_body_bytes');
+
+      // Every route endpoint must satisfy strict canonical httpsEndpoint inside assertLivePlan
+      expect(() =>
+        assertLivePlan({
+          schema_version: 'quizs.live-plan.v1',
+          plan_id: `plan-${provider}`,
+          purpose: 'qualified',
+          endpoint: route.endpoint,
+          model,
+          credential_ref: `quizs:account:acct-${provider}`,
+          account_partition: digest('acct', provider),
+          authorization_digest: digest('auth', provider),
+          expires_at_ms: Date.now() + 3600_000,
+          max_requests: 4,
+          max_attempts: 4,
+          cost_policy: 'user_unbounded',
+          max_cost_microusd: null,
+          max_tool_calls: 32,
+          max_input_bytes: 1024 * 1024,
+          max_response_bytes: 2 * 1024 * 1024,
+          max_object_bytes: 2 * 1024 * 1024,
+          max_output_tokens: 16384,
+          context_limit_tokens: route.contextLimitTokens,
+          window_policy: 'accept_unverified_window',
+          queue_timeout_ms: 10_000,
+          turn_timeout_ms: 60_000,
+          cache: { mode: 'automatic_prefix', max_ttl_seconds: null, max_storage_microusd: '0' },
+        }),
+      ).not.toThrow();
+    }
+
+    // Legacy LiveProvider DeepSeek profile must NOT be misclassified as a subscription profile
+    const legacyDeepSeek = makeDeepSeekProfile({
+      verifiedAt: '2026-01-01T00:00:00.000Z',
+      validUntil: '2027-01-01T00:00:00.000Z',
+    });
+    expect(isSubscriptionProfile(legacyDeepSeek)).toBe(false);
+  });
+
+  test('prepareOpenAiChatBody / parseOpenAiChatSse parse text, tool_calls, usage, and enforce INV-09 length barrier', () => {
+    const body = prepareOpenAiChatBody(makeInput('gpt-5'), 4096);
+    expect(body['model']).toBe('gpt-5');
+    expect(body['stream']).toBe(true);
+    expect(body['max_tokens']).toBe(4096);
+    expect(body['reasoning_effort']).toBe('high');
+
+    const okStream = [
+      'data: {"id":"chatcmpl_1","model":"gpt-5","choices":[{"index":0,"delta":{"content":"Working "},"finish_reason":null}]}\n\n',
+      'data: {"id":"chatcmpl_1","model":"gpt-5","choices":[{"index":0,"delta":{"content":"now","tool_calls":[{"index":0,"id":"call_oai_1","type":"function","function":{"name":"mail_send","arguments":"{\\"summary\\":"}}]},"finish_reason":null}]}\n\n',
+      'data: {"id":"chatcmpl_1","model":"gpt-5","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"done\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: {"id":"chatcmpl_1","model":"gpt-5","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":35,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":10}}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    const parsed = parseOpenAiChatSse(okStream, 'gpt-5');
+    expect(parsed.complete).toBe(true);
+    expect(parsed.model).toBe('gpt-5');
+    expect(parsed.text).toBe('Working now');
+    expect(parsed.tool_calls).toEqual([{ id: 'call_oai_1', name: 'mail_send', arguments: '{"summary":"done"}' }]);
+    expect(parsed.usage).toHaveLength(1);
+    expect(parsed.usage[0]).toMatchObject({
+      total_input: 120,
+      output: 35,
+      cache_read: 40,
+      reasoning: 10,
+    });
+
+    // INV-09: finish_reason === 'length' MUST set complete=false even with partial text, tool_calls, and [DONE]
+    const truncatedStream = [
+      'data: {"id":"chatcmpl_trunc","model":"gpt-5","choices":[{"index":0,"delta":{"content":"partial","tool_calls":[{"index":0,"id":"call_cut","type":"function","function":{"name":"mail_send","arguments":"{\\"summary\\":\\"cut"}}]},"finish_reason":"length"}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    const truncated = parseOpenAiChatSse(truncatedStream, 'gpt-5');
+    expect(truncated.complete).toBe(false);
+    expect(truncated.text).toBe('partial');
+    expect(truncated.tool_calls).toHaveLength(1);
+  });
+
+  test('prepareGeminiCodeAssistBody / parseGeminiCodeAssistSse parse text, functionCall, usageMetadata, and enforce INV-09 MAX_TOKENS barrier', () => {
+    const body = prepareGeminiCodeAssistBody(makeInput('gemini-2.5-pro'), 8192);
+    expect(body['model']).toBe('gemini-2.5-pro');
+    const innerReq = body['request'] as Record<string, unknown>;
+    expect(innerReq['generationConfig']).toMatchObject({
+      maxOutputTokens: 8192,
+      thinkingConfig: { thinkingBudget: 8192 - 1 },
+    });
+
+    const okStream = [
+      'data: {"response":{"responseId":"gem_1","modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"text":"hidden thought","thought":true},{"text":"Gemini answer"}]}}]}}\n\n',
+      'data: {"response":{"responseId":"gem_1","modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"fc_gem_1","name":"mail_send","args":{"summary":"all set"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":210,"candidatesTokenCount":45,"cachedContentTokenCount":30,"thoughtsTokenCount":12}}}\n\n',
+    ].join('');
+    const parsed = parseGeminiCodeAssistSse(okStream, 'gemini-2.5-pro');
+    expect(parsed.complete).toBe(true);
+    expect(parsed.model).toBe('gemini-2.5-pro');
+    expect(parsed.text).toBe('Gemini answer');
+    expect(parsed.tool_calls).toEqual([{ id: 'fc_gem_1', name: 'mail_send', arguments: '{"summary":"all set"}' }]);
+    expect(parsed.usage).toHaveLength(1);
+    expect(parsed.usage[0]).toMatchObject({
+      total_input: 210,
+      output: 45,
+      cache_read: 30,
+      reasoning: 12,
+    });
+
+    // INV-09: finishReason === 'MAX_TOKENS' MUST set complete=false even with partial text & functionCall
+    const truncatedStream = [
+      'data: {"response":{"responseId":"gem_cut","modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"text":"cut text"},{"functionCall":{"name":"mail_send","args":{"summary":"partial"}}}]},"finishReason":"MAX_TOKENS"}]}}\n\n',
+    ].join('');
+    const truncated = parseGeminiCodeAssistSse(truncatedStream, 'gemini-2.5-pro');
+    expect(truncated.complete).toBe(false);
+    expect(truncated.text).toBe('cut text');
+    expect(truncated.tool_calls).toHaveLength(1);
+  });
+
+  test('postSubscriptionSse sends x-api-key for anthropic-api (no oauth beta), Copilot headers & session exchange, Gemini ?alt=sse, and Qwen resource_url override', async () => {
+    const captured: Array<{
+      url: string;
+      headers: Record<string, string | string[] | undefined>;
+    }> = [];
+
+    const server = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain
+      }
+      captured.push({ url: req.url ?? '', headers: req.headers });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      if (req.url?.startsWith('/anthropic')) {
+        res.end(
+          [
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_ant","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Anthropic API OK"}}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}\n\n',
+          ].join(''),
+        );
+        return;
+      }
+      if (req.url?.startsWith('/gemini')) {
+        res.end(
+          'data: {"response":{"responseId":"gem_loop","modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"text":"Gemini SSE OK"}]},"finishReason":"STOP"}]}}\n\n',
+        );
+        return;
+      }
+      res.end(
+        'data: {"id":"cop_1","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Copilot OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const tmp = mkdtempSync(join(tmpdir(), 'quizs-providers-all14-'));
+    try {
+      // 1. anthropic-api uses x-api-key, NO Authorization header, NO anthropic-beta oauth header
+      const antProfile = makeSubscriptionProfile({
+        provider: 'anthropic-api',
+        accountId: 'ant-key-1',
+        model: 'claude-sonnet-4-20250514',
+      });
+      const antPrepared = prepareSubscriptionRequest('anthropic-api', makeInput('claude-sonnet-4-20250514'), antProfile);
+      const antRes = await postSubscriptionSse(
+        {
+          provider: 'anthropic-api',
+          account_id: 'ant-key-1',
+          endpoint: `http://127.0.0.1:${port}/anthropic/v1/messages`,
+          prepared: antPrepared,
+          access_token: 'sk-ant-api03-unit-test-secret-value-1234',
+          guard: new SecretGuard(),
+          signal: new AbortController().signal,
+          model: 'claude-sonnet-4-20250514',
+        },
+        true,
+      );
+      expect(antRes.text).toBe('Anthropic API OK');
+      expect(captured[0]!.headers['x-api-key']).toBe('sk-ant-api03-unit-test-secret-value-1234');
+      expect(captured[0]!.headers['anthropic-version']).toBe('2023-06-01');
+      expect(captured[0]!.headers['authorization']).toBeUndefined();
+      expect(captured[0]!.headers['anthropic-beta']).toBeUndefined();
+
+      // 2. copilot-oauth sends Copilot headers on loopback + copilotSessionExchange helper works
+      const copProfile = makeSubscriptionProfile({
+        provider: 'copilot-oauth',
+        accountId: 'cop-1',
+        model: 'gpt-4o',
+      });
+      const copPrepared = prepareSubscriptionRequest('copilot-oauth', makeInput('gpt-4o'), copProfile);
+      const copRes = await postSubscriptionSse(
+        {
+          provider: 'copilot-oauth',
+          account_id: 'cop-1',
+          endpoint: `http://127.0.0.1:${port}/copilot/chat/completions`,
+          prepared: copPrepared,
+          access_token: 'themis_stub_atok_copilot_oauth_cop1_v1',
+          guard: new SecretGuard(),
+          signal: new AbortController().signal,
+          model: 'gpt-4o',
+        },
+        true,
+      );
+      expect(copRes.text).toBe('Copilot OK');
+      expect(captured[1]!.headers['authorization']).toBe('Bearer themis_stub_atok_copilot_oauth_cop1_v1');
+      expect(captured[1]!.headers['editor-version']).toBe('vscode/1.99.0');
+      expect(captured[1]!.headers['editor-plugin-version']).toBe('copilot-chat/0.26.0');
+      expect(captured[1]!.headers['copilot-integration-id']).toBe('vscode-chat');
+
+      const exchanged = await copilotSessionExchange({
+        githubToken: 'gho_example_github_token_123456',
+        fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+          expect(String(url)).toBe('https://api.github.com/copilot_internal/v2/token');
+          const hdrs = init?.headers as Record<string, string>;
+          expect(hdrs['Authorization']).toBe('token gho_example_github_token_123456');
+          return new Response(
+            JSON.stringify({
+              token: 'tid=short_lived_copilot_bearer_123456',
+              expires_at: 1800000000,
+              endpoints: { api: 'https://api.individual.githubcopilot.com' },
+            }),
+            { status: 200 },
+          );
+        }) as unknown as typeof fetch,
+      });
+      expect(exchanged.token).toBe('tid=short_lived_copilot_bearer_123456');
+      expect(exchanged.endpoint).toBe('https://api.individual.githubcopilot.com/chat/completions');
+      expect(exchanged.expires_at).toBe(1800000000);
+
+      // 3. gemini-oauth appends ?alt=sse at fetch time while keeping canonical route.endpoint clean
+      const gemProfile = makeSubscriptionProfile({
+        provider: 'gemini-oauth',
+        accountId: 'gem-1',
+        model: 'gemini-2.5-pro',
+      });
+      const gemPrepared = prepareSubscriptionRequest('gemini-oauth', makeInput('gemini-2.5-pro'), gemProfile);
+      const gemRes = await postSubscriptionSse(
+        {
+          provider: 'gemini-oauth',
+          account_id: 'gem-1',
+          endpoint: `http://127.0.0.1:${port}/gemini/v1internal:streamGenerateContent`,
+          prepared: gemPrepared,
+          access_token: 'themis_stub_atok_gemini_oauth_gem1_v1',
+          guard: new SecretGuard(),
+          signal: new AbortController().signal,
+          model: 'gemini-2.5-pro',
+        },
+        true,
+      );
+      expect(gemRes.text).toBe('Gemini SSE OK');
+      expect(captured[2]!.url).toBe('/gemini/v1internal:streamGenerateContent?alt=sse');
+
+      // 4. qwen-oauth honors secret.resource_url override in SubscriptionProvider.open
+      expect(normalizeQwenResourceEndpoint('https://dashscope.aliyuncs.com/compatible-mode/v1')).toBe(
+        'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+      );
+      expect(normalizeQwenResourceEndpoint('portal.qwen.ai')).toBe('https://portal.qwen.ai/v1/chat/completions');
+
+      const store = new AccountStore({ configHome: tmp });
+      await store.upsert(
+        {
+          account_id: 'qwen-custom-url',
+          provider: 'qwen-oauth',
+          auth_mode: 'device_code',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        {
+          access_token: 'themis_stub_atok_qwen_custom_123456',
+          token_type: 'Bearer',
+          resource_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        },
+      );
+      const seenEndpoints: string[] = [];
+      const qwenProvider = await SubscriptionProvider.open({
+        provider: 'qwen-oauth',
+        accountId: 'qwen-custom-url',
+        model: 'qwen3-coder-plus',
+        stateDirectory: join(tmp, 'qwen-state'),
+        accountStore: store,
+        vault: store.vault,
+        guard: new SecretGuard(),
+        transport: async (input) => {
+          seenEndpoints.push(input.endpoint);
+          return {
+            model: input.model,
+            thinking: null,
+            text: 'Qwen resource_url OK',
+            tool_calls: [],
+            usage: [],
+            complete: true,
+          };
+        },
+      });
+      try {
+        expect(qwenProvider.endpoint).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions');
+        const req = qwenProvider.prepare(makeInput('qwen3-coder-plus'));
+        const res = await qwenProvider.complete(req, new AbortController().signal);
+        expect(res.text).toBe('Qwen resource_url OK');
+        expect(seenEndpoints).toEqual(['https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions']);
+      } finally {
+        qwenProvider.close();
+      }
+    } finally {
+      await new Promise<void>((done) => {
+        server.closeAllConnections?.();
+        server.close(() => done());
+      });
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
