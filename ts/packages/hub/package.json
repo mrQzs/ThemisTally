@@ -10,6 +10,7 @@
     "./bindings": "./src/bindings.ts",
     "./constants": "./src/constants.ts",
     "./contract": "./src/contract.ts",
+    "./contract-checks": "./src/contract-checks.ts",
     "./delivery": "./src/delivery.ts",
     "./engine": "./src/engine.ts",
     "./requeue": "./src/requeue.ts",
@@ -32,7 +33,10 @@
     "./taskstate": "./src/taskstate.ts",
     "./turn": "./src/turn.ts",
     "./positive": "./src/positive.ts",
-    "./redeliver": "./src/redeliver.ts"
+    "./redeliver": "./src/redeliver.ts",
+    "./self-discover": "./src/self-discover.ts",
+    "./self-readiness": "./src/self-readiness.ts",
+    "./self-iterate": "./src/self-iterate.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

@@ -15,6 +15,7 @@ import {
   type JobView,
 } from '../api';
 import { Banner, Button, Dialog, Select, Tag, TextField } from '../components';
+import { SelfIteratePanel } from '../components/SelfIteratePanel';
 import { HubStatusView } from './readonly1/hub-StatusView';
 import { hubUnreadAllZero } from './readonly1/hub-logic';
 import { HubSweepAction } from '../writes/HubSweepDialog';
@@ -349,7 +350,12 @@ export default function HubStatusPage() {
         </>
       )}
     >
-      {(data, reload) => <HubStatusView data={data} getLetters={getHubLetters} getInbox={getHubInbox} reload={reload} />}
+      {(data, reload) => (
+        <>
+          <HubStatusView data={data} getLetters={getHubLetters} getInbox={getHubInbox} reload={reload} />
+          <SelfIteratePanel autoLoad={false} onActivity={reload} />
+        </>
+      )}
     </PageFrame>
   );
 }

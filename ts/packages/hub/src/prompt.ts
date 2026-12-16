@@ -16,7 +16,7 @@ import { Repo } from "@themis/dispatcher/repo";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths, stripChars } from "./audit.ts";
 import {
-  BUDGET_STOP_ADVICE, CLEAN_REBOOT_REWORK_THRESHOLD, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_COMPAT_NOTE, GATE_PITFALLS, HANDOFF_FIELD,
+  BUDGET_STOP_ADVICE, CLEAN_REBOOT_REWORK_THRESHOLD, CONTRACT_EXECUTOR_LINE, COORDINATOR, DEPENDENCY_DIRS, ENGINEERING_HEADING, ENGINEERING_ROLES, EXIT_BLOCKED, FIELDS, GATE_COMPAT_NOTE, GATE_CONTRACT_CHECKS_EXTRA_OUTPUT, GATE_PITFALLS, HANDOFF_FIELD,
   INPUTS_INDEX, MIN_ATTEMPTS_LEFT, OUTPUT_SPECS, QUIZS_CONTRACT_NOTE, ROLE_EXTRA_OUTPUT, ROSTER, type RosterSpec, SNAPSHOT_MANIFEST_LIMIT, STAGE_ORDER,
   TEMPLATE_READ_TRIES, VERDICT_FIELDS, QUIZS_WORKTREE_NOTE, VITEST_WORKERS_NOTE,
 } from "./constants.ts";
@@ -28,7 +28,7 @@ import { stageOf } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
 import { effectiveSpec } from "./quizs.ts";
-import { gateFile, gatePattern, stageStatusTable, tierOf, upstreamNotes } from "./taskstate.ts";
+import { allowSelfModifyOf, gateFile, gatePattern, gatePostModeOf, stageStatusTable, tierOf, upstreamNotes } from "./taskstate.ts";
 
 const BS = String.fromCharCode(92);
 const TAB = String.fromCharCode(9);
@@ -490,13 +490,17 @@ export function turnPrompt(
         : role === "contract"
           ? "  - `draft/report.md`、`draft/state.md`、`draft/contract.md`（若需声明 `gate_compat` 或 `downstream_notes` 另写 `draft/contract-meta.json`）"
           : role === "gate"
-            ? "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`positive_patch_file`）与工作目录根 `src/positive.patch`；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
+            ? gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post"
+              ? "  - `draft/report.md`、`draft/state.md`、`draft/gate-post.json`（`contract_checks` 模式无需 `tests/test_gate_<t>_whitebox.py` 或 `mutation-spec.json`）"
+              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`positive_patch_file`）与工作目录根 `src/positive.patch`；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
             : role === "audit"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes`）"
               : "  - `draft/report.md`、`draft/state.md`",
     "- 然后调用 `mail_send`（`to=\"womovie-c8\"` 等有效收信人，`kind=\"DELIVERY\"` / `disposition=\"DELIVERED\"` 等）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。",
     "- 交差以 `draft/` 产物与 `mail_send` 为准，不在正文中输出孤立 JSON 代码块。", "");
-  if (Object.hasOwn(ROLE_EXTRA_OUTPUT, role)) parts.push(ROLE_EXTRA_OUTPUT[role] as string);
+  if (role === "gate" && gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post") {
+    parts.push(GATE_CONTRACT_CHECKS_EXTRA_OUTPUT);
+  } else if (Object.hasOwn(ROLE_EXTRA_OUTPUT, role)) parts.push(ROLE_EXTRA_OUTPUT[role] as string);
   if (suffix === "1-plan" || suffix === "2-contract") {
     const afterLines = afterTaskSummaries(hub, ts, loadHubTasksSafe(hub));
     if (afterLines.length > 0) parts.push("", "## 前置依赖任务摘要（--after，内核注入）", "", ...afterLines);
@@ -640,19 +644,27 @@ function contractParts(hub: Hub, ts: PyDict, parts: PyValue[]): void {
   const used = budgetUsage(hub, ts);
   const code = (text: string): string => BT + text + BT;
   const task = pyStrValue(pyItem(ts, "contract_task"));
+  const contractChecksMode = gatePostModeOf(ts) === "contract_checks";
   parts.push("", "## 合同要求（内核会逐项核对）", "",
     "- 第一行：" + code(`# TASK: ${task}`) + `；Identity 的 plan_version 写 ${nextContractVersion(ts)[0]}、base_sha 写 ${pyStrValue(pyItem(ts, "base_head"))}。`
       + "这两项由内核决定，写错了内核会改正；门禁提交后内核再把 base_sha 改成基准测试的提交。版本号与当前 HEAD 不用你操心，validate 的“base_sha 不是当前 HEAD”只是提示。",
     "- executor 行照抄：" + code(executorLine(hubBindings(hub.repo))[1]) + "；integration_actions 写 " + code("local_branch, merge") + "。",
-    "- Scope 的 forbidden_paths 包含 " + code(gatePattern(ts)) + "（门禁测试，执行端不能碰）。",
-    "- Validation commands 要有一条门禁检查，照这个格式写（ID 可以换，但要是一个大写字母加两位数字，调度器只认这种编号）："
+    ...(allowSelfModifyOf(ts) ? ["- Identity 必须包含 " + code("- allow_kernel_self_modify: true") + "（本任务已授权在受控范围内修改内核 TS 文件）。"] : []),
+    "- Scope 的 forbidden_paths 包含 " + code(gatePattern(ts)) + "（门禁测试，执行端不能碰）。");
+  if (contractChecksMode) {
+    parts.push("- 本任务采用 `contract_checks` 战后校验模式：Validation commands 编写 TS/Bun 原生必要检查（如 "
+      + code("- V01（必要）：`bun test ...` · cwd：ts · 超时：600s · 期望退出码：0")
+      + " 或 `bun run typecheck`），无需 `python -m pytest tests/test_gate_<t>_baseline.py`。");
+  } else {
+    parts.push("- Validation commands 要有一条门禁检查，照这个格式写（ID 可以换，但要是一个大写字母加两位数字，调度器只认这种编号）："
       + code("- G01（必要，基线应失败）：" + code(`python -m pytest ${gateFile(ts, "baseline")} -q`) + " · cwd：仓库根 · 超时：600s · 期望退出码：0 · 输出须匹配：" + code(`${BS}d+ passed`))
       + "。门禁测试由门禁端稍后写好、内核做成基线提交，你只写这一行。");
-  const regression = regressionGates(hub, ts);
-  if (regression.length) {
-    parts.push("- 先前各片的门禁基准测试是回归测试，Validation commands 要有一条回归检查，照这个格式写："
-      + code("- R01（必要，基线应通过）：" + code(`python -m pytest ${regression.join(" ")} -q`) + ` · cwd：仓库根 · 超时：${regressionSeconds(regression.length)}s · 期望退出码：0 · 输出须匹配：` + code(`${BS}d+ passed`))
-      + "。");
+    const regression = regressionGates(hub, ts);
+    if (regression.length) {
+      parts.push("- 先前各片的门禁基准测试是回归测试，Validation commands 要有一条回归检查，照这个格式写："
+        + code("- R01（必要，基线应通过）：" + code(`python -m pytest ${regression.join(" ")} -q`) + ` · cwd：仓库根 · 超时：${regressionSeconds(regression.length)}s · 期望退出码：0 · 输出须匹配：` + code(`${BS}d+ passed`))
+        + "。");
+    }
   }
   parts.push(`- Validation commands：${VITEST_WORKERS_NOTE}。`); // 第 233 轮（候选 #112①）
   parts.push("- Budget 的 max_attempts_total 与 max_wall_seconds_total 是 " + code(task) + " 各版本的累计上限（调度器跨版本累计）："
@@ -666,6 +678,13 @@ function contractParts(hub: Hub, ts: PyDict, parts: PyValue[]): void {
 
 function gateParts(ts: PyDict, taskId: string, parts: PyValue[], shown: (path: PyValue) => string): void {
   const stage = stageOf(taskId)[1];
+  if (stage === "6-gate-post" && gatePostModeOf(ts) === "contract_checks") {
+    parts.push("", "## 门禁要求（contract_checks 模式，内核会核对）", "",
+      "- 本任务采用 `contract_checks` 战后校验模式：保持候选工作区只读，不要新增 `tests/test_gate_*_whitebox.py`。",
+      "- 使用只读工具与 `bash_exec` 在候选工作区复核合同 `Validation commands` 中的必要检查（如 `bun test` / `bun run typecheck`），并将核验结果写入 `draft/report.md`、`draft/state.md` 与 `draft/gate-post.json`。",
+      "- 如发现候选未满足合同要求，在 `draft/gate-post.json` 的 `candidate_defects` 中逐条列出 `{\"test\", \"contract\", \"where\"}`；全部通过则写 `{}` 或 `{\"candidate_defects\": []}`。");
+    return;
+  }
   const pre = stage === "3-gate-pre";
   const target = gateFile(ts, pre ? "baseline" : "whitebox");
   parts.push("", "## 门禁要求（内核会核对）", "",

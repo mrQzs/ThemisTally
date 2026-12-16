@@ -20,7 +20,7 @@ import { git } from "./kernel.ts";
 import { parseLetter } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { budgetUsage, regressionGates } from "./prompt.ts";
-import { gateFile, gatePattern } from "./taskstate.ts";
+import { allowSelfModifyOf, gateFile, gatePattern, gatePostModeOf } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -426,21 +426,30 @@ export function contractRequirements(hub: Hub, ts: PyDict): string[] {
     problems.push(`Scope 的路径要从仓库根写起，这几条少了目录前缀（原文 → 基线上的文件）：${missing.slice(0, 6).join("；")}${missing.length > 6 ? `；另有 ${missing.length - 6} 条` : ""}`);
   }
   if (!pyIn(gatePattern(ts), pyGet(or(pyGet(data, "scope"), new Map()), "forbidden_paths", []))) problems.push(`Scope 的 forbidden_paths 要包含 ${gatePattern(ts)}`);
-  const baselineFile = gateFile(ts, "baseline");
-  const checks = (): PyValue[] => pyIter(or(pyGet(data, "checks"), []));
-  const gateChecks = checks().filter((check) => pyIn(baselineFile, or(pyGet(check, "argv"), [])));
-  if (!gateChecks.length) problems.push(`Validation commands 要有一条运行 ${baselineFile} 的必要检查`);
-  else if (!gateChecks.some((check) => pyEq(pyGet(check, "expect_on_base"), "fail") && pyTruthy(pyGet(check, "required", true)))) {
-    problems.push(`运行 ${baselineFile} 的检查要标“必要”与“基线应失败”`);
+  if (!allowSelfModifyOf(ts) && pyEq(pyGet(data, "allow_kernel_self_modify"), true)) {
+    problems.push("主任务未启用 allow_self_modify，合同不得声明 allow_kernel_self_modify: true");
   }
-  const guarded = regressionGates(hub, ts).filter((path) => !checks().some((check) =>
-    pyIn(path, or(pyGet(check, "argv"), [])) && pyEq(pyGet(check, "expect_on_base"), "pass") && pyTruthy(pyGet(check, "required", true))));
-  if (guarded.length) problems.push(`Validation commands 要有一条必要、基线应通过的回归检查，跑先前各片的门禁基准测试：${guarded.join("、")}`);
-  const frozen = frozenByGates(hub, ts, data);
-  if (frozen.length) {
-    problems.push(`这几个文件本片允许改或删，可先前的门禁按字节冻结了它们（文件 ← 门禁:行号），执行端一改 R01 必红：${frozen.join("；")}。`
-      + "真要改：把那份门禁也列进 allowed_modified_files（从 forbidden_paths 拿掉），在 Steps 与 DoD 里逐字写明只删冻结"
-      + "这个文件的那一项（原文从门禁里抄）；用不着改：从 allowed_modified_files、allowed_deleted_files 拿掉");
+  const checks = (): PyValue[] => pyIter(or(pyGet(data, "checks"), []));
+  if (gatePostModeOf(ts) === "contract_checks") {
+    if (!checks().some((check) => pyTruthy(pyGet(check, "required", true)))) {
+      problems.push("Validation commands 至少要有一条 required 为 true 的必要检查");
+    }
+  } else {
+    const baselineFile = gateFile(ts, "baseline");
+    const gateChecks = checks().filter((check) => pyIn(baselineFile, or(pyGet(check, "argv"), [])));
+    if (!gateChecks.length) problems.push(`Validation commands 要有一条运行 ${baselineFile} 的必要检查`);
+    else if (!gateChecks.some((check) => pyEq(pyGet(check, "expect_on_base"), "fail") && pyTruthy(pyGet(check, "required", true)))) {
+      problems.push(`运行 ${baselineFile} 的检查要标“必要”与“基线应失败”`);
+    }
+    const guarded = regressionGates(hub, ts).filter((path) => !checks().some((check) =>
+      pyIn(path, or(pyGet(check, "argv"), [])) && pyEq(pyGet(check, "expect_on_base"), "pass") && pyTruthy(pyGet(check, "required", true))));
+    if (guarded.length) problems.push(`Validation commands 要有一条必要、基线应通过的回归检查，跑先前各片的门禁基准测试：${guarded.join("、")}`);
+    const frozen = frozenByGates(hub, ts, data);
+    if (frozen.length) {
+      problems.push(`这几个文件本片允许改或删，可先前的门禁按字节冻结了它们（文件 ← 门禁:行号），执行端一改 R01 必红：${frozen.join("；")}。`
+        + "真要改：把那份门禁也列进 allowed_modified_files（从 forbidden_paths 拿掉），在 Steps 与 DoD 里逐字写明只删冻结"
+        + "这个文件的那一项（原文从门禁里抄）；用不着改：从 allowed_modified_files、allowed_deleted_files 拿掉");
+    }
   }
   const executor = or(pyGet(data, "executor"), new Map());
   const declared = [pyGet(executor, "provider"), pyGet(executor, "model"), pyGet(executor, "thinking")];

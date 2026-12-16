@@ -28,7 +28,7 @@ import { Repo } from "@themis/dispatcher/repo";
 import { bumpContractVersion } from "./accept.ts";
 import { budgetQueuePath, readBudgetQueue, voidBudgetQueue } from "./budgetqueue.ts";
 import {
-  COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, type JevMode, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, QUIZS_STATE_DIR, ROSTER, STAGE_ORDER, STAGE_WORKER,
+  COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, type JevMode, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, QUIZS_STATE_DIR, ROSTER, STAGE_ORDER, STAGE_WORKER, type TaskTier,
 } from "./constants.ts";
 import { answersQuestion, contractPaths } from "./contract.ts";
 import { Engine, type EngineDeps, REAL_ENGINE_DEPS, releaseDependents } from "./engine.ts";
@@ -46,7 +46,8 @@ import { setKernelPython } from "./runpd.ts";
 import { checkSpendCap, describeSpendCap, turnMetrics } from "./spend.ts";
 import { execMarks, jevStuck } from "./runexec.ts";
 import { markOwnerSweep, readOwnerSweep } from "./sweep.ts";
-import { moveBase, newTaskState, stageBusy, stageStatusTable } from "./taskstate.ts";
+import { GATE_POST_MODES, type GatePostMode, type TaskState, moveBase, newTaskState, stageBusy, stageStatusTable } from "./taskstate.ts";
+export type { GatePostMode, TaskState };
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -69,6 +70,23 @@ export interface CommandOut {
 
 /** 启动器交来的参数：键同 argparse 的 Namespace，值是 pyjson 的值。 */
 export type CommandArgs = Readonly<Record<string, PyValue>>;
+
+/** cmdTaskNew 的强类型参数（供自迭代控制器等 TS 调用方使用）。 */
+export interface TaskNewArgs {
+  readonly repo?: string | null;
+  readonly task: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly brief: string;
+  readonly after?: string | null;
+  readonly no_jev?: boolean;
+  readonly jev?: string | null;
+  readonly tier?: TaskTier | string | null;
+  readonly cap_usd?: number | bigint | null;
+  readonly cap_tokens?: number | bigint | null;
+  readonly allow_self_modify?: boolean;
+  readonly gate_post_mode?: GatePostMode | string | null;
+}
 
 const text = (args: CommandArgs, key: string): string => pyStrValue(args[key] ?? null);
 const optional = (args: CommandArgs, key: string): string | null => (args[key] === null || args[key] === undefined ? null : pyStrValue(args[key] as PyValue));
@@ -207,7 +225,8 @@ const fieldsOf = (summary: string): Map<string, PyValue> =>
 const meta = (sender: string, to: string, taskId: string, kind: string, replyTo = "none"): Map<string, string> =>
   new Map([["from", sender], ["to", to], ["task-id", taskId], ["in-reply-to", replyTo], ["type", kind]]);
 
-export async function cmdTaskNew(args: CommandArgs, out: CommandOut = new PyOut()): Promise<number> {
+export async function cmdTaskNew(givenArgs: CommandArgs | TaskNewArgs, out: CommandOut = new PyOut()): Promise<number> {
+  const args = givenArgs as CommandArgs;
   const hub = new Hub(findRepo(optional(args, "repo")));
   hub.ensure();
   const capUsd = args["cap_usd"] ?? null;
@@ -216,6 +235,19 @@ export async function cmdTaskNew(args: CommandArgs, out: CommandOut = new PyOut(
   const rawTier = optional(args, "tier");
   const tier = rawTier === null || pyStrip(rawTier) === "" ? "L2" : pyStrip(rawTier).toUpperCase();
   if (tier !== "L1" && tier !== "L2") throw new HubError(`--tier 只能是 L1 或 L2，收到的是 ${rawTier}`, EXIT_USAGE);
+  const rawSelfModify = args["allow_self_modify"];
+  if (rawSelfModify !== undefined && rawSelfModify !== null && typeof rawSelfModify !== "boolean") {
+    throw new HubError("--allow-self-modify 必须是布尔值", EXIT_USAGE);
+  }
+  const allowSelfModify = rawSelfModify === true;
+  const rawGatePostMode = optional(args, "gate_post_mode");
+  const normalizedGatePostMode = rawGatePostMode === null || pyStrip(rawGatePostMode) === ""
+    ? "whitebox_mutate"
+    : pyLower(pyStrip(rawGatePostMode));
+  if (!(GATE_POST_MODES as readonly string[]).includes(normalizedGatePostMode)) {
+    throw new HubError(`--gate-post-mode 只能是 ${GATE_POST_MODES.join(" 或 ")}，收到的是 ${rawGatePostMode}`, EXIT_USAGE);
+  }
+  const gatePostMode = normalizedGatePostMode as GatePostMode;
   const defaultJevEnabled = !pyTruthy(args["no_jev"] ?? false);
   const rawJev = optional(args, "jev");
   let jevMode: JevMode = defaultJevEnabled ? "advisory" : "off";
@@ -248,6 +280,8 @@ export async function cmdTaskNew(args: CommandArgs, out: CommandOut = new PyOut(
     const ts = newTaskState(task, text(args, "slug"), text(args, "title"), base, jevMode !== "off", utcNow());
     ts.set("tier", tier);
     ts.set("jev_mode", jevMode);
+    ts.set("allow_self_modify", allowSelfModify);
+    ts.set("gate_post_mode", gatePostMode);
     tasks.set(task, ts);
     const waiting = after.filter((item) => !pyEq(getOf(tasks.get(item) as PyValue, "status"), "done"));
     if (waiting.length > 0) ts.set("after", waiting);

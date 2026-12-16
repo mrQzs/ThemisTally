@@ -19,18 +19,20 @@ import { PyKeyedDict, PySet, hashKey, pyLess, pySorted } from "@themis/base/pyse
 import { pyMkdtemp } from "@themis/base/pytempfile";
 import { pyEq } from "@themis/base/pyvalue";
 import { type SuperviseOptions, type SuperviseResult, runSupervised } from "@themis/base/supervise";
+import { normalizeContract } from "@themis/dispatcher/contract";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { MUTATION_DEFAULT_TIMEOUT } from "@themis/dispatcher/mutate";
 import { comparePaths } from "./audit.ts";
 import { EXIT_BLOCKED } from "./constants.ts";
 import { pytestOutcomes, tail, tailFile } from "./contract.ts";
+import { attemptContract, checkLabel, checksLog, runContractChecks } from "./contract-checks.ts";
 import { HubError } from "./errors.ts";
 import { LaneBusy, type LaneDeps, REAL_LANE_DEPS, withHeavyLane } from "./heavy.ts";
 import { worktreeRoot } from "./inputs.ts";
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { kernelPytest, kernelPytestEnv, runPd } from "./runpd.ts";
-import { gateFile, relativeTo as relative } from "./taskstate.ts";
+import { gateFile, gatePostModeOf, relativeTo as relative } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
 const LINE_START = `(?<![^${LF}])`;
@@ -43,6 +45,8 @@ export interface GatePostDeps extends LaneDeps {
   readonly mkdtemp: (prefix: string, dir: string) => string | Promise<string>;
   /** worktree add 重试之间的 time.sleep（契约照剧本换掉、记下秒数）；没给用真的。 */
   readonly sleep?: (seconds: number) => Promise<void>;
+  /** contract_checks 模式在 post-<attempt> worktree 上复核合同检查；缺省用 contract-checks.ts。 */
+  readonly runContractChecks: (hub: Hub, path: string, setup: readonly PyValue[], checks: readonly PyValue[]) => Promise<PyDict[]>;
 }
 
 export const REAL_GATE_POST_DEPS: GatePostDeps = {
@@ -51,6 +55,7 @@ export const REAL_GATE_POST_DEPS: GatePostDeps = {
   worktreeRoot,
   runSupervised,
   mkdtemp: pyMkdtemp,
+  runContractChecks: (hub, path, setup, checks) => runContractChecks(hub, path, setup, checks),
 };
 
 /** x or y。 */
@@ -190,8 +195,103 @@ export async function seedWhitebox(hub: Hub, ts: PyDict, workspace: string): Pro
 /** 白盒测试的结果里不许出现的几种：T002 的战后门禁把 3 处合同违反标成 xfail(strict=True)，候选照样“通过”（第 9 轮）。 */
 export const SOFT_OUTCOMES = ["xfailed", "xpassed", "skipped"] as const;
 
+/** contract_checks 模式：在 post-<attempt> worktree 中按合同 setup + checks 校验候选（零 Python/pytest 依赖），可选运行 mutation-spec.json。 */
+async function acceptGatePostContractChecks(
+  hub: Hub,
+  ts: PyDict,
+  workspace: string,
+  output: PyValue,
+  deps: GatePostDeps,
+): Promise<string[]> {
+  const runDir = runDirOf(ts);
+  const key = `post-${purePathName(runDir)}`;
+  const before = new Set(pyIter(or(pyGet(pyItem(pyItem(ts, "workspaces"), key), "baseline_status"), [])).map((item) => JSON.stringify(item)));
+  const after = new Map(workspaceStatus(workspace).map((item) => [JSON.stringify(item), item]));
+  const added = pySorted([...after].filter(([seen]) => !before.has(seen)).map(([, item]) => item)) as [string, string][];
+  const whiteboxFile = gateFile(ts, "whitebox");
+  const disallowed = added
+    .filter(([fileStatus, filePath]) => fileStatus !== "??" || (filePath !== GATE_SPEC_FILE && filePath !== whiteboxFile))
+    .map(([, filePath]) => filePath);
+  const prevMismatch = pyGet(pyItem(ts, "gate_post"), "anchor_mismatch");
+  const record = new Map<string, PyValue>([["ran", true], ["ok", false], ["mode", "contract_checks"]]);
+  ts.set("gate_post", record);
+  if (pyTruthy(prevMismatch)) record.set("anchor_mismatch", prevMismatch);
+  if (disallowed.length) return [`contract_checks 模式只能保持只读（或仅可选新增 ${GATE_SPEC_FILE}）：${disallowed.slice(0, 8).join(", ")}`];
+
+  let contract = attemptContract(runDir);
+  if (contract === null) {
+    const planKey = pyGet(pyItem(ts, "contract"), "key");
+    if (typeof planKey === "string" && planKey) {
+      const planJson = purePathStr(hub.repo, ".agent", "plans", `${planKey}.json`);
+      if (isFile(planJson)) {
+        try {
+          const rawPlan = loads(readText(planJson) || "null");
+          if (rawPlan instanceof Map) {
+            const normalized = normalizeContract(rawPlan);
+            if (Array.isArray(normalized.get("setup")) && Array.isArray(normalized.get("checks"))) contract = normalized;
+          }
+        } catch {
+          // ignore malformed fallback contract json
+        }
+      }
+    }
+  }
+  if (contract === null) return ["contract_checks 模式读不到合同（contract.json）"];
+  const setup = (contract.get("setup") as PyValue[]) ?? [];
+  const allChecks = (contract.get("checks") as PyValue[]) ?? [];
+  const checks = allChecks.filter((item) => item instanceof Map && pyTruthy(pyGet(item, "required", true)));
+  if (!checks.length) return ["contract_checks 模式要求合同至少有一条 required 为 true 的检查"];
+
+  const stageDir = hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-6-gate-post`);
+  const evidence = purePathStr(stageDir, "evidence");
+  pathMkdir(evidence, true, true);
+  const stamp = utcCompact();
+  const results = await deps.runContractChecks(hub, purePathStr(workspace), setup, checks);
+  const fullLog = checksLog(results);
+  const checksLogPath = purePathStr(evidence, `contract-checks-${stamp}.log`);
+  writeText(checksLogPath, fullLog, false);
+  const logTail = tail(fullLog, 15n);
+  const failed = results.filter((item) => !pyTruthy(pyItem(item, "passed")));
+  const checksPassedOk = results.length > 0 && failed.length === 0;
+  const relLog = relative(checksLogPath, hub.repo);
+  record.set("checks_passed", checksPassedOk);
+  record.set("checks_log", relLog);
+  record.set("checks_tail", logTail);
+  record.set("whitebox_exit", checksPassedOk ? 0n : 1n);
+  record.set("whitebox_log", relLog);
+  record.set("whitebox_tail", logTail);
+
+  const problems: string[] = [];
+  const [defects, defectProblems] = candidateDefects(output);
+  problems.push(...defectProblems);
+  if (!checksPassedOk) {
+    if (defects.length && !problems.length) {
+      record.set("defects", defects);
+    } else if (!defects.length) {
+      const failedIds = failed.map((item) => checkLabel(item)).join("、");
+      problems.push(`contract_checks 模式合同检查未通过（${failedIds || "setup/checks 失败"}）：${LF}${logTail}`);
+    }
+  } else if (defects.length) {
+    problems.push(`candidate_defects 列了 ${defects.length} 条，可 contract_checks 合同检查在候选上全部通过`);
+  } else {
+    const hasMutationSpec =
+      pyGet(output, "mutation_spec") !== null ||
+      pyGet(output, "mutation_spec_file") !== null ||
+      impliedGateSpec(workspace) !== null;
+    if (hasMutationSpec) {
+      problems.push(...(await runMutations(hub, ts, workspace, stageDir, output, deps)));
+    }
+  }
+  const hasDefects = pyTruthy(pyGet(record, "defects"));
+  record.set("ok", problems.length === 0 && !hasDefects);
+  return problems;
+}
+
 /** 只增不改：只能新增 tests/test_gate_<t>_whitebox.py；内核在候选上跑白盒测试与变异清单。 */
 export async function acceptGatePost(hub: Hub, ts: PyDict, workspace: string, output: PyValue, deps: GatePostDeps = REAL_GATE_POST_DEPS): Promise<string[]> {
+  if (gatePostModeOf(ts) === "contract_checks") {
+    return acceptGatePostContractChecks(hub, ts, workspace, output, deps);
+  }
   const key = `post-${purePathName(runDirOf(ts))}`;
   const before = new Set(pyIter(or(pyGet(pyItem(pyItem(ts, "workspaces"), key), "baseline_status"), [])).map((item) => JSON.stringify(item)));
   const after = new Map(workspaceStatus(workspace).map((item) => [JSON.stringify(item), item]));

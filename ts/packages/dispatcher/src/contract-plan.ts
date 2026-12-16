@@ -8,10 +8,10 @@ import path from "node:path";
 import { PyCrash, type PyOut, pyReprValue, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyOSError, PyUnicodeDecodeError, pyDecodeUtf8, pyReadBytes } from "@themis/base/pyio";
 import { type PyDict, PyJsonError, type PyValue, dumps, loads } from "@themis/base/pyjson";
-import { displayPath, normCase, pyResolve } from "@themis/base/pypath";
+import { displayPath, firstLinkComponent, normCase, pyResolve } from "@themis/base/pypath";
 import { codePoints, pyRegex, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { ProtocolError, strictJsonLoads } from "@themis/base/protocols";
-import { TASK_ID_RE } from "@themis/base/secrets";
+import { TASK_ID_RE, secretLikePaths } from "@themis/base/secrets";
 import { pyEq } from "@themis/base/pyvalue";
 import {
   EXECUTOR_ROLES, LONG_TITLE_CHARS, SHA_RE, deriveContractJson, invisibleCharWarnings, mdIdentity, mdSection, validateContract,
@@ -76,9 +76,56 @@ export function resolveCommit(root: string, sha: string): string | null {
   return proc.status === 0 ? pyStrip(proc.stdout.toString("utf8")) : null;
 }
 
-/** repo_protected_paths：配置的 extra_protected_paths 加上现算的内核 TS 禁区。 */
-export function repoProtectedPaths(repo: Repo, ctx: PlanContext): string[] {
-  return [...extraProtectedPaths(repoConfig(repo)), ...kernelProtectedPaths(repo.root, ctx.kitRoot, ctx.kernelImpl)];
+function readLocalSelfIterateConfig(repo: Repo): PyDict | null {
+  const localPath = path.join(repo.agentDir, "dispatch.local.json");
+  if (!exists(localPath) || isSymlink(localPath)) return null;
+  try {
+    if (firstLinkComponent(repo.root, ".agent/dispatch.local.json") !== null) return null;
+  } catch {
+    return null;
+  }
+  let raw: Buffer;
+  try {
+    raw = pyReadBytes(localPath);
+  } catch {
+    return null;
+  }
+  let data: PyValue;
+  try {
+    data = loads(pyDecodeUtf8(raw));
+  } catch {
+    return null;
+  }
+  if (!isDict(data) || secretLikePaths(data).length > 0) return null;
+  return data;
+}
+
+function selfIterateAllowKernelFrom(config: PyDict): boolean | null {
+  const section = config.get("self_iterate");
+  if (!isDict(section)) return null;
+  const flag = section.get("allow_kernel_modification");
+  return typeof flag === "boolean" ? flag : null;
+}
+
+/** effectiveAllowKernelConfig：双钥匙之 Key 2，检查仓库生效配置是否启用 self_iterate.allow_kernel_modification === true。 */
+export function effectiveAllowKernelConfig(repo: Repo): boolean {
+  const local = readLocalSelfIterateConfig(repo);
+  if (local !== null) {
+    const localFlag = selfIterateAllowKernelFrom(local);
+    if (localFlag !== null) return localFlag;
+  }
+  try {
+    return selfIterateAllowKernelFrom(repoConfig(repo)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** repo_protected_paths：配置的 extra_protected_paths 加上现算的内核 TS 禁区（仅在双钥匙同时启用时放开内核 TS 路径）。 */
+export function repoProtectedPaths(repo: Repo, ctx: PlanContext, allowKernelSelfModify = false): string[] {
+  const extra = extraProtectedPaths(repoConfig(repo));
+  if (allowKernelSelfModify && effectiveAllowKernelConfig(repo)) return extra;
+  return [...extra, ...kernelProtectedPaths(repo.root, ctx.kitRoot, ctx.kernelImpl)];
 }
 
 /** plan_key_from_arg：计划标识，或 .agent/plans/ 下合同文件的路径（.md 或 .json）。 */
@@ -185,7 +232,8 @@ export function loadFixedContractPair(
   let raw = loads(pyDecodeUtf8(jsonBytes));
   const plannerV2 = (value: PyValue): boolean => isDict(value) && pyEq(get(value, "contract_family"), "planner-v2");
   if (plannerV2(raw)) raw = strictJsonLoads(jsonBytes);
-  let [contract, errors, contractWarnings] = validateContract(mdText, raw, planKey, repoProtectedPaths(repo, ctx));
+  const allowKernelSelfModify = isDict(raw) && pyEq(get(raw, "allow_kernel_self_modify"), true) && effectiveAllowKernelConfig(repo);
+  let [contract, errors, contractWarnings] = validateContract(mdText, raw, planKey, repoProtectedPaths(repo, ctx, allowKernelSelfModify));
   warningsOut.push(...contractWarnings);
   if (plannerV2(raw)) {
     errors = [...errors, ...verifyPlannerPublication(repo, planKey, mdBytes, jsonBytes)];

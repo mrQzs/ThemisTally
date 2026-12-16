@@ -294,7 +294,10 @@ export const SECRET_NAME_FIELDS: readonly (readonly string[])[] = [
  * NUMBER_FIELDS：键名带着凭据类的词、其实是数字参数的字段；值是数字（int 或 float，不含布尔）时免掉键名这一条
  * （第 125 轮）。只放这一个位置，不按“数字一律不算凭据”放开：数字形式的 PIN、账号口令也可能是机密。
  */
-export const NUMBER_FIELDS: readonly (readonly string[])[] = [["pricing", "*", "per_tokens"]];
+export const NUMBER_FIELDS: readonly (readonly string[])[] = [
+  ["pricing", "*", "per_tokens"],
+  ["self_iterate", "total_cap_tokens"],
+];
 
 function numberField(path: readonly string[], value: PyValue): boolean {
   if (typeof value !== "bigint" && typeof value !== "number") return false;

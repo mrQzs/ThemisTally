@@ -18,7 +18,7 @@ import {
   type KernelEnvelope,
 } from "./kernelenvelope.ts";
 import type { KernelRunner } from "./kernel.ts";
-import { jobView, markRunning, settle, type JobRecord, type JobTable } from "./jobs.ts";
+import { JobConflictError, jobView, markRunning, settle, type JobRecord, type JobTable } from "./jobs.ts";
 import type { Route, RouteInput } from "./routes.ts";
 
 export const HUB_TASK_CREATE_TIMEOUT_SECONDS = 30;
@@ -324,6 +324,9 @@ export function hubWorkflowRoutes(
         if (state.jobs.findActive("hub-run") !== null) {
           return errorResponse(409, "已经有一个 Hub 调度在运行");
         }
+        if (state.jobs.findActive("self-iterate") !== null) {
+          return errorResponse(409, "当前有自我迭代任务在运行，无法同时启动 Hub 调度");
+        }
         if (!state.runner.canAccept()) return busy("服务繁忙，请稍后重试");
         const argv = [
           "hub",
@@ -334,7 +337,13 @@ export function hubWorkflowRoutes(
           ...(idleExitRaw !== undefined ? [`--idle-exit=${String(idleExitRaw)}`] : []),
           ...(noRestartRaw === true ? ["--no-restart"] : []),
         ];
-        const job = state.jobs.create("hub-run", argv, runTimeout, Date.now());
+        let job: JobRecord | null;
+        try {
+          job = state.jobs.create("hub-run", argv, runTimeout, Date.now());
+        } catch (error) {
+          if (error instanceof JobConflictError) return errorResponse(409, error.message);
+          throw error;
+        }
         if (job === null) return busy("作业表已满，请稍后重试");
         job.exited = runHubJob(state.runner, job, argv);
         job.run = job.exited;

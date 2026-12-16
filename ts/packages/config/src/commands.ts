@@ -45,6 +45,7 @@ const KEY_TEXT: ReadonlyMap<string, readonly [string, string]> = new Map<string,
   ["presets", ["方案：{名: {description, roles}}，切换时只覆盖它列出的角色", "无"]],
   ["active_preset", ["当前方案名", "无"]],
   ["hub_roles", ["七端各岗位的绑定：coordinator、planner、contract、gate、audit、exec → {profile}", "各岗位用 hub 内核里的缺省"]],
+  ["self_iterate", ["多轮自动闭环自我迭代配置（enabled、allow_kernel_modification、default_tier、max_rounds、max_consecutive_failures、total_cap_usd、total_cap_tokens、max_wall_seconds、post_round_checks）", "{}（未启用）"]],
 ]);
 
 const SOURCE_WORDS: Readonly<Record<string, string>> = { env: "环境变量已设置", credential_store: "在系统凭据库里", file: "在 0600 文件里", none: "没有" };

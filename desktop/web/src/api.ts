@@ -65,6 +65,14 @@ import { EMPTY_HUB_INBOX, HUB_INBOX_DATA, HUB_INBOX_UNREAD } from './mock/hub-in
 import { quizsLiveEnvelope, quizsProvidersEnvelope } from './mock/quizs';
 import { EMPTY_PLUGINS_VERIFY, PLUGINS_VERIFY_DATA } from './mock/plugins-verify';
 import { EMPTY_RUN_ASSESSMENT, RUN_ASSESSMENT_FIXTURE } from './mock/run-assessment';
+import {
+  mockCancelSelfIterateJob,
+  mockDiscoverSelfIterate,
+  mockGetSelfIterateJob,
+  mockGetSelfIterateStatus,
+  mockStartSelfIterate,
+  mockStopSelfIterate,
+} from './mock/hub-self-iterate';
 
 // 信封（UI 文档 8.9 :1093–1095）：ok、exit_code、data、output、messages、command、elapsed_ms。
 // exit_code 放宽成 number | null：超时（504）等信封的退出码是 null（照 ts/packages/ui 的 timeoutEnvelope）。
@@ -231,7 +239,7 @@ export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelle
 // envelope 不是合法七字段信封时取 null，作业被取消时服务给的就是 null）。
 export interface JobView {
   id: string;
-  kind: JobKind | 'integrate-preview' | 'hub-recheck' | 'hub-run' | 'integrate';
+  kind: JobKind | 'integrate-preview' | 'hub-recheck' | 'hub-run' | 'integrate' | 'self-iterate';
   state: JobState;
   reason: string | null;
   created_ms: number;
@@ -1254,6 +1262,7 @@ export function getJob(id: string): Promise<HttpReply<JobView>> {
       );
   }
   if (id.startsWith('mock-integrate-')) return mockGetIntegratePreviewJob(id);
+  if (id.startsWith('mock-self-iterate-')) return Promise.resolve(mockGetSelfIterateJob(id));
   if (id.startsWith('mock-hub-run-') || id.startsWith('mock-formal-integrate-')) return mockGetWorkbenchJob(id);
   return mockGetJob(id);
 }
@@ -1270,6 +1279,7 @@ export function cancelJob(id: string): Promise<HttpReply<JobView>> {
       );
   }
   if (id.startsWith('mock-integrate-')) return mockCancelIntegratePreviewJob(id);
+  if (id.startsWith('mock-self-iterate-')) return Promise.resolve(mockCancelSelfIterateJob(id));
   if (id.startsWith('mock-hub-run-') || id.startsWith('mock-formal-integrate-')) return mockCancelWorkbenchJob(id);
   return mockCancelJob(id);
 }
@@ -3125,4 +3135,170 @@ export function startIntegrate(
   });
   return Promise.resolve({ status: 201, body: okEnvelope([], clone(job)) });
 }
+
+// ── M3: 多轮自动闭环自我迭代 ─────────────────────────────────────────────────
+
+export interface SelfIterateRoleReadiness {
+  post: string;
+  profile: string | null;
+  provider: string;
+  model: string;
+  thinking: string;
+  auth_mode: 'api' | 'subscription' | 'test_driver';
+  ready: boolean;
+  problems: string[];
+}
+
+export interface SelfIterateReadiness {
+  ready: boolean;
+  mode: 'live' | 'offline_stub' | 'unconfigured';
+  repo_root: string;
+  roles: SelfIterateRoleReadiness[];
+  blockers: string[];
+  warnings: string[];
+  next_steps: string[];
+}
+
+export interface SelfIterateRoundRecord {
+  round: number;
+  task_id: string | null;
+  candidate_id: string;
+  slug?: string;
+  title: string;
+  tier: 'L1' | 'L2';
+  base_head: string | null;
+  landed_head: string | null;
+  status: string;
+  post_verify_ok: boolean | null;
+  post_verify_summary: string | null;
+  cost_usd?: number;
+  tokens?: number;
+  started_at: string;
+  ended_at: string | null;
+  error: string | null;
+}
+
+export interface SelfIterateConfigSummary {
+  max_rounds: number;
+  tier: 'L1' | 'L2';
+  max_consecutive_failures: number;
+  total_cap_usd: number | null;
+  total_cap_tokens: number | null;
+  max_wall_seconds: number;
+  allow_kernel_modify: boolean;
+  allow_dirty_repo: boolean;
+  allow_dirty_kernel?: boolean;
+  dry_run: boolean;
+}
+
+export interface SelfIterateTotals {
+  tasks_created: number;
+  tasks_done: number;
+  tasks_failed_or_blocked: number;
+  cost_usd: number;
+  tokens: number;
+}
+
+export interface SelfIterateState {
+  schema_version: string;
+  session_id: string | null;
+  repo_root: string;
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'failed' | 'blocked';
+  stop_reason: string | null;
+  started_at: string | null;
+  updated_at: string | null;
+  ended_at: string | null;
+  config: SelfIterateConfigSummary;
+  current_round: number;
+  completed_rounds: number;
+  consecutive_failures: number;
+  totals: SelfIterateTotals;
+  attempted_candidate_ids: string[];
+  rounds: SelfIterateRoundRecord[];
+}
+
+export interface SelfIterateStatusData {
+  state: SelfIterateState | null;
+  readiness: SelfIterateReadiness;
+  stop_requested: boolean;
+}
+
+export interface SelfIterateCandidate {
+  id: string;
+  slug: string;
+  title: string;
+  tier: 'L1' | 'L2';
+  priority: number;
+  category: 'test_gap' | 'code_defect' | 'config_drift' | 'docs_sync' | 'improvement';
+  target_files: string[];
+  allow_kernel_self_modify: boolean;
+  brief: string;
+  source: 'deterministic_scan' | 'model_discovery';
+  rationale: string;
+}
+
+export interface SelfIterateDiscoverData {
+  ok: boolean;
+  repo_root: string;
+  candidates: SelfIterateCandidate[];
+  count: number;
+}
+
+export interface SelfIterateStartArgs {
+  max_rounds?: number;
+  tier?: 'L1' | 'L2';
+  max_failures?: number;
+  cap_usd?: number;
+  cap_tokens?: number;
+  max_wall_seconds?: number;
+  allow_kernel_modify?: boolean;
+  allow_dirty_repo?: boolean;
+  allow_dirty_kernel?: boolean;
+  resume?: boolean;
+  dry_run?: boolean;
+}
+
+export interface SelfIterateStopData {
+  ok: boolean;
+  stop_requested: boolean;
+  stop_file: string;
+}
+
+export function getSelfIterateStatus(): Promise<Envelope<SelfIterateStatusData>> {
+  const client = liveClient();
+  if (client) return client.get<SelfIterateStatusData>('/api/v1/self-iterate/status', undefined, 30);
+  return read(['self-iterate', 'status', '--json'], (mode) => mockGetSelfIterateStatus(mode, isGlobalMockUrl()));
+}
+
+export function discoverSelfIterate(limit?: number): Promise<HttpReply<SelfIterateDiscoverData>> {
+  const client = liveClient();
+  if (client) {
+    const body = limit !== undefined ? { limit } : {};
+    return client.post<SelfIterateDiscoverData>('/api/v1/self-iterate/discover', body, 120);
+  }
+  return Promise.resolve(mockDiscoverSelfIterate(limit, isGlobalMockUrl()));
+}
+
+export function startSelfIterate(args?: SelfIterateStartArgs): Promise<HttpReply<JobView>> {
+  const client = liveClient();
+  if (client) {
+    return client
+      .postRaw<unknown>('/api/v1/self-iterate/start', args ?? {}, 15)
+      .then((reply) =>
+        reply.status === 201
+          ? { status: 201, body: okEnvelope<JobView>([], toJobView(reply.body)) }
+          : { status: reply.status, body: reply.body as Envelope<JobView> },
+      );
+  }
+  return Promise.resolve(mockStartSelfIterate(args, isGlobalMockUrl()));
+}
+
+export function stopSelfIterate(): Promise<HttpReply<SelfIterateStopData>> {
+  const client = liveClient();
+  if (client) {
+    return client.post<SelfIterateStopData>('/api/v1/self-iterate/stop', {}, 30);
+  }
+  return Promise.resolve(mockStopSelfIterate(isGlobalMockUrl()));
+}
+
 

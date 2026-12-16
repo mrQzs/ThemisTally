@@ -21,6 +21,7 @@ import { secretEntryRoutes } from "./secretentry.ts";
 import { smokeRoutes } from "./smokeroutes.ts";
 import { hubRecheckRoutes } from "./hubrecheckroutes.ts";
 import { hubWorkflowRoutes } from "./hubworkflowroutes.ts";
+import { selfIterateRoutes } from "./selfiterateroutes.ts";
 import { integrateRoutes } from "./integrateroutes.ts";
 import { writeRoutes } from "./writeroutes.ts";
 import { accountRoutes, ACCOUNT_KERNEL_ROUTE_NAMES, PkceSessionTable } from "./accountroutes.ts";
@@ -171,6 +172,7 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
   const smkRoutes = smokeRoutes(runner, jobs, timeouts);
   const recheckRoutes = hubRecheckRoutes({ runner, confirmations, jobs }, timeouts);
   const workflowRoutes = hubWorkflowRoutes({ repo: args.repo, runner, jobs }, timeouts);
+  const siRoutes = selfIterateRoutes({ repo: args.repo, runner, jobs }, timeouts);
   const intRoutes = integrateRoutes(runner, jobs, timeouts);
   // 合成全部路由交给 createApp（新路由不并进 readRoutes()）
   const extraRoutes = [
@@ -185,6 +187,7 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     ...smkRoutes,
     ...recheckRoutes,
     ...workflowRoutes,
+    ...siRoutes,
     ...intRoutes,
   ];
   // 读路由、写路由、凭据录入与新增内核备份路由由内核子进程应答、可能跑满路由时限：为它们放宽这一条连接的空闲超时
@@ -195,6 +198,7 @@ export async function serveUi(args: UiArgs, io: UiIo, overrides: ServeOverrides 
     ...smkRoutes,
     ...recheckRoutes,
     ...workflowRoutes,
+    ...siRoutes,
     ...intRoutes,
     ...accRoutes.filter((route) => accountKernelSet.has(route.name)),
     ...mRoutes.filter((route) => matchKernelSet.has(route.name)),

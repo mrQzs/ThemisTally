@@ -199,6 +199,8 @@ export const ROLE_EXTRA_OUTPUT: Readonly<Record<string, string>> = {
     + "战后模式另在工作目录根（`src`）写 `mutation-spec.json`（`{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}`），并在 `draft/gate-post.json` 写 `{\"mutation_spec_file\": \"mutation-spec.json\", \"unmutated\": [...], \"candidate_defects\": [...]}`（候选不满足合同时可仅交 `candidate_defects`，写进 `draft/gate-post.json`）。每条变异缺省要被每条 command 抓住（静态检查碰不到的行为改动加 `expect_missed`，等价改写加 `equivalent`）；交差前用 `bash_exec`（`cwd` 设为 `build/` 或 `tmp/`，通过参数引用 `src/` 文件）把每条 command 跑一遍都要退出 0",
   audit: "在 `draft/review.json` 填写 `conclusion`（`\"通过\"` 或 `\"返工\"`）、`return_to`（`\"合同端|门禁端|战后门禁|执行端|规划端\"`，一审只能退回规划端、合同端、门禁端；不是返工写 `\"无\"`）与 `blockers`（逐条列出必须改的问题；不是返工写 `\"无\"`）",
 };
+export const GATE_CONTRACT_CHECKS_EXTRA_OUTPUT =
+  "战后校验模式（`contract_checks`）：保持工作目录只读，使用 `bash_exec` 在候选工作区运行合同中的必要检查，并在 `draft/report.md`、`draft/state.md` 与 `draft/gate-post.json`（`{\"candidate_defects\": [...]}`；全部通过时写 `{}`）写明核验结论（无需编写 `tests/test_gate_<t>_whitebox.py` 或 `mutation-spec.json`）。";
 /** 第 96 轮：这几个 pi 岗位带 --no-context-files，读不到 AGENTS.md，内核把“通用工程要求”一节拼进它们的角色提示词。 */
 export const ENGINEERING_ROLES: readonly string[] = ["contract", "gate", "audit"];
 export const ENGINEERING_HEADING = "## 通用工程要求（所有代理）";

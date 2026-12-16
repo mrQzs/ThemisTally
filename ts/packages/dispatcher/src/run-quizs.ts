@@ -37,6 +37,7 @@ import { quizsSystemMd, renderQuizsInstruction } from "./instruction-quizs.ts";
 import { sameDir } from "./kernel-config.ts";
 import { runCapture } from "./process-env.ts";
 import { contextFileIn } from "./preflight.ts";
+import { effectiveAllowKernelConfig } from "./contract-plan.ts";
 import { budgetUsage } from "./prepare.ts";
 import {
   QUIZS_CERT_MARGIN, QUIZS_PROFILE_IDS, QUIZS_STATE_DIR, QUIZS_STATUS_TIMEOUT,
@@ -205,7 +206,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   const contractForbidden = Array.isArray(forbiddenList) ? forbiddenList.filter((item): item is string => typeof item === "string") : [];
   const denyRules = [...new Set([...protectedDeny, ...contractForbidden])];
   const kitRoot = path.resolve(import.meta.dirname, "../../../..");
-  const protectKernelTs = sameDir(repo.root, kitRoot);
+  const protectKernelTs = sameDir(repo.root, kitRoot) && !(pyGet(meta, "allow_kernel_self_modify") === true && effectiveAllowKernelConfig(repo));
 
   const startMs = Date.now();
   const kernel = await BrokerKernel.open({

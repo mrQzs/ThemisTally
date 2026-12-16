@@ -15,7 +15,7 @@ import { strictJsonLoads } from "@themis/base/protocols";
 import { pyMkdtemp } from "@themis/base/pytempfile";
 import { pyEq } from "@themis/base/pyvalue";
 import { runSetup, worktreeRoot } from "./command-runner.ts";
-import { type PlanContext, jsonParseError, planKeyFromArg, printMessages, validatePlan, verifyPlannerPublication } from "./contract-plan.ts";
+import { type PlanContext, effectiveAllowKernelConfig, jsonParseError, planKeyFromArg, printMessages, repoProtectedPaths, validatePlan, verifyPlannerPublication } from "./contract-plan.ts";
 import { validateContract } from "./contract.ts";
 import { readJson, setState, sha256File, writeJson } from "./evidence.ts";
 import { BindingRecordError, EXIT_DRIFT, bindingRecordRel, executorClass } from "./executor.ts";
@@ -23,7 +23,7 @@ import {
   type BindingRoles, bindingDriftNote, publishBindingRecord, resolveBoundExecutor, resolveExecutor, roleBindingCandidate, writtenBindingNote,
 } from "./executor-resolve.ts";
 import { effectiveAutocrlf } from "./gitops.ts";
-import { configWithBytes, extraProtectedPaths, kernelProtectedPaths, repoConfig } from "./kernel-config.ts";
+import { configWithBytes, kernelProtectedPaths } from "./kernel-config.ts";
 import { DispatchError, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, Repo, git, gitChecked, readJsonOr } from "./repo.ts";
 import { ATTEMPT_DIR_RE, getState, taskAttempts } from "./status.ts";
 
@@ -304,8 +304,9 @@ async function freezeAndSetUp(
   const frozenMd = pyReadBytes(at.mdPath);
   const frozenJson = pyReadBytes(at.jsonPath);
   const frozenRaw = frozenRawOf(frozenJson);
-  const kernelProtected = kernelProtectedPaths(repo.root, ctx.kitRoot, ctx.kernelImpl);
-  const [frozenContract, frozenErrors] = validateContract(pyDecodeUtf8(frozenMd), frozenRaw, planKey, [...extraProtectedPaths(repoConfig(repo)), ...kernelProtected]);
+  const allowKernelSelfModify = isDict(frozenRaw) && pyEq(frozenRaw.get("allow_kernel_self_modify") ?? null, true) && effectiveAllowKernelConfig(repo);
+  const kernelProtected = allowKernelSelfModify ? [] : kernelProtectedPaths(repo.root, ctx.kitRoot, ctx.kernelImpl);
+  const [frozenContract, frozenErrors] = validateContract(pyDecodeUtf8(frozenMd), frozenRaw, planKey, repoProtectedPaths(repo, ctx, allowKernelSelfModify));
   if (frozenErrors.length || frozenContract === null) throw new DispatchError(`验证后的合同字节在冻结时发生变化：${frozenErrors.join("；")}`, EXIT_DRIFT);
   if (isDict(frozenRaw) && pyEq(frozenRaw.get("contract_family") ?? null, "planner-v2")) {
     const publicationErrors = verifyPlannerPublication(repo, planKey, frozenMd, frozenJson);
@@ -337,6 +338,7 @@ async function freezeAndSetUp(
   ]);
   if (bindingRecord !== null) meta.set("executor_binding", new Map(bindingRecord).set("record_path", bindingRecordRel(taskId, version)));
   if (at.bindingNote !== null) meta.set("executor_binding_note", at.bindingNote);
+  if (allowKernelSelfModify) meta.set("allow_kernel_self_modify", true);
   writeJson(path.join(runDir, "meta.json"), meta, true);
   setState(runDir, "PREPARING");
   gitChecked(["worktree", "add", "--detach", worktree, contract.get("base_sha") as string], repo.root);

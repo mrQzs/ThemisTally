@@ -29,3 +29,5 @@ ts/**/dist/
 .agent/broker/
 .agent/control.db*
 .agent/control.lock*
+# 自我迭代控制器（多轮闭环状态、事件流、锁与停止标记），不提交
+.agent/self-iterate/

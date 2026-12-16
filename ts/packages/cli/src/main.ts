@@ -206,6 +206,7 @@ function helpText(): string {
     "  config role apply-all --profile ID [--include-all-dispatcher] [--global] [--json]",
     "  plugins list|show|verify|enable|disable ...",
     "  hub init|task|send|exec-recheck|take|metrics|status|run|exclusive|owner-sweep ...",
+    "  self-iterate readiness|discover|start|status|stop ...",
     "  install <TARGET> [--force] [--merge-global auto|prefer-global|prefer-repo] [--sync-global] | update <TARGET> [--force] [--merge-global ...] | check <TARGET>",
     "  ui (--repo DIR | --global) --desktop --assets <DIR> [--transcript DIR...] [--idle-timeout SEC]",
     "",
@@ -420,6 +421,176 @@ function preScanGlobal(argv: readonly string[]): PreScan {
 // ---------------------------------------------------------------------------
 // Subcommand Routers
 // ---------------------------------------------------------------------------
+
+async function routeSelfIterate(rest: readonly string[], globalRepo: string | null, out: PyOut): Promise<number> {
+  const kitRoot = resolveKitRoot(tryRepoRoot(globalRepo));
+  if (!resolveLocalKitRoot(tryRepoRoot(globalRepo))) {
+    process.env["THEMIS_KIT_ROOT"] = kitRoot;
+  }
+  const sub = rest[0];
+  if (!sub || sub === "-h" || sub === "--help") {
+    out.print(helpText());
+    return 0;
+  }
+  const subArgv = rest.slice(1);
+  const { checkSelfIterateReadiness } = await import("@themis/hub/self-readiness");
+  const { scanSelfIterateCandidates } = await import("@themis/hub/self-discover");
+  const {
+    formatReadinessSummary,
+    getSelfIterateStatus,
+    requestSelfIterateStop,
+    runSelfIterate,
+  } = await import("@themis/hub/self-iterate");
+  const { EXIT_BLOCKED } = await import("@themis/hub/constants");
+
+  switch (sub) {
+    case "readiness": {
+      const p = parseFlags(subArgv, { repo: { type: "string" }, json: { type: "boolean" } });
+      noExtraPos(p.positionals, 0);
+      const repoArg = strOpt(p, "repo", globalRepo) ?? process.cwd();
+      const readiness = await checkSelfIterateReadiness(repoArg);
+      if (boolOpt(p, "json")) {
+        out.print(JSON.stringify(readiness, null, 2));
+      } else {
+        out.print(formatReadinessSummary(readiness));
+      }
+      return readiness.ready ? 0 : EXIT_BLOCKED;
+    }
+    case "discover": {
+      const p = parseFlags(subArgv, {
+        repo: { type: "string" },
+        limit: { type: "string" },
+        tier: { type: "string" },
+        json: { type: "boolean" },
+      });
+      noExtraPos(p.positionals, 0);
+      const limitRaw = intOpt(p, "limit", 20n);
+      if (limitRaw < 1n || limitRaw > 100n) {
+        throw new CliUsageError(`--limit 必须是 1 到 100 之间的整数：${limitRaw}`);
+      }
+      const tierRaw = strOpt(p, "tier", "L1")!.trim().toUpperCase();
+      if (tierRaw !== "L1" && tierRaw !== "L2") {
+        throw new CliUsageError(`--tier 只能是 L1 或 L2：${tierRaw}`);
+      }
+      const repoRoot = Repo.discover(strOpt(p, "repo", globalRepo)).root;
+      const candidates = scanSelfIterateCandidates(repoRoot, {
+        limit: Number(limitRaw),
+        tier: tierRaw,
+        includeKernelTargets: true,
+      });
+      if (boolOpt(p, "json")) {
+        out.print(JSON.stringify({ ok: true, repo_root: repoRoot, candidates, count: candidates.length }, null, 2));
+      } else {
+        out.print(`discover (${repoRoot}): 共 ${candidates.length} 条候选`);
+        for (const c of candidates) {
+          out.print(`  [${c.id}] (${c.category}, priority=${c.priority}, kernel=${c.allow_kernel_self_modify}) ${c.title}`);
+        }
+      }
+      return 0;
+    }
+    case "start": {
+      const p = parseFlags(subArgv, {
+        repo: { type: "string" },
+        "max-rounds": { type: "string" },
+        tier: { type: "string" },
+        "max-failures": { type: "string" },
+        "cap-usd": { type: "string" },
+        "cap-tokens": { type: "string" },
+        "max-wall-seconds": { type: "string" },
+        "allow-kernel-modify": { type: "boolean" },
+        "allow-dirty-repo": { type: "boolean" },
+        "allow-dirty-kernel": { type: "boolean" },
+        resume: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+        json: { type: "boolean" },
+      });
+      noExtraPos(p.positionals, 0);
+      const maxRoundsBig = intOpt(p, "max-rounds", null);
+      if (maxRoundsBig !== null && (maxRoundsBig < 1n || maxRoundsBig > 50n)) {
+        throw new CliUsageError(`--max-rounds 必须是 1 到 50 之间的整数：${maxRoundsBig}`);
+      }
+      const tierOptRaw = strOpt(p, "tier", null);
+      let tier: "L1" | "L2" | null = null;
+      if (tierOptRaw !== null) {
+        const upper = tierOptRaw.trim().toUpperCase();
+        if (upper !== "L1" && upper !== "L2") throw new CliUsageError(`--tier 只能是 L1 或 L2：${tierOptRaw}`);
+        tier = upper;
+      }
+      const maxFailuresBig = intOpt(p, "max-failures", null);
+      if (maxFailuresBig !== null && (maxFailuresBig < 1n || maxFailuresBig > 10n)) {
+        throw new CliUsageError(`--max-failures 必须是 1 到 10 之间的整数：${maxFailuresBig}`);
+      }
+      const capUsd = numOpt(p, "cap-usd", null);
+      if (capUsd !== null && capUsd <= 0) {
+        throw new CliUsageError(`--cap-usd 必须大于 0：${capUsd}`);
+      }
+      const capTokensBig = intOpt(p, "cap-tokens", null);
+      if (capTokensBig !== null && capTokensBig <= 0n) {
+        throw new CliUsageError(`--cap-tokens 必须是正整数：${capTokensBig}`);
+      }
+      const maxWallBig = intOpt(p, "max-wall-seconds", null);
+      if (maxWallBig !== null && (maxWallBig < 60n || maxWallBig > 86400n)) {
+        throw new CliUsageError(`--max-wall-seconds 必须是 60 到 86400 之间的整数：${maxWallBig}`);
+      }
+      const jsonMode = boolOpt(p, "json");
+      const result = await runSelfIterate(
+        {
+          repo: strOpt(p, "repo", globalRepo),
+          maxRounds: maxRoundsBig !== null ? Number(maxRoundsBig) : null,
+          tier,
+          maxFailures: maxFailuresBig !== null ? Number(maxFailuresBig) : null,
+          capUsd,
+          capTokens: capTokensBig !== null ? Number(capTokensBig) : null,
+          maxWallSeconds: maxWallBig !== null ? Number(maxWallBig) : null,
+          allowKernelModify: boolOpt(p, "allow-kernel-modify"),
+          allowDirtyRepo: boolOpt(p, "allow-dirty-repo"),
+          allowDirtyKernel: boolOpt(p, "allow-dirty-kernel"),
+          resume: boolOpt(p, "resume"),
+          dryRun: boolOpt(p, "dry-run"),
+          json: jsonMode,
+        },
+        undefined,
+        out,
+      );
+      if (jsonMode) {
+        out.print(JSON.stringify(result.state, null, 2));
+      } else {
+        out.print(
+          `self-iterate ${result.state.status} (reason=${result.state.stop_reason ?? "none"}, completed_rounds=${result.state.completed_rounds})`,
+        );
+      }
+      return result.exitCode;
+    }
+    case "status": {
+      const p = parseFlags(subArgv, { repo: { type: "string" }, json: { type: "boolean" } });
+      noExtraPos(p.positionals, 0);
+      const repoArg = strOpt(p, "repo", globalRepo) ?? process.cwd();
+      const snapshot = await getSelfIterateStatus(repoArg);
+      if (boolOpt(p, "json")) {
+        out.print(JSON.stringify(snapshot, null, 2));
+      } else {
+        out.print(
+          `self-iterate status: ${snapshot.state?.status ?? "idle"} (stop_requested=${snapshot.stop_requested}, ready=${snapshot.readiness.ready})`,
+        );
+      }
+      return 0;
+    }
+    case "stop": {
+      const p = parseFlags(subArgv, { repo: { type: "string" }, json: { type: "boolean" } });
+      noExtraPos(p.positionals, 0);
+      const repoRoot = Repo.discover(strOpt(p, "repo", globalRepo)).root;
+      const stopped = requestSelfIterateStop(repoRoot);
+      if (boolOpt(p, "json")) {
+        out.print(JSON.stringify(stopped, null, 2));
+      } else {
+        out.print(`已写入停止标记：${stopped.stop_file}`);
+      }
+      return 0;
+    }
+    default:
+      throw new CliUsageError(`未知 self-iterate 子命令：${sub}`);
+  }
+}
 
 async function routeHub(rest: readonly string[], globalRepo: string | null, out: PyOut): Promise<number> {
   const kitRoot = resolveKitRoot(tryRepoRoot(globalRepo));
@@ -1565,6 +1736,14 @@ export async function main(argv: readonly string[]): Promise<number> {
     if (cmd === "hub") {
       try {
         return await routeHub(rest, scanned.globalRepo, out);
+      } catch (error) {
+        return dispatchFailure(out, error);
+      }
+    }
+
+    if (cmd === "self-iterate") {
+      try {
+        return await routeSelfIterate(rest, scanned.globalRepo, out);
       } catch (error) {
         return dispatchFailure(out, error);
       }

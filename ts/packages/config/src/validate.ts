@@ -295,6 +295,74 @@ export function pluginsSectionError(config: PyDict): string | null {
   return null;
 }
 
+const SELF_ITERATE_SUBKEYS = [
+  "enabled",
+  "allow_kernel_modification",
+  "default_tier",
+  "max_rounds",
+  "max_consecutive_failures",
+  "total_cap_usd",
+  "total_cap_tokens",
+  "max_wall_seconds",
+  "post_round_checks",
+];
+
+function checkSelfIterate(config: PyDict): void {
+  if (!config.has("self_iterate")) return;
+  const value = config.get("self_iterate") as PyValue;
+  if (!isDict(value)) throw new ConfigError(`self_iterate 必须是对象，现在是 ${json(value)}`);
+  const unknown = [...value.keys()]
+    .filter((key) => !(typeof key === "string" && (SELF_ITERATE_SUBKEYS.includes(key) || key.startsWith("_"))))
+    .map(String)
+    .sort(cmpCodePoints);
+  if (unknown.length) throw new ConfigError(`self_iterate 有未知子键：${unknown.join(", ")}`);
+  for (const flag of ["enabled", "allow_kernel_modification"] as const) {
+    if (value.has(flag) && typeof value.get(flag) !== "boolean") {
+      throw new ConfigError(`self_iterate.${flag} 必须是布尔值`);
+    }
+  }
+  if (value.has("default_tier")) {
+    const tier = value.get("default_tier");
+    if (tier !== "L1" && tier !== "L2") throw new ConfigError("self_iterate.default_tier 必须是 L1 或 L2");
+  }
+  if (value.has("max_rounds")) {
+    const rounds = value.get("max_rounds");
+    if (typeof rounds !== "bigint" || rounds < 1n || rounds > 50n) {
+      throw new ConfigError("self_iterate.max_rounds 必须是 1 到 50 之间的整数");
+    }
+  }
+  if (value.has("max_consecutive_failures")) {
+    const failures = value.get("max_consecutive_failures");
+    if (typeof failures !== "bigint" || failures < 1n || failures > 10n) {
+      throw new ConfigError("self_iterate.max_consecutive_failures 必须是 1 到 10 之间的整数");
+    }
+  }
+  if (value.has("total_cap_usd")) {
+    const capUsd = value.get("total_cap_usd");
+    if (capUsd !== null && (!isNumber(capUsd) || !Number.isFinite(toFloat(capUsd)) || toFloat(capUsd) <= 0)) {
+      throw new ConfigError("self_iterate.total_cap_usd 必须是大于 0 的数字或 null");
+    }
+  }
+  if (value.has("total_cap_tokens")) {
+    const capTokens = value.get("total_cap_tokens");
+    if (capTokens !== null && (typeof capTokens !== "bigint" || capTokens <= 0n)) {
+      throw new ConfigError("self_iterate.total_cap_tokens 必须是正整数或 null");
+    }
+  }
+  if (value.has("max_wall_seconds")) {
+    const wall = value.get("max_wall_seconds");
+    if (typeof wall !== "bigint" || wall < 60n || wall > 86400n) {
+      throw new ConfigError("self_iterate.max_wall_seconds 必须是 60 到 86400 之间的整数");
+    }
+  }
+  if (value.has("post_round_checks")) {
+    const checks = value.get("post_round_checks");
+    if (!Array.isArray(checks) || checks.some((item) => typeof item !== "string" || !item.trim())) {
+      throw new ConfigError("self_iterate.post_round_checks 必须是非空字符串数组");
+    }
+  }
+}
+
 function checkV3(key: string): Check {
   return (config) => {
     if (!config.has(key)) return;
@@ -324,6 +392,7 @@ export const KEYS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["presets", checkV3("presets")],
   ["active_preset", checkV3("active_preset")],
   ["hub_roles", checkV3("hub_roles")],
+  ["self_iterate", checkSelfIterate],
 ]);
 
 /** kit_config.validate_config：整份校验，返回错误列表（空表示有效）。hints 为真时 plugins 的错误后面附修复命令。 */

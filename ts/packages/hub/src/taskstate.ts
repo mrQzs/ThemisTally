@@ -48,9 +48,23 @@ export function newTaskState(task: string, slug: string, title: string, baseHead
   );
 }
 
+export const GATE_POST_MODES = ["whitebox_mutate", "contract_checks"] as const;
+export type GatePostMode = (typeof GATE_POST_MODES)[number];
+export type TaskState = PyDict;
+
 /** IT-06：读取任务档位（缺省为 L2，保持向后兼容）。 */
 export function tierOf(ts: PyDict): TaskTier {
   return pyGet(ts, "tier") === "L1" ? "L1" : "L2";
+}
+
+/** 读取战后门禁模式（缺省为 whitebox_mutate，保持向后兼容）。 */
+export function gatePostModeOf(ts: PyDict): GatePostMode {
+  return pyGet(ts, "gate_post_mode") === "contract_checks" ? "contract_checks" : "whitebox_mutate";
+}
+
+/** 读取主任务是否授权内核自修改（allow_self_modify === true）。 */
+export function allowSelfModifyOf(ts: PyDict): boolean {
+  return pyGet(ts, "allow_self_modify") === true;
 }
 
 /** IT-06：任务当前档位实际走的阶段列表。 */
@@ -492,6 +506,8 @@ export function stageStatusTable(ts: PyDict): string {
   const jevLabel = jevMode === "off" ? "未启用" : jevMode === "gating" ? "启用（gating 模式）" : "启用";
   const facts = [
     ...(isL1 ? [`- 档位：L1（轻量模式：${L1_STAGE_ORDER.join(" → ")}）`] : []),
+    ...(gatePostModeOf(ts) === "contract_checks" ? ["- 战后门禁模式：contract_checks（按合同检查核验）"] : []),
+    ...(allowSelfModifyOf(ts) ? ["- 内核自修改：允许（allow_self_modify）"] : []),
     `- 合同：${pyTruthy(contractKey) ? str(contractKey) : "无"}（validate ${pyTruthy(pyGet(contract, "validated")) ? "通过" : "未通过/未写"}）`,
     `- 基准测试：${pyTruthy(pyGet(oracle, "locked")) ? `已锁定 ${strHead(pyItem(oracle, "sha"), 10)}` : "未锁定"}`,
     `- 一审：${orText(pyGet(pyItem(ts, "audit_pre"), "verdict"), "无")}；终审：${orText(pyGet(pyItem(ts, "audit_post"), "verdict"), "无")}`,

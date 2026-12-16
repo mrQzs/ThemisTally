@@ -15,6 +15,7 @@ import { redactSecrets } from "@themis/base/secrets";
 import { pyWinErrorMessage } from "@themis/base/supervise";
 import { pyEq } from "@themis/base/pyvalue";
 import { writeJson } from "@themis/dispatcher/evidence";
+import { effectiveAllowKernelConfig } from "@themis/dispatcher/contract-plan";
 import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import { buildQuizsProviderBundle, buildQuizsRunnerProfiles, isSubscriptionRouteProvider, quizsNativeExecutables } from "@themis/dispatcher/quizs";
 import { DispatchError, Repo } from "@themis/dispatcher/repo";
@@ -96,6 +97,7 @@ function mapThinkingLevel(level: string | undefined): V2ThinkingLevel {
 interface ActiveContractScope {
   readonly forbiddenPaths: string[];
   readonly staticTestPaths: string[];
+  readonly allowKernelSelfModify: boolean;
 }
 
 function readContractObject(filePath: string): Record<string, unknown> | null {
@@ -165,7 +167,8 @@ function loadActiveContractScope(hub: Hub, mainTask: string | null, workspace: s
     contractObj = readContractObject(candidate);
     if (contractObj !== null) break;
   }
-  if (contractObj === null) return { forbiddenPaths: [], staticTestPaths: [] };
+  if (contractObj === null) return { forbiddenPaths: [], staticTestPaths: [], allowKernelSelfModify: false };
+  const allowKernelSelfModify = contractObj["allow_kernel_self_modify"] === true;
 
   const scope =
     contractObj["scope"] && typeof contractObj["scope"] === "object" && !Array.isArray(contractObj["scope"])
@@ -194,7 +197,7 @@ function loadActiveContractScope(hub: Hub, mainTask: string | null, workspace: s
       }
     }
   }
-  return { forbiddenPaths, staticTestPaths: [...staticTests] };
+  return { forbiddenPaths, staticTestPaths: [...staticTests], allowKernelSelfModify };
 }
 
 function isOwnTaskGatePattern(rule: string, taskLower: string | null): boolean {
@@ -207,7 +210,7 @@ function roleMapping(
   agent: string,
   spec: RosterSpec,
   sessionKey: string,
-  contractScope: ActiveContractScope = { forbiddenPaths: [], staticTestPaths: [] },
+  contractScope: ActiveContractScope = { forbiddenPaths: [], staticTestPaths: [], allowKernelSelfModify: false },
 ): {
   workerName: V2WorkerName;
   v2Role: V2Role;
@@ -728,9 +731,13 @@ export class TurnRunner {
           mkdirSync(buildDir, { recursive: true });
           mkdirSync(tmpDir, { recursive: true });
 
-          const [mainTask] = stageOf(sessionKey);
+          const [mainTask, turnStageSuffix] = stageOf(sessionKey);
           const contractScope = loadActiveContractScope(this.hub, mainTask, where, inputs);
           const mapped = roleMapping(agent, spec, sessionKey, contractScope);
+          const allowKernelSelfModify =
+            turnStageSuffix === "5-exec"
+            && contractScope.allowKernelSelfModify
+            && effectiveAllowKernelConfig(new Repo(this.hub.repo));
           let runnerProfiles: Record<string, V2RunnerProfileSpec> | undefined;
           if (mapped.v2Role === "gate-pre" || mapped.v2Role === "gate-post") {
             const [gateCacheRoot, cacheErr] = await quizsCacheRoot(this.hub.root, "gate");
@@ -794,7 +801,7 @@ export class TurnRunner {
               ...(runnerProfiles ? { runnerProfiles } : {}),
               providerBundle,
               roots: { src: where, inputs: inputsDir, draft: draftDir, build: buildDir, tmp: tmpDir, ...(depsDir !== undefined ? { deps: depsDir } : {}) },
-              protectKernelTs: true,
+              protectKernelTs: !allowKernelSelfModify,
               requireRoleSchemaValidation: true,
             });
             brokerAttemptId = outcome.attemptId;

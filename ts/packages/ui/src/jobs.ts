@@ -14,7 +14,28 @@ export const JOB_ID_RE = /^[A-Za-z0-9_-]{43}$/u;
 export type JobKind = "doctor" | "doctor-record" | "runtime-scan" | "runtime-probe" | "models" | "search";
 
 /** 作业表支持的全部 kind（含不并进 JOB_KINDS 四张表的扩展长作业）。 */
-export type ExtendedJobKind = JobKind | "secret-entry" | "smoke" | "hub-recheck" | "integrate-preview" | "hub-run" | "integrate";
+export type ExtendedJobKind =
+  | JobKind
+  | "secret-entry"
+  | "smoke"
+  | "hub-recheck"
+  | "integrate-preview"
+  | "hub-run"
+  | "integrate"
+  | "self-iterate";
+
+/** 互斥作业冲突错误（如 hub-run 与 self-iterate 同时存在非终态作业）。 */
+export class JobConflictError extends Error {
+  readonly activeKind: ExtendedJobKind;
+  readonly activeId: string;
+
+  constructor(message: string, activeKind: ExtendedJobKind, activeId: string) {
+    super(message);
+    this.name = "JobConflictError";
+    this.activeKind = activeKind;
+    this.activeId = activeId;
+  }
+}
 
 /** 作业状态：queued → running → 四种终态之一，每步只走一次。 */
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out";
@@ -82,6 +103,17 @@ export class JobTable {
    * Retry-After）。实际上在等加在跑的作业最多只有执行器的 4 加 16 个，100 个满表时总有终态的可以淘汰。
    */
   create(kind: ExtendedJobKind, argv: readonly string[], timeoutSeconds: number, now: number): JobRecord | null {
+    if (kind === "self-iterate") {
+      const activeHub = this.findActive("hub-run");
+      if (activeHub !== null) {
+        throw new JobConflictError("当前有 Hub 调度在运行，无法同时启动自我迭代", "hub-run", activeHub.id);
+      }
+    } else if (kind === "hub-run") {
+      const activeSelfIterate = this.findActive("self-iterate");
+      if (activeSelfIterate !== null) {
+        throw new JobConflictError("当前有自我迭代任务在运行，无法同时启动 Hub 调度", "self-iterate", activeSelfIterate.id);
+      }
+    }
     if (this.records.size >= MAX_JOBS && !this.evictOldestTerminal()) return null;
     const id = newJobId();
     const record: JobRecord = {

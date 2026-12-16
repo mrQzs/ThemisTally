@@ -366,6 +366,10 @@ export function deriveContractJson(md: string, title: string | null = null): [Py
       ]);
   const budgetSpec: PyDict = new Map<string, PyValue>([...budget].map(([key, value]) => [key, firstInt(value)]));
   budgetSpec.set("cost_budget", null);
+  const rawSelfModify = identity.get("allow_kernel_self_modify");
+  if (rawSelfModify !== undefined && rawSelfModify !== "true" && rawSelfModify !== "false") {
+    problems.push(`Identity 的 allow_kernel_self_modify 必须是 true 或 false（实际为 ${pyReprValue(rawSelfModify)}）`);
+  }
   const contract: PyDict = new Map<string, PyValue>([
     ["schema_version", 1n],
     ["task_id", taskMatch ? (taskMatch[1] as string) : null],
@@ -388,6 +392,9 @@ export function deriveContractJson(md: string, title: string | null = null): [Py
     ["definition_of_done", dod],
     ["budget", budgetSpec],
   ]);
+  if (rawSelfModify === "true" || rawSelfModify === "false") {
+    contract.set("allow_kernel_self_modify", rawSelfModify === "true");
+  }
   return [contract, problems];
 }
 
@@ -544,6 +551,10 @@ function checkContract(mdText: string, raw: PyValue, planKey: string, extraProte
   const base = get(contract, "base_sha");
   if (typeof base !== "string" || !SHA_RE.test(base)) errors.push("base_sha 必须是完整的 40/64 位小写提交 ID");
   if (!RISK_LEVELS.some((level) => pyEq(level, get(contract, "risk_level")))) errors.push(`risk_level 必须是 ${RISK_LEVELS.join("/")} 之一`);
+  const rawSelfModify = raw.has("allow_kernel_self_modify") ? raw.get("allow_kernel_self_modify") : undefined;
+  if (rawSelfModify !== undefined && typeof rawSelfModify !== "boolean") {
+    errors.push("allow_kernel_self_modify 必须是布尔值");
+  }
 
   const authorization = contract.get("authorization") as PyDict;
   let executorActions: string[] | null = null;
@@ -679,6 +690,18 @@ function checkContract(mdText: string, raw: PyValue, planKey: string, extraProte
   for (const [field, expected] of [["plan_version", String(version)], ["base_sha", base], ["risk_level", get(contract, "risk_level")]] as [string, PyValue][]) {
     const declared = identity.get(field) ?? null;
     if (!pyEq(declared, expected)) errors.push(`Markdown Identity 的 ${field}（${pyReprValue(declared)}）与 JSON（${pyReprValue(expected)}）不一致`);
+  }
+  const mdSelfModify = identity.get("allow_kernel_self_modify");
+  if (mdSelfModify !== undefined) {
+    if (mdSelfModify !== "true" && mdSelfModify !== "false") {
+      errors.push(`Markdown Identity 的 allow_kernel_self_modify 必须是 true 或 false（实际为 ${pyReprValue(mdSelfModify)}）`);
+    } else if (rawSelfModify === undefined) {
+      errors.push(`Markdown Identity 声明了 allow_kernel_self_modify（${mdSelfModify}），但 JSON 未声明`);
+    } else if (typeof rawSelfModify === "boolean" && rawSelfModify !== (mdSelfModify === "true")) {
+      errors.push(`Markdown Identity 的 allow_kernel_self_modify（${mdSelfModify}）与 JSON（${String(rawSelfModify)}）不一致`);
+    }
+  } else if (typeof rawSelfModify === "boolean") {
+    errors.push(`JSON 声明了 allow_kernel_self_modify（${String(rawSelfModify)}），但 Markdown Identity 未写明`);
   }
   for (const [field, expectedList] of [["authorized_actions", executorActions], ["integration_actions", integration]] as [string, string[] | null][]) {
     const declared = mdActionSet(identity.get(field));
