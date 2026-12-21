@@ -132,7 +132,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
       ok: true, exit_code: 0, data: { presets: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
     });
     hoisted.overrides['getHubRoles'] = async () => ({
-      ok: true, exit_code: 0, data: { hub: {} }, output: [], messages: [], command: [], elapsed_ms: 1,
+      ok: true, exit_code: 0, data: { posts: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
     });
     hoisted.overrides['listAccounts'] = async () => ({
       ok: true, exit_code: 0, data: { config_home: '/mock', accounts: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
@@ -191,7 +191,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
     expect(screen.getByText('已拦截')).toBeTruthy();
     expect(screen.getByText('存在 .agent/DECISIONS_OFF 标记')).toBeTruthy();
     expect(screen.getByText('已停用')).toBeTruthy();
-    expect(screen.getByText('正常')).toBeTruthy();
+    const normalElements = screen.getAllByText('正常');
+    expect(normalElements.length).toBeGreaterThanOrEqual(1);
     const weiluruElements = screen.getAllByText('未录入');
     expect(weiluruElements.length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('button', { name: '前往凭据页配置' })).toBeTruthy();
@@ -199,7 +200,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
 
   it('点「前往凭据页配置」后 hash 变为 #/secrets 且弹窗关闭；电池锁 drift 显示「告警」；marker_present false 显示「没有停用标记」', async () => {
     const client = makeClient({
-      get: vi.fn((path: string) => {
+      get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.get.push({ path, timeout });
         if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA_MISSING_CRED));
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
         return Promise.resolve(ok({}));
@@ -222,8 +224,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
 
   it('点「重新检测」后再各发一次 GET /api/v1/config 与 GET /api/v1/secrets（总数各 2 次）', async () => {
     const client = makeClient({
-      get: vi.fn((path: string) => {
-        calls.get.push({ path });
+      get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.get.push({ path, timeout });
         if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA_MATCH));
         return Promise.resolve(ok({}));
@@ -237,11 +239,12 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await waitFor(() => {
       expect(calls.get.filter((c) => c.path === '/api/v1/config').length).toBe(1);
     });
+    await settle();
     expect(calls.get.filter((c) => c.path === '/api/v1/secrets').length).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
     await waitFor(() => {
-      expect(screen.getByText('正在检测环境…')).toBeTruthy();
+      expect(screen.queryByText('正在检测环境…')).toBeTruthy();
     });
     await settle();
 
@@ -251,8 +254,10 @@ describe('JEV 决策端配置对话框（t104）', () => {
 
   it('点「运行环境诊断」发 POST /api/v1/jobs 正文恰 { kind: "doctor" }，500ms 轮询到终态显示「通过」与输出摘要', async () => {
     vi.useFakeTimers();
+    let getRawCallCount = 0;
     const client = makeClient({
-      get: vi.fn((path: string) => {
+      get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.get.push({ path, timeout });
         if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
         return Promise.resolve(ok({}));
@@ -279,17 +284,20 @@ describe('JEV 决策端配置对话框（t104）', () => {
       getRaw: vi.fn((path: string, _q?: unknown, timeout?: number) => {
         calls.getRaw.push({ path, timeout });
         if (path.startsWith('/api/v1/jobs/')) {
+          getRawCallCount++;
+          // 第一次返回 running，之后返回 succeeded
+          const state = getRawCallCount === 1 ? 'running' : 'succeeded';
           return Promise.resolve({
             status: 200,
             body: {
               id: 'job-doc-1',
               kind: 'doctor',
-              state: 'succeeded',
+              state,
               reason: null,
               created_ms: 1000,
-              started_ms: 1100,
-              finished_ms: 1500,
-              envelope: {
+              started_ms: state === 'running' ? null : 1100,
+              finished_ms: state === 'succeeded' ? 1500 : null,
+              envelope: state === 'succeeded' ? {
                 ok: true,
                 exit_code: 0,
                 data: { ready: true, roles: ['execution'] },
@@ -297,7 +305,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
                 messages: [],
                 command: ['config', 'doctor', '--json'],
                 elapsed_ms: 400,
-              },
+              } : null,
             },
           });
         }
@@ -313,7 +321,11 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    // 先让 startJob 的 Promise 解析
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    // 再推进 500ms 触发轮询
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await settle();
 
     const jobPost = calls.postRaw.find((c) => c.path === '/api/v1/jobs');
@@ -330,13 +342,14 @@ describe('JEV 决策端配置对话框（t104）', () => {
   it('运行中可「取消诊断」调 POST /api/v1/jobs/<id>/cancel 正文 {} 并显示「已取消」', async () => {
     vi.useFakeTimers();
     const client = makeClient({
-      get: vi.fn((path: string) => {
+      get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.get.push({ path, timeout });
         if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
         return Promise.resolve(ok({}));
       }),
-      postRaw: vi.fn((path: string, body: unknown) => {
-        calls.postRaw.push({ path, body });
+      postRaw: vi.fn((path: string, body: unknown, timeout?: number) => {
+        calls.postRaw.push({ path, body, timeout });
         if (path === '/api/v1/jobs') {
           return Promise.resolve({
             status: 201,
@@ -351,8 +364,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
         }
         return Promise.resolve({ status: 200, body: {} });
       }),
-      getRaw: vi.fn((path: string) => {
-        calls.getRaw.push({ path });
+      getRaw: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.getRaw.push({ path, timeout });
         if (path.startsWith('/api/v1/jobs/')) {
           return Promise.resolve({
             status: 200,
@@ -371,7 +384,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await settle();
 
     expect(screen.getByText('检测中')).toBeTruthy();
@@ -391,13 +404,14 @@ describe('JEV 决策端配置对话框（t104）', () => {
   it('关框/卸载后 getRaw 轮询次数不再增加', async () => {
     vi.useFakeTimers();
     const client = makeClient({
-      get: vi.fn((path: string) => {
+      get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.get.push({ path, timeout });
         if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
         return Promise.resolve(ok({}));
       }),
-      postRaw: vi.fn((path: string) => {
-        calls.postRaw.push({ path });
+      postRaw: vi.fn((path: string, body: unknown, timeout?: number) => {
+        calls.postRaw.push({ path, body, timeout });
         if (path === '/api/v1/jobs') {
           return Promise.resolve({
             status: 201,
@@ -406,8 +420,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
         }
         return Promise.resolve({ status: 200, body: {} });
       }),
-      getRaw: vi.fn((path: string) => {
-        calls.getRaw.push({ path });
+      getRaw: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.getRaw.push({ path, timeout });
         return Promise.resolve({
           status: 200,
           body: { id: 'job-doc-3', kind: 'doctor', state: 'running', reason: null, created_ms: 1000, started_ms: 1100, finished_ms: null, envelope: null },
@@ -423,7 +437,9 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await settle();
 
     const before = calls.getRaw.filter((c) => c.path.startsWith('/api/v1/jobs/')).length;
@@ -438,7 +454,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
   it('选 shadow 模式后点「保存配置」经 useWriteFlow 发 preview + setDecisionsMode，成功后刷新环境检测并调 reload 一次', async () => {
     let configRefreshCount = 0;
     const client = makeClient({
-      get: vi.fn((path: string) => {
+      get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
+        calls.get.push({ path, timeout });
         if (path === '/api/v1/config') {
           configRefreshCount++;
           return Promise.resolve(ok({ ...CONFIG_DATA, decisions: { ...CONFIG_DATA.decisions, mode: 'shadow', configured_mode: 'shadow', reason: 'configured', marker_present: false } }));
@@ -446,8 +463,8 @@ describe('JEV 决策端配置对话框（t104）', () => {
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
         return Promise.resolve(ok({}));
       }),
-      post: vi.fn((path: string, body: unknown) => {
-        calls.post.push({ path, body });
+      post: vi.fn((path: string, body: unknown, timeout?: number) => {
+        calls.post.push({ path, body, timeout });
         if (path === '/api/v1/preview') {
           const b = body as { action: string; args: { mode: string } };
           expect(b.action).toBe('config.decisions');
