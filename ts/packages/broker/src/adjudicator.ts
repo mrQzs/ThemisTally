@@ -1204,8 +1204,10 @@ export class BrokerAdjudicator {
     ctx: AttemptContext,
     normalizedLogicalPath: string,
     relPath: string,
-    _access: 'read' | 'write' = 'read',
+    access: 'read' | 'write' = 'read',
   ): string | null {
+    const slash = normalizedLogicalPath.indexOf('/');
+    const rootName = (slash >= 0 ? normalizedLogicalPath.slice(0, slash) : normalizedLogicalPath) as V2LogicalRoot;
     const lowerNorm = normalizedLogicalPath.toLowerCase();
     const lowerRel = relPath.toLowerCase();
     for (const prefix of DEFAULT_PROTECTED_PREFIXES) {
@@ -1213,9 +1215,24 @@ export class BrokerAdjudicator {
         return `Access to protected path "${normalizedLogicalPath}" is denied`;
       }
     }
+    const allowStagedInputAgentRead = access === 'read' && rootName === 'inputs';
+    const allowSrcSkillRead =
+      access === 'read' &&
+      rootName === 'src' &&
+      (lowerRel === '.agents' || lowerRel === '.agents/skills' || lowerRel.startsWith('.agents/skills/'));
+    const allowSrcPlansRead =
+      access === 'read' &&
+      rootName === 'src' &&
+      (lowerRel === '.agent/plans' || lowerRel.startsWith('.agent/plans/'));
     const relSegs = relPath === '' ? [] : relPath.split('/');
     for (const seg of relSegs) {
       const lowerSeg = seg.toLowerCase();
+      if (lowerSeg === '.agent' && (allowStagedInputAgentRead || allowSrcPlansRead)) {
+        continue;
+      }
+      if (lowerSeg === '.agents' && allowSrcSkillRead) {
+        continue;
+      }
       if (PROTECTED_SEGMENTS.has(lowerSeg) || lowerSeg.startsWith('.env')) {
         return `Access to protected path "${normalizedLogicalPath}" is denied`;
       }
@@ -1231,8 +1248,6 @@ export class BrokerAdjudicator {
       }
     }
     if (ctx.providerStateDir) {
-      const slash = normalizedLogicalPath.indexOf('/');
-      const rootName = (slash >= 0 ? normalizedLogicalPath.slice(0, slash) : normalizedLogicalPath) as V2LogicalRoot;
       const rootDir = this.resolveRootDirectory(ctx, rootName);
       if (rootDir) {
         const realRoot = existsSync(rootDir) ? realpathSync(rootDir) : resolve(rootDir);
@@ -2383,7 +2398,7 @@ export class BrokerAdjudicator {
       return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, parsed.reason, seq);
     }
 
-    const denied = this.isDenied(ctx, parsed.normalized, parsed.relPath);
+    const denied = this.isDenied(ctx, parsed.normalized, parsed.relPath, 'write');
     if (denied !== null) {
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,
@@ -2661,7 +2676,7 @@ export class BrokerAdjudicator {
       return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, parsed.reason, seq);
     }
 
-    const denied = this.isDenied(ctx, parsed.normalized, parsed.relPath);
+    const denied = this.isDenied(ctx, parsed.normalized, parsed.relPath, 'write');
     if (denied !== null) {
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,

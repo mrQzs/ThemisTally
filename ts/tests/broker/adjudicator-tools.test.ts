@@ -24,6 +24,7 @@ const HUB_SCHEMAS_DIR = join(REPO_ROOT, 'scripts', 'hub', 'schemas');
 interface ToolHarness {
   dir: string;
   srcDir: string;
+  inputsDir: string;
   buildDir: string;
   tmpDir: string;
   draftDir: string;
@@ -44,13 +45,16 @@ async function createToolHarness(opts: {
   writeRules?: V2LaunchManifest['write_rules'];
   runnerProfiles?: V2LaunchManifest['runner_profiles'];
   seedInboxMsgId?: string;
+  includeInputs?: boolean;
 } = {}): Promise<ToolHarness> {
   const dir = mkdtempSync(join(tmpdir(), 'themis-adj-tools-'));
   const srcDir = join(dir, 'src');
+  const inputsDir = join(dir, 'inputs');
   const buildDir = join(dir, 'build');
   const tmpDir = join(dir, 'tmp');
   const draftDir = join(dir, 'draft');
   mkdirSync(srcDir, { recursive: true });
+  mkdirSync(inputsDir, { recursive: true });
   mkdirSync(buildDir, { recursive: true });
   mkdirSync(tmpDir, { recursive: true });
   mkdirSync(draftDir, { recursive: true });
@@ -83,7 +87,7 @@ async function createToolHarness(opts: {
       context_artifact_ids: [],
       source_manifest_sha256: sha256Prefixed('sources'),
       role_tools: [...V2_TOOLS],
-      read_roots: ['src', 'build', 'tmp', 'draft'],
+      read_roots: opts.includeInputs ? ['src', 'inputs', 'build', 'tmp', 'draft'] : ['src', 'build', 'tmp', 'draft'],
       write_rules: opts.writeRules ?? [
         { root: 'src', pattern: '**', actions: ['create', 'modify', 'delete'] },
         { root: 'draft', pattern: '**', actions: ['create', 'modify', 'delete'] },
@@ -179,7 +183,13 @@ async function createToolHarness(opts: {
     adjudicator.registerAttempt({
       manifest,
       launchManifestSha256: manifestSha,
-      roots: { src: srcDir, build: buildDir, tmp: tmpDir, draft: draftDir },
+      roots: {
+        src: srcDir,
+        ...(opts.includeInputs ? { inputs: inputsDir } : {}),
+        build: buildDir,
+        tmp: tmpDir,
+        draft: draftDir,
+      },
       turnDeadlineMonoMs: performance.now() + 60_000,
       ...(opts.requireRoleSchemaValidation !== undefined ? { requireRoleSchemaValidation: opts.requireRoleSchemaValidation } : {}),
       ...(opts.knownSecrets ? { knownSecrets: opts.knownSecrets } : {}),
@@ -207,6 +217,7 @@ async function createToolHarness(opts: {
     return {
       dir,
       srcDir,
+      inputsDir,
       buildDir,
       tmpDir,
       draftDir,
@@ -1175,5 +1186,57 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
     assert.equal(linuxFallback.sandboxed, false);
     assert.equal(linuxFallback.sandboxBackend, 'none');
     assert.ok(linuxFallback.warning !== null && linuxFallback.warning.includes('bwrap'));
+  });
+
+  test('Hub worker reads kernel-staged inputs/.agent/mailbox/tasks/**, src/.agents/skills/**, and src/.agent/plans/** while runtime .agent state and writes remain POLICY_DENIED', async () => {
+    const h = await createToolHarness({ role: 'contractor', includeInputs: true });
+    try {
+      mkdirSync(join(h.inputsDir, '.agent', 'mailbox', 'tasks', 'T104'), { recursive: true });
+      writeFileSync(join(h.inputsDir, '.agent', 'mailbox', 'tasks', 'T104', 'brief.md'), '# Brief for T104\n', 'utf8');
+      mkdirSync(join(h.srcDir, '.agents', 'skills', 'plan-task'), { recursive: true });
+      writeFileSync(join(h.srcDir, '.agents', 'skills', 'plan-task', 'contract-template.md'), '# Contract Template\n', 'utf8');
+      mkdirSync(join(h.srcDir, '.agent', 'plans'), { recursive: true });
+      writeFileSync(join(h.srcDir, '.agent', 'plans', 't103.v1.md'), '# Prior Contract\n', 'utf8');
+      writeFileSync(join(h.srcDir, '.agent', 'control.db'), 'sqlite-secret', 'utf8');
+      writeFileSync(join(h.srcDir, '.agent', 'dispatch.local.json'), '{"local":true}\n', 'utf8');
+
+      // 1. Kernel-staged task brief under inputs/.agent/** is readable & listable
+      const readBrief = await h.callTool('fs_read', { path: 'inputs/.agent/mailbox/tasks/T104/brief.md' });
+      assert.equal(readBrief.ok, true);
+      assert.ok(String(readBrief.data?.['content']).includes('# Brief for T104'));
+
+      const listInputsAgent = await h.callTool('fs_list', { dir: 'inputs/.agent', max_depth: 4, limit: 50 });
+      assert.equal(listInputsAgent.ok, true);
+
+      // 2. Read-only skill templates and committed plans under src/ are readable
+      const readSkill = await h.callTool('fs_read', { path: 'src/.agents/skills/plan-task/contract-template.md' });
+      assert.equal(readSkill.ok, true);
+      assert.ok(String(readSkill.data?.['content']).includes('# Contract Template'));
+
+      const readPlan = await h.callTool('fs_read', { path: 'src/.agent/plans/t103.v1.md' });
+      assert.equal(readPlan.ok, true);
+      assert.ok(String(readPlan.data?.['content']).includes('# Prior Contract'));
+
+      // 3. Sensitive .agent files in src/ remain strictly denied on read, and writes to .agents/.agent remain denied
+      const readControlDb = await h.callTool('fs_read', { path: 'src/.agent/control.db' });
+      assert.equal(readControlDb.ok, false);
+      assert.equal(readControlDb.code, 'POLICY_DENIED');
+
+      const readLocalCfg = await h.callTool('fs_read', { path: 'src/.agent/dispatch.local.json' });
+      assert.equal(readLocalCfg.ok, false);
+      assert.equal(readLocalCfg.code, 'POLICY_DENIED');
+
+      const writeSkill = await h.callTool('fs_write', {
+        path: 'src/.agents/skills/plan-task/evil.md',
+        mode: 'CREATE_ONLY',
+        content: 'tampered',
+        expected_sha256: null,
+        expected_generation: 0,
+      });
+      assert.equal(writeSkill.ok, false);
+      assert.equal(writeSkill.code, 'POLICY_DENIED');
+    } finally {
+      await h.close();
+    }
   });
 });
