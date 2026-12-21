@@ -1376,4 +1376,64 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
       await h.close();
     }
   });
+
+  test('source test files with synthetic OAuth token fixtures remain readable while real knownSecrets and non-test tokens stay SECRET_DETECTED, and unknown runner_profile lists available profiles', async () => {
+    const realSecret = 'real_live_secret_token_987654';
+    const h = await createToolHarness({ knownSecrets: [realSecret] });
+    try {
+      mkdirSync(join(h.srcDir, 'desktop', 'web', 'tests'), { recursive: true });
+      writeFileSync(
+        join(h.srcDir, 'desktop', 'web', 'tests', 'oauth-ui.test.tsx'),
+        "const sample = 'sk-ant-oat01-desktop-setup-token-1234567890';\n",
+        'utf8',
+      );
+      writeFileSync(
+        join(h.srcDir, 'desktop', 'web', 'tests', 'real-leak.test.tsx'),
+        `const leaked = '${realSecret}';\n`,
+        'utf8',
+      );
+      writeFileSync(
+        join(h.srcDir, 'runtime-creds.ts'),
+        "const live = 'sk-ant-oat01-desktop-setup-token-1234567890';\n",
+        'utf8',
+      );
+
+      // 1. Synthetic test fixture in src/**/tests/*.test.tsx is readable & searchable
+      const readTestFixture = await h.callTool('fs_read', { path: 'src/desktop/web/tests/oauth-ui.test.tsx' });
+      assert.equal(readTestFixture.ok, true);
+
+      const searchTestFixture = await h.callTool('fs_search', {
+        path: 'src/desktop/web/tests/oauth-ui.test.tsx',
+        pattern: 'desktop-setup-token',
+        literal: true,
+      });
+      assert.equal(searchTestFixture.ok, true);
+
+      // 2. Real knownSecret inside a test file is STILL blocked with SECRET_DETECTED
+      const readRealLeak = await h.callTool('fs_read', { path: 'src/desktop/web/tests/real-leak.test.tsx' });
+      assert.equal(readRealLeak.ok, false);
+      assert.equal(readRealLeak.code, 'POLICY_DENIED');
+
+      // 3. Synthetic-looking token inside a non-test file is STILL blocked with SECRET_DETECTED
+      const readNonTest = await h.callTool('fs_read', { path: 'src/runtime-creds.ts' });
+      assert.equal(readNonTest.ok, false);
+      assert.equal(readNonTest.code, 'POLICY_DENIED');
+
+      // 4. Unknown runner_profile error message lists available profiles
+      const badProfile = await h.callTool('bash_exec', {
+        runner_profile: 'npm',
+        argv: ['test'],
+        cwd: 'build/',
+        timeout_ms: 5000,
+      });
+      assert.equal(badProfile.ok, false);
+      assert.equal(badProfile.code, 'POLICY_DENIED');
+      assert.ok(
+        String(badProfile.error?.message ?? '').includes('Available runner_profiles:'),
+        `Expected available profiles hint, got: ${badProfile.error?.message}`,
+      );
+    } finally {
+      await h.close();
+    }
+  });
 });

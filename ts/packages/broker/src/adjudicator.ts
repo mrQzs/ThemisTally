@@ -570,7 +570,10 @@ const INLINE_OAUTH_TOKEN_RE_G =
 const OAUTH_JSON_FIELD_RE_G =
   /("(?:access_token|refresh_token|setup_token|id_token)"\s*:\s*")([^"]+)(")/gi;
 
-function containsSecret(text: string, knownSecrets: readonly string[]): boolean {
+const SOURCE_TEST_FILE_RE =
+  /^src\/(?:.*\/)?(?:tests?|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|^src\/(?:.*\/)?tests?\/test_[^/]+\.py$/i;
+
+function containsSecret(text: string, knownSecrets: readonly string[], logicalPath?: string): boolean {
   for (const [name, envVal] of Object.entries(process.env)) {
     if (isSecretEnvName(name) && envVal && envVal.length >= 6 && text.includes(envVal)) {
       return true;
@@ -580,6 +583,9 @@ function containsSecret(text: string, knownSecrets: readonly string[]): boolean 
     if (sec && sec.length >= 6 && text.includes(sec)) {
       return true;
     }
+  }
+  if (logicalPath && SOURCE_TEST_FILE_RE.test(logicalPath)) {
+    return false;
   }
   return INLINE_OAUTH_TOKEN_RE.test(text);
 }
@@ -1438,7 +1444,7 @@ export class BrokerAdjudicator {
 
     const eol = detectEol(bytes);
     const fullText = bytes.toString('utf8');
-    if (containsSecret(fullText, ctx.knownSecrets ?? [])) {
+    if (containsSecret(fullText, ctx.knownSecrets ?? [], parsed.normalized)) {
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,
         attemptId: attempt.attempt_id,
@@ -2013,7 +2019,7 @@ export class BrokerAdjudicator {
               const st = statSync(safeFile.fullPath);
               if (st.isFile() && st.size <= MAX_READ_FILE_BYTES) {
                 const fileText = readFileSync(safeFile.fullPath, 'utf8');
-                hasSec = containsSecret(fileText, knownSecrets);
+                hasSec = containsSecret(fileText, knownSecrets, `${parsed.root}/${fullRel}`);
               }
             }
           } catch {
@@ -2218,7 +2224,7 @@ export class BrokerAdjudicator {
           });
           return this.makeErrorEnvelope(callId, 'TOOL_ERROR', false, 'File contains invalid UTF-8 sequences', seq);
         }
-        if (containsSecret(fullText, knownSecrets)) {
+        if (containsSecret(fullText, knownSecrets, parsed.normalized)) {
           const seq = this.#controlDb.appendEvent({
             taskId: attempt.task_id,
             attemptId: attempt.attempt_id,
@@ -2308,7 +2314,7 @@ export class BrokerAdjudicator {
             continue;
           }
           // Skip secret-bearing files silently without leaking counts (§10.10)
-          if (containsSecret(fullText, knownSecrets)) {
+          if (containsSecret(fullText, knownSecrets, candidate.logicalPath)) {
             continue;
           }
           scanned++;
@@ -3006,7 +3012,9 @@ export class BrokerAdjudicator {
         actorPrincipal: `worker:${attempt.worker_id}`,
         payload: { call_id: callId, runner_profile: args.runner_profile },
       });
-      const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `Unknown runner_profile "${args.runner_profile}"`, seq);
+      const available = Object.keys(ctx.manifest.runner_profiles ?? {}).sort();
+      const hint = available.length > 0 ? `. Available runner_profiles: ${available.join(', ')}` : '';
+      const env = this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, `Unknown runner_profile "${args.runner_profile}"${hint}`, seq);
       this.recordToolCallRow(attempt.attempt_id, meta, 'EXTERNAL', 'FAILED', env, 'bash_exec');
       return env;
     }

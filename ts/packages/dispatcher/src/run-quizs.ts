@@ -219,8 +219,12 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
       : [{ root: "src" as const, pattern: "**", actions: ["create" as const, "modify" as const, "delete" as const] }];
   const kitRoot = path.resolve(import.meta.dirname, "../../../..");
   const protectKernelTs = sameDir(repo.root, kitRoot) && !(pyGet(meta, "allow_kernel_self_modify") === true && effectiveAllowKernelConfig(repo));
+  const registeredProfiles = Object.entries(launchPrep.runnerProfiles)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, spec]) => `${id}(${spec.allow_script ? "argv|script" : "argv"})`)
+    .join(", ");
   const v2PathHint =
-    "[v2 工具路径提示] 调用 fs_read / fs_list / fs_search / fs_write / fs_patch 时，所有仓库文件路径必须以 src/ 开头（例如 src/desktop/web/src/pages/RolesPage.tsx）；写草稿或报告用 draft/<文件名>；调用 bash_exec 时 cwd 必须设为 build/ 或 tmp/（不得用 src/）。\n\n";
+    `[v2 工具路径提示] 调用 fs_read / fs_list / fs_search / fs_write / fs_patch 时，所有仓库文件路径必须以 src/ 开头（例如 src/desktop/web/src/pages/RolesPage.tsx）；写草稿或报告用 draft/<文件名>；调用 bash_exec 时 cwd 必须设为 build/ 或 tmp/（不得用 src/），runner_profile 只能使用已注册项：${registeredProfiles || "无"}（未列出的如 bash/npm/npx/cmd 均会被拒绝，最终 V01–V05 由内核 check --fresh 独立运行）。\n\n`;
 
   const startMs = Date.now();
   const kernel = await BrokerKernel.open({
