@@ -202,11 +202,25 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
 
   const protectedDeny = attemptProtectedPaths(run.config, meta);
   const scopeRaw = pyGet(contract, "scope");
-  const forbiddenList = scopeRaw instanceof Map ? pyGet(scopeRaw, "forbidden_paths") : null;
-  const contractForbidden = Array.isArray(forbiddenList) ? forbiddenList.filter((item): item is string => typeof item === "string") : [];
-  const denyRules = [...new Set([...protectedDeny, ...contractForbidden])];
+  const scopeList = (key: string): string[] => {
+    const raw = scopeRaw instanceof Map ? pyGet(scopeRaw, key) : null;
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
+  };
+  const contractForbidden = scopeList("forbidden_paths");
+  const writeDenyRules = [...new Set([...protectedDeny, ...contractForbidden])];
+  const srcWriteRules: Array<{ root: "src"; pattern: string; actions: Array<"create" | "modify" | "delete"> }> = [
+    ...scopeList("allowed_modified_files").map((pattern) => ({ root: "src" as const, pattern, actions: ["create" as const, "modify" as const] })),
+    ...scopeList("allowed_new_files").map((pattern) => ({ root: "src" as const, pattern, actions: ["create" as const, "modify" as const] })),
+    ...scopeList("allowed_deleted_files").map((pattern) => ({ root: "src" as const, pattern, actions: ["delete" as const] })),
+  ];
+  const effectiveSrcWriteRules =
+    srcWriteRules.length > 0
+      ? srcWriteRules
+      : [{ root: "src" as const, pattern: "**", actions: ["create" as const, "modify" as const, "delete" as const] }];
   const kitRoot = path.resolve(import.meta.dirname, "../../../..");
   const protectKernelTs = sameDir(repo.root, kitRoot) && !(pyGet(meta, "allow_kernel_self_modify") === true && effectiveAllowKernelConfig(repo));
+  const v2PathHint =
+    "[v2 工具路径提示] 调用 fs_read / fs_list / fs_search / fs_write / fs_patch 时，所有仓库文件路径必须以 src/ 开头（例如 src/desktop/web/src/pages/RolesPage.tsx）；写草稿或报告用 draft/<文件名>；调用 bash_exec 时 cwd 必须设为 build/ 或 tmp/（不得用 src/）。\n\n";
 
   const startMs = Date.now();
   const kernel = await BrokerKernel.open({
@@ -230,15 +244,16 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
       attemptPurpose: "STAGE",
       phase: "EXECUTE",
       sessionId: `exec-${attemptId}`,
-      promptText: launchPrep.promptText,
+      promptText: `${v2PathHint}${launchPrep.promptText}`,
       roleTools: mapExecutorTools(pyItem(executor, "tools") as string[]),
       readRoots: ["src", "inputs", "deps", "build", "tmp", "draft"],
       writeRules: [
-        { root: "src", pattern: "**", actions: ["create", "modify", "delete"] },
+        ...effectiveSrcWriteRules,
         { root: "draft", pattern: "**", actions: ["create", "modify", "delete"] },
         { root: "tmp", pattern: "**", actions: ["create", "modify", "delete"] },
       ],
-      denyRules,
+      denyRules: [],
+      writeDenyRules,
       backendProfile: "TOOLS_ONLY",
       providerRef: pyItem(executor, "provider") as string,
       modelId: pyItem(executor, "model") as string,
@@ -249,6 +264,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
         command_timeout_ms: 120_000,
         max_tool_calls: 512,
         max_inference_calls: 600,
+        max_denials: 12,
       },
       runnerProfiles: launchPrep.runnerProfiles,
       providerBundle: launchPrep.providerBundle,

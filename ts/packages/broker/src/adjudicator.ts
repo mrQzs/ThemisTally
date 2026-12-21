@@ -252,6 +252,7 @@ export interface AttemptContext {
   readonly turnDeadlineMonoMs: number;
   readonly abortController?: AbortController;
   readonly protectKernelTs?: boolean;
+  readonly writeDenyRules?: readonly string[];
   readonly requireRoleSchemaValidation?: boolean;
   readonly knownSecrets?: readonly string[];
   readonly providerStateDir?: string;
@@ -1274,6 +1275,21 @@ export class BrokerAdjudicator {
         for (const pat of KERNEL_TS_PROTECTED_PATTERNS) {
           if (matchPosixGlob(pat.toLowerCase(), relPath.toLowerCase())) {
             return `Write to kernel TS protected path "${relPath}" is denied`;
+          }
+        }
+      }
+      if (ctx.writeDenyRules) {
+        const logicalSrc = `src/${relPath}`;
+        const lowerRel = relPath.toLowerCase();
+        const lowerLogical = logicalSrc.toLowerCase();
+        for (const rule of ctx.writeDenyRules) {
+          const matched =
+            matchPosixGlob(rule, relPath) ||
+            matchPosixGlob(rule, logicalSrc) ||
+            (process.platform === 'win32' &&
+              (matchPosixGlob(rule.toLowerCase(), lowerRel) || matchPosixGlob(rule.toLowerCase(), lowerLogical)));
+          if (matched) {
+            return `Write to contract-forbidden path "${relPath}" matches deny_rule "${rule}"`;
           }
         }
       }

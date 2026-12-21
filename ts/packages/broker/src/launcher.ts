@@ -120,6 +120,7 @@ export interface LaunchWorkerRequest {
   readonly providerBundle: V2ProviderBundle;
   readonly roots: Omit<AttemptRoots, 'draft'> & { readonly draft?: string };
   readonly protectKernelTs?: boolean;
+  readonly writeDenyRules?: readonly string[];
   readonly requireRoleSchemaValidation?: boolean;
   readonly knownSecrets?: readonly string[];
   readonly leaseTtlMs?: number;
@@ -906,6 +907,7 @@ export class BrokerKernel {
       turnDeadlineMonoMs,
       ...(req.providerBundle.provider_state_dir ? { providerStateDir: resolve(req.providerBundle.provider_state_dir) } : {}),
       ...(req.protectKernelTs !== undefined ? { protectKernelTs: req.protectKernelTs } : {}),
+      ...(req.writeDenyRules !== undefined ? { writeDenyRules: req.writeDenyRules } : {}),
       ...(req.requireRoleSchemaValidation !== undefined
         ? { requireRoleSchemaValidation: req.requireRoleSchemaValidation }
         : {}),

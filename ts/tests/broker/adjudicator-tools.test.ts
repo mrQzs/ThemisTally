@@ -43,6 +43,7 @@ async function createToolHarness(opts: {
   worktreeFsExe?: string;
   worktreeRunnerExe?: string;
   writeRules?: V2LaunchManifest['write_rules'];
+  writeDenyRules?: readonly string[];
   runnerProfiles?: V2LaunchManifest['runner_profiles'];
   seedInboxMsgId?: string;
   includeInputs?: boolean;
@@ -192,6 +193,7 @@ async function createToolHarness(opts: {
       },
       turnDeadlineMonoMs: performance.now() + 60_000,
       ...(opts.requireRoleSchemaValidation !== undefined ? { requireRoleSchemaValidation: opts.requireRoleSchemaValidation } : {}),
+      ...(opts.writeDenyRules !== undefined ? { writeDenyRules: opts.writeDenyRules } : {}),
       ...(opts.knownSecrets ? { knownSecrets: opts.knownSecrets } : {}),
     });
 
@@ -1235,6 +1237,42 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
       });
       assert.equal(writeSkill.ok, false);
       assert.equal(writeSkill.code, 'POLICY_DENIED');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('writeDenyRules allows reading contract-forbidden source files while blocking fs_write and fs_patch with POLICY_DENIED', async () => {
+    const h = await createToolHarness({
+      role: 'executor',
+      writeDenyRules: ['desktop/web/src/api.ts'],
+    });
+    try {
+      mkdirSync(join(h.srcDir, 'desktop', 'web', 'src'), { recursive: true });
+      writeFileSync(join(h.srcDir, 'desktop', 'web', 'src', 'api.ts'), 'export function getConfig() {}\n', 'utf8');
+
+      // Reading and searching a write-forbidden source file must succeed so executor can inspect types/imports
+      const readRes = await h.callTool('fs_read', { path: 'src/desktop/web/src/api.ts' });
+      assert.equal(readRes.ok, true);
+      assert.ok(String(readRes.data?.['content']).includes('getConfig'));
+
+      const searchRes = await h.callTool('fs_search', {
+        path: 'src/desktop/web/src/api.ts',
+        pattern: 'getConfig',
+        literal: true,
+      });
+      assert.equal(searchRes.ok, true);
+
+      // Writing to the same write-forbidden file must still be blocked with POLICY_DENIED
+      const writeRes = await h.callTool('fs_write', {
+        path: 'src/desktop/web/src/api.ts',
+        mode: 'REPLACE',
+        content: 'export function hacked() {}\n',
+        expected_sha256: String(readRes.data?.['file_sha256']),
+        expected_generation: 0,
+      });
+      assert.equal(writeRes.ok, false);
+      assert.equal(writeRes.code, 'POLICY_DENIED');
     } finally {
       await h.close();
     }
