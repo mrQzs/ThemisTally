@@ -109,5 +109,8 @@
       "mode": "headless",
       "profile": "qwen37-plus"
     }
+  },
+  "decisions": {
+    "mode": "shadow"
   }
 }
