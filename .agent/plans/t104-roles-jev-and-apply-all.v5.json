@@ -1,0 +1,285 @@
+{
+  "schema_version": 1,
+  "task_id": "t104-roles-jev-and-apply-all",
+  "plan_version": 5,
+  "title": "角色与模型页 JEV 弹窗配置（含环境检测）与修复一键应用核心角色",
+  "repository": "ThemisTally",
+  "base_sha": "18b15f3679f95c37fe4147d78356ce5c57c36d71",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "desktop/web/src/pages/RolesPage.tsx",
+      "desktop/web/src/pages/readonly1/roles-QuickSetup.tsx",
+      "desktop/web/src/writes/useWriteFlow.ts",
+      "desktop/web/tests/beginner-ux-overhaul.test.tsx",
+      "desktop/web/tests/r1-r4-desktop.test.tsx",
+      "desktop/web/src/writes/JevConfigDialog.tsx",
+      "desktop/web/src/writes/jev-config-dialog.css",
+      "desktop/web/tests/jev-config-dialog.test.tsx"
+    ],
+    "allowed_new_files": [
+      "desktop/web/src/writes/JevConfigDialog.tsx",
+      "desktop/web/src/writes/jev-config-dialog.css",
+      "desktop/web/tests/jev-config-dialog.test.tsx"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t104_*.py",
+      "tests/test_gate_*_baseline.py",
+      "ts/**",
+      "scripts/**",
+      "desktop/web/package.json",
+      "desktop/web/package-lock.json",
+      "desktop/web/src/pages/readonly1/roles-DecisionsCard.tsx",
+      "desktop/web/src/pages/readonly1/roles-decisions-logic.ts",
+      "desktop/web/src/api.ts",
+      "desktop/web/tests/page-decisions.test.tsx"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "V01",
+      "argv": [
+        "npm",
+        "run",
+        "check:contract"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1",
+        "tests/jev-config-dialog.test.tsx",
+        "tests/beginner-ux-overhaul.test.tsx",
+        "tests/r1-r4-desktop.test.tsx",
+        "tests/page-decisions.test.tsx",
+        "tests/writes-flow.test.tsx"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "npm",
+        "test",
+        "--",
+        "--maxWorkers=4",
+        "--minWorkers=1"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 1800,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "Tests\\s+[1-9]\\d* passed"
+      ],
+      "output_must_not_match": [
+        "No test files found"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`RolesPage` 顶栏的 `.tt-page__actions` 在 loading/data/empty/error 四态下都有「JEV 决策端配置…」按钮（`secondary`/`md`、一直可点），不展开 `details.rl-advanced` 也看得见；`details.rl-advanced` 仍默认折叠且其中既有的 `<DecisionsCard />` 与 `roles-DecisionsCard.tsx`、`roles-decisions-logic.ts` 一字未改",
+      "evidence": [
+        "V03",
+        "V04",
+        "V05"
+      ],
+      "intent": "入口一眼可见，又不推翻既有决策端卡"
+    },
+    {
+      "id": "D02",
+      "text": "打开弹窗自动并行调用 `getConfig()` 与 `listSecrets()`（时限 30/120），先到的先渲染；按第 3 节逐字渲染四组环境检测清单与 `<Tag>` 徽章（模式/配置模式/未生效原因/凭据变量/凭据状态/停用标记/电池锁/模型/端点/决策点），凭据未录入时出现「前往凭据页配置」并设 `#/secrets` 后关框；「重新检测」再各拉一次",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "环境状态由内核实说，不让用户自己猜"
+    },
+    {
+      "id": "D03",
+      "text": "弹窗有 `<Select label=\"决策端模式\">` 三项逐字（off/shadow/on）；「保存配置」经 `useWriteFlow` 发 `{ action: 'config.decisions', args: { mode }, direct: true }`，成功时刷新弹窗环境检测并调外层 `reload()`，有风险/运行中任务时由 `WriteFlow` 弹确认框",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "写操作沿用统一预览/确认/重读通道"
+    },
+    {
+      "id": "D04",
+      "text": "「运行环境诊断」调 `startJob('doctor')`（正文 `{ kind: 'doctor' }`）、500ms 轮询 `getJob(jobId)` 至终态，渲染诊断状态（排队/检测中/通过/发现问题/失败/已取消/超时）与输出摘要（`output`/`messages`，空则 `data` 的 JSON，都空显示「（诊断没有输出）」）；活跃时可「取消诊断」调 `cancelJob(jobId)`；关框或卸载清掉定时器且迟到回应不写状态",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "诊断是可取消、不泄漏定时器的作业"
+    },
+    {
+      "id": "D05",
+      "text": "`roles-QuickSetup.tsx` 的 `includeAllDispatcher` 初值为 `true`，`rl-quick__all-hint` 与复选框 `label` 换成第 6 节的逐字新文案，「最省心方式：一个模型管全部」标题不动；默认点击「一键应用到全部」的 `role.apply_all` 参数带 `include_all_dispatcher`（字符串 `'true'` 在 WriteArgs，api 层布尔 `true`），取消勾选后不带",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "默认值、文案与真正改了哪些角色一致"
+    },
+    {
+      "id": "D06",
+      "text": "`RolesPage.tsx` 的 `ApplyAllRolesAction` 里 `includeAll` 初值为 `true`：「一键全部复用」弹窗默认勾选，`applyAllRoles` 默认收到 `{ profile, include_all_dispatcher: true }`；手动取消勾选后收到 `{ profile }`",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "与弹窗文案「分配给所有工作角色与七端岗位」一致"
+    },
+    {
+      "id": "D07",
+      "text": "`successTextOf('role.apply_all', args)` 逐字按 `args.include_all_dispatcher === 'true'` 分两句：`已将全部核心角色与多端岗位统一绑定到 ${args.profile}` / `已将多端岗位与执行端统一绑定到 ${args.profile}`；其它分支文字与 `titleOf`/`changeSummaryOf`/分派链一字不改",
+      "evidence": [
+        "V03",
+        "V04"
+      ],
+      "intent": "成功轻提示与真实改动一致"
+    },
+    {
+      "id": "D08",
+      "text": "新测试 `desktop/web/tests/jev-config-dialog.test.tsx` ≥5 条 `it(`、无 skip/only/todo，覆盖第 10 节五项；`beginner-ux-overhaul.test.tsx` 补默认勾选/取消勾选断言；`r1-r4-desktop.test.tsx` 补「一键全部复用」默认 `include_all_dispatcher: true` 与顶栏「JEV 决策端配置…」入口断言；既有断言不删不弱化",
+      "evidence": [
+        "V03",
+        "V04",
+        "review"
+      ],
+      "intent": "修复被可重复的用例钉住"
+    },
+    {
+      "id": "D09",
+      "text": "契约与静态守卫通过：`check:contract` 退出 0；`jev-config-dialog.css` 类名 `jev-` 前缀、只用已定义 `--tt-*` 令牌、无十六进制/颜色函数/命名颜色、无 bare `transparent`/`none`/`inherit`/`currentcolor`、除 0/1px 外 px 行带 `/* … */` 注释、且被 `JevConfigDialog.tsx` import；新 TSX 无内联 `style={{`、无网络整词、无 `role=\"status\"` 与禁用接口",
+      "evidence": [
+        "V01",
+        "V04",
+        "review"
+      ],
+      "intent": "令牌契约与静态守卫是硬门槛"
+    },
+    {
+      "id": "D10",
+      "text": "`npm run typecheck`、`npm run build` 与 `npm test`（带 `--maxWorkers=4 --minWorkers=1`，含 `page-decisions.test.tsx` 与 `writes-flow.test.tsx`）全部退出 0 且输出有 `Tests [1-9]… passed`",
+      "evidence": [
+        "V02",
+        "V03",
+        "V04",
+        "V05"
+      ]
+    },
+    {
+      "id": "D11",
+      "text": "所有改动都在 Scope 的允许集合内；没有修改任何 forbidden 路径（含任何 `tests/test_gate_*_baseline.py`、`desktop/web/package.json`、`package-lock.json`、`roles-DecisionsCard.tsx`、`roles-decisions-logic.ts`、`api.ts`、`page-decisions.test.tsx`、`ts/**`、`scripts/**`）",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D12",
+      "text": "没有删除、跳过或弱化既有测试；只按 Scope 改 `beginner-ux-overhaul.test.tsx` 与 `r1-r4-desktop.test.tsx` 的指定点，其它包内测试一字不动",
+      "evidence": [
+        "review",
+        "scope"
+      ]
+    },
+    {
+      "id": "D13",
+      "text": "没有新增依赖、JSON 夹具或 `*Page.tsx`；未改 `WriteAction` / `JobKind` / `src/mock/**` / `src/jobs/**`",
+      "evidence": [
+        "scope",
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 6,
+    "max_wall_seconds_per_attempt": 1800,
+    "max_wall_seconds_total": 7200,
+    "cost_budget": null
+  }
+}
