@@ -244,8 +244,13 @@ describe('Beginner UX Overhaul: Inline Settings, Simplified Roles, Understandabl
     fireEvent.click(findButton(quick, '一键应用到全部'));
     await settle();
     expect(screen.queryByRole('dialog')).toBeNull();
+    // 验证复选框默认勾选（include_all_dispatcher 初始值为 true）
+    const checkbox = screen.getByRole('checkbox', { name: /同时应用到规划审核/ });
+    expect(checkbox).toBeTruthy();
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
+
     expect(hoisted.spies['applyAllRoles']).toHaveBeenCalledWith(
-      expect.objectContaining({ profile: 'quizs-ready' }),
+      expect.objectContaining({ profile: 'quizs-ready', include_all_dispatcher: true }),
       expect.any(String),
     );
 

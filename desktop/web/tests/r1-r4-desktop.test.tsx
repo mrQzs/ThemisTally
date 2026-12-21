@@ -1305,6 +1305,13 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
   });
 
   it('RolesPage drives "一键全部复用" (role.apply_all) and RoleMatcherModal (role.match) directly without secondary confirmation modal when safe', async () => {
+    // 验证顶栏存在「JEV 决策端配置…」按钮
+    const checkJevButton = () => {
+      const actions = document.querySelector('.tt-page__actions');
+      expect(actions).toBeTruthy();
+      const jevButton = Array.from(actions!.querySelectorAll('button')).find((b) => b.textContent?.includes('JEV 决策端配置…'));
+      expect(jevButton).toBeTruthy();
+    };
     render(<RolesPage />);
     await settle();
 
@@ -1460,5 +1467,30 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     });
     await settle();
     expect(textOf(formalDlg)).toContain('已集成落地');
+  });
+
+  it('RolesPage includes JEV button in top bar and apply-all defaults to include_all_dispatcher: true', async () => {
+    render(<RolesPage />);
+    await settle();
+
+    // Verify JEV button exists in .tt-page__actions
+    const actions = document.querySelector('.tt-page__actions');
+    expect(actions).toBeTruthy();
+    const jevButton = Array.from(actions!.querySelectorAll('button')).find((b) => b.textContent?.includes('JEV 决策端配置…'));
+    expect(jevButton).toBeTruthy();
+
+    // Click "一键全部复用" button
+    fireEvent.click(findButton(document, '一键全部复用'));
+    await settle();
+
+    // Click "确认全部复用" in the dialog
+    const applyAllDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(findButton(applyAllDlg, '确认全部复用'));
+    await settle();
+
+    // Verify applyAllRoles was called with include_all_dispatcher: true by default
+    expect(hoisted.spies['applyAllRoles']).toHaveBeenCalled();
+    const lastCall = hoisted.spies['applyAllRoles'].mock.calls[hoisted.spies['applyAllRoles'].mock.calls.length - 1];
+    expect(lastCall[0]).toEqual(expect.objectContaining({ include_all_dispatcher: true }));
   });
 });

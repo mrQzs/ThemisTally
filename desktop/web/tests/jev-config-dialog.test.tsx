@@ -5,6 +5,28 @@ import { JevConfigDialog, JevConfigAction } from '../src/writes/JevConfigDialog'
 import { setLiveClientForTests, type LiveClient } from '../src/live/mode';
 import type { Envelope } from '../src/api';
 
+const hoisted = vi.hoisted(() => ({
+  spies: {} as Record<string, ReturnType<typeof vi.fn>>,
+  overrides: {} as Record<string, (...args: unknown[]) => unknown>,
+}));
+
+vi.mock('../src/api', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...actual };
+  for (const [name, fn] of Object.entries(actual)) {
+    if (typeof fn === 'function') {
+      const spy = vi.fn((...args: unknown[]) =>
+        hoisted.overrides[name] ? hoisted.overrides[name](...args) : (fn as (...a: unknown[]) => unknown)(...args),
+      );
+      hoisted.spies[name] = spy;
+      out[name] = spy;
+    }
+  }
+  return out;
+});
+
+const { default: RolesPage } = await import('../src/pages/RolesPage');
+
 const ok = <T,>(data: T): Envelope<T> => ({ ok: true, exit_code: 0, data, output: [], messages: [], command: [], elapsed_ms: 0 });
 
 interface Call { path: string; body?: unknown; timeout?: number; }
@@ -87,6 +109,8 @@ function makeClient(overrides?: Partial<LiveClient>): LiveClient {
 beforeEach(() => {
   resetCalls();
   window.location.hash = '';
+  Object.keys(hoisted.overrides).forEach((k) => delete hoisted.overrides[k]);
+  Object.values(hoisted.spies).forEach((s) => s.mockClear());
 });
 
 afterEach(() => {
@@ -97,10 +121,40 @@ afterEach(() => {
 });
 
 describe('JEV 决策端配置对话框（t104）', () => {
-  it('JevConfigAction 渲染入口按钮「JEV 决策端配置…」', async () => {
-    const reload = vi.fn().mockResolvedValue(undefined);
-    render(<JevConfigAction reload={reload} />);
-    expect(screen.getByRole('button', { name: 'JEV 决策端配置…' })).toBeTruthy();
+  it('渲染 RolesPage 时，.tt-page__actions 中存在「JEV 决策端配置…」按钮，且 details.rl-advanced 默认折叠', async () => {
+    hoisted.overrides['getRoles'] = async () => ({
+      ok: true, exit_code: 0, data: { roles: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getProfiles'] = async () => ({
+      ok: true, exit_code: 0, data: { profiles: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getPresets'] = async () => ({
+      ok: true, exit_code: 0, data: { presets: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getHubRoles'] = async () => ({
+      ok: true, exit_code: 0, data: { hub: {} }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['listAccounts'] = async () => ({
+      ok: true, exit_code: 0, data: { config_home: '/mock', accounts: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['listAccountProviders'] = async () => ({
+      ok: true, exit_code: 0, data: { providers: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getQuizsLive'] = async () => ({
+      ok: true, exit_code: 0, data: { live: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+
+    const { container } = render(<RolesPage />);
+    await settle();
+
+    const actions = container.querySelector('.tt-page__actions');
+    expect(actions).toBeTruthy();
+    const jevButton = Array.from(actions!.querySelectorAll('button')).find((b) => b.textContent?.includes('JEV 决策端配置…'));
+    expect(jevButton).toBeTruthy();
+
+    const adv = container.querySelector('details.rl-advanced') as HTMLDetailsElement;
+    expect(adv).toBeTruthy();
+    expect(adv.open).toBe(false);
   });
 
   it('打开弹窗自动并行发 GET /api/v1/config（时限 30）与 GET /api/v1/secrets（时限 120），渲染四组清单与徽章', async () => {
@@ -134,15 +188,12 @@ describe('JEV 决策端配置对话框（t104）', () => {
     expect(screen.getByText('端点')).toBeTruthy();
     expect(screen.getByText('决策点')).toBeTruthy();
 
-    // marker reason -> 已拦截
     expect(screen.getByText('已拦截')).toBeTruthy();
-    // marker_present: true -> 已停用
     expect(screen.getByText('存在 .agent/DECISIONS_OFF 标记')).toBeTruthy();
     expect(screen.getByText('已停用')).toBeTruthy();
-    // battery_lock: 'ok' -> 正常
     expect(screen.getByText('正常')).toBeTruthy();
-    // 凭据未录入 -> 未录入 + 前往凭据页配置
-    expect(screen.getAllByText('未录入').length).toBeGreaterThanOrEqual(1);
+    const weiluruElements = screen.getAllByText('未录入');
+    expect(weiluruElements.length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('button', { name: '前往凭据页配置' })).toBeTruthy();
   });
 
@@ -183,12 +234,15 @@ describe('JEV 决策端配置对话框（t104）', () => {
     const onClose = vi.fn();
     const reload = vi.fn().mockResolvedValue(undefined);
     render(<JevConfigDialog onClose={onClose} reload={reload} />);
-    await settle();
-
-    expect(calls.get.filter((c) => c.path === '/api/v1/config').length).toBe(1);
+    await waitFor(() => {
+      expect(calls.get.filter((c) => c.path === '/api/v1/config').length).toBe(1);
+    });
     expect(calls.get.filter((c) => c.path === '/api/v1/secrets').length).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    await waitFor(() => {
+      expect(screen.getByText('正在检测环境…')).toBeTruthy();
+    });
     await settle();
 
     expect(calls.get.filter((c) => c.path === '/api/v1/config').length).toBe(2);
@@ -381,7 +435,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
     vi.useRealTimers();
   });
 
-  it('选 shadow 模式后点「保存配置」经 useWriteFlow 发 preview + setDecisionsMode，成功后刷新环境检测并调 reload', async () => {
+  it('选 shadow 模式后点「保存配置」经 useWriteFlow 发 preview + setDecisionsMode，成功后刷新环境检测并调 reload 一次', async () => {
     let configRefreshCount = 0;
     const client = makeClient({
       get: vi.fn((path: string) => {
@@ -445,6 +499,6 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await settle();
 
     expect(configRefreshCount).toBeGreaterThanOrEqual(2);
-    expect(reload).toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });
