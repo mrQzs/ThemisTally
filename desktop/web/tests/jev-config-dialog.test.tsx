@@ -254,6 +254,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
 
   it('点「运行环境诊断」发 POST /api/v1/jobs 正文恰 { kind: "doctor" }，500ms 轮询到终态显示「通过」与输出摘要', async () => {
     vi.useFakeTimers();
+    try {
     let getRawCallCount = 0;
     const client = makeClient({
       get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
@@ -327,6 +328,9 @@ describe('JEV 决策端配置对话框（t104）', () => {
     // 再推进 500ms 触发轮询
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await settle();
+    // 再推进 500ms 使第 2 次轮询拿到 succeeded
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    await settle();
 
     const jobPost = calls.postRaw.find((c) => c.path === '/api/v1/jobs');
     expect(jobPost).toBeTruthy();
@@ -336,11 +340,12 @@ describe('JEV 决策端配置对话框（t104）', () => {
     expect(screen.getByText('通过')).toBeTruthy();
     expect(screen.getByText('诊断完成，所有检查通过')).toBeTruthy();
 
-    vi.useRealTimers();
+    } finally { vi.useRealTimers(); }
   });
 
   it('运行中可「取消诊断」调 POST /api/v1/jobs/<id>/cancel 正文 {} 并显示「已取消」', async () => {
     vi.useFakeTimers();
+    try {
     const client = makeClient({
       get: vi.fn((path: string, _q?: unknown, timeout?: number) => {
         calls.get.push({ path, timeout });
@@ -398,7 +403,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
     expect(cancelCall?.body).toEqual({});
     expect(screen.getByText('已取消')).toBeTruthy();
 
-    vi.useRealTimers();
+    } finally { vi.useRealTimers(); }
   });
 
   it('关框/卸载后 getRaw 轮询次数不再增加', async () => {

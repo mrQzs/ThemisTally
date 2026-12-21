@@ -247,7 +247,7 @@ describe('Beginner UX Overhaul: Inline Settings, Simplified Roles, Understandabl
     // 验证复选框默认勾选（include_all_dispatcher 初始值为 true）
     const checkbox = screen.getByRole('checkbox', { name: /同时应用到规划审核/ });
     expect(checkbox).toBeTruthy();
-    expect((checkbox as HTMLInputElement).checked).toBe(true);
+    expect(checkbox.getAttribute('aria-checked')).toBe('true');
 
     expect(hoisted.spies['applyAllRoles']).toHaveBeenCalledWith(
       expect.objectContaining({ profile: 'quizs-ready', include_all_dispatcher: true }),
