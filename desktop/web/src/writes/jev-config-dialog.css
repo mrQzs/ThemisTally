@@ -85,7 +85,7 @@
   color: var(--tt-text-1);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 200px;
+  max-height: 200px; /* 诊断输出限高，避免超长输出撑破对话框 */
   overflow-y: auto;
 }
 
