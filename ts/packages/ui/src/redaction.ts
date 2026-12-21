@@ -120,8 +120,8 @@ export const SECRET_SHOW_ALLOW: AllowList = [
 /** 证据（file 路由）不登记任何白名单：data 原样过 redactJson。 */
 export const EVIDENCE_ALLOW: AllowList | undefined = undefined;
 
-/** 预览里绑定字段的名字形状：null 或 1 到 128 个码点、只含 A-Za-z0-9._:/-、且不像凭据（tokenShaped 为假）。 */
-const PREVIEW_NAME_RE = /^[A-Za-z0-9._:/-]{1,128}$/u;
+/** 预览里绑定字段的名字形状：null 或 1 到 200 个码点、只含 A-Za-z0-9._:/@+-、且不像凭据（tokenShaped 为假）。 */
+const PREVIEW_NAME_RE = /^[A-Za-z0-9._:/@+-]{1,200}$/u;
 export function allowPreviewName(value: PyValue): boolean {
   if (value === null) return true; // 绑定原来就没有（before 里的 null）
   if (typeof value !== "string") return false;
@@ -1159,6 +1159,7 @@ function accountSummaryRules(prefix: string[]): AllowList {
     [[...prefix, "base_url"], allowNullableProviderUrl],
     [[...prefix, "api_format"], API_WIRE_FORMAT_ENUM],
     [[...prefix, "default_model"], allowBindingName],
+    [[...prefix, "models", "*"], allowBindingName],
     [[...prefix, "notes"], allowNullablePreviewText],
     [[...prefix, "website_url"], allowNullableProviderUrl],
     [[...prefix, "has_secret"], ALLOW_BOOL],

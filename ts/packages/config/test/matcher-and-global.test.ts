@@ -1194,6 +1194,211 @@ describe("IT-05, IT-07, IT-08, IT-09: HUB_TURN_LIMITS, Matcher Closure, Roles-Pr
       expect(gemExec.auth_ready).toBe(true);
       expect(gemExec.account).toBe("gem-acct");
       expect(gemExec.account_status).toBe("active");
+
+      // 5. Custom selectable model declared on account.models (CC Switch style) passes config doctor readiness
+      expect(
+        runThemisCli(
+          [
+            "auth",
+            "login",
+            "--provider",
+            "custom-api",
+            "--account",
+            "custom-relay-acct",
+            "--mode",
+            "api_key",
+            "--api-key",
+            "sk-custom-relay-probe-1234",
+            "--base-url",
+            "https://relay.example.test/v1",
+            "--json",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(
+          [
+            "auth",
+            "login",
+            "--provider",
+            "deepseek-api",
+            "--account",
+            "ds-custom-acct",
+            "--mode",
+            "api_key",
+            "--api-key",
+            "sk-ds-custom-probe-1234",
+            "--json",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      const acctIndexPath = join(globalHome, "accounts", "index.json");
+      const acctIndex = JSON.parse(readFileSync(acctIndexPath, "utf8")) as {
+        accounts: Array<{ account_id: string; models?: string[] }>;
+      };
+      for (const a of acctIndex.accounts) {
+        if (a.account_id === "custom-relay-acct") a.models = ["vendor/my-private-model-v1"];
+        if (a.account_id === "ds-custom-acct") a.models = ["deepseek-custom-v9"];
+      }
+      writeFileSync(acctIndexPath, JSON.stringify(acctIndex, null, 2), "utf8");
+
+      expect(
+        runThemisCli(
+          [
+            "config",
+            "profile",
+            "add",
+            "custom-relay-prof",
+            "--runtime",
+            "quizs-g",
+            "--model",
+            "custom-api/vendor/my-private-model-v1",
+            "--account",
+            "custom-relay-acct",
+            "--thinking",
+            "high",
+            "--global",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["config", "role", "set", "execution", "custom-relay-prof", "--global"], { cwd: nonGitDir, env }).status,
+      ).toBe(0);
+      const docCustom = runThemisCli(["config", "doctor", "--global", "--json"], { cwd: nonGitDir, env });
+      expect(docCustom.status, docCustom.stderr).toBe(0);
+      const customExec = (JSON.parse(docCustom.stdout) as {
+        ready: boolean;
+        roles: Array<{ role: string; model_listed: boolean; thinking_supported: boolean; auth_ready: boolean; account: string }>;
+      }).roles.find((r) => r.role === "execution")!;
+      expect(customExec.model_listed).toBe(true);
+      expect(customExec.thinking_supported).toBe(true);
+      expect(customExec.auth_ready).toBe(true);
+      expect(customExec.account).toBe("custom-relay-acct");
+
+      // Standard provider (deepseek) custom model declared in account.models also passes model_listed
+      expect(
+        runThemisCli(
+          [
+            "config",
+            "profile",
+            "add",
+            "ds-custom-prof",
+            "--runtime",
+            "quizs-g",
+            "--model",
+            "deepseek/deepseek-custom-v9",
+            "--account",
+            "ds-custom-acct",
+            "--thinking",
+            "high",
+            "--global",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["config", "role", "set", "execution", "ds-custom-prof", "--global"], { cwd: nonGitDir, env }).status,
+      ).toBe(0);
+      const docDsCustom = runThemisCli(["config", "doctor", "--global", "--json"], { cwd: nonGitDir, env });
+      expect(docDsCustom.status, docDsCustom.stderr).toBe(0);
+      const dsCustomExec = (JSON.parse(docDsCustom.stdout) as {
+        ready: boolean;
+        roles: Array<{ role: string; model_listed: boolean; auth_ready: boolean; account: string }>;
+      }).roles.find((r) => r.role === "execution")!;
+      expect(dsCustomExec.model_listed).toBe(true);
+      expect(dsCustomExec.auth_ready).toBe(true);
+      expect(dsCustomExec.account).toBe("ds-custom-acct");
+
+      // Provider-prefixed model in account.models (e.g. deepseek/deepseek-prefixed-v10) also passes doctor
+      expect(
+        runThemisCli(
+          ["auth", "update", "--account", "ds-custom-acct", "--models", "deepseek/deepseek-prefixed-v10", "--json"],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(
+          [
+            "config",
+            "profile",
+            "add",
+            "ds-prefixed-prof",
+            "--runtime",
+            "quizs-g",
+            "--model",
+            "deepseek/deepseek-prefixed-v10",
+            "--account",
+            "ds-custom-acct",
+            "--thinking",
+            "high",
+            "--global",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["config", "role", "set", "execution", "ds-prefixed-prof", "--global"], { cwd: nonGitDir, env }).status,
+      ).toBe(0);
+      const docDsPrefixed = runThemisCli(["config", "doctor", "--global", "--json"], { cwd: nonGitDir, env });
+      expect(docDsPrefixed.status, docDsPrefixed.stderr).toBe(0);
+      const dsPrefixedExec = (JSON.parse(docDsPrefixed.stdout) as {
+        roles: Array<{ role: string; model_listed: boolean; auth_ready: boolean }>;
+      }).roles.find((r) => r.role === "execution")!;
+      expect(dsPrefixedExec.model_listed).toBe(true);
+      expect(dsPrefixedExec.auth_ready).toBe(true);
+
+      // Preset model glm-4.7 on glm-api passes doctor without needing manual account.models
+      expect(
+        runThemisCli(
+          [
+            "auth",
+            "login",
+            "--provider",
+            "glm-api",
+            "--account",
+            "glm-preset-acct",
+            "--mode",
+            "api_key",
+            "--api-key",
+            "sk-glm-preset-probe-1234",
+            "--json",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(
+          [
+            "config",
+            "profile",
+            "add",
+            "glm-47-prof",
+            "--runtime",
+            "quizs-g",
+            "--model",
+            "glm/glm-4.7",
+            "--account",
+            "glm-preset-acct",
+            "--thinking",
+            "high",
+            "--global",
+          ],
+          { cwd: nonGitDir, env },
+        ).status,
+      ).toBe(0);
+      expect(
+        runThemisCli(["config", "role", "set", "execution", "glm-47-prof", "--global"], { cwd: nonGitDir, env }).status,
+      ).toBe(0);
+      const docGlm47 = runThemisCli(["config", "doctor", "--global", "--json"], { cwd: nonGitDir, env });
+      expect(docGlm47.status, docGlm47.stderr).toBe(0);
+      const glm47Exec = (JSON.parse(docGlm47.stdout) as {
+        roles: Array<{ role: string; model_listed: boolean; auth_ready: boolean }>;
+      }).roles.find((r) => r.role === "execution")!;
+      expect(glm47Exec.model_listed).toBe(true);
+      expect(glm47Exec.auth_ready).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

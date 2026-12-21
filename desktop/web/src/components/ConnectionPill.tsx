@@ -23,6 +23,12 @@ function statusText(state: ConnectionState, attempt: number | undefined): string
   return attempt != null ? `重连中（第 ${attempt} 次）` : '重连中';
 }
 
+function stateHint(state: ConnectionState): string {
+  if (state === 'connected') return '已连接表示本机服务运行正常，可随时执行任务与管理配置。';
+  if (state === 'reconnecting') return '正在尝试重新连接本机服务，请稍候；恢复后界面数据会自动刷新。';
+  return '本机服务暂时未响应，请检查后台服务或点击页面提示中的「重新连接」。';
+}
+
 export function ConnectionPill({ state, attempt, pid, startedAt, stream }: ConnectionPillProps) {
   const [open, setOpen] = useState(false);
   const popId = useId();
@@ -72,6 +78,7 @@ export function ConnectionPill({ state, attempt, pid, startedAt, stream }: Conne
             <dt>事件流</dt>
             <dd>{show(stream)}</dd>
           </dl>
+          <p className="tt-pill-pop__hint">{stateHint(state)}</p>
         </div>
       )}
     </span>

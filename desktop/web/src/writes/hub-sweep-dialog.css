@@ -4,6 +4,15 @@
   gap: var(--tt-space-3);
 }
 
+.hsp-intro {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
 .hsp-rows {
   display: flex;
   flex-direction: column;

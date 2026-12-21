@@ -180,14 +180,19 @@ describe("M5 Acceptance: End-to-End CLI R1-R4 Flows", () => {
     });
 
     const updateCustom = runCli(
-      ["auth", "update", "--account", "cli-custom", "--model", "openai/gpt-5", "--notes", "Updated via CLI", "--json"],
+      ["auth", "update", "--account", "cli-custom", "--model", "openai/gpt-5", "--models", "anthropic/claude-sonnet-4, openai/gpt-5", "--notes", "Updated via CLI", "--json"],
       env,
       tmp,
     );
     expect(updateCustom.status, updateCustom.stderr).toBe(0);
     expect(JSON.parse(updateCustom.stdout)).toMatchObject({
       ok: true,
-      account: { account_id: "cli-custom", default_model: "openai/gpt-5", notes: "Updated via CLI" },
+      account: {
+        account_id: "cli-custom",
+        default_model: "openai/gpt-5",
+        models: ["anthropic/claude-sonnet-4", "openai/gpt-5"],
+        notes: "Updated via CLI",
+      },
     });
 
     const testCustom = runCli(["auth", "test", "--account", "cli-custom", "--json"], env, tmp);

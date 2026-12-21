@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pidAlive } from "@themis/base/process";
 import { allowEnvName } from "@themis/base/secrets";
+import { AccountStore } from "@themis/quizs-auth/accounts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { accountRoutes } from "../src/accountroutes.ts";
 import { createApp, type App } from "../src/app.ts";
 import { EventHub, eventRoutes } from "../src/events.ts";
 import { JOB_ALLOW, JOB_ARGV, JOB_KINDS, JOB_TIMEOUTS, jobRoutes } from "../src/jobroutes.ts";
@@ -544,3 +546,261 @@ async function openEvents(app: SecretApp): Promise<{ text(): string; close(): vo
   })();
   return { text: () => text, close: () => controller.abort() };
 }
+
+describe("凭据移除路由 POST /api/v1/secrets/:name/remove 与账号注销边界（R2）", () => {
+  const disposers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (disposers.length > 0) {
+      await disposers.pop()!();
+    }
+  });
+
+  async function startRemoveApp(options: {
+    scriptSource?: string;
+    maxConcurrent?: number;
+    maxQueue?: number;
+  } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "themis-ui-secret-remove-"));
+    const scriptPath = join(dir, "remove-kernel.mjs");
+    writeFileSync(
+      scriptPath,
+      options.scriptSource ??
+        `
+const raw = process.argv.slice(2);
+const at = raw.indexOf("--repo");
+const argv = at >= 0 ? [...raw.slice(0, at), ...raw.slice(at + 2)] : [...raw];
+if (argv[0] === "config" && argv[1] === "secret" && argv[2] === "remove") {
+  const name = argv[3] ?? "";
+  process.stdout.write(JSON.stringify({ name, removed_from: ["file", "unexpected-backend"], extra_leak: "C:/secret/dir" }) + "\\n");
+  process.exit(0);
+}
+if (argv[0] === "config" && argv[1] === "secret" && argv[2] === "check") {
+  const name = argv[3] ?? "";
+  process.stdout.write(JSON.stringify({ name, source: "none", store_mode: "file", system_backend: null, file_dir: "C:/secret/dir", extra: "skip" }) + "\\n");
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ argv }) + "\\n");
+`,
+      "utf8",
+    );
+    const runner = new KernelRunner({
+      repo: TS_ROOT,
+      commandPrefix: [process.execPath, scriptPath],
+      ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: options.maxConcurrent }),
+      ...(options.maxQueue === undefined ? {} : { maxQueue: options.maxQueue }),
+    });
+    const jobs = new JobTable();
+    const configHome = join(dir, "config-home");
+    const app = createApp({
+      port: 1,
+      assets: dir,
+      controlToken: "t".repeat(43),
+      extraRoutes: [
+        ...secretEntryRoutes(runner, jobs),
+        ...accountRoutes({ configHome, runner }),
+      ],
+    });
+    const nonce = app.issueBootstrap();
+    const booted = await app.fetch(new Request(`http://127.0.0.1:1/bootstrap/${nonce}`, { headers: { host: "127.0.0.1:1" } }));
+    const cookie = booted.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const headers = { host: "127.0.0.1:1", cookie, origin: "http://127.0.0.1:1", "x-themis-ui": "1", "content-type": "application/json" };
+    disposers.push(async () => {
+      await runner.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    return { app, runner, dir, configHome, cookie, headers };
+  }
+
+  it("未认证回 401、缺 CSRF 头回 403", async () => {
+    const ctx = await startRemoveApp();
+    const unauth = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+        method: "POST",
+        headers: { host: "127.0.0.1:1", origin: "http://127.0.0.1:1", "x-themis-ui": "1", "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(unauth.status).toBe(401);
+
+    const noCsrf = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+        method: "POST",
+        headers: { host: "127.0.0.1:1", cookie: ctx.cookie, "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(noCsrf.status).toBe(403);
+  });
+
+  it("严格校验空对象与 allowEnvName，不合格回 400", async () => {
+    const ctx = await startRemoveApp();
+    for (const badBody of ["[]", '"x"', "5", "null"]) {
+      const res = await ctx.app.fetch(
+        new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+          method: "POST",
+          headers: ctx.headers,
+          body: badBody,
+        }),
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Record<string, unknown>)["messages"]).toEqual(["ERROR: 请求体必须是 JSON 对象"]);
+    }
+    const extraKey = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+        method: "POST",
+        headers: ctx.headers,
+        body: '{"force":true}',
+      }),
+    );
+    expect(extraKey.status).toBe(400);
+    expect(((await extraKey.json()) as Record<string, unknown>)["messages"]).toEqual(["ERROR: 请求体含有未知键"]);
+
+    for (const badName of ["9bad", "bad-name", `sk_${"a".repeat(24)}`]) {
+      const res = await ctx.app.fetch(
+        new Request(`http://127.0.0.1:1/api/v1/secrets/${badName}/remove`, {
+          method: "POST",
+          headers: ctx.headers,
+          body: "{}",
+        }),
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Record<string, unknown>)["messages"]).toEqual(["ERROR: 凭据名不合法"]);
+    }
+  });
+
+  it("队列繁忙回 503 并带 Retry-After: 2", async () => {
+    const ctx = await startRemoveApp({
+      maxConcurrent: 1,
+      maxQueue: 0,
+      scriptSource: `
+const fs = require("node:fs");
+const gate = ${JSON.stringify(join(tmpdir(), "never-remove-gate-" + String(process.pid) + "-" + String(Date.now())))};
+const sab = new SharedArrayBuffer(4);
+const view = new Int32Array(sab);
+while (!fs.existsSync(gate)) {
+  Atomics.wait(view, 0, 0, 50);
+}
+`,
+    });
+    const inFlight = ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+        method: "POST",
+        headers: ctx.headers,
+        body: "{}",
+      }),
+    );
+    await sleep(60);
+    expect(ctx.runner.canAccept()).toBe(false);
+    const busy = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+        method: "POST",
+        headers: ctx.headers,
+        body: "{}",
+      }),
+    );
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get("retry-after")).toBe("2");
+    await ctx.runner.shutdown();
+    const firstRes = await inFlight;
+    expect(firstRes.status).toBe(503);
+  });
+
+  it("非零退出码返回 ok=false 与 exit_code", async () => {
+    const ctx = await startRemoveApp({
+      scriptSource: `
+process.stderr.write("ERROR: remove failed\\n");
+process.exit(2);
+`,
+    });
+    const res = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/EXAMPLE_KEY/remove", {
+        method: "POST",
+        headers: ctx.headers,
+        body: "{}",
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body["ok"]).toBe(false);
+    expect(body["exit_code"]).toBe(2);
+    expect(body["command"]).toEqual(["config", "secret", "remove", "EXAMPLE_KEY"]);
+    expect(body["messages"]).toEqual(["ERROR: remove failed"]);
+  });
+
+  it("成功移除后重查并投影为 {name, removed_from, check}（不含 file_dir 与多余键）", async () => {
+    const ctx = await startRemoveApp();
+    const res = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/secrets/THEMIS_UI_TEST_KEY/remove", {
+        method: "POST",
+        headers: ctx.headers,
+        body: "{}",
+      }),
+    );
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    expect(raw).not.toContain("C:/secret/dir");
+    expect(raw).not.toContain("unexpected-backend");
+    expect(raw).not.toContain("extra_leak");
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    expect(body["ok"]).toBe(true);
+    expect(body["exit_code"]).toBe(0);
+    expect(body["command"]).toEqual(["config", "secret", "remove", "THEMIS_UI_TEST_KEY"]);
+    expect(body["data"]).toEqual({
+      name: "THEMIS_UI_TEST_KEY",
+      removed_from: ["file"],
+      check: {
+        name: "THEMIS_UI_TEST_KEY",
+        source: "none",
+        store_mode: "file",
+        system_backend: null,
+      },
+    });
+  });
+
+  it("/api/v1/accounts/logout 在密钥提前缺失或记录不存在时返回清晰边界结果", async () => {
+    const ctx = await startRemoveApp();
+    const store = new AccountStore({ configHome: ctx.configHome });
+    await store.upsert({
+      account_id: "missing-secret-acct",
+      provider: "deepseek-api",
+      auth_mode: "api_key",
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    const first = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/accounts/logout", {
+        method: "POST",
+        headers: ctx.headers,
+        body: JSON.stringify({ account_id: "missing-secret-acct" }),
+      }),
+    );
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as Record<string, unknown>;
+    expect(firstBody["ok"]).toBe(true);
+    expect(firstBody["data"]).toEqual({
+      account_id: "missing-secret-acct",
+      removed_record: true,
+      removed_secret: false,
+    });
+    expect(firstBody["messages"]).toEqual([]);
+
+    const second = await ctx.app.fetch(
+      new Request("http://127.0.0.1:1/api/v1/accounts/logout", {
+        method: "POST",
+        headers: ctx.headers,
+        body: JSON.stringify({ account_id: "missing-secret-acct" }),
+      }),
+    );
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as Record<string, unknown>;
+    expect(secondBody["ok"]).toBe(true);
+    expect(secondBody["data"]).toEqual({
+      account_id: "missing-secret-acct",
+      removed_record: false,
+      removed_secret: false,
+    });
+    expect(secondBody["messages"]).toEqual(["WARN: 该凭据记录与密钥均已不存在"]);
+  });
+});

@@ -220,6 +220,9 @@ export function PluginsView({
 
   return (
     <div className="r2-stack r2-plugins" data-page="plugins" ref={rootRef}>
+      <p className="r2-dim">
+        使用提示：点击表格任意一行可在右侧查看插件详情、权限清单与文件校验结果；启用或停用前会先预览权限变化。
+      </p>
       {pageFailure === null ? null : (
         <div className="r2-plugins__verify" data-tone="danger">
           <p className="r2-plugins__verify-cmd">{verifyFailureText(pageFailure)}</p>

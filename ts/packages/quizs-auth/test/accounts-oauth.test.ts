@@ -47,6 +47,7 @@ import {
   AccountStore,
   accountCredentialRef,
   computeAccountStatus,
+  normalizeAccountModels,
   normalizeProviderBaseUrl,
 } from '@themis/quizs-auth/accounts';
 import {
@@ -1742,6 +1743,162 @@ describe('All-14 Account Providers: API Key, Device Code (RFC 8628), and Extende
             store,
           }),
         ).rejects.toMatchObject({ errorClass: 'USAGE' });
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('R3 Domestic Chinese presets pass redaction/binding invariants and isKnownSubscriptionModel matches domestic + catalog models', async () => {
+    expect(ALL_ACCOUNT_PROVIDER_IDS).toHaveLength(15);
+
+    const bailian = getProviderPreset('aliyun-bailian');
+    expect(bailian).toBeDefined();
+    expect(bailian!.name).toContain('通义千问');
+    expect(bailian!.name).toContain('Qwen');
+    for (const model of ['qwen3-coder-plus', 'qwen3-max', 'qwen-plus', 'qwen-max', 'qwq-plus']) {
+      expect(bailian!.models).toContain(model);
+    }
+
+    const ark = getProviderPreset('volcengine-ark');
+    expect(ark).toBeDefined();
+    expect(ark!.name).toContain('豆包');
+
+    const expectedCustomDomesticPresets: Array<{ id: string; baseUrl: string; sampleModel: string }> = [
+      { id: 'aliyun-bailian', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', sampleModel: 'qwen3-coder-plus' },
+      { id: 'aliyun-bailian-coding', baseUrl: 'https://coding.dashscope.aliyuncs.com/v1', sampleModel: 'qwen3-coder-plus' },
+      { id: 'zhipu-open', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', sampleModel: 'glm-4.7' },
+      { id: 'volcengine-ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', sampleModel: 'doubao-seed-1-6' },
+      { id: 'volcengine-ark-coding', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', sampleModel: 'doubao-seed-1-6' },
+      { id: 'moonshot-kimi', baseUrl: 'https://api.moonshot.cn/v1', sampleModel: 'kimi-k2.5' },
+      { id: 'moonshot-kimi-coding', baseUrl: 'https://api.kimi.com/coding/v1', sampleModel: 'kimi-k2.5' },
+      { id: 'tencent-hunyuan', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1', sampleModel: 'hunyuan-turbos-latest' },
+      { id: 'iflytek-spark', baseUrl: 'https://spark-api-open.xf-yun.com/v1', sampleModel: '4.0Ultra' },
+      { id: 'baidu-qianfan', baseUrl: 'https://qianfan.baidubce.com/v2', sampleModel: 'ernie-4.5-turbo-128k' },
+      { id: 'baichuan', baseUrl: 'https://api.baichuan-ai.com/v1', sampleModel: 'Baichuan4-Turbo' },
+      { id: 'lingyi-yi', baseUrl: 'https://api.lingyiwanwu.com/v1', sampleModel: 'yi-lightning' },
+      { id: 'modelscope', baseUrl: 'https://api-inference.modelscope.cn/v1', sampleModel: 'Qwen/Qwen3-Coder-480B-A35B-Instruct' },
+    ];
+
+    for (const item of expectedCustomDomesticPresets) {
+      const preset = getProviderPreset(item.id);
+      expect(preset, item.id).toBeDefined();
+      expect(preset!.provider).toBe('custom-api');
+      expect(preset!.apiFormat).toBe('openai.chat.v1');
+      expect(preset!.baseUrl).toBe(item.baseUrl);
+      expect(preset!.models).toContain(item.sampleModel);
+    }
+
+    // Every preset must pass redaction (allowPreviewText), allowAccountId, allowBindingName, and URL invariants
+    for (const preset of PROVIDER_PRESETS) {
+      expect(preset.id).toMatch(/^[a-z0-9][a-z0-9_.-]{0,95}$/u);
+      expect(tokenShaped(preset.id)).toBe(false);
+      expect(redactSecrets(preset.name), `preset.name ${preset.id}`).toBe(preset.name);
+      expect(redactSecrets(preset.description), `preset.description ${preset.id}`).toBe(preset.description);
+      expect(preset.defaultModel, `defaultModel ${preset.id}`).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/u);
+      expect(tokenShaped(preset.defaultModel)).toBe(false);
+      for (const m of preset.models) {
+        expect(m, `model ${m} in ${preset.id}`).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/u);
+        expect(tokenShaped(m)).toBe(false);
+        if (preset.id !== 'ollama-local') {
+          expect(isKnownSubscriptionModel(m), `isKnownSubscriptionModel(${m})`).toBe(true);
+        }
+      }
+      for (const urlField of [preset.baseUrl, preset.websiteUrl, preset.apiKeyUrl]) {
+        if (!urlField) continue;
+        const parsed = new URL(urlField);
+        expect(parsed.username).toBe('');
+        expect(parsed.password).toBe('');
+        expect(parsed.search).toBe('');
+        expect(parsed.hash).toBe('');
+      }
+    }
+
+    // Domestic prefixes and slash-prefixed catalog models
+    for (const model of [
+      'doubao-seed-1-6',
+      'kimi-k2.5',
+      'moonshot-v1-128k',
+      'hunyuan-turbos-latest',
+      'ernie-4.5-turbo-128k',
+      'Baichuan4-Turbo',
+      'yi-lightning',
+      'spark-lite',
+      'generalv3.5',
+      '4.0Ultra',
+      'qwq-plus',
+      'qwen/custom-model',
+      'deepseek-ai/DeepSeek-R1',
+      'Qwen/Qwen3-Coder-480B-A35B-Instruct',
+    ]) {
+      expect(isKnownSubscriptionModel(model), model).toBe(true);
+    }
+    expect(isKnownSubscriptionModel('totally-unknown-model-xyz')).toBe(false);
+    expect(isKnownSubscriptionModel('unknown-org/totally-unknown')).toBe(false);
+
+    // CC Switch style selectable models: normalizeAccountModels + loginAccount / updateAccount round-trip without default_model
+    expect(
+      normalizeAccountModels([' qwen3-coder-plus ', 'anthropic/claude-sonnet-4', 'qwen3-coder-plus', '']),
+    ).toEqual(['qwen3-coder-plus', 'anthropic/claude-sonnet-4']);
+    expect(() => normalizeAccountModels(['bad model!'])).toThrow(QuizsError);
+    expect(normalizeAccountModels(Array.from({ length: 250 }, (_, i) => `m-${i}`))).toHaveLength(200);
+
+    const modelsTmp = mkdtempSync(join(tmpdir(), 'themis-account-models-'));
+    try {
+      await withEnv({ THEMIS_OAUTH_STUB: '1', THEMIS_CONFIG_HOME: modelsTmp, THEMIS_VAULT_BACKEND: 'file' }, async () => {
+        const store = new AccountStore({ configHome: modelsTmp });
+        const created = await loginAccount({
+          provider: 'custom-api',
+          accountId: 'relay-models',
+          mode: 'api_key',
+          apiKey: 'sk-relay-custom-models-123456',
+          baseUrl: 'https://relay.example.test/v1',
+          models: ['anthropic/claude-sonnet-4', 'qwen3-coder-plus', 'qwen3-coder-plus'],
+          store,
+        });
+        expect(created.default_model).toBeUndefined();
+        expect(created.models).toEqual(['anthropic/claude-sonnet-4', 'qwen3-coder-plus']);
+
+        const updated = await updateAccount({
+          accountId: 'relay-models',
+          models: ['deepseek-r1', 'gpt-5'],
+          store,
+        });
+        expect(updated.models).toEqual(['deepseek-r1', 'gpt-5']);
+
+        const cleared = await updateAccount({
+          accountId: 'relay-models',
+          models: null,
+          store,
+        });
+        expect(cleared.models).toBeUndefined();
+      });
+    } finally {
+      rmSync(modelsTmp, { recursive: true, force: true });
+    }
+
+    // logoutAccount edge cases: missing secret with existing record; missing both
+    const tmp = mkdtempSync(join(tmpdir(), 'themis-logout-edge-'));
+    try {
+      await withEnv({ THEMIS_OAUTH_STUB: '1', THEMIS_CONFIG_HOME: tmp, THEMIS_VAULT_BACKEND: 'file' }, async () => {
+        const store = new AccountStore({ configHome: tmp });
+        await store.upsert({
+          account_id: 'orphan-record',
+          provider: 'deepseek-api',
+          auth_mode: 'api_key',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+        expect(await logoutAccount({ accountId: 'orphan-record', store })).toEqual({
+          account_id: 'orphan-record',
+          removed_record: true,
+          removed_secret: false,
+        });
+        expect(await logoutAccount({ accountId: 'orphan-record', store })).toEqual({
+          account_id: 'orphan-record',
+          removed_record: false,
+          removed_secret: false,
+        });
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });

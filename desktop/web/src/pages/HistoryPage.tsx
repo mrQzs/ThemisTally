@@ -11,10 +11,13 @@ export default function HistoryPage() {
   return (
     <PageFrame<HistoryData>
       title="历史与审计"
-      description="每次配置写入都有编号；点一行看前后快照的键级差异，必要时回滚"
+      description="记录每一次配置修改的完整流水；点击任意一行可查看改动前后的对比，支持一键安全回滚"
       load={getHistory}
       isEmpty={isHistoryEmpty}
-      empty={{ title: '还没有配置历史' }}
+      empty={{
+        title: '还没有配置历史',
+        description: '当你添加模型、修改角色绑定或调整配置后，每一次变更都会自动记录在这里。',
+      }}
     >
       {(data, reload) => <HistoryView data={data} getHistoryEntry={getHistoryEntry} reload={reload} />}
     </PageFrame>

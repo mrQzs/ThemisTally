@@ -1,13 +1,13 @@
 // 凭据页视图（合同 D01）：四列表格（没有「值」列）、表后一条不可关的 info 说明与「“来源”标签」小节。
 // 只显示每个环境变量在哪一层找到，从不显示值；遮蔽占位用 MaskedValue。
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Button, Checkbox, MaskedValue, isMaskedPlaceholder, Tag, Table, type TableColumn } from '../../components';
+import { Button, Checkbox, Dialog, MaskedValue, isMaskedPlaceholder, Tag, Table, type TableColumn } from '../../components';
 import { CircleXIcon } from '../../icons';
 import { SecretsIcon } from '../../icons/frame';
 import { DisabledAction } from '../../shell/DisabledAction';
 import type { SecretsData } from '../../api';
 import { liveClient } from '../../live/mode';
-import { canStartSecretEntry, runSecretEntry } from './secrets-entry';
+import { canStartSecretEntry, runSecretEntry, runSecretRemove } from './secrets-entry';
 import { InfoNote } from './common-InfoNote';
 import { ExternalLinkIcon } from '../../icons';
 import { SOURCE_LEGEND, sourceTag, usedBySegments, type UsedByItem } from './secrets-logic';
@@ -87,15 +87,19 @@ function shortResult(message: string): string {
 export function SecretsView({ data, reload }: { data: SecretsData; reload?: () => Promise<void> }) {
   const legendId = useId();
   const [enteringName, setEnteringName] = useState<string | null>(null);
+  const [removingName, setRemovingName] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<{ name: string; source: string } | null>(null);
   const [verifyNext, setVerifyNext] = useState(false);
   const [result, setResult] = useState<{ name: string; message: string; verifyLine?: string } | null>(null);
   const ctrlRef = useRef<AbortController | null>(null);
 
-  // 卸载时给进行中的录入发停止信号：之后 runSecretEntry 不再发请求，本组件也不再 setState。
+  // 卸载时给进行中的录入或删除发停止信号：之后不再发请求，本组件也不再 setState。
   useEffect(() => () => { ctrlRef.current?.abort(); }, []);
 
+  const busy = enteringName !== null || removingName !== null;
+
   const startEntry = (name: string): void => {
-    if (enteringName !== null) return;
+    if (busy) return;
     setResult(null);
     const verify = verifyNext;
     setVerifyNext(false);
@@ -111,6 +115,22 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
     });
   };
 
+  const confirmAndRemove = (): void => {
+    if (!confirmRemove || busy) return;
+    const { name } = confirmRemove;
+    setConfirmRemove(null);
+    setResult(null);
+    const ctrl = new AbortController();
+    ctrlRef.current = ctrl;
+    setRemovingName(name);
+    void runSecretRemove(name, ctrl.signal).then((outcome) => {
+      setRemovingName(null);
+      ctrlRef.current = null;
+      setResult({ name, message: outcome.message });
+      if (outcome.kind === 'succeeded') void reload?.();
+    });
+  };
+
   // 禁用入口的提示三选一：夹具模式（没有服务连接）缺省「第二阶段接入」，其次遮蔽占位，最后是真实模式没有凭据窗口能力。
   const disabledReason = (name: string): string => {
     if (liveClient() === null) return '第二阶段接入';
@@ -118,7 +138,7 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
     return '当前环境没有凭据窗口能力';
   };
 
-  const renderAction = (name: string): ReactNode => {
+  const renderEntryAction = (name: string): ReactNode => {
     const icon = <ExternalLinkIcon width={14} height={14} />;
     if (!canStartSecretEntry() || isMaskedPlaceholder(name)) {
       return <DisabledAction label="录入…" variant="secondary" size="sm" icon={icon} reason={disabledReason(name)} />;
@@ -131,7 +151,7 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
         </Button>
       );
     }
-    if (enteringName !== null) {
+    if (busy) {
       return (
         <Button variant="secondary" size="sm" disabled>
           {icon}
@@ -147,6 +167,28 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
     );
   };
 
+  const renderRemoveAction = (name: string, source: string): ReactNode => {
+    if (!canStartSecretEntry() || isMaskedPlaceholder(name)) return null;
+    if (source !== 'credential_store' && source !== 'file') return null;
+    if (removingName === name) {
+      return (
+        <Button variant="ghost" size="sm" loading loadingText="删除中…">
+          删除
+        </Button>
+      );
+    }
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => setConfirmRemove({ name, source })}
+      >
+        删除
+      </Button>
+    );
+  };
+
   const rows: SecretRowView[] = data.secrets.map((s) => ({
     key: s.name,
     name: isMaskedPlaceholder(s.name) ? <MaskedValue>{s.name}</MaskedValue> : <span className="r2-mono">{s.name}</span>,
@@ -154,7 +196,10 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
     source: <SourceCell source={s.source} />,
     action: (
       <>
-        {renderAction(s.name)}
+        <div className="r2-secrets__actions">
+          {renderEntryAction(s.name)}
+          {renderRemoveAction(s.name, s.source)}
+        </div>
         {result !== null && result.name === s.name ? <span>{shortResult(result.message)}</span> : null}
         {result !== null && result.name === s.name && result.verifyLine !== undefined ? <div>{result.verifyLine}</div> : null}
       </>
@@ -176,7 +221,7 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
           <Checkbox
             checked={verifyNext}
             onChange={setVerifyNext}
-            disabled={enteringName !== null}
+            disabled={busy}
             label="下一次录入存完验证一次（会联网、会花一点钱，只对决策端的凭据有效）"
           />
         </div>
@@ -193,6 +238,32 @@ export function SecretsView({ data, reload }: { data: SecretsData; reload?: () =
           ))}
         </ul>
       </section>
+      <Dialog
+        open={confirmRemove !== null}
+        onClose={() => { if (!busy) setConfirmRemove(null); }}
+        dismissible={!busy}
+        title={confirmRemove ? `删除凭据变量 ${confirmRemove.name}？` : '删除凭据变量？'}
+        footer={
+          <>
+            <Button variant="ghost" size="md" disabled={busy} onClick={() => setConfirmRemove(null)}>
+              取消
+            </Button>
+            <Button variant="danger" size="md" disabled={busy} onClick={confirmAndRemove}>
+              确认删除
+            </Button>
+          </>
+        }
+      >
+        {confirmRemove && (
+          <div className="r2-secrets__confirm-body">
+            <p>
+              确定要从{confirmRemove.source === 'file' ? '本机凭据文件' : '系统凭据库'}中移除变量{' '}
+              <span className="r2-mono">{confirmRemove.name}</span> 吗？
+            </p>
+            <p>移除后，依赖该变量的模型或工具将无法再读取本机已保存的密钥；如有需要可随时重新录入。</p>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

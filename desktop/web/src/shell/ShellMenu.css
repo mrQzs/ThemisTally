@@ -2,7 +2,7 @@
    圆角 lg、阴影 2、层级 popover，位于触发钮下方 space-1、左或右对齐；项高 32、左右 space-2、圆角 md、text-sm，
    悬停与聚焦 surface-3；选中的单选项底 surface-selected、前面 CheckIcon 14（success-fg），没勾的项左侧留图标位；
    禁用项 text-disabled；分组标题 caption、text-3。类名用 tt-shell-menu*，不复用 tt-menu*。 */
-.tt-shell-menu-wrap { position: relative; display: inline-flex; }
+.tt-shell-menu-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; }
 .tt-shell-menu {
   position: absolute;
   top: calc(100% + var(--tt-space-1));

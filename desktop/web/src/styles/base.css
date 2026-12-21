@@ -1,6 +1,12 @@
 /* Themis Tally 基础样式 · 搬自画布 docs/ui-design/pages/01-设计令牌-Themis-Tally.html 的「基础」段
    只用 --tt-* 令牌与允许的全局值（transparent / currentColor / none / CanvasText / Highlight）。 */
 
+:where(html, body) {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
 .tt-app {
   font: var(--tt-text-md);
   color: var(--tt-text-1);

@@ -4,7 +4,7 @@ import { useId } from 'react';
 import { CircleCheckIcon, TriangleAlertIcon } from '../../icons';
 import { EffortPair, Tag } from '../../components';
 import { RoleBindAction } from '../../writes/RoleBindForm';
-import { allowedModes, modeName, resolvedProfile, roleName, type RoleInfo } from './roles-logic';
+import { allowedModes, modeName, resolvedProfile, roleName, roleSummary, type RoleInfo } from './roles-logic';
 
 export interface RoleCardProps {
   role: RoleInfo;
@@ -42,6 +42,7 @@ export function RoleCard({ role, activePreset, candidates, reload }: RoleCardPro
           )}
         </div>
       </div>
+      <p className="rl-card__summary">{roleSummary(role.role)}</p>
       <dl className="rl-kv">
         {headless && (
           <>

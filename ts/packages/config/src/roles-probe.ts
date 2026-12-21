@@ -252,6 +252,44 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
       const resolvedAccountProv = resolveAccountProviderId(providerStr);
       const modelStr = text(field("model"));
       const thinkingVal = field("thinking");
+      let accountModelsForProbe: readonly string[] = [];
+      let accountRecordExistsForProbe = false;
+      let accountDefaultModelForProbe: string | null = null;
+      if (isSub) {
+        const probeAcctId = accountId ?? `${resolvedAccountProv ?? providerStr}-default`;
+        try {
+          const { AccountStore } = await import("@themis/quizs-auth/accounts");
+          const rec = await new AccountStore().get(probeAcctId);
+          if (rec) {
+            accountRecordExistsForProbe = true;
+            accountModelsForProbe = rec.models ?? [];
+            accountDefaultModelForProbe = rec.default_model ?? null;
+          }
+        } catch {
+          // ignore probe lookup errors; full account check runs below
+        }
+      }
+      const providerPrefixes = new Set(
+        [providerStr, canonicalProv, resolvedAccountProv ?? ""]
+          .map((p) => p.trim().toLowerCase())
+          .filter((p) => p.length > 0),
+      );
+      const declaredModelMatches = (candidate: string | null): boolean => {
+        if (!candidate) return false;
+        const trimmed = candidate.trim();
+        if (trimmed === modelStr) return true;
+        const slash = trimmed.indexOf("/");
+        if (slash > 0) {
+          const prefix = trimmed.slice(0, slash).toLowerCase();
+          const rest = trimmed.slice(slash + 1).trim();
+          if (providerPrefixes.has(prefix) && rest === modelStr) return true;
+        }
+        return false;
+      };
+      const isAccountDeclaredModel =
+        accountModelsForProbe.some(declaredModelMatches) ||
+        declaredModelMatches(accountDefaultModelForProbe) ||
+        (resolvedAccountProv === "custom-api" && accountRecordExistsForProbe);
       if (globalMode) {
         quizsNotes.push(GLOBAL_MODE_SKIP_GIT_NOTE);
         const subEntry = isSub
@@ -270,7 +308,7 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
               (item) => item.provider === canonicalProv || item.id === providerStr || item.id === canonicalProv,
             );
         if (subEntry) {
-          const modelListed = subEntry.models.includes(modelStr);
+          const modelListed = subEntry.models.includes(modelStr) || isAccountDeclaredModel;
           const thinkingSupported =
             typeof thinkingVal === "string"
               ? (subEntry.thinking as readonly string[]).includes(thinkingVal)
@@ -319,7 +357,7 @@ async function headlessReadiness(repo: LocalRepo, config: PyDict, env: Env, cach
         quizsNotes.push(...notes);
         if (isSub && resolvedAccountProv !== null) {
           const route = SUBSCRIPTION_ROUTES[resolvedAccountProv];
-          const modelListed = route.defaultModels.includes(modelStr);
+          const modelListed = route.defaultModels.includes(modelStr) || isAccountDeclaredModel;
           const thinkingSupported =
             typeof thinkingVal === "string"
               ? (route.thinking as readonly string[]).includes(thinkingVal)

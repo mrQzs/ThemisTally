@@ -22,7 +22,8 @@ afterEach(() => {
 describe("themis install full auto-configuration", () => {
   it("auto-configures Quizs 7-role dispatch.config.json, dispatch.local.json, AGENTS.md append, .gitignore, skills, and Hub mailbox", () => {
     const repo = mkdtempSync(join(tmpdir(), "tt-auto-install-"));
-    tempDirs.push(repo);
+    const isolatedConfigHome = mkdtempSync(join(tmpdir(), "tt-auto-global-"));
+    tempDirs.push(repo, isolatedConfigHome);
 
     const init = spawnSync("git", ["init"], { cwd: repo, windowsHide: true });
     expect(init.status).toBe(0);
@@ -39,7 +40,7 @@ describe("themis install full auto-configuration", () => {
       flush: () => {},
     } as unknown as PyOut;
 
-    const code = runInstallCommand("install", repo, false, out);
+    const code = runInstallCommand("install", repo, false, out, { configHome: isolatedConfigHome });
     expect(errs).toEqual([]);
     expect(code).toBe(0);
 
@@ -69,12 +70,15 @@ describe("themis install full auto-configuration", () => {
       expect(chk.status).toBe(0);
     }
 
-    // 4. .agent/dispatch.config.json passes configErrors with 0 errors and pre-wires all 6 hub_roles to Quizs
+    // 4. .agent/dispatch.config.json passes configErrors with 0 errors, pre-wires quizs runtime, and starts clean without legacy preset profiles
     const cfgRaw = readFileSync(join(repo, ".agent", "dispatch.config.json"), "utf8");
     const cfgParsed = loads(cfgRaw) as PyDict;
     expect(configErrors(cfgParsed)).toEqual([]);
     const cfgJson = JSON.parse(cfgRaw);
-    expect(Object.keys(cfgJson.hub_roles).sort()).toEqual(["audit", "contract", "coordinator", "exec", "gate", "planner"]);
+    expect(cfgJson.runtimes?.quizs?.adapter).toBe("quizs");
+    expect(Object.keys(cfgJson.profiles ?? {})).toEqual([]);
+    expect(Object.keys(cfgJson.hub_roles ?? {})).toEqual([]);
+    expect(Object.keys(cfgJson.roles ?? {})).toEqual([]);
 
     // 5. .agent/dispatch.local.json binds quizs runtime cleanly with 0 errors/warnings
     const localRead = readLocal({ root: repo, agentDir: join(repo, ".agent") }, cfgParsed as any);

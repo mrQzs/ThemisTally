@@ -13,7 +13,8 @@
   gap: var(--tt-space-2);
   padding: 0 140px 0 var(--tt-space-3); /* 5.2 :352 右内边距留给系统窗口钮，本片不渲染拖动区与系统按钮 */
   background: var(--tt-titlebar);
-  border-bottom: 1px solid var(--tt-border);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--tt-border);
   -webkit-app-region: drag;
 }
 .tt-shell-bar button,
@@ -21,6 +22,8 @@
   -webkit-app-region: no-drag;
 }
 .tt-shell-product {
+  display: inline-flex;
+  align-items: center;
   font: var(--tt-title-sm);
   color: var(--tt-text-1);
   min-width: 0;

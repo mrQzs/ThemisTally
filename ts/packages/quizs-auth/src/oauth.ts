@@ -15,6 +15,7 @@ import {
 } from './account-registry.ts';
 import {
   AccountStore,
+  normalizeAccountModels,
   normalizeAccountNotes,
   normalizeApiWireFormat,
   normalizeDefaultModel,
@@ -1384,6 +1385,7 @@ export async function loginAccount(input: {
   baseUrl?: string | undefined;
   apiFormat?: ApiWireFormat | undefined;
   defaultModel?: string | undefined;
+  models?: readonly string[] | undefined;
   notes?: string | undefined;
   websiteUrl?: string | undefined;
   noBrowser?: boolean | undefined;
@@ -1424,6 +1426,13 @@ export async function loginAccount(input: {
   const normalizedDefaultModel =
     input.defaultModel !== undefined && input.defaultModel.trim().length > 0
       ? normalizeDefaultModel(input.defaultModel)
+      : undefined;
+  const normalizedModels =
+    input.models !== undefined
+      ? (() => {
+          const list = normalizeAccountModels(input.models);
+          return list.length > 0 ? list : undefined;
+        })()
       : undefined;
   const normalizedNotes =
     input.notes !== undefined && input.notes.trim().length > 0
@@ -1562,6 +1571,7 @@ export async function loginAccount(input: {
   const resolvedBaseUrl = normalizedBaseUrl ?? existing?.base_url;
   const resolvedApiFormat = normalizedApiFormat ?? existing?.api_format;
   const resolvedDefaultModel = normalizedDefaultModel ?? existing?.default_model;
+  const resolvedModels = input.models !== undefined ? normalizedModels : existing?.models;
   const resolvedNotes = normalizedNotes ?? existing?.notes;
   const resolvedWebsiteUrl = normalizedWebsiteUrl ?? existing?.website_url;
   const record: AccountRecord = {
@@ -1579,6 +1589,7 @@ export async function loginAccount(input: {
     ...(resolvedBaseUrl ? { base_url: resolvedBaseUrl } : {}),
     ...(resolvedApiFormat ? { api_format: resolvedApiFormat } : {}),
     ...(resolvedDefaultModel ? { default_model: resolvedDefaultModel } : {}),
+    ...(resolvedModels && resolvedModels.length > 0 ? { models: resolvedModels } : {}),
     ...(resolvedNotes ? { notes: resolvedNotes } : {}),
     ...(resolvedWebsiteUrl ? { website_url: resolvedWebsiteUrl } : {}),
     created_at: existing?.created_at ?? nowIso,
@@ -1715,6 +1726,7 @@ export async function updateAccount(input: {
   baseUrl?: string | null | undefined;
   apiFormat?: ApiWireFormat | null | undefined;
   defaultModel?: string | null | undefined;
+  models?: readonly string[] | null | undefined;
   notes?: string | null | undefined;
   websiteUrl?: string | null | undefined;
   apiKey?: string | undefined;
@@ -1765,6 +1777,16 @@ export async function updateAccount(input: {
       : input.defaultModel === null || input.defaultModel.trim().length === 0
         ? undefined
         : normalizeDefaultModel(input.defaultModel);
+
+  const nextModels =
+    input.models === undefined
+      ? existing.models
+      : input.models === null
+        ? undefined
+        : (() => {
+            const list = normalizeAccountModels(input.models);
+            return list.length > 0 ? list : undefined;
+          })();
 
   const nextNotes =
     input.notes === undefined
@@ -1832,6 +1854,7 @@ export async function updateAccount(input: {
     ...(nextBaseUrl !== undefined ? { base_url: nextBaseUrl } : {}),
     ...(nextApiFormat !== undefined ? { api_format: nextApiFormat } : {}),
     ...(nextDefaultModel !== undefined ? { default_model: nextDefaultModel } : {}),
+    ...(nextModels !== undefined && nextModels.length > 0 ? { models: nextModels } : {}),
     ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
     ...(nextWebsiteUrl !== undefined ? { website_url: nextWebsiteUrl } : {}),
     created_at: existing.created_at,

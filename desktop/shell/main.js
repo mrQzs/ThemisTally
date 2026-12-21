@@ -143,6 +143,7 @@ async function runShellPage() {
   });
   let shellTracked = null;
   let serviceWindow = null;
+  let serviceOrigin = null;
   // 服务自己退出那条路已经在收尾：服务窗口的 closed 不用再收一次服务。
   // 按 run 记：新服务窗口开起来就复位（onRunning 里），收尾回调再比对当前 serviceWindow 是不是自己
   // 那一个窗口——重启之后旧窗口迟到的 closed 被身份检查挡掉，不会误停新 run 的服务、也不会误退出
@@ -164,14 +165,15 @@ async function runShellPage() {
     }
     event.returnValue = answer;
   });
-  // 外壳外观同步读取：只认当前外壳页窗口或设置窗口的 webContents（窗口为 null 或已销毁不认），
+  // 外壳外观同步读取：只认当前外壳页窗口、设置窗口或主服务窗口的 webContents（窗口为 null 或已销毁不认），
   // 来源被认才答当前外观对象，其余路径一律回 null。
   ipcMain.on(SHELL_APPEARANCE_CHANNEL, (event) => {
     let answer = null;
     try {
       if (
         (shellWin !== null && !shellWin.isDestroyed() && event.sender === shellWin.webContents) ||
-        (settingsWin !== null && !settingsWin.isDestroyed() && event.sender === settingsWin.webContents)
+        (settingsWin !== null && !settingsWin.isDestroyed() && event.sender === settingsWin.webContents) ||
+        (serviceWindow !== null && !serviceWindow.isDestroyed() && event.sender === serviceWindow.webContents)
       ) {
         answer = currentAppearance;
       }
@@ -428,7 +430,7 @@ async function runShellPage() {
       const serviceBounds = windowStateStore.loadRole("main", getWorkAreas());
       const opened = guardedWindow({
         partition: servicePartition,
-        prefs: mainWebPreferences(servicePartition, path.join(__dirname, "preload.js")),
+        prefs: mainWebPreferences(servicePartition, path.join(__dirname, "src", "service-preload.js")),
         options: {
           ...windowOptionsFromState(serviceBounds),
           icon: WINDOW_ICON,
@@ -439,12 +441,17 @@ async function runShellPage() {
       });
       bindWindowState(opened, "main", windowStateStore, { initialState: serviceBounds });
       serviceWindow = opened;
+      serviceOrigin = origin;
       // 新 run 的服务窗口：复位「已收尾」——上一个 run 意外退出置的位不继承到这一 run
       serviceGone = false;
       let tracked;
       try {
         tracked = await trackWindow(opened, () => opened.webContents.loadURL(bootstrap));
       } catch {
+        if (serviceWindow === opened) {
+          serviceWindow = null;
+          serviceOrigin = null;
+        }
         if (!opened.isDestroyed()) opened.close();
         throw new Error("服务窗口加载失败");
       }
@@ -480,13 +487,15 @@ async function runShellPage() {
       });
     },
   });
-  // 状态一变就发给当前外壳页窗口：只发 state 这一个实参，窗口为空或已销毁就跳过
+  // 状态一变就发给当前外壳页窗口与主服务窗口（主窗口挂载 service-preload.js 内嵌设置页）：窗口为空或已销毁就跳过
   flow.subscribe((state, info) => {
     if (shellWin !== null && !shellWin.isDestroyed()) shellWin.webContents.send(SERVICE_STATE_CHANNEL, state);
+    if (serviceWindow !== null && !serviceWindow.isDestroyed()) serviceWindow.webContents.send(SERVICE_STATE_CHANNEL, state);
     // 服务在 running 期间自己退出（不是外壳停的）→ 回服务状态页显示退出码。
     // 「是不是外壳自己结束的」看 info.byShell，不看退出码：外部杀掉的 1 与自己退出的 1 分不出来
     if (state.kind !== "exited" || info.byShell || serviceWindow === null) return;
     serviceGone = true;
+    serviceOrigin = null;
     // 已经有外壳窗口开着（服务状态页）：不另开窗口，外壳页自己经事件显示错误
     if (shellWin !== null && !shellWin.isDestroyed()) {
       relay.clear();
@@ -524,6 +533,7 @@ async function runShellPage() {
     const previousServiceWindow = serviceWindow;
     relay.clear();
     serviceWindow = null;
+    serviceOrigin = null;
     // 后台收尾：不等它，先回 {ok:true}。次序固定 stop → reset → 开首次启动页 → 关设置窗口与旧服务窗口
     (async () => {
       try {
@@ -648,12 +658,14 @@ async function runShellPage() {
       recentOnboardedPaths.add(chosenPath);
       return { ok: true };
     },
-    // 外观变化：更新主进程持有的当前外观，并当场广播给还开着的窗口——服务窗口收宿主事件，
+    // 外观变化：更新主进程持有的当前外观，并当场广播给还开着的窗口——服务窗口同时挂载宿主与外壳桥
+    // （App.tsx 按来源只订阅其一，不重复处理；window.themisShell.on("appearance") 也能正常收到）；
     // 外壳页窗口与设置窗口各收外壳事件；每个窗口发之前自己判 isDestroyed()
     onAppearanceChange: (appearance) => {
       currentAppearance = appearance;
       if (serviceWindow !== null && !serviceWindow.isDestroyed()) {
         serviceWindow.webContents.send(HOST_APPEARANCE_EVENT, appearance);
+        serviceWindow.webContents.send(SHELL_APPEARANCE_EVENT, appearance);
         syncTitleBarOverlay(serviceWindow, appearance);
       }
       if (shellWin !== null && !shellWin.isDestroyed()) {
@@ -682,13 +694,15 @@ async function runShellPage() {
     },
     chooseFile: async ({ title }) => {
       const options = { title, properties: ["openFile"] };
-      // 当前外壳窗口不在（换页的间隙）就退到设置窗口；两个都不在就不带窗口调用
+      // 父窗口依次取 shellWin → settingsWin → serviceWindow；都不在就不带窗口调用
       const owner =
         shellWin !== null && !shellWin.isDestroyed()
           ? shellWin
           : settingsWin !== null && !settingsWin.isDestroyed()
             ? settingsWin
-            : null;
+            : serviceWindow !== null && !serviceWindow.isDestroyed()
+              ? serviceWindow
+              : null;
       const result = owner === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(owner, options);
       if (result.canceled || result.filePaths.length === 0) return null;
       return result.filePaths[0];
@@ -703,13 +717,15 @@ async function runShellPage() {
         detail: url,
         noLink: true,
       };
-      // 当前外壳窗口不在（换页的间隙）就退到设置窗口；两个都不在就不带窗口调用
+      // 父窗口依次取 shellWin → settingsWin → serviceWindow；都不在就不带窗口调用
       const owner =
         shellWin !== null && !shellWin.isDestroyed()
           ? shellWin
           : settingsWin !== null && !settingsWin.isDestroyed()
             ? settingsWin
-            : null;
+            : serviceWindow !== null && !serviceWindow.isDestroyed()
+              ? serviceWindow
+              : null;
       const result = owner === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(owner, options);
       return result.response === 0;
     },
@@ -719,9 +735,20 @@ async function runShellPage() {
     appVersion: app.getVersion(),
   });
   registerShellIpc(ipcMain, api, (event) => {
-    // 来源检查读当前外壳窗口；设置窗口开着时也放行（设置窗口里的外壳接口照外壳页窗口的规则）
+    // 来源检查读当前外壳窗口；设置窗口与主服务窗口开着时也放行（主窗口内嵌设置页直接读写设置，不再另弹独立窗口）
     if (shellWin !== null && !shellWin.isDestroyed() && shellSenderAllowed(event, shellWin.webContents)) return true;
     if (settingsWin !== null && !settingsWin.isDestroyed() && shellSenderAllowed(event, settingsWin.webContents)) return true;
+    if (
+      serviceWindow !== null &&
+      !serviceWindow.isDestroyed() &&
+      serviceOrigin !== null &&
+      event.sender === serviceWindow.webContents &&
+      event.senderFrame !== null &&
+      event.senderFrame !== undefined &&
+      isServiceUrl(event.senderFrame.url, serviceOrigin)
+    ) {
+      return true;
+    }
     return false;
   });
   const onSystemThemeUpdated = () => {

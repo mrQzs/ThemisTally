@@ -1007,12 +1007,32 @@ export function getRoles(): Promise<Envelope<RolesData>> {
   return read(['config', 'role', 'show'], () => okEnvelope(['config', 'role', 'show'], clone(rolesJson)));
 }
 
+const mockProfileBindings = new Map<string, string | null>();
+let mockAddedProfiles: Array<ProfilesData['profiles'][number] & { account?: string }> = [];
+
+export function resetMockProfileBindingsForTests(): void {
+  mockProfileBindings.clear();
+  mockAddedProfiles = [];
+}
+
 export function getProfiles(): Promise<Envelope<ProfilesData>> {
   const client = liveClient();
   if (client) return client.get<ProfilesData>('/api/v1/profiles', undefined, 30);
-  return read(['config', 'profile', 'show'], () =>
-    okEnvelope(['config', 'profile', 'show'], clone(profilesJson)),
-  );
+  return read(['config', 'profile', 'show'], () => {
+    const base = clone(profilesJson) as { profiles: Array<ProfilesData['profiles'][number] & { account?: string }> };
+    const merged = [...base.profiles, ...clone(mockAddedProfiles)].map((prof) => {
+      if (!mockProfileBindings.has(prof.id)) return prof;
+      const bound = mockProfileBindings.get(prof.id) ?? null;
+      const next = { ...prof };
+      if (bound) {
+        next.account = bound;
+      } else {
+        delete next.account;
+      }
+      return next;
+    });
+    return okEnvelope(['config', 'profile', 'show'], { profiles: merged } as ProfilesData);
+  });
 }
 
 export function getPresets(): Promise<Envelope<PresetsData>> {
@@ -1407,7 +1427,29 @@ export function addProfile(
       WRITE_TIMEOUT_SECONDS,
     );
   }
-  return mockAddProfile(args, confirmation);
+  return mockAddProfile(args, confirmation).then((reply) => {
+    if (reply.status === 200 && reply.body.ok) {
+      const slash = args.model.indexOf('/');
+      const provider = slash >= 0 ? args.model.slice(0, slash) : 'custom-api';
+      const model = slash >= 0 ? args.model.slice(slash + 1) : args.model;
+      const boundAccount = args.account && args.account.trim() !== '' ? args.account.trim() : undefined;
+      const added: ProfilesData['profiles'][number] & { account?: string } = {
+        id: args.profile,
+        runtime: args.runtime,
+        adapter: args.runtime,
+        provider,
+        model,
+        options: { thinking: args.thinking ?? 'high' },
+        credential_env: args.credential_env ?? [],
+        ...(boundAccount ? { account: boundAccount } : {}),
+      };
+      mockAddedProfiles = [...mockAddedProfiles.filter((p) => p.id !== args.profile), added];
+      if (args.account !== undefined) {
+        mockProfileBindings.set(args.profile, boundAccount ?? null);
+      }
+    }
+    return reply;
+  });
 }
 
 export function editProfile(
@@ -1429,7 +1471,13 @@ export function editProfile(
       WRITE_TIMEOUT_SECONDS,
     );
   }
-  return mockEditProfile(args, confirmation);
+  return mockEditProfile(args, confirmation).then((reply) => {
+    if (reply.status === 200 && reply.body.ok && args.account !== undefined) {
+      const nextAccount = args.account.trim() !== '' ? args.account.trim() : null;
+      mockProfileBindings.set(args.profile, nextAccount);
+    }
+    return reply;
+  });
 }
 
 export function setDecisionsMode(mode: 'off' | 'shadow' | 'on', confirmation: string): Promise<HttpReply<null>> {
@@ -2227,6 +2275,7 @@ export interface AccountSummary {
   base_url?: string | null;
   api_format?: ApiWireFormat | null;
   default_model?: string | null;
+  models?: string[] | null;
   notes?: string | null;
   website_url?: string | null;
   has_secret: boolean;
@@ -2343,7 +2392,7 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     displayName: 'GitHub Copilot Subscription',
     category: 'subscription',
     authModes: ['device_code', 'oauth_pkce', 'setup_token'],
-    defaultModels: ['gpt-4o', 'claude-sonnet-4'],
+    defaultModels: ['gpt-4o', 'claude-sonnet-4', 'gpt-5'],
     supportsUsage: true,
     tier1Implemented: true,
     riskTier: 'subscription_oauth_unofficial',
@@ -2433,7 +2482,7 @@ const MOCK_PROVIDERS: AccountProviderDescriptor[] = [
     displayName: 'Zhipu GLM Coding Plan API Key',
     category: 'api_key',
     authModes: ['api_key'],
-    defaultModels: ['glm-5.4'],
+    defaultModels: ['glm-5.4', 'glm-4.7'],
     supportsUsage: false,
     tier1Implemented: true,
     riskTier: 'official_api',
@@ -2663,38 +2712,80 @@ const MOCK_PROVIDER_PRESETS: ProviderPreset[] = [
     baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
     apiFormat: 'openai.chat.v1',
     defaultModel: 'glm-5.4',
-    models: ['glm-5.4'],
+    models: ['glm-5.4', 'glm-4.7'],
     websiteUrl: 'https://open.bigmodel.cn',
     apiKeyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
     description: '智谱 BigModel Coding Plan 编码专属端点',
   },
   {
+    id: 'zhipu-open',
+    provider: 'custom-api',
+    name: '智谱开放平台 GLM',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'glm-4.7',
+    models: ['glm-4.7', 'glm-4-plus', 'glm-4.5-air', 'glm-z1-air'],
+    websiteUrl: 'https://open.bigmodel.cn',
+    apiKeyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    description: '智谱 AI 开放平台通用对话与推理 API（GLM 系列）',
+  },
+  {
     id: 'aliyun-bailian',
     provider: 'custom-api',
-    name: '阿里云百炼 DashScope',
+    name: '通义千问 / 阿里云百炼 DashScope (Qwen)',
     group: 'cn_coding_plan',
     authMode: 'api_key',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiFormat: 'openai.chat.v1',
     defaultModel: 'qwen3-coder-plus',
-    models: ['qwen3-coder-plus', 'qwen3-max', 'deepseek-r1'],
+    models: ['qwen3-coder-plus', 'qwen3-max', 'qwen-plus', 'qwen-max', 'qwq-plus', 'deepseek-r1'],
     websiteUrl: 'https://bailian.console.aliyun.com',
     apiKeyUrl: 'https://bailian.console.aliyun.com',
-    description: '阿里云百炼 OpenAI 兼容模式端点',
+    description: '阿里云百炼通义千问 Qwen OpenAI 兼容模式端点',
+  },
+  {
+    id: 'aliyun-bailian-coding',
+    provider: 'custom-api',
+    name: '通义千问 / 阿里云百炼 Coding Plan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://coding.dashscope.aliyuncs.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'qwen3-coder-plus',
+    models: ['qwen3-coder-plus', 'qwen3-max', 'qwq-plus'],
+    websiteUrl: 'https://bailian.console.aliyun.com',
+    apiKeyUrl: 'https://bailian.console.aliyun.com',
+    description: '阿里云百炼 Coding Plan 编码专属端点（通义千问 Qwen）',
   },
   {
     id: 'volcengine-ark',
     provider: 'custom-api',
-    name: '火山方舟 Ark',
+    name: '豆包 · 火山方舟 Ark',
     group: 'cn_coding_plan',
     authMode: 'api_key',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     apiFormat: 'openai.chat.v1',
     defaultModel: 'doubao-seed-1-6',
-    models: ['doubao-seed-1-6', 'deepseek-v3-250324'],
+    models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'doubao-1-5-pro-32k', 'deepseek-v3-250324'],
     websiteUrl: 'https://console.volcengine.com/ark',
     apiKeyUrl: 'https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey',
-    description: '字节跳动火山方舟 Coding / 推理接入点',
+    description: '字节跳动豆包大模型 / 火山方舟 Ark 推理接入点',
+  },
+  {
+    id: 'volcengine-ark-coding',
+    provider: 'custom-api',
+    name: '豆包 · 火山方舟 Coding Plan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'doubao-seed-1-6',
+    models: ['doubao-seed-1-6', 'doubao-seed-1-6-thinking', 'deepseek-v3-250324'],
+    websiteUrl: 'https://console.volcengine.com/ark',
+    apiKeyUrl: 'https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey',
+    description: '字节跳动火山方舟 Coding Plan 编码专属端点（豆包 / DeepSeek）',
   },
   {
     id: 'moonshot-kimi',
@@ -2704,11 +2795,109 @@ const MOCK_PROVIDER_PRESETS: ProviderPreset[] = [
     authMode: 'api_key',
     baseUrl: 'https://api.moonshot.cn/v1',
     apiFormat: 'openai.chat.v1',
-    defaultModel: 'kimi-k2-0905-preview',
-    models: ['kimi-k2-0905-preview', 'kimi-k2-thinking'],
+    defaultModel: 'kimi-k2.5',
+    models: ['kimi-k2.5', 'kimi-k2-0905-preview', 'kimi-k2-thinking', 'moonshot-v1-128k'],
     websiteUrl: 'https://platform.moonshot.cn',
     apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys',
     description: '月之暗面 Kimi 开放平台 API',
+  },
+  {
+    id: 'moonshot-kimi-coding',
+    provider: 'custom-api',
+    name: 'Kimi Coding Plan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.kimi.com/coding/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'kimi-k2.5',
+    models: ['kimi-k2.5', 'kimi-k2-0905-preview', 'kimi-k2-thinking'],
+    websiteUrl: 'https://www.kimi.com',
+    apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys',
+    description: '月之暗面 Kimi Coding Plan 编码专属端点',
+  },
+  {
+    id: 'tencent-hunyuan',
+    provider: 'custom-api',
+    name: '腾讯混元 Tencent Hunyuan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'hunyuan-turbos-latest',
+    models: ['hunyuan-turbos-latest', 'hunyuan-t1-latest', 'hunyuan-code', 'hunyuan-large'],
+    websiteUrl: 'https://cloud.tencent.com/product/hunyuan',
+    apiKeyUrl: 'https://console.cloud.tencent.com/hunyuan/api-key',
+    description: '腾讯云混元大模型 OpenAI 兼容 API',
+  },
+  {
+    id: 'iflytek-spark',
+    provider: 'custom-api',
+    name: '讯飞星火 iFlytek Spark',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://spark-api-open.xf-yun.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: '4.0Ultra',
+    models: ['4.0Ultra', 'generalv3.5', 'pro-128k'],
+    websiteUrl: 'https://xinghuo.xfyun.cn',
+    apiKeyUrl: 'https://console.xfyun.cn/services/bm35',
+    description: '科大讯飞星火大模型开放平台 OpenAI 兼容 API',
+  },
+  {
+    id: 'baidu-qianfan',
+    provider: 'custom-api',
+    name: '百度千帆 · 文心一言 Baidu Qianfan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://qianfan.baidubce.com/v2',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'ernie-4.5-turbo-128k',
+    models: ['ernie-4.5-turbo-128k', 'ernie-x1-turbo-32k', 'deepseek-v3'],
+    websiteUrl: 'https://cloud.baidu.com/product/wenxinworkshop',
+    apiKeyUrl: 'https://console.bce.baidu.com/iam',
+    description: '百度智能云千帆大模型平台 V2 API（文心一言 ERNIE / DeepSeek）',
+  },
+  {
+    id: 'baichuan',
+    provider: 'custom-api',
+    name: '百川智能 Baichuan',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.baichuan-ai.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'Baichuan4-Turbo',
+    models: ['Baichuan4-Turbo', 'Baichuan4-Air', 'Baichuan4'],
+    websiteUrl: 'https://platform.baichuan-ai.com',
+    apiKeyUrl: 'https://platform.baichuan-ai.com/console/apikey',
+    description: '百川智能开放平台 OpenAI 兼容 API',
+  },
+  {
+    id: 'lingyi-yi',
+    provider: 'custom-api',
+    name: '零一万物 01.AI / Yi',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api.lingyiwanwu.com/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'yi-lightning',
+    models: ['yi-lightning', 'yi-large', 'yi-large-turbo'],
+    websiteUrl: 'https://platform.lingyiwanwu.com',
+    apiKeyUrl: 'https://platform.lingyiwanwu.com/apikeys',
+    description: '零一万物 Yi 系列大模型开放平台 API',
+  },
+  {
+    id: 'modelscope',
+    provider: 'custom-api',
+    name: '魔搭社区 ModelScope',
+    group: 'cn_coding_plan',
+    authMode: 'api_key',
+    baseUrl: 'https://api-inference.modelscope.cn/v1',
+    apiFormat: 'openai.chat.v1',
+    defaultModel: 'Qwen/Qwen3-Coder-480B-A35B-Instruct',
+    models: ['Qwen/Qwen3-Coder-480B-A35B-Instruct', 'deepseek-ai/DeepSeek-R1', 'Qwen/Qwen3-235B-A22B'],
+    websiteUrl: 'https://modelscope.cn',
+    apiKeyUrl: 'https://modelscope.cn/my/myaccesstoken',
+    description: '魔搭社区 ModelScope 推理与开源模型 API 网关',
   },
   {
     id: 'claude-sub',
@@ -2983,6 +3172,7 @@ export function loginAccount(args: {
   base_url?: string;
   api_format?: ApiWireFormat;
   default_model?: string;
+  models?: string[];
   notes?: string;
   website_url?: string;
   no_browser?: boolean;
@@ -3011,6 +3201,7 @@ export function loginAccount(args: {
     base_url: args.base_url ?? null,
     api_format: args.api_format ?? null,
     default_model: args.default_model ?? null,
+    models: Array.isArray(args.models) && args.models.length > 0 ? [...args.models] : null,
     notes: args.notes ?? null,
     website_url: args.website_url ?? null,
     has_secret: true,
@@ -3032,6 +3223,7 @@ export function updateAccount(args: {
   base_url?: string | null;
   api_format?: ApiWireFormat | null;
   default_model?: string | null;
+  models?: string[] | null;
   notes?: string | null;
   website_url?: string | null;
   api_key?: string;
@@ -3062,6 +3254,9 @@ export function updateAccount(args: {
     ...(args.base_url !== undefined ? { base_url: args.base_url || null } : {}),
     ...(args.api_format !== undefined ? { api_format: args.api_format || null } : {}),
     ...(args.default_model !== undefined ? { default_model: args.default_model || null } : {}),
+    ...(args.models !== undefined
+      ? { models: Array.isArray(args.models) && args.models.length > 0 ? [...args.models] : null }
+      : {}),
     ...(args.notes !== undefined ? { notes: args.notes || null } : {}),
     ...(args.website_url !== undefined ? { website_url: args.website_url || null } : {}),
     updated_at: new Date().toISOString(),
@@ -3172,6 +3367,7 @@ interface MockPkceSession {
   provider: string;
   account_id: string;
   label?: string;
+  models?: string[];
   flow: 'pkce' | 'device_code';
   authorize_url: string;
   redirect_uri: string;
@@ -3196,6 +3392,7 @@ export function startPkceLogin(args: {
   base_url?: string;
   api_format?: ApiWireFormat;
   default_model?: string;
+  models?: string[];
   notes?: string;
   website_url?: string;
   no_browser?: boolean;
@@ -3226,6 +3423,7 @@ export function startPkceLogin(args: {
     provider: args.provider,
     account_id: args.account_id,
     label: args.label,
+    models: args.models,
     flow,
     authorize_url,
     redirect_uri,
@@ -3348,6 +3546,7 @@ export function completePkceLogin(sessionId: string, code: string): Promise<Http
     auth_mode: session.flow === 'device_code' ? 'device_code' : 'oauth_pkce',
     status: 'active',
     label: session.label ?? null,
+    models: session.models && session.models.length > 0 ? [...session.models] : null,
     plan_tier: 'pro',
     has_secret: true,
     has_refresh_token: true,
@@ -3432,9 +3631,11 @@ export function bindProfileAccount(
       WRITE_TIMEOUT_SECONDS,
     );
   }
+  const nextAccount = account && account.trim() !== '' ? account.trim() : null;
+  mockProfileBindings.set(profile, nextAccount);
   return Promise.resolve({
     status: 200,
-    body: okEnvelope(['config', 'profile', 'edit', profile], { profile, account }),
+    body: okEnvelope(['config', 'profile', 'edit', profile], { profile, account: nextAccount }),
   });
 }
 

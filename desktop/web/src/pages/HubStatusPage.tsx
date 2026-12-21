@@ -1,6 +1,6 @@
 // 七端与信箱页：页首未读、主任务列表、站主回归、新建主任务与启动 Hub 调度。
 // 读取中与出错由 PageFrame 管（出错时显示内核报错原文）；一个主任务都没有且未读全 0 时走空态。
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PageFrame } from '../shell/PageFrame';
 import {
   cancelJob,
@@ -11,12 +11,13 @@ import {
   getJob,
   startHubRun,
   type HubStatusData,
+  type HubStatusTask,
   type HubTaskCreateArgs,
   type JobView,
 } from '../api';
 import { Banner, Button, Dialog, Select, Tag, TextField } from '../components';
 import { SelfIteratePanel } from '../components/SelfIteratePanel';
-import { HubStatusView } from './readonly1/hub-StatusView';
+import { HubBeginnerGuide, HubStatusView } from './readonly1/hub-StatusView';
 import { hubUnreadAllZero } from './readonly1/hub-logic';
 import { HubSweepAction } from '../writes/HubSweepDialog';
 
@@ -24,6 +25,34 @@ import { HubSweepAction } from '../writes/HubSweepDialog';
 const isHubStatusEmpty = (data: HubStatusData): boolean => data.tasks.length === 0 && hubUnreadAllZero(data.unread);
 
 const HUB_RUN_POLL_MS = 1000;
+const HUB_TASK_ID_RE = /^T[0-9]{3,6}$/u;
+const HUB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,40}$/u;
+
+function suggestNextTaskId(tasks: readonly HubStatusTask[]): string {
+  let maxNo = 0;
+  for (const item of tasks) {
+    if (!item.task) continue;
+    const match = /^T(\d+)$/u.exec(item.task);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNo) maxNo = n;
+    }
+  }
+  const next = maxNo > 0 ? maxNo + 1 : 1;
+  return `T${String(next).padStart(3, '0')}`;
+}
+
+function deriveSlug(titleText: string, taskNo: string): string {
+  const ascii = titleText
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  if (ascii.length >= 2 && HUB_SLUG_RE.test(ascii)) return ascii;
+  const normTask = taskNo.trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 35);
+  return normTask ? `task-${normTask}` : 'task-main';
+}
 
 function isJobActive(job: JobView | null): boolean {
   return job !== null && (job.state === 'queued' || job.state === 'running');
@@ -45,10 +74,17 @@ function jobStateTone(state: JobView['state']): 'neutral' | 'success' | 'attenti
   return 'neutral';
 }
 
-function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
+function HubTaskCreateAction({
+  reload,
+  getSuggestedTaskId,
+}: {
+  reload: () => Promise<void>;
+  getSuggestedTaskId: () => string;
+}) {
   const [open, setOpen] = useState(false);
   const [task, setTask] = useState('');
   const [slug, setSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
   const [title, setTitle] = useState('');
   const [brief, setBrief] = useState('');
   const [tier, setTier] = useState<'' | 'L1' | 'L2'>('');
@@ -62,6 +98,7 @@ function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
   const reset = () => {
     setTask('');
     setSlug('');
+    setSlugTouched(false);
     setTitle('');
     setBrief('');
     setTier('');
@@ -70,6 +107,28 @@ function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
     setCapUsd('');
     setCapTokens('');
     setError(null);
+  };
+
+  const onOpen = () => {
+    reset();
+    const suggested = getSuggestedTaskId();
+    setTask(suggested);
+    setSlug(deriveSlug('', suggested));
+    setOpen(true);
+  };
+
+  const onTitleChange = (nextTitle: string) => {
+    setTitle(nextTitle);
+    if (!slugTouched) {
+      setSlug(deriveSlug(nextTitle, task));
+    }
+  };
+
+  const onTaskChange = (nextTask: string) => {
+    setTask(nextTask);
+    if (!slugTouched) {
+      setSlug(deriveSlug(title, nextTask));
+    }
   };
 
   const onSubmit = async () => {
@@ -87,6 +146,12 @@ function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
         .split(/[,\s]+/)
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
+      const badAfter = afterList.find((item) => !HUB_TASK_ID_RE.test(item));
+      if (badAfter) {
+        setError(`前置依赖任务编号「${badAfter}」格式不正确（应为 T 加 3~6 位数字，如 T101）`);
+        setSubmitting(false);
+        return;
+      }
       if (afterList.length > 0) payload.after = afterList;
       if (jevMode === 'no_jev') payload.no_jev = true;
       else if (jevMode !== '') payload.jev = jevMode;
@@ -123,18 +188,22 @@ function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
     }
   };
 
-  const canSubmit = !submitting && task.trim() !== '' && slug.trim() !== '' && title.trim() !== '' && brief.trim() !== '';
+  const trimmedTask = task.trim();
+  const trimmedSlug = slug.trim();
+  const taskInvalid = trimmedTask !== '' && !HUB_TASK_ID_RE.test(trimmedTask);
+  const slugInvalid = trimmedSlug !== '' && !HUB_SLUG_RE.test(trimmedSlug);
+  const canSubmit =
+    !submitting &&
+    trimmedTask !== '' &&
+    !taskInvalid &&
+    trimmedSlug !== '' &&
+    !slugInvalid &&
+    title.trim() !== '' &&
+    brief.trim() !== '';
 
   return (
     <>
-      <Button
-        variant="secondary"
-        size="md"
-        onClick={() => {
-          setError(null);
-          setOpen(true);
-        }}
-      >
+      <Button variant="secondary" size="md" onClick={onOpen}>
         新建主任务…
       </Button>
       <Dialog
@@ -154,28 +223,15 @@ function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
         }
       >
         <div className="tt-hub-wf">
+          <p className="tt-hub-wf__intro">
+            只需填好「任务标题」与「任务说明」就能派给 AI 团队自动完成；编号与标识已自动填好，高级选项保持默认即可。
+          </p>
           {error && <Banner tone="danger">{error}</Banner>}
-          <div className="tt-hub-wf__grid">
-            <TextField
-              label="任务编号"
-              mono
-              value={task}
-              onChange={(e) => setTask(e.target.value)}
-              placeholder="例如：T120"
-            />
-            <TextField
-              label="任务标识（slug）"
-              mono
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              placeholder="例如：feat-auth-flow"
-            />
-          </div>
           <TextField
             label="任务标题"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="简明描述主任务目标"
+            onChange={(e) => onTitleChange(e.target.value)}
+            placeholder="例如：为登录页增加记住密码功能"
           />
           <label className="tt-hub-wf__field">
             <span className="tt-hub-wf__label">任务说明（Brief）</span>
@@ -184,62 +240,93 @@ function HubTaskCreateAction({ reload }: { reload: () => Promise<void> }) {
               rows={5}
               value={brief}
               onChange={(e) => setBrief(e.target.value)}
-              placeholder="输入任务背景、范围与验收标准（Markdown）"
+              placeholder="写清楚背景、希望修改的模块和怎么算验收通过（支持 Markdown）"
             />
           </label>
           <div className="tt-hub-wf__grid">
-            <Select
-              label="规模档位（可选）"
-              value={tier}
-              options={[
-                { value: '', label: '默认（L2）' },
-                { value: 'L1', label: 'L1（轻量）' },
-                { value: 'L2', label: 'L2（标准）' },
-              ]}
-              onChange={(e) => {
-                const v = e.target.value;
-                setTier(v === 'L1' || v === 'L2' ? v : '');
-              }}
-            />
-            <Select
-              label="JEV 决策（可选）"
-              value={jevMode}
-              options={[
-                { value: '', label: '遵循仓库配置' },
-                { value: 'advisory', label: 'advisory（建议）' },
-                { value: 'gating', label: 'gating（门禁）' },
-                { value: 'off', label: 'off（关闭）' },
-                { value: 'no_jev', label: '禁用 JEV（--no-jev）' },
-              ]}
-              onChange={(e) => {
-                const v = e.target.value;
-                setJevMode(v === 'off' || v === 'advisory' || v === 'gating' || v === 'no_jev' ? v : '');
-              }}
-            />
-          </div>
-          <div className="tt-hub-wf__grid">
             <TextField
-              label="前置依赖任务（可选）"
+              label="任务编号"
               mono
-              value={afterText}
-              onChange={(e) => setAfterText(e.target.value)}
-              placeholder="逗号分隔，如 T101, T102"
+              value={task}
+              onChange={(e) => onTaskChange(e.target.value)}
+              placeholder="例如：T120"
+              help="已按现有任务自动顺延编号，可按需修改"
+              error={taskInvalid ? '编号格式需为大写 T 加 3~6 位数字（例如 T001、T073）' : undefined}
             />
             <TextField
-              label="费用上限 USD（可选）"
+              label="任务标识（slug）"
               mono
-              value={capUsd}
-              onChange={(e) => setCapUsd(e.target.value)}
-              placeholder="例如：15"
+              value={slug}
+              onChange={(e) => {
+                setSlug(e.target.value);
+                setSlugTouched(true);
+              }}
+              placeholder="例如：feat-auth-flow"
+              help="用于分支与目录名的简短英文标识，已自动生成"
+              error={slugInvalid ? '只能用小写字母、数字和短横线，且以字母或数字开头（最多 41 字符）' : undefined}
             />
           </div>
-          <TextField
-            label="Token 上限（可选）"
-            mono
-            value={capTokens}
-            onChange={(e) => setCapTokens(e.target.value)}
-            placeholder="例如：500000"
-          />
+          <details className="tt-hub-wf__advanced">
+            <summary className="tt-hub-wf__advanced-summary">
+              <span>高级参数（可选，新手保持默认即可）</span>
+              <span className="tt-hub-wf__advanced-hint">规模档位 · JEV 决策 · 前置依赖 · 费用/Token 上限</span>
+            </summary>
+            <div className="tt-hub-wf__advanced-body">
+              <div className="tt-hub-wf__grid">
+                <Select
+                  label="规模档位（可选）"
+                  value={tier}
+                  options={[
+                    { value: '', label: '默认（L2）' },
+                    { value: 'L1', label: 'L1（轻量）' },
+                    { value: 'L2', label: 'L2（标准）' },
+                  ]}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setTier(v === 'L1' || v === 'L2' ? v : '');
+                  }}
+                />
+                <Select
+                  label="JEV 决策（可选）"
+                  value={jevMode}
+                  options={[
+                    { value: '', label: '遵循仓库配置' },
+                    { value: 'advisory', label: 'advisory（建议）' },
+                    { value: 'gating', label: 'gating（门禁）' },
+                    { value: 'off', label: 'off（关闭）' },
+                    { value: 'no_jev', label: '禁用 JEV（--no-jev）' },
+                  ]}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setJevMode(v === 'off' || v === 'advisory' || v === 'gating' || v === 'no_jev' ? v : '');
+                  }}
+                />
+              </div>
+              <div className="tt-hub-wf__grid">
+                <TextField
+                  label="前置依赖任务（可选）"
+                  mono
+                  value={afterText}
+                  onChange={(e) => setAfterText(e.target.value)}
+                  placeholder="逗号分隔，如 T101, T102"
+                />
+                <TextField
+                  label="费用上限 USD（可选）"
+                  mono
+                  value={capUsd}
+                  onChange={(e) => setCapUsd(e.target.value)}
+                  placeholder="例如：15"
+                />
+              </div>
+              <TextField
+                label="Token 上限（可选）"
+                mono
+                value={capTokens}
+                onChange={(e) => setCapTokens(e.target.value)}
+                placeholder="例如：500000"
+              />
+            </div>
+          </details>
         </div>
       </Dialog>
     </>
@@ -336,15 +423,33 @@ function HubRunAction({ reload }: { reload: () => Promise<void> }) {
 }
 
 export default function HubStatusPage() {
+  const latestTasksRef = useRef<HubStatusTask[]>([]);
+  const loadHub = useCallback(
+    () =>
+      getHubStatus().then((env) => {
+        if (env.ok && env.data) latestTasksRef.current = env.data.tasks;
+        return env;
+      }),
+    [],
+  );
+  const getSuggestedTaskId = useCallback(() => suggestNextTaskId(latestTasksRef.current), []);
+
   return (
     <PageFrame<HubStatusData>
       title="七端与信箱"
-      load={getHubStatus}
+      description="多 AI 岗位流水线协作台：把一个开发需求交给 7 个分工明确的 AI 岗位接力完成，你只需在需要拍板时打开「站主收件箱」回复"
+      load={loadHub}
       isEmpty={isHubStatusEmpty}
-      empty={{ title: '这个仓库还没有 hub 的主任务' }}
+      empty={{
+        title: '这个仓库还没有 hub 的主任务',
+        description:
+          '什么是「七端与信箱」？7 个分工明确的 AI 岗位通过交接信箱协作完成规划、写合同、编码、测试与审核。点击右上角「新建主任务…」写下你的第一个需求，再点「启动 Hub 调度」即可自动推进；也可以直接用下方「多轮自动闭环自我迭代」自动发现并执行改进任务。',
+        extra: <HubBeginnerGuide />,
+        after: (reload) => <SelfIteratePanel autoLoad={false} onActivity={reload} />,
+      }}
       actions={(reload) => (
         <>
-          <HubTaskCreateAction reload={reload} />
+          <HubTaskCreateAction reload={reload} getSuggestedTaskId={getSuggestedTaskId} />
           <HubRunAction reload={reload} />
           <HubSweepAction />
         </>

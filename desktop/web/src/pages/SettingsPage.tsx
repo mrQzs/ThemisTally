@@ -1,9 +1,10 @@
-// 外壳设置页（src/pages/SettingsPage.tsx）：服务窗口里经宿主接口打开设置外壳窗口；外壳页窗口与开发、桩模式照旧显示原来的设置页。
-// 有没有宿主接口在每次渲染时判一次（不缓存）：服务窗口的 preload 暴露它，外壳页窗口的 preload 不暴露。
+// 外壳设置页（src/pages/SettingsPage.tsx）：优先直接在主窗口内集成渲染设置视图（服务窗口挂载了外壳桥时直接内嵌，不再另弹独立设置窗口）；
+// 仅当未挂载外壳桥且存在旧版弹窗宿主能力（如命令行直启兼容分支）时，才退回到宿主弹窗入口。
 import { useCallback, useEffect, useState } from 'react';
 import { Banner, Button, Card } from '../components';
 import { PageFrame, type PageFrameProps } from '../shell/PageFrame';
 import type { ShellState } from '../shellpages/themisShell';
+import { shellBridgeInstance } from '../shellpages/shellBridge';
 import { useThemisShell } from '../shellpages/shellContext';
 import { SettingsView } from '../shellpages/SettingsView';
 import { hostHasOpenSettings, hostOpenSettings } from '../live/hostSettings';
@@ -29,7 +30,7 @@ function ShellSettingsPage() {
   return (
     <PageFrame<ShellState>
       title="设置"
-      description="设置保存在桌面应用自己的用户数据目录里，不写进仓库的配置"
+      description="管理项目仓库、运行环境与界面外观（设置保存在桌面应用自己的用户数据目录里，不写进仓库的配置）"
       load={load}
     >
       {(data) => <SettingsView data={data} shell={shell} />}
@@ -79,7 +80,7 @@ function HostSettingsPage() {
   return (
     <PageFrame<HostSettingsData>
       title="设置"
-      description="设置保存在桌面应用自己的用户数据目录里，不写进仓库的配置"
+      description="管理项目仓库、运行环境与界面外观（设置保存在桌面应用自己的用户数据目录里，不写进仓库的配置）"
       load={load}
     >
       {() => (
@@ -98,5 +99,6 @@ function HostSettingsPage() {
 }
 
 export default function SettingsPage() {
+  if (shellBridgeInstance() !== null) return <ShellSettingsPage />;
   return hostHasOpenSettings() ? <HostSettingsPage /> : <ShellSettingsPage />;
 }

@@ -24,6 +24,20 @@ export interface SelfIteratePanelProps {
 
 const POLL_INTERVAL_MS = 1000;
 
+const POST_LABELS: Readonly<Record<string, string>> = {
+  coordinator: '协调人',
+  planner: '规划端',
+  contract: '合同端',
+  gate: '门禁端',
+  audit: '审核端',
+  exec: '执行端',
+};
+
+function postDisplayPrefix(post: string): string {
+  const cn = POST_LABELS[post];
+  return cn ? `${cn} · ${post}` : post;
+}
+
 function isJobActive(job: JobView | null): boolean {
   return job !== null && (job.state === 'queued' || job.state === 'running');
 }
@@ -276,6 +290,9 @@ export function SelfIteratePanel({ autoLoad = true, onActivity }: SelfIteratePan
         }
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--tt-space-3)' }}>
+          <p style={{ margin: 0, font: 'var(--tt-text-caption)', color: 'var(--tt-text-2)' }}>
+            进阶功能（自动连续改进）：让 AI 自动扫描仓库里待完善的测试或小缺陷，连续多轮自动立项、改代码并跑门禁验证。初次使用建议先用上方「新建主任务…」手动派发。
+          </p>
           {error && <Banner tone="danger">{error}</Banner>}
           {notice && (
             <Banner tone="info" onClose={() => setNotice(null)}>
@@ -348,7 +365,7 @@ export function SelfIteratePanel({ autoLoad = true, onActivity }: SelfIteratePan
                     tone={role.ready ? 'success' : 'warning'}
                     title={role.problems.length > 0 ? role.problems.join('；') : `${role.provider}/${role.model}`}
                   >
-                    {role.post}: {role.ready ? `${role.provider}/${role.model}` : '未就绪'}
+                    {postDisplayPrefix(role.post)}: {role.ready ? `${role.provider}/${role.model}` : '未就绪'}
                   </Tag>
                 ))}
               </div>

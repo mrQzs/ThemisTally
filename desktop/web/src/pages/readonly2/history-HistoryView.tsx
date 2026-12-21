@@ -128,6 +128,9 @@ export function HistoryView({ data, getHistoryEntry, reload }: { data: HistoryDa
 
   return (
     <div className="r2-stack r2-history" data-page="history" ref={rootRef}>
+      <p className="r2-dim">
+        使用提示：点击表格任意一行即可在右侧查看配置改动详情；若不小心改错配置，可在详情抽屉中选择「回滚到这一条之后」。
+      </p>
       {broken.length > 0 && <Banner tone="warning">历史里有 {broken.length} 行读不出来</Banner>}
       {before > 0 && (
         <p className="r2-history__baseline">

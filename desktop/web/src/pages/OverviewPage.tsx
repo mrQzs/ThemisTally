@@ -51,7 +51,10 @@ export default function OverviewPage() {
       description={desc}
       load={loadOverview}
       isEmpty={isOverviewEmpty}
-      empty={{ title: '还没有 attempt', description: '可在「七端与信箱」新建主任务并启动 Hub 调度，或使用 themis CLI 派遣第一个任务' }}
+      empty={{
+        title: '还没有 attempt',
+        description: '当前仓库还没有运行过任务。如果是初次使用，建议先去「凭据」添加 AI 平台密钥，再到「角色与模型」按角色选择模型，最后到「七端与信箱」新建任务。',
+      }}
     >
       {(data) => <OverviewLive data={data} navigate={navigate} />}
     </PageFrame>

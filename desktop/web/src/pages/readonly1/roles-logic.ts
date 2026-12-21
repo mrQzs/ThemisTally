@@ -1,6 +1,16 @@
 // 角色与模型纯函数（合同第 5、8 节）：角色名/模式名、角色卡字段归一、profile 被引用、方案角色名标题、差异绑定文字；
 // 七端岗位的中文名、可录用 profile 筛选与岗位行归一。
-import type { Envelope, HubPostRow, ProfilesData, QuizsLiveData, QuizsLiveRow, RolesData } from '../../api';
+import type {
+  AccountProviderDescriptor,
+  AccountSummary,
+  Envelope,
+  HubPostRow,
+  ProfilesData,
+  ProviderPreset,
+  QuizsLiveData,
+  QuizsLiveRow,
+  RolesData,
+} from '../../api';
 
 const ROLE_NAMES: Record<string, string> = {
   planning_review: '规划审核端',
@@ -9,8 +19,79 @@ const ROLE_NAMES: Record<string, string> = {
   scheduler_agent: '调度代理',
 };
 
+const ROLE_SUMMARIES: Record<string, string> = {
+  planning_review: '分析需求、拆解开发计划并审核交付结果',
+  contract: '起草任务范围、改动边界与验收标准（合同）',
+  execution: '主力编写与修改代码并运行测试（推荐配最强模型）',
+  scheduler_agent: '按时间间隔自动巡检任务与推进调度（日常可保持关闭）',
+};
+
+const HUB_POST_SUMMARIES: Record<string, string> = {
+  coordinator: '总协调员：接收需求、分派任务并汇总进度',
+  planner: '规划师：阅读代码库并制定具体实施方案',
+  contract: '合同起草：把方案落成明确的改动范围与验收清单',
+  gate: '门禁检验：自动跑测试与合规检查，拦截问题代码',
+  audit: '质量审核：审查代码实现、边界条件与回归风险',
+  exec: '代码执行：按合同动手修改代码、补齐测试',
+};
+
+const THINKING_LABELS: Record<string, string> = {
+  off: '关闭思考 (off)',
+  minimal: '极轻思考 (minimal)',
+  low: '轻量思考 (low)',
+  medium: '均衡思考 (medium)',
+  high: '深度思考 (high)',
+  xhigh: '超深思考 (xhigh)',
+  max: '最强推理 (max)',
+};
+
 export function roleName(code: string): string {
   return ROLE_NAMES[code] ?? code;
+}
+
+export function roleSummary(code: string): string {
+  return ROLE_SUMMARIES[code] ?? '负责对应阶段的工作执行';
+}
+
+export function hubPostSummary(code: string): string {
+  return HUB_POST_SUMMARIES[code] ?? '负责多端协作中的对应岗位';
+}
+
+export function thinkingLabel(level: string | null): string {
+  if (level == null || level === '') return '默认强度';
+  return THINKING_LABELS[level] ?? level;
+}
+
+export function profileHasCredential(raw: ProfilesData['profiles'][number]): boolean {
+  const p = raw as unknown as {
+    account?: string | null;
+    credential_env?: readonly string[] | null;
+  };
+  if (typeof p.account === 'string' && p.account.trim() !== '') return true;
+  if (Array.isArray(p.credential_env) && p.credential_env.length > 0) return true;
+  return false;
+}
+
+export function profileDisplayLabel(raw: ProfilesData['profiles'][number]): string {
+  const p = raw as unknown as {
+    id: string;
+    adapter?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    account?: string | null;
+    credential_env?: readonly string[] | null;
+    options?: { thinking?: string | null } | null;
+  };
+  const modelText = p.provider && p.model ? `${p.provider}/${p.model}` : p.model ?? p.provider ?? '未填模型';
+  const thinking = p.options && typeof p.options.thinking === 'string' && p.options.thinking !== '' ? p.options.thinking : null;
+  const base = thinking ? `${p.id} · ${modelText}（${thinking}）` : `${p.id} · ${modelText}`;
+  if (typeof p.account === 'string' && p.account.trim() !== '') {
+    return `${base} · 账号 ${p.account.trim()}`;
+  }
+  if (p.adapter === 'quizs' && (!Array.isArray(p.credential_env) || p.credential_env.length === 0)) {
+    return `${base} · 待配密钥`;
+  }
+  return base;
 }
 
 const MODE_NAMES: Record<string, string> = {
@@ -464,4 +545,221 @@ export function hubCertInfo(post: HubPostInfo, live: Envelope<QuizsLiveData> | n
   const missingTitle = missing.length > 0 ? '缺 ' + missing.join('、') : null;
   const title = nonEmpty(row.problem) ?? missingTitle ?? nonEmpty(status?.problem ?? null);
   return { text: '', state: status?.state ?? null, tagged: true, title };
+}
+
+const ACCOUNT_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+
+export function isValidAccountModelId(model: string): boolean {
+  return ACCOUNT_MODEL_ID_RE.test(model.trim());
+}
+
+export function parseModelListInput(raw: string): { valid: string[]; invalid: string[] } {
+  const tokens = raw
+    .split(/[\n,，;；]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (!isValidAccountModelId(token)) {
+      if (!invalid.includes(token)) invalid.push(token);
+      continue;
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      valid.push(token);
+    }
+  }
+  return { valid, invalid };
+}
+
+const RUNTIME_PROVIDER_BY_ACCOUNT: Readonly<Record<string, string>> = {
+  'openai-api': 'openai',
+  'anthropic-api': 'anthropic',
+  'deepseek-api': 'deepseek',
+  'stepfun-api': 'stepfun',
+  'stepfun-cn-step-plan': 'stepfun',
+  'minimax-api': 'minimax',
+  'minimax-m-plan': 'minimax',
+  'glm-api': 'glm',
+  'glm-coding-plan': 'glm',
+  'custom-api': 'custom-api',
+};
+
+export function canonicalRuntimeProvider(providerId: string): string {
+  const normalized = providerId.trim().toLowerCase();
+  return RUNTIME_PROVIDER_BY_ACCOUNT[normalized] ?? (normalized || 'custom-api');
+}
+
+export function normalizeModelForAccount(providerId: string, modelId: string): string {
+  const trimmed = modelId.trim();
+  if (!trimmed) return '';
+  const runtimeProv = canonicalRuntimeProvider(providerId);
+  const rawProv = providerId.trim().toLowerCase();
+  const lower = trimmed.toLowerCase();
+  if (runtimeProv && lower.startsWith(`${runtimeProv}/`)) {
+    const rest = trimmed.slice(runtimeProv.length + 1).trim();
+    if (rest) return rest;
+  }
+  if (rawProv && rawProv !== runtimeProv && lower.startsWith(`${rawProv}/`)) {
+    const rest = trimmed.slice(rawProv.length + 1).trim();
+    if (rest) return rest;
+  }
+  return trimmed;
+}
+
+export function matchAccountModelOption(
+  providerId: string,
+  storedModel: string,
+  availableModels: readonly string[],
+): string {
+  const trimmed = storedModel.trim();
+  if (!trimmed) return '';
+  if (availableModels.includes(trimmed)) return trimmed;
+  const normStored = normalizeModelForAccount(providerId, trimmed);
+  const hit = availableModels.find((m) => normalizeModelForAccount(providerId, m) === normStored);
+  return hit ?? trimmed;
+}
+
+export function fullModelForAccount(account: Pick<AccountSummary, 'provider'>, modelId: string): string {
+  const trimmed = modelId.trim();
+  const runtimeProv = canonicalRuntimeProvider(account.provider);
+  if (trimmed.toLowerCase().startsWith(`${runtimeProv}/`)) {
+    return trimmed;
+  }
+  return `${runtimeProv}/${trimmed}`;
+}
+
+function normalizeUrlForMatch(url: string | null | undefined): string {
+  if (!url) return '';
+  return url.trim().toLowerCase().replace(/\/+$/, '');
+}
+
+function dedupeStrings(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export interface ResolvedAccountModels {
+  readonly models: string[];
+  readonly source: 'configured' | 'probed' | 'preset' | 'empty';
+}
+
+export function resolveAccountModels(
+  account: Pick<AccountSummary, 'provider' | 'base_url' | 'models' | 'default_model'>,
+  providers: readonly AccountProviderDescriptor[] = [],
+  presets: readonly ProviderPreset[] = [],
+  probedModels: readonly string[] = [],
+): ResolvedAccountModels {
+  const saved = dedupeStrings(Array.isArray(account.models) ? account.models : []);
+  const probed = dedupeStrings(probedModels);
+  const legacyDefault = account.default_model?.trim() ? [account.default_model.trim()] : [];
+
+  if (probed.length > 0) {
+    return {
+      models: dedupeStrings([...saved, ...probed, ...legacyDefault]),
+      source: 'probed',
+    };
+  }
+  if (saved.length > 0) {
+    return {
+      models: dedupeStrings([...saved, ...legacyDefault]),
+      source: 'configured',
+    };
+  }
+
+  const normalizedBase = normalizeUrlForMatch(account.base_url);
+  if (normalizedBase) {
+    const matchedPreset = presets.find((p) => normalizeUrlForMatch(p.baseUrl) === normalizedBase);
+    if (matchedPreset && matchedPreset.models.length > 0) {
+      return {
+        models: dedupeStrings([...legacyDefault, ...matchedPreset.models]),
+        source: 'preset',
+      };
+    }
+    if (account.provider === 'custom-api') {
+      return legacyDefault.length > 0
+        ? { models: legacyDefault, source: 'configured' }
+        : { models: [], source: 'empty' };
+    }
+  }
+
+  if (account.provider === 'custom-api') {
+    return legacyDefault.length > 0
+      ? { models: legacyDefault, source: 'configured' }
+      : { models: [], source: 'empty' };
+  }
+
+  const matchedProvider = providers.find((p) => p.id === account.provider);
+  const fallbackModels = dedupeStrings([...legacyDefault, ...(matchedProvider?.defaultModels ?? [])]);
+  return fallbackModels.length > 0
+    ? { models: fallbackModels, source: 'preset' }
+    : { models: [], source: 'empty' };
+}
+
+export function accountDisplayName(acct: Pick<AccountSummary, 'account_id' | 'label' | 'provider'>): string {
+  const label = acct.label?.trim();
+  return label ? `${label}（${acct.account_id}）` : acct.account_id;
+}
+
+export function findMatchingQuizsProfile(
+  profiles: readonly ProfilesData['profiles'][number][],
+  accountId: string,
+  modelId: string,
+): string | null {
+  const targetAcct = accountId.trim();
+  const targetModel = modelId.trim();
+  if (!targetAcct || !targetModel) return null;
+  for (const raw of profiles) {
+    const p = raw as unknown as {
+      id: string;
+      adapter?: string | null;
+      provider?: string | null;
+      account?: string | null;
+      model?: string | null;
+    };
+    if (typeof p.id !== 'string' || p.id.startsWith('_')) continue;
+    if (p.adapter !== 'quizs') continue;
+    if ((p.account ?? '').trim() !== targetAcct) continue;
+    const profModel = (p.model ?? '').trim();
+    const profProvider = (p.provider ?? '').trim();
+    if (
+      profModel === targetModel ||
+      (profProvider !== '' && `${profProvider}/${profModel}`.toLowerCase() === targetModel.toLowerCase()) ||
+      (profProvider !== '' && normalizeModelForAccount(profProvider, targetModel) === profModel)
+    ) {
+      return p.id;
+    }
+  }
+  return null;
+}
+
+export function makeAutoProfileId(
+  accountId: string,
+  modelId: string,
+  existingIds: ReadonlySet<string>,
+): string {
+  const slugify = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  const acctSlug = slugify(accountId).slice(0, 24) || 'acct';
+  const modelSlug = slugify(modelId).slice(0, 32) || 'model';
+  const combined = `${acctSlug}-${modelSlug}`.replace(/-+/g, '-').slice(0, 58).replace(/-+$/g, '');
+  const base = /^[a-z0-9]/.test(combined) ? combined : `m-${combined}`.slice(0, 58);
+  if (!existingIds.has(base)) return base;
+  for (let i = 2; i <= 99; i += 1) {
+    const next = `${base.slice(0, 58)}-${i}`;
+    if (!existingIds.has(next)) return next;
+  }
+  return `${base.slice(0, 52)}-${Date.now() % 100000}`;
 }

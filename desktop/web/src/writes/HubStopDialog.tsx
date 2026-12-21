@@ -112,6 +112,7 @@ export function HubStopDialog({ task, onClose, onSent }: { task: string; onClose
         <textarea
           className="hs-dialog__text"
           aria-label="停止信正文"
+          placeholder="说明为什么要停止这项主任务（如需求变更或拆分重做），系统会发信通知协调人安全中止…"
           rows={8}
           value={text}
           onChange={(event) => {

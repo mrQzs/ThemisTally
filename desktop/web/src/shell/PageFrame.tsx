@@ -33,7 +33,7 @@ export interface PageFrameProps<T> {
   refreshLabel?: string;
   load: () => Promise<Envelope<T>>;
   isEmpty?: (data: T) => boolean;
-  empty?: { title: string; description?: string };
+  empty?: { title: string; description?: string; extra?: ReactNode; after?: ReactNode | ((reload: () => Promise<void>) => ReactNode) };
   children: (data: T, reload: () => Promise<void>) => ReactNode;
 }
 
@@ -207,7 +207,13 @@ export function PageFrame<T>({
       );
     }
     if (phase === 'empty' && empty) {
-      return <EmptyState title={empty.title} description={empty.description} />;
+      return (
+        <>
+          {empty.extra}
+          <EmptyState title={empty.title} description={empty.description} />
+          {typeof empty.after === 'function' ? empty.after(reload) : empty.after}
+        </>
+      );
     }
     return <>{data != null ? children(data, reload) : null}</>;
   };

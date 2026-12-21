@@ -152,6 +152,7 @@ export function HubReplyDialog({ letter, task, onClose, onSent }: { letter: HubL
         <textarea
           className="hr-dialog__text"
           aria-label="回信正文"
+          placeholder="写下你的明确指示或答复，点击「预览」核对无误后再发送给 AI 团队…"
           rows={8}
           value={text}
           onChange={(event) => {

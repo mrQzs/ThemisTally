@@ -39,6 +39,7 @@
 .tt-st__cur { margin-left: var(--tt-space-1); }
 .tt-st__opened { color: var(--tt-text-3); }
 .tt-st__act { text-align: right; }
+.tt-st__act-wrap { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--tt-space-1); }
 .tt-st__th-act { text-align: right; }
 .tt-st__scroll { overflow-x: auto; }
 .tt-st__table { width: 100%; min-width: 640px; /* 设置画布 :336 表最小宽 640 */ font: var(--tt-text-sm); }
@@ -54,6 +55,7 @@
   height: 40px; /* handoff :142 行高 40 */
   padding: 0 var(--tt-space-3);
   border-top: 1px solid var(--tt-border);
+  vertical-align: middle;
 }
 .tt-st__empty { color: var(--tt-text-3); text-align: center; }
 .tt-st__dirs { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--tt-space-1); }

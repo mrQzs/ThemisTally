@@ -481,6 +481,7 @@ export function buildQuizsProviderBundle(
       (typeof options?.model === "string" && options.model.trim().length > 0 ? options.model.trim() : undefined) ??
       (typeof turnPlanObj?.["model"] === "string" && turnPlanObj["model"].length > 0 ? turnPlanObj["model"] : undefined) ??
       accountRecord?.default_model ??
+      accountRecord?.models?.[0] ??
       route.defaultModels[0]!;
     const concurrencyLimit = resolveSubscriptionCapacity(options?.concurrencyLimit);
     const providerProfile = makeSubscriptionProfile({

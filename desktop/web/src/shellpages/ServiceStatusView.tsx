@@ -71,6 +71,9 @@ export function ServiceStatusView({ shell, navigate }: ServiceStatusViewProps) {
         退出码 <code className="tt-ss__code" data-exit-code>{code}</code> · {clock(at)}。重启后会重新读取数据。
       </p>
       <p className="tt-ss__note">{note}</p>
+      <p className="tt-ss__note">
+        通常点击下方「重启服务」即可恢复；如果多次失败，可先打开设置检查运行环境，或返回重新选择项目仓库。
+      </p>
       <Button variant="primary" size="lg" loading={restarting} loadingText="正在重启…" onClick={onRestart}>
         <RefreshCwIcon width={16} height={16} />
         重启服务

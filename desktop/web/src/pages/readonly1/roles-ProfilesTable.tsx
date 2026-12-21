@@ -61,19 +61,19 @@ export function ProfilesTable({ profiles, roles, reload }: ProfilesTableProps) {
       thinking: thinking ?? <span className="rl-dim">缺省</span>,
       凭据变量:
         creds.length > 0 ? (
-          <>
+          <span className="rl-tags">
             {creds.map((c) => (
               <Tag key={c} tone="neutral" mono>
                 {c}
               </Tag>
             ))}
-          </>
+          </span>
         ) : (
           '—'
         ),
       被引用: profileRefs(roles, p.id),
       操作: (
-        <>
+        <span className="rl-ops">
           <EditProfileAction profile={p} reload={reload} />
           <Button
             variant="ghost"
@@ -85,15 +85,15 @@ export function ProfilesTable({ profiles, roles, reload }: ProfilesTableProps) {
           {typeof p.provider === 'string' && p.provider !== '' && p.provider !== '<redacted>' && typeof p.model === 'string' && p.model !== '' && p.model !== '<redacted>' && (
             <SmokeAction provider={p.provider} model={p.model} thinking={thinking} />
           )}
-        </>
+        </span>
       ),
     };
   });
 
   return (
-    <Section title="profile" description="一个 CLI、一个模型与选项的组合">
+    <Section title="profile" description="每个 Profile 代表一组「执行工具（CLI）+ AI 模型 + 密钥」配置，配好后可绑定给任意角色使用">
       {rows.length === 0 ? (
-        <p className="rl-note">还没有 profile</p>
+        <p className="rl-note">还没有模型 Profile：在上方快速配置台直接按角色选择凭据与模型时会自动生成，或点击右上角新增按钮手动创建</p>
       ) : (
         <Table
           className="rl-table rl-profile"

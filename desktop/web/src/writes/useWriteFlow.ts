@@ -65,6 +65,8 @@ export interface WriteSpec {
   args: WriteArgs;
   /** 对话框标题：动词加对象，如「切换到方案 economy？」；缺省由 titleOf(action, args) 补上。 */
   title?: string;
+  /** 无在跑任务且无告警时静默完成 preview → 执行 → 重读，直接弹轻提示而不弹二次确认框。 */
+  direct?: boolean;
 }
 
 // profile.add / profile.edit 的写参数（键名与服务侧 WRITE_ACTIONS 一一对应）；spec.args 是 WriteArgs，这里按下标取出。
@@ -285,8 +287,9 @@ async function readSnapshot(action: WriteAction, isReread: boolean): Promise<Sna
   }
 }
 
-export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: WriteSpec) => void; flow: FlowRender } {
+export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: WriteSpec) => void; flow: FlowRender; busy: boolean } {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [silentBusy, setSilentBusy] = useState(false);
   const [title, setTitle] = useState('');
   const [danger, setDanger] = useState(false);
   const [view, setView] = useState<FlowView>({ phase: 'previewing' });
@@ -327,6 +330,7 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
     flowRef.current += 1;
     stopPolling();
     setDialogOpen(false);
+    setSilentBusy(false);
     setView({ phase: 'previewing' });
     specRef.current = null;
     contentRef.current = null;
@@ -334,6 +338,11 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
     confirmRef.current = '';
     clsRef.current = null;
   }, [stopPolling]);
+
+  const revealDialog = useCallback(() => {
+    setSilentBusy(false);
+    setDialogOpen(true);
+  }, []);
 
   const contentOf = useCallback((): ConfirmContent => {
     return contentRef.current ?? { command: '', changes: [], warnings: [], running: [], notes: [], hubChanges: [], runningTurns: [] };
@@ -350,23 +359,28 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
           return;
         }
         case 'doneWithWarning':
+          revealDialog();
           setView({ phase: 'doneWithWarning', warnings: final.warnings });
           return;
         case 'failed':
+          revealDialog();
           setView({ phase: 'failed', error: final.error, reason: final.reason });
           return;
         case 'partiallyWritten':
+          revealDialog();
           setView({ phase: 'partiallyWritten', error: final.error, reason: final.reason });
           return;
         case 'unknown':
+          revealDialog();
           setView({ phase: 'unknown' });
           return;
         case 'rereadFailed':
+          revealDialog();
           setView({ phase: 'rereadFailed', warnings: final.warnings });
           return;
       }
     },
-    [resetFlow],
+    [resetFlow, revealDialog],
   );
 
   const doReread = useCallback(
@@ -389,6 +403,7 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
   const startPolling = useCallback(
     (my: number) => {
       stopPolling();
+      revealDialog();
       setView({ phase: 'confirming', content: contentOf() });
       let elapsed = 0;
       pollRef.current = setInterval(() => {
@@ -428,7 +443,7 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
         );
       }, POLL_INTERVAL_MS);
     },
-    [contentOf, isCurrent, stopPolling],
+    [contentOf, isCurrent, revealDialog, stopPolling],
   );
 
   const proceed = useCallback(
@@ -444,12 +459,15 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
           void doReread(my);
           return;
         case 'stale':
+          revealDialog();
           setView({ phase: 'stale' });
           return;
         case 'expired':
+          revealDialog();
           setView({ phase: 'expired' });
           return;
         case 'rejected':
+          revealDialog();
           setView({ phase: 'rejected', error: errorText(envelope) });
           return;
         case 'busy':
@@ -461,7 +479,7 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
           return;
       }
     },
-    [contentOf, doReread, startPolling],
+    [contentOf, doReread, revealDialog, startPolling],
   );
 
   const queryOp = useCallback(
@@ -472,6 +490,7 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
       );
       if (!isCurrent(my)) return;
       if (!reply.ok || reply.r.status === 404) {
+        revealDialog();
         if (branch === 'busy') {
           setView({
             phase: 'confirmable',
@@ -491,6 +510,69 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
       }
       startPolling(my);
     },
+    [contentOf, isCurrent, proceed, revealDialog, startPolling],
+  );
+
+  const executeWrite = useCallback(
+    (my: number) => {
+      const spec = specRef.current;
+      if (!spec) return;
+      setView({ phase: 'executing', content: contentOf() });
+      const sargs = spec.args as Record<string, string>;
+      const call =
+        spec.action === 'preset.use'
+          ? usePreset(sargs.name, confirmRef.current)
+          : spec.action === 'preset.remove'
+            ? removePreset(sargs.name, confirmRef.current)
+            : spec.action === 'profile.remove'
+              ? removeProfile(sargs.profile, confirmRef.current)
+              : spec.action === 'runtime.remove'
+                ? removeRuntime(sargs.runtime, confirmRef.current)
+                : spec.action === 'config.rollback'
+                  ? rollback(Number(sargs.number), confirmRef.current)
+                  : spec.action === 'profile.add'
+                    ? addProfile(spec.args as unknown as AddProfileArgs, confirmRef.current)
+                    : spec.action === 'profile.edit'
+                      ? editProfile(spec.args as unknown as EditProfileArgs, confirmRef.current)
+                      : spec.action === 'runtime.add'
+                        ? addRuntime(spec.args as unknown as AddRuntimeArgs, confirmRef.current)
+                        : spec.action === 'hub.set'
+                          ? setHubRole(spec.args as unknown as HubSetArgs, confirmRef.current)
+                          : spec.action === 'hub.unset'
+                            ? unsetHubRole(sargs.post, confirmRef.current)
+                            : spec.action === 'role.set'
+                              ? setRoleBinding(spec.args as unknown as RoleSetArgs, confirmRef.current)
+                              : spec.action === 'role.match'
+                                ? applyMatch(
+                                    {
+                                      answers: sargs.answers,
+                                      ...(sargs.scope ? { scope: sargs.scope as 'all' | 'hub' | 'dispatcher' } : {}),
+                                      ...(sargs.include_all_dispatcher === 'true' ? { include_all_dispatcher: true } : {}),
+                                    },
+                                    confirmRef.current,
+                                  )
+                                : spec.action === 'role.apply_all'
+                                  ? applyAllRoles(
+                                      {
+                                        profile: sargs.profile,
+                                        ...(sargs.include_all_dispatcher === 'true' ? { include_all_dispatcher: true } : {}),
+                                      },
+                                      confirmRef.current,
+                                    )
+                                  : spec.action === 'config.decisions'
+                                    ? setDecisionsMode(sargs.mode as 'off' | 'shadow' | 'on', confirmRef.current)
+                                    : spec.action === 'preset.save'
+                                      ? savePreset(spec.args as unknown as PresetSaveArgs, confirmRef.current)
+                                      : setPluginEnabled(sargs.id, spec.action === 'plugin.enable', confirmRef.current);
+      call.then(
+        (reply) => {
+          if (isCurrent(my)) proceed(classifyWrite(reply.status, reply.body), reply.body, my);
+        },
+        () => {
+          if (isCurrent(my)) startPolling(my);
+        },
+      );
+    },
     [contentOf, isCurrent, proceed, startPolling],
   );
 
@@ -508,19 +590,23 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
       ]);
       if (!isCurrent(my)) return;
       if (!prevRes.ok) {
+        revealDialog();
         setView({ phase: 'previewFailed', message: '预览失败：服务没有回应' });
         return;
       }
       const r = prevRes.r;
       if (r.status === 503) {
+        revealDialog();
         setView({ phase: 'previewFailed', message: '服务繁忙，请稍后重试' });
         return;
       }
       if (r.status !== 200 || !r.body.ok || !r.body.data) {
+        revealDialog();
         setView({ phase: 'previewFailed', message: errorText(r.body) });
         return;
       }
       if (!snapRes.ok || !snapRes.s.ok) {
+        revealDialog();
         setView({ phase: 'previewFailed', message: '读取当前状态失败' });
         return;
       }
@@ -543,10 +629,22 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
         notes,
       };
       contentRef.current = content;
+      const needsExplicitConfirm =
+        data.needs_yes === true ||
+        data.running_attempts.length > 0 ||
+        data.running_turns.length > 0 ||
+        data.warnings.length > 0;
+      if (spec.direct === true && !needsExplicitConfirm) {
+        executeWrite(my);
+        return;
+      }
+      if (spec.direct === true) {
+        revealDialog();
+      }
       // 确认号进视图模型（底栏要显示它与有效期）：它只是给站主看的状态，不写日志、不外发、不进 URL。
       setView({ phase: 'confirmable', content, confirmation: data.confirmation });
     },
-    [isCurrent],
+    [executeWrite, isCurrent, revealDialog],
   );
 
   const open = useCallback(
@@ -560,7 +658,13 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
       clsRef.current = null;
       setTitle(spec.title ?? titleOf(spec.action, spec.args));
       setDanger(dangerOf(spec.action));
-      setDialogOpen(true);
+      if (spec.direct === true) {
+        setDialogOpen(false);
+        setSilentBusy(true);
+      } else {
+        setSilentBusy(false);
+        setDialogOpen(true);
+      }
       setView({ phase: 'previewing' });
       void runPreview(spec, my);
     },
@@ -568,65 +672,8 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
   );
 
   const confirm = useCallback(() => {
-    const spec = specRef.current;
-    if (!spec) return;
-    const my = flowRef.current;
-    setView({ phase: 'executing', content: contentOf() });
-    const sargs = spec.args as Record<string, string>;
-    const call =
-      spec.action === 'preset.use'
-        ? usePreset(sargs.name, confirmRef.current)
-        : spec.action === 'preset.remove'
-          ? removePreset(sargs.name, confirmRef.current)
-          : spec.action === 'profile.remove'
-            ? removeProfile(sargs.profile, confirmRef.current)
-            : spec.action === 'runtime.remove'
-              ? removeRuntime(sargs.runtime, confirmRef.current)
-              : spec.action === 'config.rollback'
-                ? rollback(Number(sargs.number), confirmRef.current)
-                : spec.action === 'profile.add'
-                  ? addProfile(spec.args as unknown as AddProfileArgs, confirmRef.current)
-                  : spec.action === 'profile.edit'
-                    ? editProfile(spec.args as unknown as EditProfileArgs, confirmRef.current)
-                    : spec.action === 'runtime.add'
-                      ? addRuntime(spec.args as unknown as AddRuntimeArgs, confirmRef.current)
-                      : spec.action === 'hub.set'
-                        ? setHubRole(spec.args as unknown as HubSetArgs, confirmRef.current)
-                        : spec.action === 'hub.unset'
-                          ? unsetHubRole(sargs.post, confirmRef.current)
-                          : spec.action === 'role.set'
-                            ? setRoleBinding(spec.args as unknown as RoleSetArgs, confirmRef.current)
-                            : spec.action === 'role.match'
-                              ? applyMatch(
-                                  {
-                                    answers: sargs.answers,
-                                    ...(sargs.scope ? { scope: sargs.scope as 'all' | 'hub' | 'dispatcher' } : {}),
-                                    ...(sargs.include_all_dispatcher === 'true' ? { include_all_dispatcher: true } : {}),
-                                  },
-                                  confirmRef.current,
-                                )
-                              : spec.action === 'role.apply_all'
-                                ? applyAllRoles(
-                                    {
-                                      profile: sargs.profile,
-                                      ...(sargs.include_all_dispatcher === 'true' ? { include_all_dispatcher: true } : {}),
-                                    },
-                                    confirmRef.current,
-                                  )
-                                : spec.action === 'config.decisions'
-                                  ? setDecisionsMode(sargs.mode as 'off' | 'shadow' | 'on', confirmRef.current)
-                                  : spec.action === 'preset.save'
-                                    ? savePreset(spec.args as unknown as PresetSaveArgs, confirmRef.current)
-                                    : setPluginEnabled(sargs.id, spec.action === 'plugin.enable', confirmRef.current);
-    call.then(
-      (reply) => {
-        if (isCurrent(my)) proceed(classifyWrite(reply.status, reply.body), reply.body, my);
-      },
-      () => {
-        if (isCurrent(my)) startPolling(my);
-      },
-    );
-  }, [contentOf, isCurrent, proceed, startPolling]);
+    executeWrite(flowRef.current);
+  }, [executeWrite]);
 
   const repreview = useCallback(() => {
     const spec = specRef.current;
@@ -661,5 +708,5 @@ export function useWriteFlow(reload?: () => Promise<void>): { start: (spec: Writ
     onToastClose: () => setToast(null),
   };
 
-  return { start: open, flow };
+  return { start: open, flow, busy: silentBusy };
 }

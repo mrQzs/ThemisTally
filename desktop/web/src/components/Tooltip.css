@@ -2,6 +2,8 @@
    位置挂到 body 下固定定位，top/left 由 JS 按包裹元素 getBoundingClientRect() 算出，transform 负责居中与上移。 */
 .tt-tooltip-wrap {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .tt-tooltip {
   position: fixed;
@@ -14,4 +16,7 @@
   white-space: nowrap;
   z-index: var(--tt-z-tooltip);
   pointer-events: none;
+}
+.tt-tooltip--below {
+  transform: translate(-50%, var(--tt-space-2));
 }

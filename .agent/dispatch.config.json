@@ -49,47 +49,7 @@
     }
   },
   "profiles": {
-    "quizs-deepseek-high": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "deepseek",
-        "id": "deepseek-flash"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "quizs-minimax-max": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "minimax",
-        "id": "MiniMax-M3.1-Flash"
-      },
-      "options": {
-        "thinking": "max"
-      }
-    },
-    "quizs-glm": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "glm",
-        "id": "glm-5.4"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "quizs-minimax-high": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "minimax",
-        "id": "MiniMax-M3.1-Flash"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "quizs-step-high": {
+    "stepfun-api-default-step-5": {
       "runtime": "quizs",
       "model": {
         "provider": "stepfun",
@@ -97,34 +57,57 @@
       },
       "options": {
         "thinking": "high"
-      }
+      },
+      "account": "stepfun-api-default"
+    },
+    "deepseek-flash": {
+      "runtime": "quizs",
+      "model": {
+        "provider": "deepseek",
+        "id": "deepseek-flash"
+      },
+      "options": {
+        "thinking": "high"
+      },
+      "account": "deepseek-api-default"
+    },
+    "qwen37-plus": {
+      "runtime": "quizs",
+      "model": {
+        "provider": "custom-api",
+        "id": "qwen3.7-plus"
+      },
+      "options": {
+        "thinking": "high"
+      },
+      "account": "aliyun-bailian-coding-default"
     }
   },
   "hub_roles": {
     "coordinator": {
-      "profile": "quizs-deepseek-high"
-    },
-    "planner": {
-      "profile": "quizs-deepseek-high"
+      "profile": "stepfun-api-default-step-5"
     },
     "contract": {
-      "profile": "quizs-minimax-high"
+      "profile": "deepseek-flash"
     },
     "gate": {
-      "profile": "quizs-step-high"
+      "profile": "stepfun-api-default-step-5"
     },
     "audit": {
-      "profile": "quizs-minimax-max"
+      "profile": "stepfun-api-default-step-5"
     },
     "exec": {
-      "profile": "quizs-step-high"
+      "profile": "qwen37-plus"
+    },
+    "planner": {
+      "profile": "stepfun-api-default-step-5"
     }
   },
   "worktree_root": "C:/Code/.tt-worktrees",
   "roles": {
     "execution": {
       "mode": "headless",
-      "profile": "quizs-step-high"
+      "profile": "qwen37-plus"
     }
   }
 }

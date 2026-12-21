@@ -49,7 +49,7 @@ export default function RuntimesPage() {
       quizs: { providers: Envelope<QuizsProvidersData>; live: Envelope<QuizsLiveData> };
     }>
       title="CLI 运行时"
-      description="每个 runtime 是一个 CLI 的一份安装；命令来源依次是环境变量（只对 pi）、本机文件、PATH"
+      description="CLI 运行时是本机已安装的 AI 执行工具（内置 Quizs 无需额外安装，系统会自动扫描并检查是否就绪）"
       load={loadRuntimes}
       isEmpty={isRuntimesEmpty}
       actions={(reload) => (

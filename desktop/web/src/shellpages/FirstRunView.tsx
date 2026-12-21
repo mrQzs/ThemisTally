@@ -286,7 +286,7 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
         <h1 id="tt-fr-title" className="tt-fr__title">
           欢迎使用 Themis Tally
         </h1>
-        <p className="tt-fr__sub">选一个已经接入 Themis Tally 的 Git 仓库</p>
+        <p className="tt-fr__sub">选择一个本地 Git 项目仓库即可开始，或者先不选仓库直接配置 AI 账号与模型</p>
       </div>
       <ol className="tt-fr__steps">{model ? model.steps.map(renderStep) : null}</ol>
       {shellError && (
@@ -310,7 +310,7 @@ export function FirstRunView({ shell, navigate }: FirstRunViewProps) {
         <span className="tt-fr__note">{footNote}</span>
         {!model?.allPass && (state?.service.kind === 'idle' || state?.service.kind === 'exited') && (
           <Button variant="ghost" size="sm" onClick={onEnterGlobal}>
-            不绑定仓库，先配置账号与模型
+            暂不选择仓库，先配置账号与模型
           </Button>
         )}
         <Button variant="primary" size="lg" disabled={!model?.allPass} onClick={() => navigate('/overview')}>

@@ -79,12 +79,22 @@ export function TabBar({ route, navigate, counts, page, kitVersion, repoName, of
         );
       })}
       <div className="tt-tabbar__spacer" />
-      <div className="tt-tabbar__status" aria-live="polite" title={`kit ${kitVersion} · ${repoName}`}>
-        <a href={`#/tasks${q}`} className="tt-tabbar__stat tt-tabbar__stat--link" onClick={(e) => onLinkClick(e, '/tasks')}>
+      <div className="tt-tabbar__status" aria-live="polite" title={`内核 kit ${kitVersion} · 当前工作区：${repoName}`}>
+        <a
+          href={`#/tasks${q}`}
+          className="tt-tabbar__stat tt-tabbar__stat--link"
+          title="点击查看当前正在运行的任务"
+          onClick={(e) => onLinkClick(e, '/tasks')}
+        >
           <span className="tt-tabbar__dot tt-tabbar__dot--info" aria-hidden="true" />
           运行中 <span className="tt-num">{counts ? counts.running : '—'}</span>
         </a>
-        <a href={`#/tasks${q}`} className="tt-tabbar__stat tt-tabbar__stat--link" onClick={(e) => onLinkClick(e, '/tasks')}>
+        <a
+          href={`#/tasks${q}`}
+          className="tt-tabbar__stat tt-tabbar__stat--link"
+          title="点击查看需要你验收或决定的任务"
+          onClick={(e) => onLinkClick(e, '/tasks')}
+        >
           <span className="tt-tabbar__dot tt-tabbar__dot--accent" aria-hidden="true" />
           需要你判断 <span className="tt-num">{counts ? counts.needJudge : '—'}</span>
         </a>
@@ -93,7 +103,7 @@ export function TabBar({ route, navigate, counts, page, kitVersion, repoName, of
             {lastUpdateText(page, offline, now)}
           </span>
         )}
-        <span className="tt-tabbar__status-text tt-hide-narrow">kit {kitVersion}</span>
+        <span className="tt-tabbar__status-text tt-hide-narrow">内核 kit {kitVersion}</span>
       </div>
     </nav>
   );

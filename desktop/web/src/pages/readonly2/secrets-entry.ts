@@ -13,6 +13,11 @@ export type SecretEntryOutcome = {
   verifyLine?: string;
 };
 
+export type SecretRemoveOutcome = {
+  kind: 'succeeded' | 'failed' | 'error';
+  message: string;
+};
+
 // 建作业与取消的时限（秒）——与服务握手同量级；查询的时限照 common-readers.ts 的 pollJob。
 const CREATE_TIMEOUT = 30;
 const POLL_TIMEOUT = 15;
@@ -169,5 +174,60 @@ export function runSecretEntry(name: string, signal?: AbortSignal, verify?: bool
           cancelOnce(jobId, () => resolve({ kind: 'error', message: '没能打开凭据窗口：' + windowWording(r.reason) }));
         });
       }, (err) => { if (!stopped) resolve({ kind: 'error', message: errorMessage(err) }); });
+  });
+}
+
+function removeSuccessMessage(body: unknown): string {
+  const data = body !== null && typeof body === 'object' ? (body as { data?: unknown }).data : null;
+  const removedFrom = data !== null && typeof data === 'object' ? (data as { removed_from?: unknown }).removed_from : null;
+  if (Array.isArray(removedFrom)) {
+    const hasStore = removedFrom.includes('windows-credential-manager') || removedFrom.includes('credential_store');
+    const hasFile = removedFrom.includes('file');
+    if (hasStore && hasFile) return '已从系统凭据库与本机文件移除';
+    if (hasStore) return '已从系统凭据库移除';
+    if (hasFile) return '已从本机凭据文件移除';
+    if (removedFrom.length === 0) return '该凭据变量已移除';
+  }
+  return '已从系统凭据库移除';
+}
+
+/**
+ * 删除已录入的环境变量凭据（仅实时模式可用）：调用 POST /api/v1/secrets/:name/remove。
+ * 停止信号：signal 已 aborted 或收到 abort → 不再交付结果。
+ */
+export function runSecretRemove(name: string, signal?: AbortSignal): Promise<SecretRemoveOutcome> {
+  return new Promise<SecretRemoveOutcome>((resolve) => {
+    let stopped = false;
+    const stop = (): void => {
+      stopped = true;
+    };
+    if (signal?.aborted) return;
+    signal?.addEventListener('abort', stop);
+
+    const client = liveClient();
+    if (client === null) {
+      resolve({ kind: 'error', message: '没有可用的服务连接' });
+      return;
+    }
+
+    client
+      .postRaw<unknown>('/api/v1/secrets/' + encodeURIComponent(name) + '/remove', {}, CREATE_TIMEOUT)
+      .then((reply) => {
+        if (stopped) return;
+        if (reply.status === 200 && isEnvelope(reply.body)) {
+          if (reply.body.ok) {
+            resolve({ kind: 'succeeded', message: removeSuccessMessage(reply.body) });
+            return;
+          }
+          resolve({
+            kind: 'failed',
+            message: reply.body.messages.length > 0 ? reply.body.messages[0] : '删除凭据失败',
+          });
+          return;
+        }
+        resolve({ kind: 'error', message: replyMessage(reply.status, reply.body) });
+      }, (err) => {
+        if (!stopped) resolve({ kind: 'error', message: errorMessage(err) });
+      });
   });
 }

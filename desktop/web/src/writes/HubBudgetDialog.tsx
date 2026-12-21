@@ -121,6 +121,8 @@ export function HubBudgetDialog({ task, onClose, onDone }: { task: string; onClo
         <TextField
           label="新的 attempt 上限"
           inputMode="numeric"
+          placeholder="例如：8（范围 1–20）"
+          help="允许执行端重试的最大次数（范围 1–20，需大于当前上限）"
           value={attempts}
           onChange={(event) => {
             setAttempts(event.target.value);
@@ -130,6 +132,7 @@ export function HubBudgetDialog({ task, onClose, onDone }: { task: string; onClo
         <textarea
           className="hb-dialog__reason"
           aria-label="追加理由"
+          placeholder="简单说明追加执行次数的原因（如任务改动较大、需要多轮修复测试）…"
           rows={6}
           value={reason}
           onChange={(event) => {

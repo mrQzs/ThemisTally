@@ -279,7 +279,7 @@ describe('R3#3 FirstRunModel 与 FirstRunView 恢复路径', () => {
     expect(container.querySelector('.tt-fr__err-wrap')).toBeNull();
 
     // 切换到全局配置模式：触发 startService('__global__')，再次出错后点 [重试] 成功进入 running
-    const globalBtn = Array.from(container.querySelectorAll('button')).find((b) => textOf(b) === '不绑定仓库，先配置账号与模型')!;
+    const globalBtn = Array.from(container.querySelectorAll('button')).find((b) => textOf(b) === '暂不选择仓库，先配置账号与模型')!;
     fireEvent.click(globalBtn);
     await settle();
     expect(startCalls).toEqual(['picked-repo', '__global__']);

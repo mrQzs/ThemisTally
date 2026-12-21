@@ -29,6 +29,9 @@ export function OverviewView({ status, history, navigate }: OverviewViewProps) {
 
   return (
     <div className="ov" data-page="overview">
+      <p className="ov-note">
+        使用提示：点击上方数字卡片可查看对应状态的任务；「需要你判断」表示 AI 已完成一轮或遇到问题，等待你确认下一步。
+      </p>
       <div className="ov-metrics tt-grid-4">
         {CARD_META.map((c) => (
           <MetricCard key={c.id} group={c.id} label={c.label} count={counts[c.id]} navigate={navigate} />

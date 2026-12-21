@@ -6,12 +6,14 @@
 // 再 abort 子进程（次序反了会先落成 interrupted，被映射改成 cancelled，timed_out 就丢了）。保存之后跑一次
 // config secret check 作重查（只在收到过合格握手的作业上做），投影进终态信封的 data：{set, check}。
 import { type PyValue } from "@themis/base/pyjson";
-import { allowEnvName } from "@themis/base/secrets";
+import { type AllowList, allowEnum, allowEnvName } from "@themis/base/secrets";
+import { SecretGuard } from "@themis/quizs-auth/secrets";
 import { errorResponse } from "./envelope.ts";
-import { displayArgv, elapsedMsOf, envelopeBody, messagesOf, parseJsonData, timeoutEnvelope, type KernelEnvelope } from "./kernelenvelope.ts";
+import { completedResponse, displayArgv, elapsedMsOf, envelopeBody, messagesOf, parseJsonData, runResponse, timeoutEnvelope, type KernelEnvelope } from "./kernelenvelope.ts";
 import { KernelRunner, type RunOutcome } from "./kernel.ts";
 import { jobView, markRunning, settle, type JobRecord, JobTable } from "./jobs.ts";
 import { secretCheckData } from "./readroutes.ts";
+import { SOURCE_ENUM, STORE_MODE_ENUM, SYSTEM_BACKEND_ENUM } from "./redaction.ts";
 import type { Route } from "./routes.ts";
 
 /** 传给内核的页面等待秒数（--timeout 恒为它，不被测试覆盖项改写）。 */
@@ -264,6 +266,16 @@ function handshakeDeadline(attempt: EntryAttempt, seconds: number): void {
   timer.unref?.();
 }
 
+/** 凭据移除结果白名单（在路由内构建，不改动 redaction.ts）。 */
+const SECRET_REMOVE_ALLOW: AllowList = [
+  [["name"], allowEnvName],
+  [["removed_from", "*"], allowEnum("windows-credential-manager", "file")],
+  [["check", "name"], allowEnvName],
+  [["check", "source"], SOURCE_ENUM],
+  [["check", "store_mode"], STORE_MODE_ENUM],
+  [["check", "system_backend"], SYSTEM_BACKEND_ENUM],
+];
+
 /**
  * 建录入路由（server.ts 把它同时并进 extraRoutes 与 kernelAnsweredRoutes：entry 要等握手 N 秒，必须在放宽空闲超时
  * 的那一批里）。timeouts 是测试入口的时限覆盖（job.secret-entry 与 secret-entry.handshake），argv 里的
@@ -320,6 +332,69 @@ export function secretEntryRoutes(runner: KernelRunner, jobs: JobTable, timeouts
         if (outcome.kind === "timeout") return entryResponse(record, null, 504);
         if (outcome.kind === "closing") return entryResponse(record, null, 503);
         return entryResponse(record, null, 502);
+      },
+    },
+    {
+      name: "api.secrets.remove",
+      method: "POST",
+      pattern: /^\/api\/v1\/secrets\/([^/]+)\/remove$/u,
+      handle: async (_state, params, input) => {
+        const body = input.body;
+        if (typeof body !== "object" || body === null || Array.isArray(body)) return badEntry("请求体必须是 JSON 对象");
+        if (Object.keys(body).length > 0) return badEntry("请求体含有未知键");
+        const name = params[0] ?? "";
+        if (!allowEnvName(name)) return badEntry("凭据名不合法");
+        if (!runner.canAccept()) return retryLater("服务繁忙，请稍后重试");
+        const startedMs = Date.now();
+        const argv = ["config", "secret", "remove", name];
+        const outcome = await runner.run(argv, SECRET_ENTRY_RECHECK_SECONDS, input.request.signal);
+        if (outcome.kind !== "completed") return runResponse(argv, outcome, SECRET_ENTRY_RECHECK_SECONDS);
+        if (outcome.result.exit_code !== 0) {
+          return completedResponse({
+            argv,
+            exitCode: outcome.result.exit_code,
+            wallSeconds: outcome.result.wall_seconds,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+            json: true,
+          });
+        }
+        const parsed = parseJsonData(outcome.stdout);
+        if (!(parsed instanceof Map)) return errorResponse(500, "内核输出不是合法的 JSON");
+        const rawRemovedFrom = parsed.get("removed_from");
+        const removedFrom: string[] = [];
+        if (Array.isArray(rawRemovedFrom)) {
+          for (const item of rawRemovedFrom) {
+            if (item === "windows-credential-manager" || item === "file") {
+              removedFrom.push(item);
+            }
+          }
+        }
+        const checkOutcome = await runner.run(["config", "secret", "check", name], SECRET_ENTRY_RECHECK_SECONDS, input.request.signal);
+        let check: Map<string, PyValue> | null = null;
+        if (checkOutcome.kind === "completed" && checkOutcome.result.exit_code === 0) {
+          const checkParsed = parseJsonData(checkOutcome.stdout);
+          if (checkParsed !== undefined) {
+            check = secretCheckData(checkParsed);
+          }
+        }
+        const guard = new SecretGuard();
+        const data = new Map<string, PyValue>([
+          ["name", name],
+          ["removed_from", removedFrom],
+          ["check", check],
+        ]);
+        guard.assertSafe(data);
+        return completedResponse({
+          argv,
+          exitCode: outcome.result.exit_code,
+          wallSeconds: Math.max(0, (Date.now() - startedMs) / 1000),
+          stdout: outcome.stdout,
+          stderr: outcome.stderr,
+          json: false,
+          synthetic: data,
+          allow: SECRET_REMOVE_ALLOW,
+        });
       },
     },
   ];

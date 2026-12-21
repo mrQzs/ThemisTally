@@ -111,6 +111,9 @@ export function HubInboxDrawer({ load }: { load: HubInboxReader }) {
 
   return (
     <div className="hub-inbox" data-drawer="hub-inbox">
+      <p className="hub-inbox__guide">
+        「站主」就是你自己（项目负责人）。当 AI 岗位遇到需要拍板的问题或卡住阻塞时会给你发信，点击下方「回信…」即可给出指示继续推进。
+      </p>
       <SegmentedControl
         options={RANGES.map((item) => ({ value: item.value, label: item.label }))}
         value={range}

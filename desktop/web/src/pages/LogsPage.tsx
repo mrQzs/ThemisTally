@@ -9,7 +9,7 @@ export default function LogsPage() {
   return (
     <PageFrame<UsageData>
       title="日志与用量"
-      description="在全部证据里检索；按 attempt 与模型统计 token"
+      description="在这里按关键词搜索任务运行日志，或查看各次执行（attempt）与 AI 模型的 Token 消耗统计"
       load={getUsage}
     >
       {(data) => <LogsView data={data} searchLogs={searchLogs} getHubMetrics={getHubMetrics} />}

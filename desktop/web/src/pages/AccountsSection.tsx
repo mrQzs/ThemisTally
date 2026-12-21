@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   SUBSCRIPTION_OAUTH_RISK_WARNING,
+  bindProfileAccount,
   cancelPkceLogin,
   completePkceLogin,
   getHubRoles,
   getPkceLoginStatus,
   getProfiles,
   getQuizsLive,
+  getRoles,
   listAccountProviders,
   listAccounts,
   loginAccount,
   logoutAccount,
+  preview,
   refreshAccount,
   refreshAccountUsage,
   startPkceLogin,
@@ -26,12 +29,12 @@ import {
   type ProviderPreset,
   type ProviderPresetGroup,
   type QuizsLiveRow,
+  type RolesData,
 } from '../api';
-import { Banner, Button, COPY_RESULT_TEXT, Card, Dialog, Select, Tag, TextField, copyText } from '../components';
+import { Banner, Button, COPY_RESULT_TEXT, Card, Checkbox, Dialog, Select, Tag, TextField, copyText } from '../components';
 import { hostHasOpenExternal, hostOpenExternal } from '../live/hostOpen';
 import { liveClient } from '../live/mode';
-import { useWriteFlow } from '../writes/useWriteFlow';
-import { WriteFlow } from '../writes/WriteConfirmDialog';
+import { isValidAccountModelId, parseModelListInput, resolveAccountModels, roleName } from './readonly1/roles-logic';
 
 const PKCE_POLL_INTERVAL_MS = 2000;
 const QUOTA_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -46,10 +49,21 @@ type ListFilter = 'all' | 'api_key' | 'subscription';
 
 const PRESET_TABS: readonly { value: PresetTab; label: string }[] = [
   { value: 'all', label: '全部预设' },
-  { value: 'custom_relay', label: '中转 / 自定义' },
+  { value: 'cn_coding_plan', label: '国产模型 / Coding Plan' },
   { value: 'official_api', label: '官方 API' },
-  { value: 'cn_coding_plan', label: '国内 Coding Plan' },
+  { value: 'custom_relay', label: '中转 / 自定义' },
   { value: 'subscription_oauth', label: '订阅 OAuth' },
+];
+
+const QUICK_PRESET_PRIORITY: readonly string[] = [
+  'aliyun-bailian',
+  'deepseek-api',
+  'zhipu-open',
+  'glm-api',
+  'moonshot-kimi',
+  'volcengine-ark',
+  'siliconflow',
+  'custom-openai',
 ];
 
 const API_FORMAT_OPTIONS: readonly { value: ApiWireFormat; label: string }[] = [
@@ -58,6 +72,39 @@ const API_FORMAT_OPTIONS: readonly { value: ApiWireFormat; label: string }[] = [
   { value: 'codex.responses.v1', label: 'OpenAI Codex Responses（codex.responses.v1）' },
   { value: 'gemini.codeassist.v1', label: 'Gemini Code Assist（gemini.codeassist.v1）' },
 ];
+
+const HUB_POST_LABELS: Readonly<Record<string, string>> = {
+  coordinator: '协调人',
+  planner: '规划端',
+  contract: '合同端',
+  gate: '门禁端',
+  audit: '审核端',
+  exec: '执行端',
+};
+
+const PROFILE_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  openai: 'openai-api',
+  anthropic: 'anthropic-api',
+  deepseek: 'deepseek-api',
+  stepfun: 'stepfun-api',
+  'stepfun-cn-step-plan': 'stepfun-api',
+  minimax: 'minimax-api',
+  'minimax-m-plan': 'minimax-api',
+  glm: 'glm-api',
+  'glm-coding-plan': 'glm-api',
+  custom: 'custom-api',
+  'openai-compatible': 'custom-api',
+  'anthropic-compatible': 'custom-api',
+};
+
+function accountsMatchProvider(acctProvider: string, profileProvider: string): boolean {
+  const a = acctProvider.trim().toLowerCase();
+  const p = profileProvider.trim().toLowerCase();
+  if (a === p) return true;
+  if (PROFILE_PROVIDER_ALIASES[p] === a) return true;
+  if (PROFILE_PROVIDER_ALIASES[a] === p) return true;
+  return false;
+}
 
 function statusTone(status: AccountSummary['status']): 'success' | 'attention' | 'danger' | 'neutral' {
   if (status === 'active') return 'success';
@@ -78,13 +125,6 @@ function providerCategoryLabel(category: AccountProviderDescriptor['category']):
   if (category === 'api_key') return '官方 API Key';
   if (category === 'local') return '本地';
   return '订阅 / OAuth';
-}
-
-function presetGroupBadge(group: ProviderPresetGroup): string {
-  if (group === 'custom_relay') return '中转 / 自定义';
-  if (group === 'cn_coding_plan') return 'Coding Plan';
-  if (group === 'official_api') return '官方 API';
-  return '订阅 OAuth';
 }
 
 function apiFormatShortLabel(format: ApiWireFormat | null | undefined): string | null {
@@ -172,11 +212,12 @@ function isApiWireFormatValue(value: string): value is ApiWireFormat {
 }
 
 function uniqueAccountSlug(base: string, existing: readonly AccountSummary[]): string {
-  const cleanBase = base
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 72) || 'provider';
+  const cleanBase =
+    base
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 72) || 'provider';
   const taken = new Set(existing.map((a) => a.account_id));
   const candidate = `${cleanBase}-default`;
   if (!taken.has(candidate)) return candidate;
@@ -185,6 +226,24 @@ function uniqueAccountSlug(base: string, existing: readonly AccountSummary[]): s
     if (!taken.has(next)) return next;
   }
   return `${cleanBase}-${Date.now() % 10000}`;
+}
+
+function dedupeModelList(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function formatModelsPreview(models: readonly string[]): string {
+  if (models.length === 0) return '';
+  const shown = models.slice(0, 3).join('、');
+  return models.length > 3 ? `${shown} 等 ${models.length} 个` : shown;
 }
 
 interface ThresholdAlert {
@@ -232,6 +291,12 @@ export function accountThresholdAlerts(acct: AccountSummary, nowMs: number = Dat
   return alerts;
 }
 
+function validProbeModels(probe: AccountTestResult | undefined): string[] | undefined {
+  if (!probe || !probe.reachable || probe.auth_ok === false) return undefined;
+  const valid = probe.models.filter(isValidAccountModelId);
+  return valid.length > 0 ? valid : undefined;
+}
+
 function probeSummaryText(probe: AccountTestResult): string {
   if (!probe.reachable) {
     return `不可达（${probe.latency_ms} ms）：${probe.error ?? '网络错误'}`;
@@ -241,7 +306,7 @@ function probeSummaryText(probe: AccountTestResult): string {
   }
   const parts: string[] = [`${probe.latency_ms} ms`];
   if (probe.http_status !== null) parts.push(`HTTP ${probe.http_status}`);
-  if (probe.models.length > 0) parts.push(`发现 ${probe.models.length} 个模型`);
+  if (probe.models.length > 0) parts.push(`读取到 ${probe.models.length} 个可用模型`);
   else if (probe.note) parts.push(probe.note);
   return parts.join(' · ');
 }
@@ -252,72 +317,57 @@ function probeTone(probe: AccountTestResult): 'success' | 'attention' | 'danger'
   return 'attention';
 }
 
-const PROFILE_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
-  openai: 'openai-api',
-  anthropic: 'anthropic-api',
-  deepseek: 'deepseek-api',
-  stepfun: 'stepfun-api',
-  'stepfun-cn-step-plan': 'stepfun-api',
-  minimax: 'minimax-api',
-  'minimax-m-plan': 'minimax-api',
-  glm: 'glm-api',
-  'glm-coding-plan': 'glm-api',
-  custom: 'custom-api',
-  'openai-compatible': 'custom-api',
-  'anthropic-compatible': 'custom-api',
+type AccountProfileItem = ProfilesData['profiles'][number] & { account?: string | null };
+type LooseRoleRow = RolesData['roles'][number] & {
+  binding?: { mode?: string; profile?: string } | null;
+  profile?: string | null;
 };
 
-function resolveAccountProviderForProfile(
-  rawProvider: string,
-  knownProviders: readonly AccountProviderDescriptor[],
-): string {
-  const normalized = rawProvider.trim().toLowerCase();
-  if (knownProviders.some((p) => p.id === normalized)) return normalized;
-  const mapped = PROFILE_PROVIDER_ALIASES[normalized];
-  if (mapped && knownProviders.some((p) => p.id === mapped)) return mapped;
-  if (knownProviders.some((p) => p.id === 'custom-api')) return 'custom-api';
-  return mapped ?? knownProviders[0]?.id ?? 'openai-api';
+interface ConfiguredRoleModelRow {
+  key: string;
+  roleLabel: string;
+  kindLabel: '核心角色' | '协作岗位';
+  profile: AccountProfileItem;
+  fullModel: string;
+  thinking: string | null;
+  boundAcct: AccountSummary | null;
+  credEnvs: string[];
+  liveEntry: QuizsLiveRow | null;
 }
 
-function accountsMatchProvider(acctProvider: string, profileProvider: string): boolean {
-  const a = acctProvider.trim().toLowerCase();
-  const p = profileProvider.trim().toLowerCase();
-  if (a === p) return true;
-  if (PROFILE_PROVIDER_ALIASES[p] === a) return true;
-  if (PROFILE_PROVIDER_ALIASES[a] === p) return true;
-  return false;
-}
-
-type AccountProfileItem = ProfilesData['profiles'][number] & { account?: string | null };
-
-const HUB_POST_LABELS: Readonly<Record<string, string>> = {
-  coordinator: '协调人',
-  planner: '规划端',
-  contract: '合同端',
-  gate: '门禁端',
-  audit: '审核端',
-  exec: '执行端',
+type AccountNotice = {
+  tone: 'info' | 'danger';
+  text: string;
+  showGoRoles?: boolean;
 };
 
 export function AccountsSection() {
+  const secretInputId = useId();
+  const secretHelpId = useId();
+  const endpointInputId = useId();
+  const endpointHelpId = useId();
+  const customModelInputId = useId();
+  const customModelHelpId = useId();
+
   const [providers, setProviders] = useState<AccountProviderDescriptor[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [profiles, setProfiles] = useState<AccountProfileItem[]>([]);
+  const [roles, setRoles] = useState<LooseRoleRow[]>([]);
   const [hubPosts, setHubPosts] = useState<HubPostRow[]>([]);
   const [quizsLive, setQuizsLive] = useState<QuizsLiveRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{
-    tone: 'info' | 'danger';
-    text: string;
-    bindAction?: { profileId: string; accountId: string };
-  } | null>(null);
+  const [notice, setNotice] = useState<AccountNotice | null>(null);
 
-  // Model-to-Credential binding modal
-  const [bindTarget, setBindTarget] = useState<AccountProfileItem | null>(null);
-  const [bindAccountId, setBindAccountId] = useState('');
-  const [pendingBindProfile, setPendingBindProfile] = useState<AccountProfileItem | null>(null);
+  // Credential deletion confirmation modal
+  const [deleteTarget, setDeleteTarget] = useState<{
+    account: AccountSummary;
+    boundProfiles: AccountProfileItem[];
+  } | null>(null);
+  const [unbindBeforeDelete, setUnbindBeforeDelete] = useState(true);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Account list search & filter
   const [listQuery, setListQuery] = useState('');
@@ -327,9 +377,11 @@ export function AccountsSection() {
   // Add / Edit Provider Dialog state
   const [loginOpen, setLoginOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<DialogMode>('add');
+  const [addStep, setAddStep] = useState<1 | 2>(1);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [presetTab, setPresetTab] = useState<PresetTab>('all');
   const [presetQuery, setPresetQuery] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [providerId, setProviderId] = useState('claude-sub');
   const [accountId, setAccountId] = useState('claude-sub-default');
@@ -339,7 +391,9 @@ export function AccountsSection() {
   const [showSecret, setShowSecret] = useState(false);
   const [baseUrl, setBaseUrl] = useState('');
   const [apiFormat, setApiFormat] = useState<ApiWireFormat>('anthropic.messages.v1');
-  const [defaultModel, setDefaultModel] = useState('');
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [modelDraftInput, setModelDraftInput] = useState('');
+  const [modelDraftError, setModelDraftError] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
 
@@ -367,10 +421,11 @@ export function AccountsSection() {
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const [provRes, acctRes, profRes, liveRes, hubRes] = await Promise.all([
+      const [provRes, acctRes, profRes, rolesRes, liveRes, hubRes] = await Promise.all([
         listAccountProviders(),
         listAccounts(),
         getProfiles().catch(() => null),
+        getRoles().catch(() => null),
         getQuizsLive().catch(() => null),
         getHubRoles().catch(() => null),
       ]);
@@ -386,7 +441,6 @@ export function AccountsSection() {
           setAuthMode(defaultAuthModeFor(first));
           setBaseUrl(first.defaultBaseUrl ?? '');
           setApiFormat(first.defaultApiFormat ?? 'openai.chat.v1');
-          setDefaultModel(first.defaultModels[0] ?? '');
         }
       }
       if (acctRes.ok && acctRes.data && Array.isArray(acctRes.data.accounts)) {
@@ -394,6 +448,9 @@ export function AccountsSection() {
       }
       if (profRes && profRes.ok && profRes.data && Array.isArray(profRes.data.profiles)) {
         setProfiles(profRes.data.profiles);
+      }
+      if (rolesRes && rolesRes.ok && rolesRes.data && Array.isArray(rolesRes.data.roles)) {
+        setRoles(rolesRes.data.roles as LooseRoleRow[]);
       }
       if (liveRes && liveRes.ok && liveRes.data && Array.isArray(liveRes.data.live)) {
         setQuizsLive(liveRes.data.live);
@@ -405,8 +462,6 @@ export function AccountsSection() {
       setLoading(false);
     }
   }, []);
-
-  const { start: startWrite, flow: writeFlow } = useWriteFlow(reload);
 
   useEffect(() => {
     void reload();
@@ -429,7 +484,12 @@ export function AccountsSection() {
           if (!alive) return;
           const updated = new Map<string, AccountSummary>();
           for (const item of results) {
-            if (item.status === 'fulfilled' && item.value.status === 200 && item.value.body.ok && item.value.body.data?.account) {
+            if (
+              item.status === 'fulfilled' &&
+              item.value.status === 200 &&
+              item.value.body.ok &&
+              item.value.body.data?.account
+            ) {
               updated.set(item.value.body.data.account.account_id, item.value.body.data.account);
             }
           }
@@ -464,13 +524,15 @@ export function AccountsSection() {
           if (res.status !== 200 || !res.body.ok || !res.body.data) return;
           const st = res.body.data;
           if (st.state === 'completed') {
+            const savedAcctId = st.account?.account_id ?? pkceSession.account_id;
             setPkceSession(null);
             setManualCode('');
             setPkceError(null);
             setLoginOpen(false);
             setNotice({
               tone: 'info',
-              text: `已登录订阅账号 ${st.account?.account_id ?? pkceSession.account_id}`,
+              text: `已添加订阅凭据 ${savedAcctId}，可前往「角色与模型」按角色选择该凭据提供的模型`,
+              showGoRoles: true,
             });
             await reload();
           } else if (st.state === 'failed' || st.state === 'expired' || st.state === 'cancelled') {
@@ -517,10 +579,31 @@ export function AccountsSection() {
         preset.id.toLowerCase().includes(q) ||
         preset.provider.toLowerCase().includes(q) ||
         preset.baseUrl.toLowerCase().includes(q) ||
-        preset.description.toLowerCase().includes(q)
+        preset.description.toLowerCase().includes(q) ||
+        preset.models.some((m) => m.toLowerCase().includes(q))
       );
     });
   }, [presets, presetTab, presetQuery]);
+
+  const quickPresets = useMemo(() => {
+    const picked: ProviderPreset[] = [];
+    const seen = new Set<string>();
+    for (const id of QUICK_PRESET_PRIORITY) {
+      const hit = presets.find((p) => p.id === id);
+      if (hit && !seen.has(hit.id)) {
+        seen.add(hit.id);
+        picked.push(hit);
+      }
+    }
+    for (const preset of presets) {
+      if (picked.length >= 8) break;
+      if (!seen.has(preset.id)) {
+        seen.add(preset.id);
+        picked.push(preset);
+      }
+    }
+    return picked.slice(0, 8);
+  }, [presets]);
 
   const filteredAccounts = useMemo(() => {
     const q = listQuery.trim().toLowerCase();
@@ -529,48 +612,40 @@ export function AccountsSection() {
       if (listFilter === 'api_key' && !isApi) return false;
       if (listFilter === 'subscription' && isApi) return false;
       if (!q) return true;
+      const resolved = resolveAccountModels(acct, providers, presets, validProbeModels(cardProbes[acct.account_id]));
       return (
         acct.account_id.toLowerCase().includes(q) ||
         acct.provider.toLowerCase().includes(q) ||
         (acct.label ?? '').toLowerCase().includes(q) ||
         (acct.base_url ?? '').toLowerCase().includes(q) ||
-        (acct.default_model ?? '').toLowerCase().includes(q) ||
+        resolved.models.some((m) => m.toLowerCase().includes(q)) ||
         (acct.notes ?? '').toLowerCase().includes(q)
       );
     });
-  }, [accounts, listQuery, listFilter]);
+  }, [accounts, providers, presets, cardProbes, listQuery, listFilter]);
 
-  const modelSuggestions = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const m of fetchedModels) {
-      if (!seen.has(m)) {
-        seen.add(m);
-        out.push(m);
-      }
-    }
-    for (const m of selectedPreset?.models ?? []) {
-      if (!seen.has(m)) {
-        seen.add(m);
-        out.push(m);
-      }
-    }
-    for (const m of selectedProvider?.defaultModels ?? []) {
-      if (!seen.has(m)) {
-        seen.add(m);
-        out.push(m);
-      }
-    }
-    return out.slice(0, 18);
-  }, [fetchedModels, selectedPreset, selectedProvider]);
+  const matchedPresetByUrl = useMemo(() => {
+    if (selectedPreset) return selectedPreset;
+    const norm = baseUrl.trim().toLowerCase().replace(/\/+$/, '');
+    if (!norm) return null;
+    return presets.find((p) => p.baseUrl.trim().toLowerCase().replace(/\/+$/, '') === norm) ?? null;
+  }, [selectedPreset, baseUrl, presets]);
+
+  const quickAddPresetModels = useMemo(() => {
+    const base = matchedPresetByUrl?.models ?? selectedProvider?.defaultModels ?? [];
+    return dedupeModelList(base).slice(0, 12);
+  }, [matchedPresetByUrl, selectedProvider]);
 
   const activeApiKeyUrl = selectedPreset?.apiKeyUrl || selectedProvider?.apiKeyUrl || null;
   const activeWebsiteUrl = websiteUrl || selectedPreset?.websiteUrl || selectedProvider?.websiteUrl || null;
   const defaultBaseUrlForSelected = selectedPreset?.baseUrl || selectedProvider?.defaultBaseUrl || '';
 
-  const openAddDialog = (initialPreset?: ProviderPreset, forProfile?: AccountProfileItem) => {
+  const goRoles = () => {
+    window.location.hash = '#/roles';
+  };
+
+  const openAddDialog = (initialPreset?: ProviderPreset) => {
     setDialogMode('add');
-    setPendingBindProfile(forProfile ?? null);
     setSetupToken('');
     setShowSecret(false);
     setPkceSession(null);
@@ -579,27 +654,13 @@ export function AccountsSection() {
     setCopyFeedback(null);
     setDialogProbe(null);
     setFetchedModels([]);
+    setCustomModels([]);
+    setModelDraftInput('');
+    setModelDraftError(null);
     setPresetTab('all');
     setPresetQuery('');
 
-    if (forProfile) {
-      const targetProvId = resolveAccountProviderForProfile(forProfile.provider, tier1Providers);
-      const matchedPreset =
-        presets.find((p) => p.provider === targetProvId && p.id === targetProvId) ??
-        presets.find((p) => p.provider === targetProvId) ??
-        null;
-      const prov = tier1Providers.find((p) => p.id === targetProvId) ?? selectedProvider ?? null;
-      setSelectedPresetId(matchedPreset?.id ?? null);
-      setProviderId(targetProvId);
-      setAccountId(uniqueAccountSlug(targetProvId, accounts));
-      setLabel(forProfile.id);
-      setAuthMode(matchedPreset ? presetAuthToLoginMode(matchedPreset.authMode) : defaultAuthModeFor(prov));
-      setBaseUrl(matchedPreset?.baseUrl ?? prov?.defaultBaseUrl ?? '');
-      setApiFormat(matchedPreset?.apiFormat ?? prov?.defaultApiFormat ?? 'openai.chat.v1');
-      setDefaultModel(forProfile.model || matchedPreset?.defaultModel || prov?.defaultModels[0] || '');
-      setNotes(`用于模型 ${forProfile.id}`);
-      setWebsiteUrl(matchedPreset?.websiteUrl ?? prov?.websiteUrl ?? '');
-    } else if (initialPreset) {
+    if (initialPreset) {
       setSelectedPresetId(initialPreset.id);
       setProviderId(initialPreset.provider);
       setAccountId(uniqueAccountSlug(initialPreset.id, accounts));
@@ -607,51 +668,32 @@ export function AccountsSection() {
       setAuthMode(presetAuthToLoginMode(initialPreset.authMode));
       setBaseUrl(initialPreset.baseUrl);
       setApiFormat(initialPreset.apiFormat);
-      setDefaultModel(initialPreset.defaultModel);
       setNotes('');
       setWebsiteUrl(initialPreset.websiteUrl ?? '');
+      setAdvancedOpen(initialPreset.provider === 'custom-api' && !initialPreset.baseUrl);
+      setAddStep(2);
     } else {
       const prov = selectedProvider ?? tier1Providers[0] ?? null;
       const pid = prov?.id ?? 'claude-sub';
       setSelectedPresetId(null);
       setProviderId(pid);
-      setAccountId(`${pid}-default`);
+      setAccountId(uniqueAccountSlug(pid, accounts));
       setLabel('');
       setAuthMode(defaultAuthModeFor(prov));
       setBaseUrl(prov?.defaultBaseUrl ?? '');
       setApiFormat(prov?.defaultApiFormat ?? 'openai.chat.v1');
-      setDefaultModel(prov?.defaultModels[0] ?? '');
       setNotes('');
       setWebsiteUrl(prov?.websiteUrl ?? '');
+      setAdvancedOpen(pid === 'custom-api');
+      setAddStep(presets.length > 0 ? 1 : 2);
     }
     setLoginOpen(true);
-  };
-
-  const openBindDialog = (prof: AccountProfileItem, suggestedAccountId?: string) => {
-    setBindTarget(prof);
-    const currentAcct = prof.account ?? '';
-    const fallback =
-      suggestedAccountId ??
-      accounts.find((a) => accountsMatchProvider(a.provider, prof.provider))?.account_id ??
-      accounts[0]?.account_id ??
-      '';
-    setBindAccountId(currentAcct || fallback);
-  };
-
-  const triggerBindProfileAccount = (profileId: string, nextAccountId: string) => {
-    setBindTarget(null);
-    startWrite({
-      action: 'profile.edit',
-      args: {
-        profile: profileId,
-        account: nextAccountId,
-      },
-    });
   };
 
   const openEditDialog = (acct: AccountSummary) => {
     const prov = providers.find((p) => p.id === acct.provider) ?? null;
     setDialogMode('edit');
+    setAddStep(2);
     setSelectedPresetId(null);
     setProviderId(acct.provider);
     setAccountId(acct.account_id);
@@ -669,21 +711,30 @@ export function AccountsSection() {
     setShowSecret(false);
     setBaseUrl(acct.base_url ?? prov?.defaultBaseUrl ?? '');
     setApiFormat(acct.api_format ?? prov?.defaultApiFormat ?? 'openai.chat.v1');
-    setDefaultModel(acct.default_model ?? '');
+    const existingModels = dedupeModelList([
+      ...(Array.isArray(acct.models) ? acct.models : []),
+      ...(acct.default_model ? [acct.default_model] : []),
+    ]);
+    setCustomModels(existingModels);
+    setModelDraftInput('');
+    setModelDraftError(null);
     setNotes(acct.notes ?? '');
     setWebsiteUrl(acct.website_url ?? prov?.websiteUrl ?? '');
     setPkceSession(null);
     setPkceError(null);
     setManualCode('');
     setCopyFeedback(null);
-    setDialogProbe(cardProbes[acct.account_id] ?? null);
-    setFetchedModels(cardProbes[acct.account_id]?.models ?? []);
+    const cachedProbe = cardProbes[acct.account_id] ?? null;
+    setDialogProbe(cachedProbe);
+    setFetchedModels(cachedProbe ? cachedProbe.models.filter(isValidAccountModelId) : []);
+    setAdvancedOpen(true);
     setLoginOpen(true);
   };
 
   const openDuplicateDialog = (acct: AccountSummary) => {
     const prov = providers.find((p) => p.id === acct.provider) ?? null;
     setDialogMode('add');
+    setAddStep(2);
     setSelectedPresetId(null);
     setProviderId(acct.provider);
     setAccountId(uniqueAccountSlug(`${acct.account_id}-copy`, accounts));
@@ -701,7 +752,13 @@ export function AccountsSection() {
     setShowSecret(false);
     setBaseUrl(acct.base_url ?? prov?.defaultBaseUrl ?? '');
     setApiFormat(acct.api_format ?? prov?.defaultApiFormat ?? 'openai.chat.v1');
-    setDefaultModel(acct.default_model ?? '');
+    const existingModels = dedupeModelList([
+      ...(Array.isArray(acct.models) ? acct.models : []),
+      ...(acct.default_model ? [acct.default_model] : []),
+    ]);
+    setCustomModels(existingModels);
+    setModelDraftInput('');
+    setModelDraftError(null);
     setNotes(acct.notes ?? '');
     setWebsiteUrl(acct.website_url ?? prov?.websiteUrl ?? '');
     setPkceSession(null);
@@ -710,6 +767,7 @@ export function AccountsSection() {
     setCopyFeedback(null);
     setDialogProbe(null);
     setFetchedModels([]);
+    setAdvancedOpen(true);
     setLoginOpen(true);
   };
 
@@ -721,27 +779,71 @@ export function AccountsSection() {
     setAuthMode(presetAuthToLoginMode(preset.authMode));
     setBaseUrl(preset.baseUrl);
     setApiFormat(preset.apiFormat);
-    setDefaultModel(preset.defaultModel);
     setWebsiteUrl(preset.websiteUrl ?? '');
     setPkceError(null);
     setDialogProbe(null);
     setFetchedModels([]);
+    setCustomModels([]);
+    setModelDraftInput('');
+    setModelDraftError(null);
+    setAdvancedOpen(preset.provider === 'custom-api' && !preset.baseUrl);
+    if (dialogMode === 'add') setAddStep(2);
+  };
+
+  const onEnterCustomProviderStep = () => {
+    const customPreset = presets.find((p) => p.id === 'custom-openai') ?? presets.find((p) => p.provider === 'custom-api' && !p.baseUrl);
+    if (customPreset) {
+      onSelectPreset(customPreset);
+      return;
+    }
+    onSelectProvider('custom-api');
+    setAdvancedOpen(true);
+    setAddStep(2);
   };
 
   const onSelectProvider = (nextProvider: string) => {
     setSelectedPresetId(null);
     setProviderId(nextProvider);
-    setAccountId(`${nextProvider}-default`);
+    setAccountId(uniqueAccountSlug(nextProvider, accounts));
     setSetupToken('');
     setPkceError(null);
     setDialogProbe(null);
     setFetchedModels([]);
+    setCustomModels([]);
+    setModelDraftInput('');
+    setModelDraftError(null);
     const found = tier1Providers.find((p) => p.id === nextProvider) ?? null;
     setAuthMode(defaultAuthModeFor(found));
     setBaseUrl(found?.defaultBaseUrl ?? '');
     setApiFormat(found?.defaultApiFormat ?? 'openai.chat.v1');
-    setDefaultModel(found?.defaultModels[0] ?? '');
     setWebsiteUrl(found?.websiteUrl ?? '');
+    if (nextProvider === 'custom-api') setAdvancedOpen(true);
+  };
+
+  const onAddCustomModels = () => {
+    const { valid, invalid } = parseModelListInput(modelDraftInput);
+    if (invalid.length > 0) {
+      setModelDraftError(`模型 ID 格式不正确（仅允许字母、数字与 . _ : / @ + -）：${invalid.join('、')}`);
+      return;
+    }
+    if (valid.length === 0) {
+      setModelDraftError('请输入模型 ID');
+      return;
+    }
+    setCustomModels((prev) => dedupeModelList([...prev, ...valid]));
+    setModelDraftInput('');
+    setModelDraftError(null);
+  };
+
+  const onTogglePresetModel = (modelId: string) => {
+    setCustomModels((prev) =>
+      prev.includes(modelId) ? prev.filter((item) => item !== modelId) : [...prev, modelId],
+    );
+    setModelDraftError(null);
+  };
+
+  const onRemoveCustomModel = (modelId: string) => {
+    setCustomModels((prev) => prev.filter((item) => item !== modelId));
   };
 
   const openBrowserUrl = (url: string) => {
@@ -776,23 +878,20 @@ export function AccountsSection() {
             ? { api_key: trimmedSecret }
             : { token: trimmedSecret }
           : {}),
-        ...(defaultModel.trim() ? { model: defaultModel.trim() } : {}),
         fetch_models: fetchModels,
       });
       if (res.status === 200 && res.body.ok && res.body.data) {
+        const validFetched = res.body.data.models.filter(isValidAccountModelId);
         setDialogProbe(res.body.data);
-        if (res.body.data.models.length > 0) {
-          setFetchedModels(res.body.data.models);
-          if (!defaultModel.trim()) {
-            setDefaultModel(res.body.data.models[0]);
-          }
-        }
-        if (dialogMode === 'edit') {
-          setCardProbes((prev) => ({ ...prev, [accountId.trim()]: res.body.data! }));
+        setFetchedModels(validFetched);
+        if (validFetched.length > 0) {
+          setCustomModels((prev) => dedupeModelList([...prev, ...validFetched]).slice(0, 200));
         }
       } else {
         setPkceError(res.body.messages[0] ?? (res.body.output.join('\n') || '测试连接失败'));
       }
+    } catch (err) {
+      setPkceError(err instanceof Error ? err.message : '测试连接请求失败');
     } finally {
       setTestingDialog(false);
     }
@@ -806,29 +905,70 @@ export function AccountsSection() {
       if (res.status === 200 && res.body.ok && res.body.data) {
         const probe = res.body.data;
         setCardProbes((prev) => ({ ...prev, [acct.account_id]: probe }));
-        setNotice({
-          tone: probe.reachable && probe.auth_ok !== false ? 'info' : 'danger',
-          text: `${acct.account_id} 测试结果：${probeSummaryText(probe)}`,
-        });
+        if (probe.reachable && probe.auth_ok !== false) {
+          const validFetched = probe.models.filter(isValidAccountModelId);
+          if (validFetched.length > 0) {
+            const existing = Array.isArray(acct.models) ? acct.models : [];
+            const merged = dedupeModelList([...existing, ...validFetched]).slice(0, 200);
+            if (merged.length > existing.length) {
+              const updated = await updateAccount({ account_id: acct.account_id, models: merged }).catch(() => null);
+              if (updated && updated.status === 200 && updated.body.ok && updated.body.data?.account) {
+                setAccounts((prev) =>
+                  prev.map((a) => (a.account_id === acct.account_id ? updated.body.data!.account : a)),
+                );
+              }
+            }
+          }
+          setNotice({
+            tone: 'info',
+            text:
+              validFetched.length > 0
+                ? `${acct.account_id} 测试结果：${probeSummaryText(probe)}，已可在「角色与模型」中直接选用`
+                : `${acct.account_id} 测试结果：${probeSummaryText(probe)}`,
+            showGoRoles: validFetched.length > 0,
+          });
+        } else {
+          setNotice({
+            tone: 'danger',
+            text: `${acct.account_id} 测试结果：${probeSummaryText(probe)}`,
+          });
+        }
       } else {
         setNotice({ tone: 'danger', text: res.body.messages[0] ?? (res.body.output.join('\n') || '测试连接失败') });
       }
+    } catch (err) {
+      setNotice({ tone: 'danger', text: err instanceof Error ? err.message : '测试连接请求失败' });
     } finally {
       setBusyId(null);
     }
   };
 
   const onLoginSubmit = async () => {
+    if (!accountId.trim() || (isCustomProvider && !baseUrl.trim())) {
+      setAdvancedOpen(true);
+      return;
+    }
+    // 如果用户在「手动新增可选模型」框里填了值但还没点「新增模型」，提交时自动校验并合并，避免白输。
+    let pendingValidModels: string[] = [];
+    if (modelDraftInput.trim()) {
+      const parsed = parseModelListInput(modelDraftInput);
+      if (parsed.invalid.length > 0) {
+        setModelDraftError(`模型 ID 格式不正确：${parsed.invalid.join('、')}`);
+        return;
+      }
+      pendingValidModels = parsed.valid;
+    }
+
     setSubmitting(true);
     setNotice(null);
     setPkceError(null);
     setCopyFeedback(null);
     try {
       const trimmedBase = baseUrl.trim();
-      const trimmedModel = defaultModel.trim();
       const trimmedLabel = label.trim();
       const trimmedNotes = notes.trim();
       const trimmedWebsite = websiteUrl.trim();
+      const combinedModels = dedupeModelList([...customModels, ...pendingValidModels]).slice(0, 200);
       const optionalMeta = {
         ...(trimmedLabel ? { label: trimmedLabel } : {}),
         ...(trimmedBase && trimmedBase !== (selectedProvider?.defaultBaseUrl ?? '')
@@ -839,7 +979,7 @@ export function AccountsSection() {
         ...(apiFormat && (isCustomProvider || apiFormat !== (selectedProvider?.defaultApiFormat ?? apiFormat))
           ? { api_format: apiFormat }
           : {}),
-        ...(trimmedModel ? { default_model: trimmedModel } : {}),
+        ...(combinedModels.length > 0 ? { models: combinedModels } : {}),
         ...(trimmedNotes ? { notes: trimmedNotes } : {}),
         ...(trimmedWebsite && trimmedWebsite !== (selectedProvider?.websiteUrl ?? '')
           ? { website_url: trimmedWebsite }
@@ -847,12 +987,17 @@ export function AccountsSection() {
       };
 
       if (dialogMode === 'edit') {
+        const effectiveEditBaseUrl =
+          !isCustomProvider && trimmedBase && trimmedBase === (selectedProvider?.defaultBaseUrl ?? '')
+            ? null
+            : trimmedBase || null;
         const res = await updateAccount({
           account_id: accountId.trim(),
           label: trimmedLabel || null,
-          base_url: trimmedBase || null,
+          base_url: effectiveEditBaseUrl,
           api_format: apiFormat,
-          default_model: trimmedModel || null,
+          default_model: null,
+          models: combinedModels.length > 0 ? combinedModels : null,
           notes: trimmedNotes || null,
           website_url: trimmedWebsite || null,
           ...(setupToken.trim()
@@ -862,9 +1007,21 @@ export function AccountsSection() {
             : {}),
         });
         if (res.status === 200 && res.body.ok && res.body.data?.account) {
+          const updatedAcct = res.body.data.account;
+          setCardProbes((prev) => {
+            if (!Object.prototype.hasOwnProperty.call(prev, updatedAcct.account_id)) return prev;
+            const next = { ...prev };
+            delete next[updatedAcct.account_id];
+            return next;
+          });
           setSetupToken('');
+          setModelDraftInput('');
           setLoginOpen(false);
-          setNotice({ tone: 'info', text: `已更新供应商凭据 ${res.body.data.account.account_id}` });
+          setNotice({
+            tone: 'info',
+            text: `已更新凭据 ${updatedAcct.account_id}，可在「角色与模型」中按角色选择模型`,
+            showGoRoles: true,
+          });
           await reload();
         } else {
           setPkceError(res.body.messages[0] ?? (res.body.output.join('\n') || '保存修改失败'));
@@ -881,17 +1038,14 @@ export function AccountsSection() {
           ...optionalMeta,
         });
         if (res.status === 200 && res.body.ok && res.body.data?.account) {
-          const savedAcctId = res.body.data.account.account_id;
-          const targetProf = pendingBindProfile;
+          const savedAcct = res.body.data.account;
           setSetupToken('');
-          setPendingBindProfile(null);
+          setModelDraftInput('');
           setLoginOpen(false);
           setNotice({
             tone: 'info',
-            text: targetProf
-              ? `已保存 API Key 账号 ${savedAcctId}，可立即绑定到模型 ${targetProf.id}`
-              : `已保存 API Key 账号 ${savedAcctId}`,
-            ...(targetProf ? { bindAction: { profileId: targetProf.id, accountId: savedAcctId } } : {}),
+            text: `已保存 API Key 凭据 ${savedAcct.account_id}，现在可前往「角色与模型」为角色选择该凭据提供的模型`,
+            showGoRoles: true,
           });
           await reload();
         } else {
@@ -909,17 +1063,14 @@ export function AccountsSection() {
           ...optionalMeta,
         });
         if (res.status === 200 && res.body.ok && res.body.data?.account) {
-          const savedAcctId = res.body.data.account.account_id;
-          const targetProf = pendingBindProfile;
+          const savedAcct = res.body.data.account;
           setSetupToken('');
-          setPendingBindProfile(null);
+          setModelDraftInput('');
           setLoginOpen(false);
           setNotice({
             tone: 'info',
-            text: targetProf
-              ? `已登录订阅账号 ${savedAcctId}，可立即绑定到模型 ${targetProf.id}`
-              : `已登录订阅账号 ${savedAcctId}`,
-            ...(targetProf ? { bindAction: { profileId: targetProf.id, accountId: savedAcctId } } : {}),
+            text: `已保存订阅凭据 ${savedAcct.account_id}，现在可前往「角色与模型」为角色选择该凭据提供的模型`,
+            showGoRoles: true,
           });
           await reload();
         } else {
@@ -964,6 +1115,8 @@ export function AccountsSection() {
       } else {
         setPkceError(res.body.messages[0] ?? (res.body.output.join('\n') || '发起浏览器授权失败'));
       }
+    } catch (err) {
+      setPkceError(err instanceof Error ? err.message : '保存凭据请求失败');
     } finally {
       setSubmitting(false);
     }
@@ -976,15 +1129,21 @@ export function AccountsSection() {
     try {
       const res = await completePkceLogin(pkceSession.session_id, manualCode.trim());
       if (res.status === 200 && res.body.ok && res.body.data?.state === 'completed') {
-        const acctId = res.body.data.account?.account_id ?? pkceSession.account_id;
+        const savedAcctId = res.body.data.account?.account_id ?? pkceSession.account_id;
         setPkceSession(null);
         setManualCode('');
         setLoginOpen(false);
-        setNotice({ tone: 'info', text: `已登录订阅账号 ${acctId}` });
+        setNotice({
+          tone: 'info',
+          text: `已添加订阅凭据 ${savedAcctId}，现在可前往「角色与模型」为角色选择该凭据提供的模型`,
+          showGoRoles: true,
+        });
         await reload();
       } else {
         setPkceError(res.body.messages[0] ?? (res.body.data?.error || '提交授权码失败'));
       }
+    } catch (err) {
+      setPkceError(err instanceof Error ? err.message : '提交授权码请求失败');
     } finally {
       setSubmitting(false);
     }
@@ -1024,6 +1183,8 @@ export function AccountsSection() {
       } else {
         setNotice({ tone: 'danger', text: res.body.messages[0] ?? (res.body.output.join('\n') || '刷新失败') });
       }
+    } catch (err) {
+      setNotice({ tone: 'danger', text: err instanceof Error ? err.message : '刷新请求失败' });
     } finally {
       setBusyId(null);
     }
@@ -1040,29 +1201,75 @@ export function AccountsSection() {
       } else {
         setNotice({ tone: 'danger', text: res.body.messages[0] ?? (res.body.output.join('\n') || '查询用量失败') });
       }
+    } catch (err) {
+      setNotice({ tone: 'danger', text: err instanceof Error ? err.message : '查询用量请求失败' });
     } finally {
       setBusyId(null);
     }
   };
 
-  const onLogout = async (id: string) => {
-    setBusyId(id);
+  const openDeleteDialog = (acct: AccountSummary, boundProfiles: AccountProfileItem[]) => {
+    setDeleteTarget({ account: acct, boundProfiles });
+    setUnbindBeforeDelete(true);
+    setDeleteError(null);
+  };
+
+  const onConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    const { account: acct, boundProfiles } = deleteTarget;
+    setDeleting(true);
+    setDeleteError(null);
     setNotice(null);
+    let unboundCount = 0;
     try {
-      const res = await logoutAccount(id);
+      if (boundProfiles.length > 0 && unbindBeforeDelete) {
+        for (const prof of boundProfiles) {
+          const prevRes = await preview('profile.edit', { profile: prof.id, account: '' });
+          if (prevRes.status !== 200 || !prevRes.body.ok || !prevRes.body.data?.confirmation) {
+            setDeleteError(prevRes.body.messages[0] ?? `无法解除模型 ${prof.id} 的凭据关联，已中止删除`);
+            return;
+          }
+          if (prevRes.body.data.needs_yes) {
+            setDeleteError(`模型 ${prof.id} 当前存在运行中任务，已中止自动解绑与删除`);
+            return;
+          }
+          const bindRes = await bindProfileAccount(prof.id, '', prevRes.body.data.confirmation);
+          if (bindRes.status !== 200 || !bindRes.body.ok) {
+            setDeleteError(bindRes.body.messages[0] ?? `解除模型 ${prof.id} 绑定失败，已中止删除`);
+            return;
+          }
+          unboundCount += 1;
+        }
+      }
+      const res = await logoutAccount(acct.account_id);
       if (res.status === 200 && res.body.ok) {
         setCardProbes((prev) => {
           const next = { ...prev };
-          delete next[id];
+          delete next[acct.account_id];
           return next;
         });
-        setNotice({ tone: 'info', text: `已注销账号 ${id}` });
+        setDeleteTarget(null);
+        const removedRecord = res.body.data?.removed_record;
+        const removedSecret = res.body.data?.removed_secret;
+        if (removedRecord === false && removedSecret === false) {
+          setNotice({ tone: 'info', text: `凭据 ${acct.account_id} 已不存在，已刷新列表` });
+        } else {
+          setNotice({
+            tone: 'info',
+            text:
+              unboundCount > 0
+                ? `已删除凭据 ${acct.account_id}（已从本机凭据库移除，并解除 ${unboundCount} 个模型配置的关联）`
+                : `已删除凭据 ${acct.account_id}（已从本机凭据库移除）`,
+          });
+        }
         await reload();
       } else {
-        setNotice({ tone: 'danger', text: res.body.messages[0] ?? (res.body.output.join('\n') || '注销失败') });
+        setDeleteError(res.body.messages[0] ?? (res.body.output.join('\n') || '删除凭据失败'));
       }
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : '操作请求失败，已中止删除');
     } finally {
-      setBusyId(null);
+      setDeleting(false);
     }
   };
 
@@ -1075,6 +1282,13 @@ export function AccountsSection() {
 
   const apiKeyCount = accounts.filter((a) => a.auth_mode === 'api_key').length;
   const subCount = accounts.length - apiKeyCount;
+
+  const profileMap = useMemo(() => {
+    const map = new Map<string, AccountProfileItem>();
+    for (const p of profiles) map.set(p.id, p);
+    return map;
+  }, [profiles]);
+
   const profilesByAccount = useMemo(() => {
     const map = new Map<string, AccountProfileItem[]>();
     for (const prof of profiles) {
@@ -1087,18 +1301,93 @@ export function AccountsSection() {
     return map;
   }, [profiles]);
 
-  const postsByProfile = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const row of hubPosts) {
-      const profId = row.profile?.trim();
+  // 角色 -> 对应模型（只在用户配置好凭据并在「角色与模型」配置好对应模型后展示）
+  const configuredRoleRows = useMemo(() => {
+    const rows: ConfiguredRoleModelRow[] = [];
+    const buildRow = (
+      key: string,
+      roleLabel: string,
+      kindLabel: '核心角色' | '协作岗位',
+      prof: AccountProfileItem,
+      overrideThinking?: string | null,
+    ): ConfiguredRoleModelRow | null => {
+      const acctId = prof.account?.trim() ?? '';
+      const boundAcct = acctId ? accounts.find((a) => a.account_id === acctId) ?? null : null;
+      const credEnvs = Array.isArray(prof.credential_env) ? prof.credential_env : [];
+      const liveEntry =
+        quizsLive.find(
+          (item) =>
+            item.provider &&
+            accountsMatchProvider(item.provider, prof.provider) &&
+            item.status?.state === 'ready',
+        ) ?? null;
+      const hasConfiguredCredential = Boolean(acctId) || credEnvs.length > 0 || liveEntry !== null;
+      if (!hasConfiguredCredential) return null;
+      return {
+        key,
+        roleLabel,
+        kindLabel,
+        profile: prof,
+        fullModel: prof.provider && prof.model ? `${prof.provider}/${prof.model}` : prof.model || prof.id,
+        thinking: overrideThinking ?? prof.options?.thinking ?? null,
+        boundAcct,
+        credEnvs,
+        liveEntry,
+      };
+    };
+
+    for (const r of roles) {
+      const mode = r.binding?.mode;
+      if (mode !== 'headless') continue;
+      const profId = (typeof r.profile === 'string' && r.profile) || r.binding?.profile || '';
       if (!profId) continue;
-      const list = map.get(profId) ?? [];
-      const postName = HUB_POST_LABELS[row.post] ?? row.post;
-      if (!list.includes(postName)) list.push(postName);
-      map.set(profId, list);
+      const prof = profileMap.get(profId);
+      if (!prof) continue;
+      const row = buildRow(`role:${r.role}`, roleName(r.role), '核心角色', prof);
+      if (row) rows.push(row);
+    }
+
+    for (const post of hubPosts) {
+      if (post.source === 'default') continue;
+      const profId = post.profile?.trim() ?? '';
+      if (!profId) continue;
+      const prof = profileMap.get(profId);
+      if (!prof) continue;
+      const labelText = HUB_POST_LABELS[post.post] ?? post.post;
+      const row = buildRow(`hub:${post.post}`, labelText, '协作岗位', prof, post.thinking);
+      if (row) rows.push(row);
+    }
+
+    return rows;
+  }, [roles, hubPosts, profileMap, accounts, quizsLive]);
+
+  const roleLabelsByAccount = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const row of configuredRoleRows) {
+      const acctId = row.profile.account?.trim();
+      if (!acctId) continue;
+      const list = map.get(acctId) ?? [];
+      if (!list.includes(row.roleLabel)) list.push(row.roleLabel);
+      map.set(acctId, list);
     }
     return map;
-  }, [hubPosts]);
+  }, [configuredRoleRows]);
+
+  const probeFetchedEmpty =
+    dialogProbe !== null && dialogProbe.reachable && dialogProbe.auth_ok !== false && fetchedModels.length === 0;
+  const isAddWizard = dialogMode === 'add' && !pkceSession && presets.length > 0;
+  const showProviderStep = isAddWizard && addStep === 1;
+  const showConfigStep = !pkceSession && (!isAddWizard || addStep === 2);
+  const dialogTitle =
+    dialogMode === 'edit'
+      ? `编辑供应商凭据 · ${accountId}`
+      : pkceSession
+        ? '添加 / 登录账号'
+        : isAddWizard
+          ? addStep === 1
+            ? '添加凭据 · 第 1 步：选择供应商'
+            : '添加凭据 · 第 2 步：配置密钥'
+          : '添加 / 登录账号';
 
   return (
     <section className="tt-accounts" aria-label="账号与凭据管理">
@@ -1108,6 +1397,11 @@ export function AccountsSection() {
           <div className="tt-accounts__head-actions">
             {tier1Providers.length > 0 && (
               <Tag tone="neutral">{`已支持 ${tier1Providers.length} 家提供方`}</Tag>
+            )}
+            {accounts.length > 0 && (
+              <Button variant="secondary" size="sm" onClick={goRoles}>
+                前往「角色与模型」
+              </Button>
             )}
             <Button variant="ghost" size="sm" disabled={loading} onClick={() => void reload()}>
               刷新账号
@@ -1119,7 +1413,7 @@ export function AccountsSection() {
         }
       >
         <p className="tt-accounts__hint">
-          支持官方 API、国内 Coding Plan、订阅 OAuth 与 OpenAI / Anthropic 兼容中转站；凭据保存在本机全局加密保险库，跨仓库共享，支持一键预设填充、自定义 Base URL、拉取模型与连通性测速。
+          在这里添加常用的大模型平台 API Key 或订阅账号（密钥仅保存在本机加密保险库）。凭据添加完成即可，随后到「角色与模型」按角色选择该凭据提供的模型。
         </p>
 
         {notice && (
@@ -1127,17 +1421,9 @@ export function AccountsSection() {
             <Banner tone={notice.tone}>
               <div className="tt-accounts__notice-inner">
                 <span>{notice.text}</span>
-                {notice.bindAction && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      const action = notice.bindAction!;
-                      setNotice(null);
-                      triggerBindProfileAccount(action.profileId, action.accountId);
-                    }}
-                  >
-                    {`立即绑定到 ${notice.bindAction.profileId}`}
+                {notice.showGoRoles && (
+                  <Button variant="secondary" size="sm" onClick={goRoles}>
+                    去「角色与模型」配置
                   </Button>
                 )}
               </div>
@@ -1171,26 +1457,28 @@ export function AccountsSection() {
               </Button>
             </div>
             <div className="tt-accounts__search-wrap">
-              <TextField
-                label="筛选已保存凭据"
+              <input
+                type="search"
+                className="tt-field__input"
+                aria-label="筛选已保存凭据"
                 value={listQuery}
                 onChange={(e) => setListQuery(e.target.value)}
-                placeholder="按账号 ID、备注、提供方、地址或模型搜索…"
+                placeholder="按账号 ID、显示名称、平台、地址或模型搜索…"
               />
             </div>
           </div>
         )}
 
         {loading && accounts.length === 0 ? (
-          <p className="tt-accounts__empty">正在读取已登录账号…</p>
+          <p className="tt-accounts__empty">正在读取已保存凭据…</p>
         ) : accounts.length === 0 ? (
           <div className="tt-accounts__empty-box">
             <p className="tt-accounts__empty">
-              还没有已保存的供应商或账号凭据。点击右上角「添加 / 登录账号」或下方常用预设快速接入。
+              还没有已保存的平台账号或密钥。点击右上角「添加 / 登录账号」或下方常用平台预设即可一步添加。
             </p>
-            {presets.length > 0 && (
+            {quickPresets.length > 0 && (
               <div className="tt-accounts__quick-presets">
-                {presets.slice(0, 6).map((preset) => (
+                {quickPresets.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
@@ -1217,12 +1505,17 @@ export function AccountsSection() {
               const formatLabel = apiFormatShortLabel(acct.api_format);
               const probe = cardProbes[acct.account_id];
               const boundProfiles = profilesByAccount.get(acct.account_id) ?? [];
+              const usedByRoles = roleLabelsByAccount.get(acct.account_id) ?? [];
+              const resolvedModels = resolveAccountModels(acct, providers, presets, validProbeModels(probe));
               return (
                 <div key={acct.account_id} className="tt-accounts__row" data-account-id={acct.account_id}>
                   <div className="tt-accounts__meta">
                     <div className="tt-accounts__title">
                       <strong>{acct.account_id}</strong>
                       <Tag tone={statusTone(acct.status)}>{statusLabel(acct.status)}</Tag>
+                      {usedByRoles.length > 0 && (
+                        <Tag tone="success">{`已用于 ${usedByRoles.join('、')}`}</Tag>
+                      )}
                       <Tag tone="neutral">{acct.provider}</Tag>
                       <Tag tone="neutral">{accountAuthModeLabel(acct.auth_mode)}</Tag>
                       {formatLabel && <Tag tone="info">{formatLabel}</Tag>}
@@ -1240,14 +1533,17 @@ export function AccountsSection() {
                           地址 {acct.base_url}
                         </span>
                       )}
-                      {acct.default_model && (
+                      {resolvedModels.source === 'probed' || resolvedModels.source === 'configured' ? (
                         <span className="tt-accounts__sub-item tt-accounts__mono-pill">
-                          默认模型 {acct.default_model}
+                          {`可选模型：${formatModelsPreview(resolvedModels.models)}`}
                         </span>
-                      )}
-                      {boundProfiles.length > 0 && (
+                      ) : resolvedModels.source === 'preset' ? (
+                        <span className="tt-accounts__sub-item tt-accounts__mono-pill">
+                          {`可用模型（预设）：${formatModelsPreview(resolvedModels.models)}（点「测试连接」可拉取最新）`}
+                        </span>
+                      ) : (
                         <span className="tt-accounts__sub-item">
-                          用于模型 {boundProfiles.map((p) => p.id).join('、')}
+                          可点击「测试连接」读取可用模型，或在「编辑」中手动新增
                         </span>
                       )}
                       {acct.plan_tier && <span className="tt-accounts__sub-item">档位 {acct.plan_tier}</span>}
@@ -1288,8 +1584,8 @@ export function AccountsSection() {
                         查询用量
                       </Button>
                     )}
-                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => void onLogout(acct.account_id)}>
-                      注销
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => openDeleteDialog(acct, boundProfiles)}>
+                      删除
                     </Button>
                   </div>
                 </div>
@@ -1344,166 +1640,139 @@ export function AccountsSection() {
         )}
       </Card>
 
-      {profiles.length > 0 && (
+      {(configuredRoleRows.length > 0 || accounts.length > 0) && (
         <div className="tt-accounts__models-card">
           <Card
-            title={`已有模型与凭据状态（${profiles.length} 个 Profile）`}
+            title={
+              configuredRoleRows.length > 0
+                ? `角色与已配置模型（${configuredRoleRows.length} 项）`
+                : '角色与已配置模型'
+            }
             actions={
-              <Tag tone="neutral">
-                {`已绑定 ${profiles.filter((p) => Boolean(p.account)).length} / ${profiles.length}`}
-              </Tag>
+              <Button variant="secondary" size="sm" onClick={goRoles}>
+                前往「角色与模型」配置
+              </Button>
             }
           >
-            <p className="tt-accounts__hint">
-              显示当前配置中全部已登记的模型 Profile 及其凭据来源；可一键为已有模型配置供应商 API Key / OAuth 凭据，或关联到已保存的供应商账号。
-            </p>
-            <div className="tt-accounts__list">
-              {profiles.map((prof) => {
-                const boundAcct = prof.account
-                  ? accounts.find((a) => a.account_id === prof.account) ?? null
-                  : null;
-                const matchedAcct = !prof.account
-                  ? accounts.find((a) => accountsMatchProvider(a.provider, prof.provider)) ?? null
-                  : null;
-                const liveEntry = quizsLive.find(
-                  (item) =>
-                    item.provider &&
-                    accountsMatchProvider(item.provider, prof.provider) &&
-                    item.status?.state === 'ready',
-                );
-                const credEnvs = Array.isArray(prof.credential_env) ? prof.credential_env : [];
-                let bindingTag: { tone: 'success' | 'attention' | 'danger' | 'info' | 'neutral'; label: string };
-                if (prof.account) {
-                  if (boundAcct && boundAcct.status === 'active') {
-                    bindingTag = { tone: 'success', label: `已绑定账号 ${prof.account}` };
-                  } else if (boundAcct) {
-                    bindingTag = {
-                      tone: boundAcct.status === 'expiring' ? 'attention' : 'danger',
-                      label: `绑定账号 ${prof.account}（${statusLabel(boundAcct.status)}）`,
-                    };
-                  } else {
-                    bindingTag = { tone: 'danger', label: `绑定账号 ${prof.account}（未找到）` };
-                  }
-                } else if (liveEntry) {
-                  bindingTag = { tone: 'success', label: `Quizs 证书就绪（${liveEntry.provider}）` };
-                } else if (credEnvs.length > 0) {
-                  bindingTag = { tone: 'info', label: `环境变量 ${credEnvs.join('、')}` };
-                } else if (matchedAcct) {
-                  bindingTag = {
-                    tone: 'attention',
-                    label: `未绑定（已有同提供方凭据 ${matchedAcct.account_id}）`,
-                  };
-                } else {
-                  bindingTag = { tone: 'attention', label: '未配置供应商凭据' };
-                }
-                return (
-                  <div key={prof.id} className="tt-accounts__row" data-profile-id={prof.id}>
-                    <div className="tt-accounts__meta">
-                      <div className="tt-accounts__title">
-                        <strong>{prof.id}</strong>
-                        <Tag tone={bindingTag.tone}>{bindingTag.label}</Tag>
-                        <Tag tone="neutral">{`${prof.provider}/${prof.model}`}</Tag>
-                        {prof.options?.thinking && <Tag tone="neutral">{`thinking ${prof.options.thinking}`}</Tag>}
+            {configuredRoleRows.length === 0 ? (
+              <p className="tt-accounts__empty">
+                当前还没有为角色分配模型。前往「角色与模型」按角色选择上述凭据提供的模型后，这里会显示每个角色对应的模型。
+              </p>
+            ) : (
+              <>
+                <p className="tt-accounts__hint">
+                  显示当前已配置好的「角色 → 对应模型」及其凭据状态；如需更换或新增角色模型，请前往「角色与模型」。
+                </p>
+                <div className="tt-accounts__list">
+                  {configuredRoleRows.map((row) => {
+                    const prof = row.profile;
+                    let credTag: { tone: 'success' | 'attention' | 'danger' | 'info' | 'neutral'; label: string };
+                    if (prof.account) {
+                      if (row.boundAcct && row.boundAcct.status === 'active') {
+                        const acctName = row.boundAcct.label?.trim() || row.boundAcct.account_id;
+                        credTag = { tone: 'success', label: `凭据 ${acctName} · 正常` };
+                      } else if (row.boundAcct) {
+                        const acctName = row.boundAcct.label?.trim() || row.boundAcct.account_id;
+                        credTag = {
+                          tone: row.boundAcct.status === 'expiring' ? 'attention' : 'danger',
+                          label: `凭据 ${acctName}（${statusLabel(row.boundAcct.status)}）`,
+                        };
+                      } else {
+                        credTag = { tone: 'danger', label: `关联凭据 ${prof.account} 已缺失` };
+                      }
+                    } else if (row.liveEntry) {
+                      credTag = { tone: 'success', label: `Quizs 内置凭据就绪（${row.liveEntry.provider}）` };
+                    } else {
+                      credTag = { tone: 'info', label: `环境变量 ${row.credEnvs.join('、')}` };
+                    }
+                    return (
+                      <div key={row.key} className="tt-accounts__row" data-role-binding={row.key}>
+                        <div className="tt-accounts__meta">
+                          <div className="tt-accounts__title">
+                            <strong>{row.roleLabel}</strong>
+                            <Tag tone="neutral">{row.kindLabel}</Tag>
+                            <span className="tt-accounts__arrow" aria-hidden="true">→</span>
+                            <Tag tone="brand" mono>{row.fullModel}</Tag>
+                            {row.thinking && <Tag tone="neutral">{`thinking ${row.thinking}`}</Tag>}
+                            <Tag tone={credTag.tone}>{credTag.label}</Tag>
+                          </div>
+                          {row.boundAcct?.base_url && (
+                            <div className="tt-accounts__sub">
+                              <span className="tt-accounts__sub-item tt-accounts__mono-pill">
+                                地址 {row.boundAcct.base_url}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="tt-accounts__actions">
+                          {row.boundAcct && (
+                            <Button variant="ghost" size="sm" onClick={() => openEditDialog(row.boundAcct!)}>
+                              编辑凭据
+                            </Button>
+                          )}
+                          <Button variant="ghost" size="sm" onClick={goRoles}>
+                            去调整模型
+                          </Button>
+                        </div>
                       </div>
-                      <div className="tt-accounts__sub">
-                        <span className="tt-accounts__sub-item">{`runtime ${prof.runtime}`}</span>
-                        {(postsByProfile.get(prof.id)?.length ?? 0) > 0 && (
-                          <span className="tt-accounts__sub-item">
-                            {`用于岗位 ${postsByProfile.get(prof.id)!.join('、')}`}
-                          </span>
-                        )}
-                        {boundAcct?.base_url && (
-                          <span className="tt-accounts__sub-item tt-accounts__mono-pill">
-                            地址 {boundAcct.base_url}
-                          </span>
-                        )}
-                        {boundAcct?.label && (
-                          <span className="tt-accounts__sub-item">{`凭据备注 ${boundAcct.label}`}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="tt-accounts__actions">
-                      {boundAcct && (
-                        <Button variant="ghost" size="sm" onClick={() => openEditDialog(boundAcct)}>
-                          编辑凭据
-                        </Button>
-                      )}
-                      {accounts.length > 0 && (
-                        <Button
-                          variant={matchedAcct && !prof.account ? 'secondary' : 'ghost'}
-                          size="sm"
-                          onClick={() => openBindDialog(prof, matchedAcct?.account_id)}
-                        >
-                          {prof.account ? '更换凭据' : matchedAcct ? '关联已有凭据' : '绑定凭据'}
-                        </Button>
-                      )}
-                      <Button
-                        variant={!prof.account && !matchedAcct && !liveEntry && credEnvs.length === 0 ? 'secondary' : 'ghost'}
-                        size="sm"
-                        onClick={() => openAddDialog(undefined, prof)}
-                      >
-                        {prof.account ? '新建凭据' : '配置凭据'}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </Card>
         </div>
       )}
 
       <Dialog
-        open={bindTarget !== null}
-        onClose={() => setBindTarget(null)}
-        title={bindTarget ? `为模型 ${bindTarget.id} 绑定供应商凭据` : '绑定供应商凭据'}
+        open={deleteTarget !== null}
+        onClose={() => { if (!deleting) setDeleteTarget(null); }}
+        dismissible={!deleting}
+        title={deleteTarget ? `删除凭据 ${deleteTarget.account.account_id}？` : '删除凭据？'}
         footer={
           <>
-            <Button variant="ghost" size="md" onClick={() => setBindTarget(null)}>
+            <Button variant="ghost" size="md" disabled={deleting} onClick={() => setDeleteTarget(null)}>
               取消
             </Button>
-            <Button
-              variant="primary"
-              size="md"
-              disabled={!bindTarget}
-              onClick={() => {
-                if (bindTarget) triggerBindProfileAccount(bindTarget.id, bindAccountId);
-              }}
-            >
-              下一步（确认写入）
+            <Button variant="danger" size="md" loading={deleting} loadingText="正在删除…" onClick={() => void onConfirmDelete()}>
+              确认删除
             </Button>
           </>
         }
       >
-        {bindTarget && (
+        {deleteTarget && (
           <div className="tt-accounts__form">
             <p className="tt-accounts__hint">
-              {`模型 ${bindTarget.id}（${bindTarget.provider}/${bindTarget.model}）：选择要关联的全局供应商凭据，或留空解除绑定。`}
+              确定要删除凭据 <strong>{deleteTarget.account.account_id}</strong>（{deleteTarget.account.provider}）吗？
+              删除后将从本机加密凭据库移除密钥与记录，操作不可撤销。
             </p>
-            <Select
-              label="选择供应商凭据"
-              value={bindAccountId}
-              options={[
-                { value: '', label: '不绑定账号（改用环境变量或默认证书）' },
-                ...accounts.map((a) => ({
-                  value: a.account_id,
-                  label: `${a.label ? `${a.label} · ` : ''}${a.account_id}（${a.provider} · ${statusLabel(a.status)}${a.default_model ? ` · ${a.default_model}` : ''}）`,
-                })),
-              ]}
-              onChange={(e) => setBindAccountId(e.target.value)}
-            />
+            {deleteTarget.boundProfiles.length > 0 && (
+              <div className="tt-accounts__section">
+                <p className="tt-accounts__hint">以下模型配置当前正在使用该凭据：</p>
+                <ul className="tt-accounts__delete-list">
+                  {deleteTarget.boundProfiles.map((prof) => (
+                    <li key={prof.id}>{`${prof.id}（${prof.provider}/${prof.model}）`}</li>
+                  ))}
+                </ul>
+                <Checkbox
+                  checked={unbindBeforeDelete}
+                  onChange={setUnbindBeforeDelete}
+                  disabled={deleting}
+                  label="同时解除以上模型的凭据绑定（推荐，避免模型出现无效引用）"
+                />
+              </div>
+            )}
+            {deleteError && <Banner tone="danger">{deleteError}</Banner>}
           </div>
         )}
       </Dialog>
-
-      <WriteFlow flow={writeFlow} />
 
       <Dialog
         open={loginOpen}
         onClose={onCloseDialog}
         dismissible={!submitting && !testingDialog}
         size="lg"
-        title={dialogMode === 'edit' ? `编辑供应商凭据 · ${accountId}` : '添加 / 登录账号'}
+        title={dialogTitle}
         footer={
           pkceSession ? (
             <>
@@ -1521,16 +1790,45 @@ export function AccountsSection() {
                 </Button>
               )}
             </>
+          ) : showProviderStep ? (
+            <div className="tt-accounts__footer-split">
+              <span className="tt-accounts__step-hint">点击上方供应商卡片，即可进入下一步配置密钥</span>
+              <div className="tt-accounts__footer-right">
+                <Button variant="ghost" size="md" disabled={submitting || testingDialog} onClick={onCloseDialog}>
+                  取消
+                </Button>
+                {selectedPresetId !== null && (
+                  <Button variant="primary" size="md" onClick={() => setAddStep(2)}>
+                    下一步：配置密钥
+                  </Button>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="tt-accounts__footer-split">
-              <Button
-                variant="secondary"
-                size="md"
-                disabled={testingDialog || submitting || (isCustomProvider && !baseUrl.trim())}
-                onClick={() => void onDialogTest(true)}
-              >
-                {testingDialog ? '正在测速…' : '测试连接'}
-              </Button>
+              <div className="tt-accounts__footer-left">
+                {isAddWizard && (
+                  <Button
+                    variant="ghost"
+                    size="md"
+                    disabled={submitting || testingDialog}
+                    onClick={() => {
+                      setPkceError(null);
+                      setAddStep(1);
+                    }}
+                  >
+                    上一步
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={testingDialog || submitting || (isCustomProvider && !baseUrl.trim())}
+                  onClick={() => void onDialogTest(true)}
+                >
+                  {testingDialog ? '正在测速…' : '测试连接'}
+                </Button>
+              </div>
               <div className="tt-accounts__footer-right">
                 <Button variant="ghost" size="md" disabled={submitting || testingDialog} onClick={onCloseDialog}>
                   取消
@@ -1549,66 +1847,105 @@ export function AccountsSection() {
         }
       >
         <div className="tt-accounts__form">
-          {!pkceSession && dialogMode === 'add' && presets.length > 0 && (
-            <div className="tt-accounts__presets" aria-label="供应商预设">
-              <div className="tt-accounts__presets-head">
-                <div className="tt-accounts__preset-tabs" role="tablist" aria-label="预设分类">
-                  {PRESET_TABS.map((tab) => (
-                    <Button
-                      key={tab.value}
-                      variant={presetTab === tab.value ? 'secondary' : 'ghost'}
-                      size="sm"
-                      onClick={() => setPresetTab(tab.value)}
-                    >
-                      {tab.label}
-                    </Button>
-                  ))}
-                </div>
-                <input
-                  type="search"
-                  className="tt-accounts__preset-search"
-                  aria-label="搜索供应商预设"
-                  value={presetQuery}
-                  onChange={(e) => setPresetQuery(e.target.value)}
-                  placeholder="搜索预设（如 OpenRouter、DeepSeek、Ollama…）"
-                />
-              </div>
-              <div className="tt-accounts__preset-grid">
-                {filteredPresets.map((preset) => {
-                  const active = selectedPresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-preset-id={preset.id}
-                      className={active ? 'tt-accounts__preset tt-accounts__preset--active' : 'tt-accounts__preset'}
-                      onClick={() => onSelectPreset(preset)}
-                    >
-                      <div className="tt-accounts__preset-top">
-                        <span className="tt-accounts__preset-name">{preset.name}</span>
-                        <Tag tone={active ? 'brand' : 'neutral'}>{presetGroupBadge(preset.group)}</Tag>
-                      </div>
-                      <span className="tt-accounts__preset-host">{presetHostHint(preset.baseUrl)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+          {isAddWizard && (
+            <ol className="tt-accounts__stepper" aria-label="添加凭据步骤" data-wizard-step={addStep}>
+              <li className={`tt-accounts__step${addStep === 1 ? ' is-active' : ' is-done'}`}>
+                <button
+                  type="button"
+                  className="tt-accounts__step-btn"
+                  aria-current={addStep === 1 ? 'step' : undefined}
+                  onClick={() => setAddStep(1)}
+                >
+                  <span className="tt-accounts__step-num">1</span>
+                  <span>选择供应商</span>
+                </button>
+              </li>
+              <li className="tt-accounts__step-sep" aria-hidden="true">
+                →
+              </li>
+              <li className={`tt-accounts__step${addStep === 2 ? ' is-active' : ''}`}>
+                {selectedPresetId !== null || addStep === 2 ? (
+                  <button
+                    type="button"
+                    className="tt-accounts__step-btn"
+                    aria-current={addStep === 2 ? 'step' : undefined}
+                    onClick={() => setAddStep(2)}
+                  >
+                    <span className="tt-accounts__step-num">2</span>
+                    <span>配置密钥</span>
+                  </button>
+                ) : (
+                  <span className="tt-accounts__step-btn tt-accounts__step-btn--static">
+                    <span className="tt-accounts__step-num">2</span>
+                    <span>配置密钥</span>
+                  </span>
+                )}
+              </li>
+            </ol>
           )}
 
-          {isApiKeyProvider ? (
-            <Banner tone="info">
-              {isCustomProvider
-                ? '官方 API Key 路由（自定义中转 / 兼容网关）：密钥仅保存在本机加密保险库（quizs:account:<id>），支持自定义 Base URL 与协议格式。'
-                : '官方 API Key 路由：密钥仅保存在本机加密保险库（quizs:account:<id>），不写入仓库或日志。'}
-            </Banner>
-          ) : (
-            <Banner tone="warning">{riskWarningText}</Banner>
+          {showProviderStep && (
+            <section className="tt-accounts__section" aria-label="供应商预设">
+              <div className="tt-accounts__section-head">
+                <h3 className="tt-accounts__section-title">第 1 步：选择模型供应商</h3>
+                <span className="tt-accounts__section-step">点选平台后自动进入下一步配置 API Key 或登录</span>
+              </div>
+              <div className="tt-accounts__presets">
+                <div className="tt-accounts__presets-head">
+                  <div className="tt-accounts__preset-tabs" role="tablist" aria-label="预设分类">
+                    {PRESET_TABS.map((tab) => (
+                      <Button
+                        key={tab.value}
+                        variant={presetTab === tab.value ? 'secondary' : 'ghost'}
+                        size="sm"
+                        onClick={() => setPresetTab(tab.value)}
+                      >
+                        {tab.label}
+                      </Button>
+                    ))}
+                  </div>
+                  <input
+                    type="search"
+                    className="tt-accounts__preset-search"
+                    aria-label="搜索供应商预设"
+                    value={presetQuery}
+                    onChange={(e) => setPresetQuery(e.target.value)}
+                    placeholder="搜索平台或模型（如 通义千问、DeepSeek、qwen3…）"
+                  />
+                </div>
+                <div className="tt-accounts__preset-grid">
+                  {filteredPresets.map((preset) => {
+                    const active = selectedPresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-preset-id={preset.id}
+                        className={active ? 'tt-accounts__preset tt-accounts__preset--active' : 'tt-accounts__preset'}
+                        onClick={() => onSelectPreset(preset)}
+                      >
+                        <div className="tt-accounts__preset-top">
+                          <span className="tt-accounts__preset-name">{preset.name}</span>
+                        </div>
+                        <span className="tt-accounts__preset-host">{presetHostHint(preset.baseUrl)}</span>
+                        <span className="tt-accounts__preset-desc">{preset.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="tt-accounts__step1-custom">
+                  <span>没有找到你的服务商或使用自建中转站？</span>
+                  <Button variant="ghost" size="sm" onClick={onEnterCustomProviderStep}>
+                    手动自定义供应商 →
+                  </Button>
+                </div>
+              </div>
+            </section>
           )}
 
           {pkceError && <Banner tone="danger">{pkceError}</Banner>}
 
-          {dialogProbe && !pkceSession && (
+          {dialogProbe && showConfigStep && (
             <Banner tone={dialogProbe.reachable && dialogProbe.auth_ok !== false ? 'info' : 'danger'}>
               {`连接测试：${probeSummaryText(dialogProbe)}`}
             </Banner>
@@ -1672,208 +2009,371 @@ export function AccountsSection() {
                 />
               </div>
             )
-          ) : (
+          ) : showConfigStep ? (
             <>
-              <div className="tt-accounts__provider-row">
-                <Select
-                  label="服务提供商"
-                  value={providerId}
-                  disabled={dialogMode === 'edit'}
-                  options={tier1Providers.map((p) => ({
-                    value: p.id,
-                    label: `[${providerCategoryLabel(p.category)}] ${p.id} — ${p.displayName}`,
-                  }))}
-                  onChange={(e) => onSelectProvider(e.target.value)}
-                />
-                {(activeApiKeyUrl || activeWebsiteUrl) && (
-                  <div className="tt-accounts__provider-links">
-                    {activeApiKeyUrl && (
-                      <Button variant="ghost" size="sm" onClick={() => openBrowserUrl(activeApiKeyUrl)}>
-                        获取 API Key
+              {isAddWizard && (
+                <div className="tt-accounts__selected-bar" data-selected-supplier={selectedPreset?.id ?? providerId}>
+                  <div className="tt-accounts__selected-info">
+                    <span className="tt-accounts__selected-label">已选供应商</span>
+                    <strong>{selectedPreset?.name ?? selectedProvider?.displayName ?? providerId}</strong>
+                    {baseUrl && <span className="tt-accounts__selected-host">{presetHostHint(baseUrl)}</span>}
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={submitting || testingDialog}
+                    onClick={() => setAddStep(1)}
+                  >
+                    更换供应商
+                  </Button>
+                </div>
+              )}
+              {selectedPreset && isAddWizard && (
+                <p className="tt-accounts__preset-guide">
+                  {selectedPreset.authMode === 'api_key'
+                    ? `已自动填入「${selectedPreset.name}」的接口地址，填写下方 API Key 保存后即可在「角色与模型」里选用模型。`
+                    : `已自动填入「${selectedPreset.name}」的配置，完成下方授权即可在「角色与模型」里选用模型。`}
+                </p>
+              )}
+              <section className="tt-accounts__section" aria-label="基础必填与可选模型">
+                <div className="tt-accounts__section-head">
+                  <h3 className="tt-accounts__section-title">
+                    {isAddWizard ? '第 2 步：填写密钥（可选配置模型列表）' : '基础配置'}
+                  </h3>
+                  {(activeApiKeyUrl || activeWebsiteUrl) && (
+                    <div className="tt-accounts__provider-links">
+                      {activeApiKeyUrl && (
+                        <Button variant="ghost" size="sm" onClick={() => openBrowserUrl(activeApiKeyUrl)}>
+                          获取 API Key
+                        </Button>
+                      )}
+                      {activeWebsiteUrl && activeWebsiteUrl !== activeApiKeyUrl && (
+                        <Button variant="ghost" size="sm" onClick={() => openBrowserUrl(activeWebsiteUrl)}>
+                          打开官网
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {isApiKeyProvider ? (
+                  <Banner tone="info">
+                    {isCustomProvider
+                      ? '密钥仅保存在本机加密保险库，不会写入仓库或日志，支持自定义中转站地址与协议格式。'
+                      : '密钥仅保存在本机加密保险库，不会写入仓库或日志。'}
+                  </Banner>
+                ) : (
+                  <Banner tone="warning">{riskWarningText}</Banner>
+                )}
+
+                {!isApiKeyProvider && dialogMode === 'add' && availableAuthModes.length > 0 && (
+                  <Select
+                    label="认证方式"
+                    value={effectiveAuthMode}
+                    options={availableAuthModes.map((m) => ({
+                      value: m,
+                      label: authModeOptionLabel(m),
+                    }))}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (isLoginAuthMode(next)) setAuthMode(next);
+                    }}
+                  />
+                )}
+
+                {(effectiveAuthMode === 'api_key' || (dialogMode === 'edit' && isApiKeyProvider)) && (
+                  <div className="tt-accounts__field-group">
+                    <div className="tt-accounts__label-row">
+                      <label className="tt-field__label" htmlFor={secretInputId}>
+                        API Key
+                      </label>
+                      {dialogMode === 'add' && <Tag tone="attention">必填</Tag>}
+                    </div>
+                    <div className="tt-accounts__input-line">
+                      <input
+                        id={secretInputId}
+                        type={showSecret ? 'text' : 'password'}
+                        className="tt-field__input tt-field__input--mono"
+                        value={setupToken}
+                        onChange={(e) => setSetupToken(e.target.value)}
+                        aria-describedby={secretHelpId}
+                        placeholder={
+                          dialogMode === 'edit'
+                            ? '留空保持当前密钥不变；输入新值则替换密钥'
+                            : 'sk-... 或平台控制台生成的密钥'
+                        }
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="tt-accounts__secret-toggle"
+                        onClick={() => setShowSecret((prev) => !prev)}
+                      >
+                        {showSecret ? '隐藏' : '显示'}
                       </Button>
-                    )}
-                    {activeWebsiteUrl && activeWebsiteUrl !== activeApiKeyUrl && (
-                      <Button variant="ghost" size="sm" onClick={() => openBrowserUrl(activeWebsiteUrl)}>
-                        打开官网
-                      </Button>
-                    )}
+                    </div>
+                    <p className="tt-field__help" id={secretHelpId}>
+                      仅写入本地加密存储，不会回显或写入仓库配置
+                    </p>
                   </div>
                 )}
-              </div>
 
-              <div className="tt-accounts__grid-2">
+                {(effectiveAuthMode === 'token' || (dialogMode === 'edit' && !isApiKeyProvider)) && (
+                  <div className="tt-accounts__field-group">
+                    <div className="tt-accounts__label-row">
+                      <label className="tt-field__label" htmlFor={secretInputId}>
+                        Setup Token
+                      </label>
+                      {dialogMode === 'add' && <Tag tone="attention">必填</Tag>}
+                    </div>
+                    <div className="tt-accounts__input-line">
+                      <input
+                        id={secretInputId}
+                        type={showSecret ? 'text' : 'password'}
+                        className="tt-field__input tt-field__input--mono"
+                        value={setupToken}
+                        onChange={(e) => setSetupToken(e.target.value)}
+                        aria-describedby={secretHelpId}
+                        placeholder={
+                          dialogMode === 'edit'
+                            ? '留空保持当前令牌不变；输入新值则替换令牌'
+                            : '粘贴来自官方 CLI 导出的访问令牌 / Setup Token'
+                        }
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="tt-accounts__secret-toggle"
+                        onClick={() => setShowSecret((prev) => !prev)}
+                      >
+                        {showSecret ? '隐藏' : '显示'}
+                      </Button>
+                    </div>
+                    <p className="tt-field__help" id={secretHelpId}>
+                      仅写入本地加密存储，不会回显或写入仓库配置
+                    </p>
+                  </div>
+                )}
+
                 <TextField
-                  label="账号 ID"
-                  mono
-                  readOnly={dialogMode === 'edit'}
-                  value={accountId}
-                  onChange={(e) => setAccountId(e.target.value)}
-                  help={dialogMode === 'edit' ? '账号 ID 创建后不可修改' : '仅允许小写字母、数字及 . _ -'}
-                />
-                <TextField
-                  label="备注名称（可选）"
+                  label="显示名称（可选）"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder={isApiKeyProvider ? '例如：主力 API Key / OpenRouter 中转' : '例如：主力 Pro 账号'}
+                  placeholder={isApiKeyProvider ? '方便自己辨认，例如：我的阿里云千问' : '例如：主力 Pro 账号'}
                 />
-              </div>
 
-              {!isApiKeyProvider && dialogMode === 'add' && availableAuthModes.length > 0 && (
-                <Select
-                  label="认证方式"
-                  value={effectiveAuthMode}
-                  options={availableAuthModes.map((m) => ({
-                    value: m,
-                    label: authModeOptionLabel(m),
-                  }))}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    if (isLoginAuthMode(next)) setAuthMode(next);
-                  }}
-                />
-              )}
-
-              {(effectiveAuthMode === 'api_key' || (dialogMode === 'edit' && isApiKeyProvider)) && (
-                <div className="tt-accounts__secret-row">
-                  <div className="tt-accounts__secret-input">
-                    <TextField
-                      label="API Key"
-                      type={showSecret ? 'text' : 'password'}
-                      mono
-                      value={setupToken}
-                      onChange={(e) => setSetupToken(e.target.value)}
-                      placeholder={
-                        dialogMode === 'edit'
-                          ? '留空保持当前密钥不变；输入新值则轮换密钥'
-                          : 'sk-... 或对应平台 API Key'
-                      }
-                      help="仅写入本地加密存储，不会回显或写入仓库配置"
-                    />
+                <div className="tt-accounts__models-bar">
+                  <div className="tt-accounts__models-head">
+                    <span className="tt-accounts__models-label">
+                      可选模型列表（供「角色与模型」页面选用）
+                    </span>
+                    {fetchedModels.length > 0 && (
+                      <Tag tone="success">{`已自动读取 ${fetchedModels.length} 个模型`}</Tag>
+                    )}
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="tt-accounts__secret-toggle"
-                    onClick={() => setShowSecret((prev) => !prev)}
-                  >
-                    {showSecret ? '隐藏' : '显示'}
-                  </Button>
-                </div>
-              )}
 
-              {(effectiveAuthMode === 'token' || (dialogMode === 'edit' && !isApiKeyProvider)) && (
-                <div className="tt-accounts__secret-row">
-                  <div className="tt-accounts__secret-input">
-                    <TextField
-                      label="Setup Token"
-                      type={showSecret ? 'text' : 'password'}
-                      mono
-                      value={setupToken}
-                      onChange={(e) => setSetupToken(e.target.value)}
-                      placeholder={
-                        dialogMode === 'edit'
-                          ? '留空保持当前令牌不变；输入新值则替换令牌'
-                          : '粘贴来自官方 CLI 导出的访问令牌 / Setup Token'
-                      }
-                      help="仅写入本地加密存储，不会回显或写入仓库配置"
-                    />
+                  {probeFetchedEmpty ? (
+                    <p className="tt-accounts__models-tip tt-accounts__models-tip--warn">
+                      未能从接口自动读取到可用模型列表；可参考 CC Switch 在下方手动新增几个可选模型，保存后即可在「角色与模型」里按角色选用。
+                    </p>
+                  ) : fetchedModels.length > 0 ? (
+                    <p className="tt-accounts__models-tip">
+                      已自动读取接口可用模型（保存时会自动一并存入）；如需额外补充模型，也可在下方手动新增。
+                    </p>
+                  ) : (
+                    <p className="tt-accounts__models-tip">
+                      无需指定单一默认模型：点击左下角「测试连接」可自动读取接口可用模型；若平台无法读取模型，可在下方手动新增几个可选模型。
+                    </p>
+                  )}
+
+                  <div className="tt-accounts__field-group">
+                    <label className="tt-field__label" htmlFor={customModelInputId}>
+                      新增可选模型（读取不到接口模型时手动添加）
+                    </label>
+                    <div className="tt-accounts__input-line">
+                      <input
+                        id={customModelInputId}
+                        type="text"
+                        className="tt-field__input tt-field__input--mono"
+                        value={modelDraftInput}
+                        onChange={(e) => {
+                          setModelDraftInput(e.target.value);
+                          if (modelDraftError) setModelDraftError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onAddCustomModels();
+                          }
+                        }}
+                        aria-describedby={customModelHelpId}
+                        placeholder="例如 qwen3-coder-plus, qwen3-max（回车或点击添加）"
+                      />
+                      <Button variant="secondary" size="sm" onClick={onAddCustomModels}>
+                        新增模型
+                      </Button>
+                    </div>
+                    {modelDraftError ? (
+                      <p className="tt-field__error" role="alert">
+                        {modelDraftError}
+                      </p>
+                    ) : (
+                      <p className="tt-field__help" id={customModelHelpId}>
+                        支持一次输入多个模型 ID（用英文逗号或中文逗号分隔）
+                      </p>
+                    )}
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="tt-accounts__secret-toggle"
-                    onClick={() => setShowSecret((prev) => !prev)}
-                  >
-                    {showSecret ? '隐藏' : '显示'}
-                  </Button>
-                </div>
-              )}
 
-              <div className="tt-accounts__endpoint-row">
-                <div className="tt-accounts__endpoint-input">
-                  <TextField
-                    label="API 请求地址（Base URL）"
-                    mono
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder={defaultBaseUrlForSelected || 'https://api.example.com/v1'}
-                    help={
-                      isCustomProvider
-                        ? '必填：支持 HTTPS 中转站或本地回环 http://127.0.0.1:端口/v1（系统自动补全接口路径）'
-                        : '可修改为自建代理 / 中转地址；留空则使用官方默认端点'
-                    }
-                  />
-                </div>
-                {defaultBaseUrlForSelected && baseUrl !== defaultBaseUrlForSelected && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="tt-accounts__endpoint-reset"
-                    onClick={() => setBaseUrl(defaultBaseUrlForSelected)}
-                  >
-                    恢复默认
-                  </Button>
-                )}
-              </div>
+                  {customModels.length > 0 && (
+                    <div className="tt-accounts__custom-models-wrap">
+                      <span className="tt-accounts__models-label">{`当前可选模型（${customModels.length}）`}</span>
+                      <div className="tt-accounts__model-chips">
+                        {customModels.slice(0, 24).map((m) => (
+                          <span key={m} className="tt-accounts__custom-chip" data-custom-model={m}>
+                            <span>{m}</span>
+                            <button
+                              type="button"
+                              className="tt-accounts__custom-chip-remove"
+                              aria-label={`移除模型 ${m}`}
+                              onClick={() => onRemoveCustomModel(m)}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                        {customModels.length > 24 && (
+                          <span className="tt-accounts__models-tip">{`…其余 ${customModels.length - 24} 个将一并保存`}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
-              <div className="tt-accounts__grid-2">
-                <Select
-                  label="上游协议格式"
-                  value={apiFormat}
-                  options={API_FORMAT_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-                  onChange={(e) => {
-                    if (isApiWireFormatValue(e.target.value)) setApiFormat(e.target.value);
-                  }}
-                />
-                <div className="tt-accounts__model-col">
-                  <TextField
-                    label="默认模型（可选）"
-                    mono
-                    value={defaultModel}
-                    onChange={(e) => setDefaultModel(e.target.value)}
-                    placeholder="例如 gpt-5 / claude-sonnet-4-20250514"
-                  />
+                  {quickAddPresetModels.length > 0 && fetchedModels.length === 0 && (
+                    <div className="tt-accounts__custom-models-wrap">
+                      <span className="tt-accounts__models-label">常用模型快捷添加（点选加入 / 取消）</span>
+                      <div className="tt-accounts__model-chips">
+                        {quickAddPresetModels.map((m) => {
+                          const active = customModels.includes(m);
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              className={active ? 'tt-accounts__chip tt-accounts__chip--active' : 'tt-accounts__chip'}
+                              onClick={() => onTogglePresetModel(m)}
+                            >
+                              {active ? `✓ ${m}` : `+ ${m}`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
+              </section>
 
-              <div className="tt-accounts__models-bar">
-                <div className="tt-accounts__models-head">
-                  <span className="tt-accounts__models-label">
-                    {fetchedModels.length > 0 ? `已拉取模型（${fetchedModels.length}）` : '推荐模型快捷选择'}
+              <details
+                className="tt-accounts__advanced"
+                open={advancedOpen}
+                onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+              >
+                <summary className="tt-accounts__advanced-summary">
+                  <span>
+                    高级与可选配置（接口地址、协议格式、账号 ID 与底层通道）
                   </span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={testingDialog || submitting || (isCustomProvider && !baseUrl.trim())}
-                    onClick={() => void onDialogTest(true)}
-                  >
-                    {testingDialog ? '拉取中…' : '拉取模型'}
-                  </Button>
-                </div>
-                {modelSuggestions.length > 0 && (
-                  <div className="tt-accounts__model-chips">
-                    {modelSuggestions.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={defaultModel === m ? 'tt-accounts__chip tt-accounts__chip--active' : 'tt-accounts__chip'}
-                        onClick={() => setDefaultModel(m)}
-                      >
-                        {m}
-                      </button>
-                    ))}
+                  <span className="tt-accounts__advanced-hint">{advancedOpen ? '收起' : '展开'}</span>
+                </summary>
+                <div className="tt-accounts__advanced-body">
+                  <div className="tt-accounts__provider-row">
+                    <Select
+                      label="服务提供商"
+                      value={providerId}
+                      disabled={dialogMode === 'edit'}
+                      options={tier1Providers.map((p) => ({
+                        value: p.id,
+                        label: `[${providerCategoryLabel(p.category)}] ${p.id} — ${p.displayName}`,
+                      }))}
+                      onChange={(e) => onSelectProvider(e.target.value)}
+                    />
                   </div>
-                )}
-              </div>
 
-              <TextField
-                label="备注说明（可选）"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="例如：团队共享额度 / 仅用于执行端 / 月底到期"
-              />
+                  <TextField
+                    label="账号 ID"
+                    mono
+                    readOnly={dialogMode === 'edit'}
+                    value={accountId}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    help={dialogMode === 'edit' ? '账号 ID 创建后不可修改' : '内部标识，自动生成；仅允许小写字母、数字及 . _ -'}
+                  />
+
+                  <div className="tt-accounts__field-group">
+                    <div className="tt-accounts__label-row">
+                      <label className="tt-field__label" htmlFor={endpointInputId}>
+                        API 请求地址（Base URL）
+                      </label>
+                      {isCustomProvider && !selectedPreset?.baseUrl && <Tag tone="attention">必填</Tag>}
+                    </div>
+                    <div className="tt-accounts__input-line">
+                      <input
+                        id={endpointInputId}
+                        type="text"
+                        className="tt-field__input tt-field__input--mono"
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value)}
+                        aria-describedby={endpointHelpId}
+                        placeholder={defaultBaseUrlForSelected || 'https://api.example.com/v1'}
+                      />
+                      {defaultBaseUrlForSelected && baseUrl !== defaultBaseUrlForSelected && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="tt-accounts__endpoint-reset"
+                          onClick={() => setBaseUrl(defaultBaseUrlForSelected)}
+                        >
+                          恢复默认
+                        </Button>
+                      )}
+                    </div>
+                    <p className="tt-field__help" id={endpointHelpId}>
+                      {isCustomProvider
+                        ? '必填：支持 HTTPS 中转站或本地回环 http://127.0.0.1:端口/v1（系统自动补全接口路径）'
+                        : '可修改为自建代理 / 中转地址；留空则使用官方默认端点'}
+                    </p>
+                  </div>
+
+                  <div className="tt-accounts__grid-2">
+                    <Select
+                      label="上游协议格式"
+                      value={apiFormat}
+                      options={API_FORMAT_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                      onChange={(e) => {
+                        if (isApiWireFormatValue(e.target.value)) setApiFormat(e.target.value);
+                      }}
+                    />
+                    <div className="tt-accounts__field-group">
+                      <span className="tt-field__label">连通性与可用模型</span>
+                      <div className="tt-accounts__input-line">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={testingDialog || submitting || (isCustomProvider && !baseUrl.trim())}
+                          onClick={() => void onDialogTest(true)}
+                        >
+                          {testingDialog ? '拉取中…' : '测试并拉取模型'}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <TextField
+                    label="备注说明（可选）"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="例如：团队共享额度 / 仅用于执行端 / 月底到期"
+                  />
+                </div>
+              </details>
             </>
-          )}
+          ) : null}
         </div>
       </Dialog>
     </section>

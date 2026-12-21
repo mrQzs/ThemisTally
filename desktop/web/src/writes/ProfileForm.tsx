@@ -74,6 +74,41 @@ interface FormInitial {
   account: string;
 }
 
+const ACCOUNT_PROVIDER_TO_RUNTIME: Readonly<Record<string, string>> = {
+  'openai-api': 'openai',
+  'anthropic-api': 'anthropic',
+  'deepseek-api': 'deepseek',
+  'stepfun-api': 'stepfun',
+  'stepfun-cn-step-plan': 'stepfun',
+  'minimax-api': 'minimax',
+  'minimax-m-plan': 'minimax',
+  'glm-api': 'glm',
+  'glm-coding-plan': 'glm',
+  'custom-api': 'custom-api',
+};
+
+function runtimeProviderOf(accountProvider: string): string {
+  const key = accountProvider.trim().toLowerCase();
+  return ACCOUNT_PROVIDER_TO_RUNTIME[key] ?? (key || 'custom-api');
+}
+
+function suggestAccountModel(account: AccountSummary): string {
+  const raw = account.models?.[0]?.trim() || account.default_model?.trim() || '';
+  if (!raw) return '';
+  const provider = runtimeProviderOf(account.provider);
+  if (provider !== 'custom-api' && raw.toLowerCase().startsWith(`${provider}/`)) return raw;
+  return `${provider}/${raw}`;
+}
+
+function suggestProfileId(accountId: string): string {
+  const cleaned = accountId
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return validId(cleaned) ? cleaned : '';
+}
+
 function makeInitial(mode: 'new' | 'edit', profile?: LooseProfile): FormInitial {
   if (mode === 'edit' && profile) {
     return {
@@ -193,6 +228,10 @@ function ProfileFormDialog({
     };
   }, [open, runtime, runtimes]);
 
+  // 追踪自动填入的 ID 与模型：若用户尚未手动改过，切换订阅账号时同步更新建议值，避免残留上一个账号。
+  const autoIdRef = useRef<string | null>(null);
+  const autoModelRef = useRef<string | null>(null);
+
   // 成功（重读之后弹轻提示）才清空表单；执行失败不清，重开还在原来的值。
   const aPieceWasOpen = useRef(false);
   const resetForm = () => {
@@ -204,6 +243,8 @@ function ProfileFormDialog({
     setAccount(initial.account);
     setEnvInput('');
     setEnvError(null);
+    autoIdRef.current = null;
+    autoModelRef.current = null;
   };
   useEffect(() => {
     if (aPieceWasOpen.current && !flow.open && flow.toast) resetForm();
@@ -313,7 +354,8 @@ function ProfileFormDialog({
     { value: '', label: '不使用订阅账号（使用环境变量或默认认证）' },
     ...accounts.map((a) => {
       const parts = [a.provider, a.status];
-      if (a.default_model) parts.push(a.default_model);
+      if (Array.isArray(a.models) && a.models.length > 0) parts.push(`${a.models.length} 个可选模型`);
+      else if (a.default_model) parts.push(a.default_model);
       const namePrefix = a.label ? `${a.label} · ${a.account_id}` : a.account_id;
       return { value: a.account_id, label: `${namePrefix}（${parts.join(' · ')}）` };
     }),
@@ -322,10 +364,34 @@ function ProfileFormDialog({
   const selectedAccount = accounts.find((a) => a.account_id === account) ?? null;
   const onSelectAccount = (nextId: string) => {
     setAccount(nextId);
-    if (mode === 'new' && !hasArchive && model.trim() === '' && nextId) {
+    if (mode === 'new' && nextId) {
+      if (id.trim() === '' || (autoIdRef.current !== null && id === autoIdRef.current)) {
+        const suggested = suggestProfileId(nextId);
+        if (suggested) {
+          setId(suggested);
+          autoIdRef.current = suggested;
+        }
+      }
       const found = accounts.find((a) => a.account_id === nextId);
-      if (found?.default_model) {
-        setModel(`${found.provider}/${found.default_model}`);
+      if (found) {
+        const runtimeProv = runtimeProviderOf(found.provider);
+        const suggestedModel = suggestAccountModel(found);
+        if (hasArchive) {
+          const exactHit = suggestedModel
+            ? archiveOptions.find((o) => o.value.toLowerCase() === suggestedModel.toLowerCase())
+            : undefined;
+          const providerHit = archiveOptions.find((o) => o.value.toLowerCase().startsWith(`${runtimeProv}/`));
+          const chosen = exactHit?.value ?? providerHit?.value ?? null;
+          if (chosen) {
+            setModel(chosen);
+            autoModelRef.current = chosen;
+          }
+        } else if (model.trim() === '' || (autoModelRef.current !== null && model === autoModelRef.current)) {
+          if (suggestedModel && validModel(suggestedModel)) {
+            setModel(suggestedModel);
+            autoModelRef.current = suggestedModel;
+          }
+        }
       }
     }
   };
@@ -368,11 +434,20 @@ function ProfileFormDialog({
         }
       >
         <div className="pf-form">
+          {mode === 'new' && (
+            <p className="pf-note">
+              新手提示：如果已在「凭据」页添加了 API Key 或账号，可以先选下方「订阅账号（可选）」，系统会自动填入名称与建议模型。
+            </p>
+          )}
           <TextField
             label="ID"
             value={id}
-            onChange={(e) => setId(e.target.value)}
+            onChange={(e) => {
+              autoIdRef.current = null;
+              setId(e.target.value);
+            }}
             readOnly={mode === 'edit'}
+            placeholder={mode === 'new' ? '例如：deepseek-main 或 qwen-coder' : undefined}
             mono
             error={id !== '' && !idValid ? ID_ERROR : undefined}
           />
@@ -381,7 +456,10 @@ function ProfileFormDialog({
             <Select
               label="模型"
               value={model}
-              onChange={(e) => setModel(e.target.value)}
+              onChange={(e) => {
+                autoModelRef.current = null;
+                setModel(e.target.value);
+              }}
               options={modelOutsideArchive ? [{ value: model, label: model }, ...archiveOptions] : archiveOptions}
               error={modelOutsideArchive ? QUIZS_MODEL_OUTSIDE : undefined}
             />
@@ -391,7 +469,10 @@ function ProfileFormDialog({
                 runtime={runtime}
                 adapter={runtimes.find((r) => r.id === runtime)?.adapter ?? ''}
                 model={model}
-                onChange={setModel}
+                onChange={(nextModel) => {
+                  autoModelRef.current = null;
+                  setModel(nextModel);
+                }}
                 help={MODEL_HELP}
                 error={MODEL_ERROR}
                 validModel={modelValid}
@@ -402,6 +483,7 @@ function ProfileFormDialog({
           <div className="pf-field">
             <span className="pf-field__label">thinking</span>
             <SegmentedControl aria-label="thinking" options={thinkingOptions} value={thinking} onChange={onThinkingChange} />
+            <p className="pf-note">思考强度越高推理越深入，但耗时与费用也会增加（日常推荐 medium 或 high）</p>
             {thinkingOutOfRange && <p className="pf-warn">{thinking} 不在这个档案允许的档位里</p>}
           </div>
           <Select
@@ -411,7 +493,13 @@ function ProfileFormDialog({
             options={accountOptions}
             help={
               selectedAccount
-                ? `提供方 ${selectedAccount.provider}${selectedAccount.base_url ? ` · 地址 ${selectedAccount.base_url}` : ''}${selectedAccount.default_model ? ` · 默认模型 ${selectedAccount.default_model}` : ''}`
+                ? `提供方 ${selectedAccount.provider}${selectedAccount.base_url ? ` · 地址 ${selectedAccount.base_url}` : ''}${
+                    selectedAccount.models && selectedAccount.models.length > 0
+                      ? ` · 可选模型 ${selectedAccount.models.length} 个`
+                      : selectedAccount.default_model
+                        ? ` · 模型 ${selectedAccount.default_model}`
+                        : ''
+                  }`
                 : '与凭据变量互补；留空则使用环境变量或运行时默认认证'
             }
           />

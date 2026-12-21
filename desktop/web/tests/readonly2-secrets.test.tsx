@@ -1,12 +1,18 @@
 // 凭据页视图自测（合同 D01）：四列、没有「值」列、用在哪里合并、来源四种取值、遮蔽占位、禁用录入、说明与来源小节。
-import { cleanup, render } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CircleXIcon } from '../src/icons';
 import { SecretsIcon } from '../src/icons/frame';
 import { SecretsView } from '../src/pages/readonly2/secrets-SecretsView';
+import { runSecretRemove } from '../src/pages/readonly2/secrets-entry';
+import { setLiveClientForTests, type LiveClient } from '../src/live/mode';
 import type { SecretsData } from '../src/api';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLiveClientForTests(undefined);
+  delete (window as unknown as { themisHost?: unknown }).themisHost;
+});
 
 const DATA: SecretsData = {
   secrets: [
@@ -128,5 +134,132 @@ describe('凭据页：说明、小节与视图结构', () => {
       expect(id).toBeTruthy();
       expect(document.getElementById(id as string)?.tagName).toBe('H2');
     }
+  });
+});
+
+async function settleSecrets() {
+  await act(async () => {
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  });
+}
+
+describe('runSecretRemove：删除已录入凭据变量（R2）', () => {
+  it('未接入服务连接时返回 error', async () => {
+    setLiveClientForTests(undefined);
+    expect(await runSecretRemove('OPENAI_API_KEY')).toEqual({
+      kind: 'error',
+      message: '没有可用的服务连接',
+    });
+  });
+
+  it('按存储来源映射移除结果，并在 failed / error / abort 时保持边界', async () => {
+    const calls: Array<{ path: string; body: unknown; timeout?: number }> = [];
+    let nextReply: { status: number; body: unknown } | Error = {
+      status: 200,
+      body: { ok: true, exit_code: 0, data: { name: 'A B', removed_from: ['windows-credential-manager'] }, output: [], messages: [], command: [], elapsed_ms: 1 },
+    };
+    setLiveClientForTests({
+      get: async () => { throw new Error('unused'); },
+      post: async () => { throw new Error('unused'); },
+      getRaw: async () => { throw new Error('unused'); },
+      postRaw: async (path, body, timeout) => {
+        calls.push({ path, body, timeout });
+        if (nextReply instanceof Error) throw nextReply;
+        return nextReply as { status: number; body: never };
+      },
+    } as unknown as LiveClient);
+
+    expect(await runSecretRemove('A B')).toEqual({ kind: 'succeeded', message: '已从系统凭据库移除' });
+    expect(calls[0]).toEqual({ path: '/api/v1/secrets/A%20B/remove', body: {}, timeout: 30 });
+
+    nextReply = {
+      status: 200,
+      body: { ok: true, exit_code: 0, data: { name: 'K_FILE', removed_from: ['file'] }, output: [], messages: [], command: [], elapsed_ms: 1 },
+    };
+    expect(await runSecretRemove('K_FILE')).toEqual({ kind: 'succeeded', message: '已从本机凭据文件移除' });
+
+    nextReply = {
+      status: 200,
+      body: { ok: true, exit_code: 0, data: { name: 'K_BOTH', removed_from: ['windows-credential-manager', 'file'] }, output: [], messages: [], command: [], elapsed_ms: 1 },
+    };
+    expect(await runSecretRemove('K_BOTH')).toEqual({ kind: 'succeeded', message: '已从系统凭据库与本机文件移除' });
+
+    nextReply = {
+      status: 200,
+      body: { ok: false, exit_code: 2, data: null, output: [], messages: ['删除出错'], command: [], elapsed_ms: 1 },
+    };
+    expect(await runSecretRemove('K_FAIL')).toEqual({ kind: 'failed', message: '删除出错' });
+
+    nextReply = {
+      status: 503,
+      body: { ok: false, exit_code: null, data: null, output: [], messages: ['队列繁忙'], command: [], elapsed_ms: 1 },
+    };
+    expect(await runSecretRemove('K_BUSY')).toEqual({ kind: 'error', message: '队列繁忙' });
+
+    nextReply = new Error('连接断开');
+    expect(await runSecretRemove('K_ERR')).toEqual({ kind: 'error', message: '连接断开' });
+
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const countBefore = calls.length;
+    let settled = false;
+    void runSecretRemove('K_ABORT', ctrl.signal).then(() => { settled = true; });
+    await settleSecrets();
+    expect(calls.length).toBe(countBefore);
+    expect(settled).toBe(false);
+  });
+});
+
+describe('SecretsView 实时模式：凭据变量删除按钮与确认流程（R2）', () => {
+  it('仅 credential_store/file 在实时+宿主环境下渲染「删除」，source=env/none/vault/遮蔽行不渲染', async () => {
+    const postRaw = vi.fn(async () => ({
+      status: 200,
+      body: { ok: true, exit_code: 0, data: { name: 'B_STORE', removed_from: ['windows-credential-manager'] }, output: [], messages: [], command: [], elapsed_ms: 1 },
+    }));
+    setLiveClientForTests({
+      get: async () => { throw new Error('unused'); },
+      post: async () => { throw new Error('unused'); },
+      getRaw: async () => { throw new Error('unused'); },
+      postRaw: postRaw as unknown as LiveClient['postRaw'],
+    });
+    (window as unknown as { themisHost?: unknown }).themisHost = {
+      openSecretWindow: vi.fn(async () => ({ ok: true })),
+    };
+    const reload = vi.fn(async () => {});
+
+    const { container } = render(<SecretsView data={DATA} reload={reload} />);
+    const rows = Array.from(container.querySelectorAll('table[aria-label="凭据变量"] tbody tr'));
+    const hasDeleteBtn = (name: string) =>
+      Array.from(cells(rowByName(rows, name))[3].querySelectorAll('button')).some((b) => text(b) === '删除');
+
+    expect(hasDeleteBtn('B_STORE')).toBe(true);
+    expect(hasDeleteBtn('C_FILE')).toBe(true);
+    expect(hasDeleteBtn('A_ENV')).toBe(false);
+    expect(hasDeleteBtn('D_NONE')).toBe(false);
+    expect(hasDeleteBtn('E_VAULT')).toBe(false);
+    expect(hasDeleteBtn('（疑似凭据的键名）')).toBe(false);
+
+    // 点 B_STORE 删除按钮 -> 二次确认弹窗 -> 点取消不发请求
+    const bDeleteBtn = Array.from(cells(rowByName(rows, 'B_STORE'))[3].querySelectorAll('button')).find((b) => text(b) === '删除')!;
+    fireEvent.click(bDeleteBtn);
+    await settleSecrets();
+    const dlg1 = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dlg1).not.toBeNull();
+    expect(text(dlg1)).toContain('删除凭据变量 B_STORE？');
+    expect(text(dlg1)).toContain('系统凭据库');
+    fireEvent.click(Array.from(dlg1.querySelectorAll('button')).find((b) => text(b) === '取消')!);
+    await settleSecrets();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(postRaw).not.toHaveBeenCalled();
+
+    // 再次点击删除并确认删除 -> 调用 /api/v1/secrets/B_STORE/remove 并触发 reload
+    fireEvent.click(bDeleteBtn);
+    await settleSecrets();
+    const dlg2 = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(Array.from(dlg2.querySelectorAll('button')).find((b) => text(b) === '确认删除')!);
+    await settleSecrets();
+    expect(postRaw).toHaveBeenCalledWith('/api/v1/secrets/B_STORE/remove', {}, 30);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(text(cells(rowByName(rows, 'B_STORE'))[3])).toContain('已从系统凭据库移除');
   });
 });

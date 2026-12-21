@@ -35,6 +35,8 @@ vi.mock('../src/api', async (importOriginal) => {
 
 const { TaskListView } = await import('../src/pages/tasks/TaskListView');
 const { default: TasksPage } = await import('../src/pages/TasksPage');
+const { default: SecretsPage } = await import('../src/pages/SecretsPage');
+const { resetMockProfileBindingsForTests } = await import('../src/api');
 const { IntegratePreviewAction } = await import('../src/writes/IntegratePreviewAction');
 const { RoleMatcherModal } = await import('../src/pages/RoleMatcherModal');
 const { NewProfileAction } = await import('../src/writes/ProfileForm');
@@ -73,6 +75,7 @@ beforeEach(() => {
   window.location.hash = '';
   setLiveClientForTests(undefined);
   resetIntegrateStoreForTests();
+  resetMockProfileBindingsForTests();
   Object.keys(hoisted.overrides).forEach((k) => delete hoisted.overrides[k]);
   Object.values(hoisted.spies).forEach((s) => s.mockClear());
 });
@@ -81,6 +84,7 @@ afterEach(() => {
   cleanup();
   setLiveClientForTests(undefined);
   resetIntegrateStoreForTests();
+  resetMockProfileBindingsForTests();
   window.location.hash = '';
   vi.useRealTimers();
 });
@@ -469,5 +473,245 @@ describe('M3 UI Usability Regression', () => {
 
     const writeFlowCss = readCss('writes/write-flow.css');
     expect(writeFlowCss).toContain('overflow-wrap: anywhere;');
+  });
+
+  it('SecretsPage: 两步式添加向导（第1步选供应商 → 第2步配密钥）、默认折叠 <details>、支持通义千问等国产预设搜索与自定义中转自动展开 (R3/R4)', async () => {
+    render(<SecretsPage />);
+    await settle();
+
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dlg = screen.getByRole('dialog');
+
+    // 第 1 步仅展示供应商选择，不混杂密钥输入和高级设置
+    expect(dlg.querySelector('[data-wizard-step="1"]')).not.toBeNull();
+    expect(textOf(dlg.querySelector('.tt-dialog__title'))).toContain('第 1 步：选择供应商');
+    expect(dlg.querySelector('details.tt-accounts__advanced')).toBeNull();
+
+    // 切换国产预设 Tab，验证主流国产平台齐备
+    fireEvent.click(findButton(dlg, '国产模型 / Coding Plan'));
+    for (const presetId of [
+      'aliyun-bailian',
+      'aliyun-bailian-coding',
+      'zhipu-open',
+      'volcengine-ark',
+      'moonshot-kimi',
+      'tencent-hunyuan',
+      'iflytek-spark',
+      'baidu-qianfan',
+      'baichuan',
+      'lingyi-yi',
+      'modelscope',
+    ]) {
+      expect(dlg.querySelector(`[data-preset-id="${presetId}"]`), `缺少预设 ${presetId}`).not.toBeNull();
+    }
+
+    // 搜索「通义千问」并选中阿里云百炼预设 -> 自动进入第 2 步
+    fireEvent.click(findButton(dlg, '全部预设'));
+    const search = dlg.querySelector('input[aria-label="搜索供应商预设"]') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: '通义千问' } });
+    const qwenPreset = dlg.querySelector('[data-preset-id="aliyun-bailian"]') as HTMLButtonElement;
+    expect(qwenPreset).not.toBeNull();
+    fireEvent.click(qwenPreset);
+
+    expect(dlg.querySelector('[data-wizard-step="2"]')).not.toBeNull();
+    expect(textOf(dlg.querySelector('.tt-dialog__title'))).toContain('第 2 步：配置密钥');
+    expect(textOf(dlg)).toContain('已自动填入「通义千问 / 阿里云百炼 DashScope (Qwen)」的接口地址，填写下方 API Key 保存后即可在「角色与模型」里选用模型。');
+    const advDetails = dlg.querySelector('details.tt-accounts__advanced') as HTMLDetailsElement;
+    expect(advDetails).not.toBeNull();
+    expect(advDetails.open).toBe(false);
+    expect((controlByLabel(dlg, '显示名称（可选）') as HTMLInputElement).value).toBe('通义千问 / 阿里云百炼 DashScope (Qwen)');
+    // 凭据表单不再强制单一「默认模型」，改为 CC Switch 可选模型快捷添加与手动新增
+    expect(textOf(dlg)).not.toContain('默认模型（可选）');
+    expect(controlByLabel(dlg, '新增可选模型（读取不到接口模型时手动添加）')).toBeTruthy();
+    expect(findButton(dlg, '+ qwen3-max')).toBeTruthy();
+
+    // 点选快捷模型加入可选列表，再次点击可取消
+    fireEvent.click(findButton(dlg, '+ qwen3-max'));
+    expect(dlg.querySelector('[data-custom-model="qwen3-max"]')).not.toBeNull();
+    expect(findButton(dlg, '✓ qwen3-max')).toBeTruthy();
+
+    // 点击「上一步」返回第 1 步，且允许重新点击「下一步：配置密钥」或改选自定义 OpenAI 中转
+    fireEvent.click(findButton(dlg, '上一步'));
+    expect(dlg.querySelector('[data-wizard-step="1"]')).not.toBeNull();
+    expect(findButton(dlg, '下一步：配置密钥')).toBeTruthy();
+
+    // 选择自定义 OpenAI 中转（空 baseUrl）时进入第 2 步并自动展开 <details>
+    const searchAgain = dlg.querySelector('input[aria-label="搜索供应商预设"]') as HTMLInputElement;
+    fireEvent.change(searchAgain, { target: { value: '' } });
+    fireEvent.click(dlg.querySelector('[data-preset-id="custom-openai"]') as HTMLButtonElement);
+    expect(dlg.querySelector('[data-wizard-step="2"]')).not.toBeNull();
+    const advAfterCustom = dlg.querySelector('details.tt-accounts__advanced') as HTMLDetailsElement;
+    expect(advAfterCustom.open).toBe(true);
+  });
+
+  it('AccountsSection: 凭据添加即完成（无「待启用/一键启用」），配置角色后显示「角色 → 对应模型」并支持串行解绑删除 (R2/R5)', async () => {
+    let store: AccountSummaryLike[] = [];
+    let boundAcct: string | null = null;
+    let roleConfigured = false;
+    type AccountSummaryLike = {
+      account_id: string;
+      provider: string;
+      auth_mode: 'api_key';
+      status: 'active';
+      label?: string | null;
+      models?: string[] | null;
+      has_secret: boolean;
+      has_refresh_token: boolean;
+    };
+
+    hoisted.overrides['listSecrets'] = async () => ({
+      ok: true, exit_code: 0, data: { secrets: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getQuizsLive'] = async () => ({
+      ok: true, exit_code: 0, data: { live: [] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['listAccounts'] = async () => ({
+      ok: true, exit_code: 0, data: { config_home: '/mock', accounts: [...store] }, output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getProfiles'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: {
+        profiles: [
+          {
+            id: 'ds-coder',
+            runtime: 'quizs',
+            adapter: 'quizs',
+            provider: 'deepseek',
+            model: 'deepseek-chat',
+            options: { thinking: 'high' },
+            credential_env: [],
+            ...(boundAcct ? { account: boundAcct } : {}),
+          },
+        ],
+      },
+      output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getRoles'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: {
+        roles: roleConfigured
+          ? [
+              {
+                role: 'execution',
+                binding: { mode: 'headless', profile: 'ds-coder' },
+                profile: 'ds-coder',
+              },
+            ]
+          : [],
+      },
+      output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['getHubRoles'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: {
+        posts: roleConfigured ? [{ post: 'coordinator', profile: 'ds-coder', source: 'config' }] : [],
+      },
+      output: [], messages: [], command: [], elapsed_ms: 1,
+    });
+    hoisted.overrides['loginAccount'] = async (raw: unknown) => {
+      const args = raw as { provider: string; account_id: string; label?: string; models?: string[] };
+      const next: AccountSummaryLike = {
+        account_id: args.account_id,
+        provider: args.provider,
+        auth_mode: 'api_key',
+        status: 'active',
+        label: args.label ?? null,
+        models: args.models ?? null,
+        has_secret: true,
+        has_refresh_token: false,
+      };
+      store = [...store.filter((a) => a.account_id !== args.account_id), next];
+      return { status: 200, body: { ok: true, exit_code: 0, data: { account: next }, output: [], messages: [], command: [], elapsed_ms: 1 } };
+    };
+    hoisted.overrides['preview'] = async (_action: unknown, rawArgs: unknown) => {
+      const args = rawArgs as { profile: string; account?: string };
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          exit_code: 0,
+          data: {
+            confirmation: `confirm-${args.account ? 'bind' : 'unbind'}`,
+            command: ['config', 'profile', 'edit', args.profile],
+            warnings: [],
+            binding_changes: [],
+            hub_changes: [],
+            running_turns: [],
+            running_attempts: [],
+            notes: [],
+            needs_yes: false,
+          },
+          output: [], messages: [], command: [], elapsed_ms: 1,
+        },
+      };
+    };
+    hoisted.overrides['bindProfileAccount'] = async (_profId: unknown, acctId: unknown) => {
+      boundAcct = String(acctId) || null;
+      return { status: 200, body: { ok: true, exit_code: 0, data: null, output: [], messages: [], command: [], elapsed_ms: 1 } };
+    };
+    hoisted.overrides['logoutAccount'] = async (rawId: unknown) => {
+      const id = String(rawId);
+      store = store.filter((a) => a.account_id !== id);
+      return { status: 200, body: { ok: true, exit_code: 0, data: { account_id: id, removed_record: true, removed_secret: true }, output: [], messages: [], command: [], elapsed_ms: 1 } };
+    };
+
+    render(<SecretsPage />);
+    await settle();
+
+    // 0 凭据、0 角色绑定时，不渲染未配置凭据的裸 Profile 列表
+    expect(textOf(document.body)).not.toContain('ds-coder');
+    expect(textOf(document.body)).not.toContain('已有模型与凭据状态');
+
+    // 新增 DeepSeek 凭据（无需填默认模型，添加即完成）
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dlg = screen.getByRole('dialog');
+    fireEvent.click(dlg.querySelector('[data-preset-id="deepseek-api"]') as HTMLButtonElement);
+    fireEvent.change(controlByLabel(dlg, 'API Key'), { target: { value: 'sk-deepseek-novice-123456' } });
+    fireEvent.click(findButton(dlg, '保存 API Key'));
+    await settle();
+
+    // 不再出现「未绑定」「待启用（尚未关联到模型）」「一键启用」等冗余状态
+    expect(textOf(document.body)).not.toContain('未绑定');
+    expect(textOf(document.body)).not.toContain('待启用');
+    expect(textOf(document.body)).not.toContain('一键启用');
+    const acctRow = document.querySelector('[data-account-id="deepseek-api-default"]') as HTMLElement;
+    expect(acctRow).not.toBeNull();
+    expect(textOf(document.body)).toContain('当前还没有为角色分配模型');
+
+    // 模拟用户在「角色与模型」中完成角色配置后刷新 -> 显示「角色 → 对应模型」
+    boundAcct = 'deepseek-api-default';
+    roleConfigured = true;
+    fireEvent.click(findButton(document, '刷新账号'));
+    await settle();
+
+    expect(textOf(document.body)).toContain('角色与已配置模型（2 项）');
+    const execBinding = document.querySelector('[data-role-binding="role:execution"]') as HTMLElement;
+    const coordBinding = document.querySelector('[data-role-binding="hub:coordinator"]') as HTMLElement;
+    expect(execBinding).not.toBeNull();
+    expect(textOf(execBinding)).toContain('执行端');
+    expect(textOf(execBinding)).toContain('deepseek/deepseek-chat');
+    expect(coordBinding).not.toBeNull();
+    expect(textOf(coordBinding)).toContain('协调人');
+    expect(textOf(coordBinding)).toContain('deepseek/deepseek-chat');
+    expect(textOf(document.querySelector('[data-account-id="deepseek-api-default"]'))).toContain('已用于 执行端、协调人');
+
+    // 点击「删除」-> 确认框列出关联模型并默认勾选解除绑定 -> 串行解绑并删除
+    fireEvent.click(findButton(document.querySelector('[data-account-id="deepseek-api-default"]')!, '删除'));
+    await settle();
+    const delDlg = screen.getByRole('dialog');
+    expect(textOf(delDlg)).toContain('ds-coder');
+    expect(delDlg.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(findButton(delDlg, '确认删除'));
+    await settle();
+
+    expect(hoisted.spies['bindProfileAccount']).toHaveBeenLastCalledWith('ds-coder', '', 'confirm-unbind');
+    expect(hoisted.spies['logoutAccount']).toHaveBeenCalledWith('deepseek-api-default');
+    expect(document.querySelector('[data-account-id="deepseek-api-default"]')).toBeNull();
+    expect(document.querySelector('[data-role-binding="role:execution"]')).toBeNull();
   });
 });

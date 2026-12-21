@@ -276,7 +276,7 @@ export function TaskListView({
                 ))}
               <CopyNote result={copy} />
             </div>
-            <p className="tasks-list__foot">费用为空时显示「未知」；越界大于 0 时标红。</p>
+            <p className="tasks-list__foot">点击表格任意一行可查看该次执行（attempt）的完整日志、修改补丁与门禁检查详情；费用为空时显示「未知」，越界大于 0 时标红。</p>
           </section>
         )}
       </div>

@@ -100,6 +100,9 @@ export function HubLettersDrawer({ task, title, load }: { task: string; title: s
 
   return (
     <div className="hub-letters" data-drawer="hub-letters">
+      <p className="hub-letters__guide">
+        这里按时间从新到旧记录各 AI 岗位之间的工作交接信件；每封默认显示第一行摘要，点「展开」可阅读全文。
+      </p>
       {state.kind === 'loading' && <p className="hub-letters__hint">正在读取…</p>}
       {state.kind === 'error' && (
         <div className="hub-letters__error">

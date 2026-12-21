@@ -1495,7 +1495,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
   }
   const [
     { isApiWireFormat, listAccountProviders, listProviderPresets, resolveAccountProvider },
-    { AccountStore },
+    { AccountStore, normalizeAccountModels },
     { readHiddenSecret },
     { fetchAccountUsage, loginAccount, logoutAccount, refreshAccount, updateAccount },
     { SecretGuard },
@@ -1542,6 +1542,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           "base-url": { type: "string" },
           "api-format": { type: "string" },
           model: { type: "string" },
+          models: { type: "string" },
           notes: { type: "string" },
           "website-url": { type: "string" },
           code: { type: "string" },
@@ -1591,6 +1592,11 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           throw new CliUsageError(`--api-format 无效：${rawApiFormat}`);
         }
         const defaultModel = strOpt(p, "model") ?? undefined;
+        const rawModelsOpt = strOpt(p, "models");
+        const modelsList =
+          rawModelsOpt !== null && rawModelsOpt.trim().length > 0
+            ? normalizeAccountModels(rawModelsOpt.split(/[\n,，;；]+/))
+            : undefined;
         const notes = strOpt(p, "notes") ?? undefined;
         const websiteUrl = strOpt(p, "website-url") ?? undefined;
         const asJson = boolOpt(p, "json");
@@ -1605,6 +1611,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           ...(baseUrl !== undefined ? { baseUrl } : {}),
           ...(rawApiFormat !== undefined ? { apiFormat: rawApiFormat } : {}),
           ...(defaultModel !== undefined ? { defaultModel } : {}),
+          ...(modelsList !== undefined && modelsList.length > 0 ? { models: modelsList } : {}),
           ...(notes !== undefined ? { notes } : {}),
           ...(websiteUrl !== undefined ? { websiteUrl } : {}),
           noBrowser,
@@ -1641,6 +1648,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           "base-url": { type: "string" },
           "api-format": { type: "string" },
           model: { type: "string" },
+          models: { type: "string" },
           notes: { type: "string" },
           "website-url": { type: "string" },
           "api-key": { type: "string" },
@@ -1653,6 +1661,13 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
         if (rawApiFormat !== null && rawApiFormat !== "" && !isApiWireFormat(rawApiFormat)) {
           throw new CliUsageError(`--api-format 无效：${rawApiFormat}`);
         }
+        const rawUpdateModels = strOpt(p, "models");
+        const updateModels =
+          rawUpdateModels === null
+            ? undefined
+            : rawUpdateModels.trim() === ""
+              ? null
+              : normalizeAccountModels(rawUpdateModels.split(/[\n,，;；]+/));
         const explicitApiKey = strOpt(p, "api-key") ?? undefined;
         const explicitToken = strOpt(p, "token") ?? undefined;
         if (explicitApiKey) secrets.register(explicitApiKey);
@@ -1663,6 +1678,7 @@ async function routeAuth(rest: readonly string[], out: PyOut): Promise<number> {
           ...(strOpt(p, "base-url") !== null ? { baseUrl: strOpt(p, "base-url")! } : {}),
           ...(rawApiFormat !== null ? { apiFormat: rawApiFormat === "" ? null : rawApiFormat } : {}),
           ...(strOpt(p, "model") !== null ? { defaultModel: strOpt(p, "model")! } : {}),
+          ...(updateModels !== undefined ? { models: updateModels } : {}),
           ...(strOpt(p, "notes") !== null ? { notes: strOpt(p, "notes")! } : {}),
           ...(strOpt(p, "website-url") !== null ? { websiteUrl: strOpt(p, "website-url")! } : {}),
           ...(explicitApiKey !== undefined ? { apiKey: explicitApiKey } : {}),

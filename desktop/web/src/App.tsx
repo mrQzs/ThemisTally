@@ -60,6 +60,8 @@ export default function App() {
   const [appearance, setAppearance] = useState<Appearance>(initialAppearance);
   const { theme, density, source } = appearance;
   const { shellWindow, navigateShell, standaloneSettings } = useShellWindowRoute();
+  const lastShellPageRef = useRef<'first-run' | 'service-status' | null>(null);
+  if (shellWindow) lastShellPageRef.current = shellWindow.page;
 
   const setTheme = (pref: ThemePref): void => {
     setAppearance((cur) => (cur.theme === pref ? cur : { ...cur, theme: pref }));
@@ -118,7 +120,10 @@ export default function App() {
       {shellWindow ? (
         <ShellWindow route={shellWindow} navigate={navigateShell} />
       ) : standaloneSettings ? (
-        <StandaloneShellSettings />
+        <StandaloneShellSettings
+          returnPath={lastShellPageRef.current ? `/${lastShellPageRef.current}` : null}
+          onBack={lastShellPageRef.current ? () => navigateShell(`/${lastShellPageRef.current}`) : undefined}
+        />
       ) : (
         <ServiceApp theme={theme} changeTheme={changeTheme} />
       )}
@@ -126,7 +131,7 @@ export default function App() {
   );
 }
 
-function StandaloneShellSettings() {
+function StandaloneShellSettings({ returnPath, onBack }: { returnPath: string | null; onBack?: () => void }) {
   useEffect(() => {
     document.title = '设置 · Themis Tally';
   }, []);
@@ -136,6 +141,11 @@ function StandaloneShellSettings() {
       <header className="tt-shell-bar">
         <Logo />
         <span className="tt-shell-product">Themis Tally · 设置</span>
+        {returnPath && onBack && (
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            返回
+          </Button>
+        )}
       </header>
       <main className="tt-shell-main tt-shell-main--settings tt-content">
         <SettingsPage />
@@ -274,10 +284,10 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
     if (route.pageId === 'showcase') return <ShowcasePage />;
     if (isGlobalMode && (route.pageId === 'tasks' || route.pageId === 'hub')) {
       return (
-        <section className="tt-global-gate" aria-label="需要绑定仓库">
+        <section className="tt-global-gate" aria-label="需要先选择项目仓库">
           <h2>当前处于全局配置模式</h2>
           <p className="tt-global-gate__desc">
-            任务执行与七端 Hub 需要先绑定一个 Git 仓库。您可以继续在「角色与模型」「凭据与账号」中配置订阅账号、Profile 和角色匹配，或立即绑定仓库并应用当前全局配置。
+            任务执行与多端协同需要先选择一个本地 Git 项目仓库。你可以先在「凭据」里添加 AI 平台密钥、在「角色与模型」里配好模型组合，或点击下方按钮立即接入仓库并套用当前本机设置。
           </p>
           <div className="tt-global-gate__actions">
             <Button variant="primary" size="md" disabled={bindBusy} onClick={onBindRepoFromGlobal}>
@@ -304,7 +314,7 @@ function ServiceApp({ theme, changeTheme }: ServiceAppProps) {
         {isGlobalMode && (
           <div className="tt-global-banner" role="region" aria-label="全局配置模式提示">
             <span className="tt-global-banner__text">
-              全局配置模式（未绑定仓库）· 账号、模型 Profile 与角色配置将保存至用户全局目录
+              当前为全局配置模式（暂未选择项目仓库）：账号与模型设置会保存在本机，接入仓库后可一键套用
             </span>
             <div className="tt-global-banner__actions">
               {bindNotice && <span className="tt-global-banner__notice">{bindNotice}</span>}

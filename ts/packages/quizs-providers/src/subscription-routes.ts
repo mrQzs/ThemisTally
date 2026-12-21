@@ -214,7 +214,7 @@ export const SUBSCRIPTION_ROUTES: Readonly<Record<SubscriptionProviderId, Subscr
     endpoint: 'https://open.bigmodel.cn/api/coding/paas/v4/chat/completions',
     protocol: 'openai.chat.v1',
     concurrencyScope: 'glm-api:account-authority',
-    defaultModels: Object.freeze(['glm-5.4']),
+    defaultModels: Object.freeze(['glm-5.4', 'glm-4.7']),
     thinking: Object.freeze(['off', 'high'] as const),
     contextLimitTokens: 128_000,
     outputLimitTokens: 64_000,
@@ -384,13 +384,25 @@ export function subscriptionRouteByEndpoint(endpoint: string): SubscriptionRoute
   return undefined;
 }
 
+const KNOWN_MODEL_PREFIX_RE =
+  /^(?:claude-|gpt-|codex|o[134]|gemini-|qwen|qwq-|deepseek-|step-|minimax-|glm-|doubao-|kimi-|moonshot-|hunyuan-|ernie-|baichuan|yi-|spark|generalv|4\.0ultra|pro-128k)/i;
+
+const KNOWN_CATALOG_PREFIX_RE = /^(?:qwen|deepseek-ai|deepseek|anthropic|openai|google)\/\S+$/i;
+
 export function isKnownSubscriptionModel(model: string): boolean {
   const trimmed = model.trim();
   if (!trimmed) return false;
   for (const route of Object.values(SUBSCRIPTION_ROUTES)) {
     if (route.defaultModels.includes(trimmed)) return true;
   }
-  return /^(?:claude-|gpt-|codex|o[134]|gemini-|qwen|deepseek-|step-|minimax-|glm-)/i.test(trimmed);
+  if (KNOWN_MODEL_PREFIX_RE.test(trimmed)) return true;
+  if (KNOWN_CATALOG_PREFIX_RE.test(trimmed)) return true;
+  const slashIdx = trimmed.indexOf('/');
+  if (slashIdx > 0) {
+    const leaf = trimmed.slice(slashIdx + 1).trim();
+    if (leaf.length > 0 && KNOWN_MODEL_PREFIX_RE.test(leaf)) return true;
+  }
+  return false;
 }
 
 export function normalizeQwenResourceEndpoint(resourceUrl: string): string {

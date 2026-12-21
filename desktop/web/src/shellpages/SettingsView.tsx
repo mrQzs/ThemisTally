@@ -53,17 +53,21 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
   // 仓库
   const onAddRepo = () =>
     run('add-repo', async () => {
-      const r = await shell.pickRepo();
-      if (r.kind === 'saved') {
-        setState(r.state);
-        clearBanner('repos');
-      } else if (r.kind === 'rejected') {
-        setBannerFor(
-          'repos',
-          r.problem === 'no-agent'
-            ? `这个仓库还没有接入 Themis Tally。再次点击“添加仓库…”选中该目录可一键自动接入，或在终端里运行 themis install "${r.path}" 接入。`
-            : '这个文件夹不是 Git 仓库。',
-        );
+      try {
+        const r = await shell.pickRepo();
+        if (r.kind === 'saved') {
+          setState(r.state);
+          clearBanner('repos');
+        } else if (r.kind === 'rejected') {
+          setBannerFor(
+            'repos',
+            r.problem === 'no-agent'
+              ? `这个仓库还没有接入 Themis Tally。再次点击“添加仓库…”选中该目录可一键自动接入，或在终端里运行 themis install "${r.path}" 接入。`
+              : '这个文件夹不是 Git 仓库。',
+          );
+        }
+      } catch (e) {
+        setBannerFor('repos', `没能保存：${reasonOf(e)}`);
       }
     });
   const onRemoveRepo = (id: string) =>
@@ -79,12 +83,16 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
   // 运行环境
   const onChangePython = () =>
     run('change-python', async () => {
-      const r = await shell.pickPython();
-      if (r.kind === 'saved') {
-        setState(r.state);
-        clearBanner('runtime');
-      } else if (r.kind === 'rejected') {
-        setBannerFor('runtime', `没能保存：所选运行时不能用：${r.path}`);
+      try {
+        const r = await shell.pickPython();
+        if (r.kind === 'saved') {
+          setState(r.state);
+          clearBanner('runtime');
+        } else if (r.kind === 'rejected') {
+          setBannerFor('runtime', `没能保存：所选运行时不能用：${r.path}`);
+        }
+      } catch (e) {
+        setBannerFor('runtime', `没能保存：${reasonOf(e)}`);
       }
     });
   const onResetPython = () =>
@@ -98,12 +106,16 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
     });
   const onChangeKit = () =>
     run('change-kit', async () => {
-      const r = await shell.pickKit();
-      if (r.kind === 'saved') {
-        setState(r.state);
-        clearBanner('runtime');
-      } else if (r.kind === 'rejected') {
-        setBannerFor('runtime', `没能保存：所选目录里的 Themis 内核不能用：${r.path}`);
+      try {
+        const r = await shell.pickKit();
+        if (r.kind === 'saved') {
+          setState(r.state);
+          clearBanner('runtime');
+        } else if (r.kind === 'rejected') {
+          setBannerFor('runtime', `没能保存：所选目录里的 Themis 内核不能用：${r.path}`);
+        }
+      } catch (e) {
+        setBannerFor('runtime', `没能保存：${reasonOf(e)}`);
       }
     });
   const onResetKit = () =>
@@ -119,10 +131,14 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
   // 规划端用量
   const onChooseDir = () =>
     run('choose-dir', async () => {
-      const r = await shell.pickTranscriptDir();
-      if (r.kind === 'saved') {
-        setState(r.state);
-        clearBanner('usage');
+      try {
+        const r = await shell.pickTranscriptDir();
+        if (r.kind === 'saved') {
+          setState(r.state);
+          clearBanner('usage');
+        }
+      } catch (e) {
+        setBannerFor('usage', `没能保存：${reasonOf(e)}`);
       }
     });
   const onRemoveDir = (id: string) =>
@@ -140,7 +156,10 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
     setTheme(value as ThemePref);
     shell
       .saveSettings({ theme: value as ShellState['settings']['theme'] })
-      .then(() => clearBanner('appearance'))
+      .then((next) => {
+        if (next) setState(next);
+        clearBanner('appearance');
+      })
       .catch((e) => setBannerFor('appearance', `主题已切换，但没能保存：${reasonOf(e)}`));
   };
   const onDensity = (value: string) =>
@@ -165,8 +184,9 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
     setExtOpen(false);
   };
 
-  const { settings, currentRepoCheck, python, kit, app } = state;
+  const { settings, python, kit, app, service } = state;
   const currentRepo = settings.currentRepo;
+  const isGlobalRunning = service.kind === 'running' && service.repo === '__global__';
   const now = Date.now();
 
   const pythonCaption =
@@ -218,31 +238,37 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
                     <td>
                       <span className="tt-st__mono">{repo.name}</span>
                       {repo.id === currentRepo && (
-                        <Tag tone="brand" className="tt-st__cur">
-                          当前
+                        <Tag tone={isGlobalRunning ? 'neutral' : 'brand'} className="tt-st__cur">
+                          {isGlobalRunning ? '下次启动默认' : '当前'}
                         </Tag>
                       )}
                     </td>
                     <td className="tt-st__mono tt-st__path">{repo.path}</td>
                     <td
                       className="tt-st__opened"
-                      title={repo.id === currentRepo || !repo.lastOpened ? undefined : openedTitle(repo.lastOpened)}
+                      title={
+                        (!isGlobalRunning && repo.id === currentRepo) || !repo.lastOpened
+                          ? undefined
+                          : openedTitle(repo.lastOpened)
+                      }
                     >
-                      {repo.id === currentRepo ? '现在' : relTime(repo.lastOpened, now)}
+                      {!isGlobalRunning && repo.id === currentRepo ? '现在' : relTime(repo.lastOpened, now)}
                     </td>
                     <td className="tt-st__act">
-                      {repo.id === currentRepo ? (
-                        <DisabledAction label="从列表移除" reason="不能移除当前打开的仓库" variant="ghost" size="sm" />
-                      ) : (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          loading={busy === `remove-repo:${repo.id}`}
-                          onClick={() => onRemoveRepo(repo.id)}
-                        >
-                          从列表移除
-                        </Button>
-                      )}
+                      <span className="tt-st__act-wrap">
+                        {repo.id === currentRepo ? (
+                          <DisabledAction label="从列表移除" reason="不能移除当前打开的仓库" variant="ghost" size="sm" />
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            loading={busy === `remove-repo:${repo.id}`}
+                            onClick={() => onRemoveRepo(repo.id)}
+                          >
+                            从列表移除
+                          </Button>
+                        )}
+                      </span>
                     </td>
                   </tr>
                 ))
@@ -250,7 +276,11 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
             </tbody>
           </table>
         </div>
-        <p className="tt-st__group-note">“从列表移除”只从应用里移除，不动仓库。</p>
+        <p className="tt-st__group-note">
+          {isGlobalRunning
+            ? '当前运行在全局配置模式；管理常用本地 Git 仓库后，可在窗口顶部仓库下拉菜单里随时切换进入。'
+            : '管理常用的本地 Git 项目仓库；“从列表移除”只从应用清单里隐藏，不会删除硬盘上的任何文件。'}
+        </p>
       </section>
 
       {/* 运行环境 */}
@@ -297,7 +327,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
             ]}
           />
         </div>
-        <p className="tt-st__group-note">改了运行时、Themis 内核或会话记录目录，保存后外壳会重启本机服务。</p>
+        <p className="tt-st__group-note">软件通常会自动检测本机运行时与 Themis 内核；改动运行时、内核或会话记录目录后，保存将在下次启动服务或切换仓库时生效。</p>
       </section>
 
       {/* 规划端用量 */}
@@ -325,7 +355,7 @@ export function SettingsView({ data, shell }: SettingsViewProps) {
           </Button>
         </div>
         <p className="tt-st__group-note">
-          只读用量字段，不读对话内容。设置后在“日志与用量 › 用量”里按模型列出，分主线与子代理。保存后重启服务生效。
+          可选功能：指定规划端会话记录目录后，可在「日志与用量 › 用量」里按模型统计消耗（只读用量字段，不读对话内容）。保存后重启服务生效。
         </p>
       </section>
 

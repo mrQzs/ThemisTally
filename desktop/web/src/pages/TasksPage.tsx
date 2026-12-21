@@ -157,7 +157,7 @@ export default function TasksPage() {
       <PageFrame<AttemptDetailData>
         key="detail"
         title={title}
-        description="attempt 的证据只读；下一步要回规划端会话。"
+        description="这里展示该次执行尝试（attempt）的只读过程、检查结果与修改补丁；如需继续验收或调整，请回到对话端。"
         load={loadDetail}
         isEmpty={isDetailEmpty}
         empty={{
@@ -182,10 +182,13 @@ export default function TasksPage() {
     <PageFrame<StatusData>
       key="list"
       title="任务"
-      description="每个任务由多个版本的合同组成，每个版本可以有多个 attempt"
+      description="查看每个任务的执行进展：每次 AI 自动执行称为一次 attempt（尝试），任务需通过合同与门禁检查才会进入集成"
       load={loadStatus}
       isEmpty={isStatusEmpty}
-      empty={{ title: '还没有 attempt', description: '可在「七端与信箱」新建主任务并启动 Hub 调度，或使用 themis CLI 派遣第一个任务' }}
+      empty={{
+        title: '还没有 attempt',
+        description: '还没有任务执行记录。建议先在「凭据」配好模型密钥，再到「七端与信箱」新建任务并启动调度。',
+      }}
     >
       {(rows) => (
         <TaskListLive rows={rows} view={view} patchAddress={patchAddress} navigate={navigate} />

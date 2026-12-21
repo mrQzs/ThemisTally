@@ -112,6 +112,9 @@ export function HubTurnsPanel({ task, load = getHubTurns }: { task: string; load
 
   return (
     <div className="hub-turns" data-drawer="hub-turns">
+      <p className="hub-turns__guide">
+        每一次 AI 岗位调用模型执行任务记为一个「回合」，可在此查看各阶段的耗时、Token 用量与费用明细。
+      </p>
       {state.kind === 'loading' && <p className="hub-turns__hint">正在读取…</p>}
       {state.kind === 'error' && (
         <div className="hub-turns__error">

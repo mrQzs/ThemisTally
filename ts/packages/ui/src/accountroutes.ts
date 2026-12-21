@@ -17,6 +17,7 @@ import {
 } from "@themis/quizs-auth/account-registry";
 import {
   AccountStore,
+  normalizeAccountModels,
   normalizeAccountNotes,
   normalizeDefaultModel,
   normalizeProviderBaseUrl,
@@ -70,6 +71,7 @@ export interface PkceSessionRecord {
   readonly base_url?: string | undefined;
   readonly api_format?: ApiWireFormat | undefined;
   readonly default_model?: string | undefined;
+  readonly models?: string[] | undefined;
   readonly notes?: string | undefined;
   readonly website_url?: string | undefined;
   readonly authorize_url: string;
@@ -176,6 +178,7 @@ export class PkceSessionTable {
           base_url?: string | undefined;
           api_format?: ApiWireFormat | undefined;
           default_model?: string | undefined;
+          models?: string[] | undefined;
           notes?: string | undefined;
           website_url?: string | undefined;
           driver: OAuthDriver;
@@ -189,6 +192,7 @@ export class PkceSessionTable {
           base_url?: string | undefined;
           api_format?: ApiWireFormat | undefined;
           default_model?: string | undefined;
+          models?: string[] | undefined;
           notes?: string | undefined;
           website_url?: string | undefined;
           driver: OAuthDriver;
@@ -214,6 +218,7 @@ export class PkceSessionTable {
             base_url: input.base_url,
             api_format: input.api_format,
             default_model: input.default_model,
+            models: input.models,
             notes: input.notes,
             website_url: input.website_url,
             authorize_url: input.device.verification_uri_complete ?? input.device.verification_uri,
@@ -234,6 +239,7 @@ export class PkceSessionTable {
             base_url: input.base_url,
             api_format: input.api_format,
             default_model: input.default_model,
+            models: input.models,
             notes: input.notes,
             website_url: input.website_url,
             authorize_url: input.loopback.authorize_url,
@@ -439,6 +445,7 @@ async function persistOAuthResult(
     baseUrl?: string | undefined;
     apiFormat?: ApiWireFormat | undefined;
     defaultModel?: string | undefined;
+    models?: readonly string[] | undefined;
     notes?: string | undefined;
     websiteUrl?: string | undefined;
     tokenResult: OAuthTokenResult;
@@ -453,6 +460,7 @@ async function persistOAuthResult(
     baseUrl,
     apiFormat,
     defaultModel,
+    models,
     notes,
     websiteUrl,
     tokenResult,
@@ -468,6 +476,13 @@ async function persistOAuthResult(
     const resolvedBaseUrl = baseUrl ?? existing?.base_url;
     const resolvedApiFormat = apiFormat ?? existing?.api_format;
     const resolvedDefaultModel = defaultModel ?? existing?.default_model;
+    const resolvedModels =
+      models !== undefined
+        ? (() => {
+            const list = normalizeAccountModels(models);
+            return list.length > 0 ? list : undefined;
+          })()
+        : existing?.models;
     const resolvedNotes = notes ?? existing?.notes;
     const resolvedWebsiteUrl = websiteUrl ?? existing?.website_url;
     const record: AccountRecord = {
@@ -485,6 +500,7 @@ async function persistOAuthResult(
       ...(resolvedBaseUrl ? { base_url: resolvedBaseUrl } : {}),
       ...(resolvedApiFormat ? { api_format: resolvedApiFormat } : {}),
       ...(resolvedDefaultModel ? { default_model: resolvedDefaultModel } : {}),
+      ...(resolvedModels && resolvedModels.length > 0 ? { models: resolvedModels } : {}),
       ...(resolvedNotes ? { notes: resolvedNotes } : {}),
       ...(resolvedWebsiteUrl ? { website_url: resolvedWebsiteUrl } : {}),
       created_at: existing?.created_at ?? nowIso,
@@ -561,6 +577,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           baseUrl: record.base_url,
           apiFormat: record.api_format,
           defaultModel: record.default_model,
+          models: record.models,
           notes: record.notes,
           websiteUrl: record.website_url,
           tokenResult,
@@ -659,6 +676,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         const baseUrlRaw = body["base_url"];
         const apiFormatRaw = body["api_format"];
         const defaultModelRaw = body["default_model"];
+        const modelsRaw = body["models"];
         const notesRaw = body["notes"];
         const websiteUrlRaw = body["website_url"];
         const noBrowserRaw = body["no_browser"];
@@ -694,6 +712,9 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (defaultModelRaw !== undefined && defaultModelRaw !== null && typeof defaultModelRaw !== "string") {
           return errorResponse(400, "default_model 必须是字符串");
         }
+        if (modelsRaw !== undefined && modelsRaw !== null && (!Array.isArray(modelsRaw) || modelsRaw.some((m) => typeof m !== "string"))) {
+          return errorResponse(400, "models 必须是字符串数组");
+        }
         if (notesRaw !== undefined && notesRaw !== null && typeof notesRaw !== "string") {
           return errorResponse(400, "notes 必须是字符串");
         }
@@ -706,6 +727,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         let validatedBaseUrl: string | undefined;
         let validatedApiFormat: ApiWireFormat | undefined;
         let validatedDefaultModel: string | undefined;
+        let validatedModels: string[] | undefined;
         let validatedNotes: string | undefined;
         let validatedWebsiteUrl: string | undefined;
         try {
@@ -720,6 +742,10 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           }
           if (typeof defaultModelRaw === "string" && defaultModelRaw.trim().length > 0) {
             validatedDefaultModel = normalizeDefaultModel(defaultModelRaw);
+          }
+          if (Array.isArray(modelsRaw)) {
+            const list = normalizeAccountModels(modelsRaw as string[]);
+            if (list.length > 0) validatedModels = list;
           }
           if (typeof notesRaw === "string" && notesRaw.trim().length > 0) {
             validatedNotes = normalizeAccountNotes(notesRaw);
@@ -774,6 +800,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
               base_url: validatedBaseUrl,
               api_format: validatedApiFormat,
               default_model: validatedDefaultModel,
+              models: validatedModels,
               notes: validatedNotes,
               website_url: validatedWebsiteUrl,
               driver,
@@ -807,6 +834,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
                   baseUrl: record.base_url,
                   apiFormat: record.api_format,
                   defaultModel: record.default_model,
+                  models: record.models,
                   notes: record.notes,
                   websiteUrl: record.website_url,
                   tokenResult,
@@ -889,6 +917,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
             base_url: validatedBaseUrl,
             api_format: validatedApiFormat,
             default_model: validatedDefaultModel,
+            models: validatedModels,
             notes: validatedNotes,
             website_url: validatedWebsiteUrl,
             driver,
@@ -1089,6 +1118,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         const baseUrlRaw = body["base_url"];
         const apiFormatRaw = body["api_format"];
         const defaultModelRaw = body["default_model"];
+        const modelsRaw = body["models"];
         const notesRaw = body["notes"];
         const websiteUrlRaw = body["website_url"];
         const noBrowserRaw = body["no_browser"];
@@ -1136,6 +1166,9 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (defaultModelRaw !== undefined && defaultModelRaw !== null && typeof defaultModelRaw !== "string") {
           return errorResponse(400, "default_model 必须是字符串");
         }
+        if (modelsRaw !== undefined && modelsRaw !== null && (!Array.isArray(modelsRaw) || modelsRaw.some((m) => typeof m !== "string"))) {
+          return errorResponse(400, "models 必须是字符串数组");
+        }
         if (notesRaw !== undefined && notesRaw !== null && typeof notesRaw !== "string") {
           return errorResponse(400, "notes 必须是字符串");
         }
@@ -1146,11 +1179,20 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           return errorResponse(400, "no_browser 必须是布尔值");
         }
         let validatedApiFormat: ApiWireFormat | undefined;
+        let validatedModels: string[] | undefined;
         if (typeof apiFormatRaw === "string" && apiFormatRaw.trim().length > 0) {
           if (!isApiWireFormat(apiFormatRaw.trim())) {
             return errorResponse(400, "api_format 参数不合格");
           }
           validatedApiFormat = apiFormatRaw.trim() as ApiWireFormat;
+        }
+        if (Array.isArray(modelsRaw)) {
+          try {
+            const list = normalizeAccountModels(modelsRaw as string[]);
+            if (list.length > 0) validatedModels = list;
+          } catch (err) {
+            return errorResponse(400, safeErrorText(err));
+          }
         }
         const descriptor = getAccountProvider(provider);
         const isApiKeyProvider = isApiKeyAccountProvider(provider);
@@ -1217,6 +1259,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
               ...(typeof defaultModelRaw === "string" && defaultModelRaw.trim().length > 0
                 ? { defaultModel: defaultModelRaw.trim() }
                 : {}),
+              ...(validatedModels !== undefined ? { models: validatedModels } : {}),
               ...(typeof notesRaw === "string" && notesRaw.trim().length > 0 ? { notes: notesRaw.trim() } : {}),
               ...(typeof websiteUrlRaw === "string" && websiteUrlRaw.trim().length > 0
                 ? { websiteUrl: websiteUrlRaw.trim() }
@@ -1266,6 +1309,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         const baseUrlRaw = body["base_url"];
         const apiFormatRaw = body["api_format"];
         const defaultModelRaw = body["default_model"];
+        const modelsRaw = body["models"];
         const notesRaw = body["notes"];
         const websiteUrlRaw = body["website_url"];
         const apiKeyRaw = body["api_key"];
@@ -1282,6 +1326,9 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (defaultModelRaw !== undefined && defaultModelRaw !== null && typeof defaultModelRaw !== "string") {
           return errorResponse(400, "default_model 必须是字符串或 null");
         }
+        if (modelsRaw !== undefined && modelsRaw !== null && (!Array.isArray(modelsRaw) || modelsRaw.some((m) => typeof m !== "string"))) {
+          return errorResponse(400, "models 必须是字符串数组或 null");
+        }
         if (notesRaw !== undefined && notesRaw !== null && typeof notesRaw !== "string") {
           return errorResponse(400, "notes 必须是字符串或 null");
         }
@@ -1295,6 +1342,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
           return errorResponse(400, "token 必须是字符串");
         }
         let validatedApiFormat: ApiWireFormat | null | undefined;
+        let validatedUpdateModels: string[] | null | undefined;
         if (apiFormatRaw === null || apiFormatRaw === "") {
           validatedApiFormat = null;
         } else if (typeof apiFormatRaw === "string") {
@@ -1303,6 +1351,15 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
             return errorResponse(400, "api_format 参数不合格");
           }
           validatedApiFormat = trimmed;
+        }
+        if (modelsRaw === null) {
+          validatedUpdateModels = null;
+        } else if (Array.isArray(modelsRaw)) {
+          try {
+            validatedUpdateModels = normalizeAccountModels(modelsRaw as string[]);
+          } catch (err) {
+            return errorResponse(400, safeErrorText(err));
+          }
         }
         const started = Date.now();
         const guard = new SecretGuard();
@@ -1325,6 +1382,7 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
               ...(baseUrlRaw !== undefined ? { baseUrl: baseUrlRaw } : {}),
               ...(validatedApiFormat !== undefined ? { apiFormat: validatedApiFormat } : {}),
               ...(defaultModelRaw !== undefined ? { defaultModel: defaultModelRaw } : {}),
+              ...(validatedUpdateModels !== undefined ? { models: validatedUpdateModels } : {}),
               ...(notesRaw !== undefined ? { notes: notesRaw } : {}),
               ...(websiteUrlRaw !== undefined ? { websiteUrl: websiteUrlRaw } : {}),
               ...(typeof apiKeyRaw === "string" && apiKeyRaw.trim().length > 0 ? { apiKey: apiKeyRaw.trim() } : {}),
@@ -1552,7 +1610,9 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
         if (body === null) return errorResponse(400, "请求体必须是 JSON 对象");
         let accountId: string;
         try {
-          if (typeof body["account_id"] !== "string") return errorResponse(400, "account_id 参数不合格");
+          if (typeof body["account_id"] !== "string" || !allowAccountId(body["account_id"])) {
+            return errorResponse(400, "account_id 参数不合格");
+          }
           accountId = validateAccountId(body["account_id"]);
         } catch {
           return errorResponse(400, "account_id 参数不合格");
@@ -1566,12 +1626,16 @@ export function accountRoutes(state: AccountRoutesState): readonly Route[] {
               store: makeStore(),
             }),
           );
+          const stderr =
+            !result.removed_record && !result.removed_secret
+              ? "WARN: 该凭据记录与密钥均已不存在"
+              : "";
           return completedResponse({
             argv,
             exitCode: 0,
             wallSeconds: Math.max(0, (Date.now() - started) / 1000),
             stdout: "",
-            stderr: "",
+            stderr,
             json: false,
             synthetic: toPyValue(result),
             allow: ACCOUNTS_ALLOW,

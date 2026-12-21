@@ -642,5 +642,50 @@ describe("IT-02 红线脱敏与白名单：HUB_ADAPTER_ENUM 去 pi / HUB_TURNS �
     expect(probed.endpoint).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(probed.latency_ms).toBe(88n);
     expect(probed.models).toEqual(["gpt-5", "<redacted>"]);
+
+    // PREVIEW_ALLOW permits valid model IDs containing @ and + (matching MODEL_TOKEN_RE) while still redacting secrets
+    const previewData = plain(
+      redactJson(
+        loads(JSON.stringify({
+          binding_changes: [
+            {
+              role: "execution",
+              before: { profile: null, runtime: null, adapter: null, provider: null, model: null, thinking: null, account: null },
+              after: {
+                profile: "relay-vertex",
+                runtime: "quizs",
+                adapter: "quizs",
+                provider: "custom-api",
+                model: "claude-3-5-sonnet@20241022+vision",
+                thinking: "high",
+                account: "relay-1",
+              },
+            },
+          ],
+          hub_changes: [
+            {
+              post: "exec",
+              before: { source: "default", profile: null, runtime: null, adapter: null, provider: null, model: null, thinking: null, account: null },
+              after: {
+                source: "config",
+                profile: "relay-vertex",
+                runtime: "quizs",
+                adapter: "quizs",
+                provider: "custom-api",
+                model: TOKEN,
+                thinking: "high",
+                account: "relay-1",
+              },
+            },
+          ],
+        })),
+        PREVIEW_ALLOW,
+      ),
+    ) as {
+      binding_changes: Array<{ after: { model: string } }>;
+      hub_changes: Array<{ after: { model: string } }>;
+    };
+    expect(previewData.binding_changes[0]!.after.model).toBe("claude-3-5-sonnet@20241022+vision");
+    expect(previewData.hub_changes[0]!.after.model).toBe("<redacted>");
   });
 });

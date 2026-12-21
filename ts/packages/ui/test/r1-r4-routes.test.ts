@@ -356,7 +356,7 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
         label: "Custom Relay",
         base_url: `http://127.0.0.1:${relayPort}/v1`,
         api_format: "openai.chat.v1",
-        default_model: "relay-model-alpha",
+        models: ["relay-model-alpha", "anthropic/claude-sonnet-4"],
         notes: "Local relay test",
       });
       expect(loginCustom.status).toBe(200);
@@ -366,13 +366,19 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
       expect(customAcct["provider"]).toBe("custom-api");
       expect(customAcct["base_url"]).toBe(`http://127.0.0.1:${relayPort}/v1`);
       expect(customAcct["api_format"]).toBe("openai.chat.v1");
-      expect(customAcct["default_model"]).toBe("relay-model-alpha");
+      expect(customAcct["models"]).toEqual(["relay-model-alpha", "anthropic/claude-sonnet-4"]);
       expect(customAcct["notes"]).toBe("Local relay test");
+
+      const badModelsUpdate = await postJson(svc.port, cookie, "/api/v1/accounts/update", {
+        account_id: "ui-custom-relay",
+        models: ["bad model!"],
+      });
+      expect(badModelsUpdate.status).toBe(400);
 
       const updateCustom = await postJson(svc.port, cookie, "/api/v1/accounts/update", {
         account_id: "ui-custom-relay",
         label: "Updated Relay",
-        default_model: "relay-model-beta",
+        models: ["relay-model-beta", "relay-model-gamma"],
         notes: "Rotated note",
       });
       expect(updateCustom.status).toBe(200);
@@ -380,7 +386,7 @@ describe("M3 Acceptance: UI Server R1-R4 Routes (--global & --repo)", () => {
       assertNoSecrets(updateCustom.raw, [...allSecrets, mockRelaySecret], "update custom-api");
       const updatedAcct = (updateCustom.body["data"] as { account: Record<string, unknown> }).account;
       expect(updatedAcct["label"]).toBe("Updated Relay");
-      expect(updatedAcct["default_model"]).toBe("relay-model-beta");
+      expect(updatedAcct["models"]).toEqual(["relay-model-beta", "relay-model-gamma"]);
       expect(updatedAcct["notes"]).toBe("Rotated note");
 
       const testCustom = await postJson(svc.port, cookie, "/api/v1/accounts/test", {

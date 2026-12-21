@@ -105,6 +105,28 @@ export function normalizeDefaultModel(raw: string): string {
   return trimmed;
 }
 
+const MAX_ACCOUNT_MODELS = 200;
+
+export function normalizeAccountModels(raw: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      throw new QuizsError('USAGE', 'models must be an array of valid model identifiers', 2);
+    }
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (!MODEL_ID_RE.test(trimmed)) {
+      throw new QuizsError('USAGE', `models contains an invalid model identifier: ${trimmed.slice(0, 64)}`, 2);
+    }
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_ACCOUNT_MODELS) break;
+  }
+  return out;
+}
+
 export function normalizeApiWireFormat(raw: string): ApiWireFormat {
   const trimmed = raw.trim();
   if (!isApiWireFormat(trimmed)) {
@@ -184,6 +206,13 @@ function sanitizeAccountRecord(record: AccountRecord): AccountRecord {
     typeof record.default_model === 'string' && record.default_model.trim().length > 0
       ? normalizeDefaultModel(record.default_model)
       : undefined;
+  const models =
+    Array.isArray(record.models) && record.models.length > 0
+      ? (() => {
+          const normalized = normalizeAccountModels(record.models);
+          return normalized.length > 0 ? normalized : undefined;
+        })()
+      : undefined;
   const notes =
     typeof record.notes === 'string' && record.notes.trim().length > 0
       ? normalizeAccountNotes(record.notes)
@@ -203,6 +232,7 @@ function sanitizeAccountRecord(record: AccountRecord): AccountRecord {
     ...(baseUrl !== undefined ? { base_url: baseUrl } : {}),
     ...(apiFormat !== undefined ? { api_format: apiFormat } : {}),
     ...(defaultModel !== undefined ? { default_model: defaultModel } : {}),
+    ...(models !== undefined ? { models } : {}),
     ...(notes !== undefined ? { notes } : {}),
     ...(websiteUrl !== undefined ? { website_url: websiteUrl } : {}),
     created_at: record.created_at,

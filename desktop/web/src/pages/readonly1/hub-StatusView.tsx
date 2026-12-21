@@ -31,6 +31,73 @@ const EMPTY_TITLE = '这个仓库还没有 hub 的主任务';
 /** 任务号能点开信件抽屉的形状（scripts/kit_roles.py 的 HUB_TASK_RE）：T 加 3 到 6 位 ASCII 数字。 */
 const TASK_NO_RE = /^T[0-9]{3,6}$/u;
 
+const PIPELINE_STEPS: readonly { step: string; name: string; desc: string }[] = [
+  { step: '1', name: '规划', desc: '拆解方案' },
+  { step: '2', name: '合同', desc: '定验收标准' },
+  { step: '3', name: '战前门禁', desc: '开工预检' },
+  { step: '4', name: '战前复核 (JEV)', desc: '独立评审' },
+  { step: '5', name: '一审', desc: '开工前审核' },
+  { step: '6', name: '执行', desc: '编写代码' },
+  { step: '7', name: '战后门禁', desc: '运行测试' },
+  { step: '8', name: '战后复核 (JEV)', desc: '独立复核' },
+  { step: '9', name: '终审', desc: '最终验收' },
+];
+
+const STAGE_LEGEND: readonly { status: string; label: string }[] = [
+  { status: 'delivered', label: '已交付（完成）' },
+  { status: 'assigned', label: '进行中' },
+  { status: 'paused', label: '暂停' },
+  { status: 'failed', label: '失败' },
+  { status: 'idle', label: '未开始' },
+  { status: 'none', label: '无记录' },
+];
+
+export function HubBeginnerGuide() {
+  return (
+    <details className="hub-guide" open>
+      <summary className="hub-guide__summary">
+        <span className="hub-guide__title">一图看懂「七端与信箱」（多 AI 流水线协作）</span>
+        <span className="hub-guide__toggle">点击收起 / 展开</span>
+      </summary>
+      <div className="hub-guide__body">
+        <div className="hub-guide__terms">
+          <div className="hub-guide__term">
+            <strong>什么是「七端」？</strong>
+            <span>7 个分工明确的 AI 岗位（协调、规划、合同、门禁、审核、执行，以及独立复核裁判 JEV），像软件团队一样按流水线自动接力完成开发任务。</span>
+          </div>
+          <div className="hub-guide__term">
+            <strong>什么是「信箱」？</strong>
+            <span>各 AI 岗位之间的工作交接记录。点击下方表格里的任务编号（如 T072），就能查看每一步的交接信件、执行回合与花费。</span>
+          </div>
+          <div className="hub-guide__term">
+            <strong>什么是「站主」？</strong>
+            <span>站主就是你自己（项目负责人）。平时 AI 会自动推进；遇到需要你拍板或卡住时，会发信到「站主收件箱」，点进去回信即可继续。</span>
+          </div>
+        </div>
+        <div className="hub-pipeline" aria-label="九阶段协作流程">
+          {PIPELINE_STEPS.map((item, idx) => (
+            <span key={item.step} className="hub-pipeline__item">
+              {idx > 0 && (
+                <span className="hub-pipeline__arrow" aria-hidden="true">
+                  →
+                </span>
+              )}
+              <span className="hub-pipeline__step">
+                <span className="hub-pipeline__num">{item.step}</span>
+                <span className="hub-pipeline__name">{item.name}</span>
+                <span className="hub-pipeline__desc">{item.desc}</span>
+              </span>
+            </span>
+          ))}
+        </div>
+        <p className="hub-guide__steps">
+          快速上手：① 点击右上角「新建主任务…」写下你的需求 → ② 点击「启动 Hub 调度」让 AI 团队自动推进 → ③ 有未读提醒时打开「站主收件箱」回复。
+        </p>
+      </div>
+    </details>
+  );
+}
+
 interface HubRow {
   key: string;
   任务: ReactNode;
@@ -292,9 +359,33 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
 
   const openRow = openTask === null ? undefined : data.tasks.find((task) => task.task === openTask);
   const openTitle = openRow?.title ?? null;
+  const activeCount = open.filter((task) => task.status === 'active').length;
+  const blockedCount = open.filter((task) => task.status === 'blocked').length;
+  const ownerUnreadCount = ownerUnread(data.unread);
 
   return (
     <div className="hub" data-page="hub" ref={rootRef}>
+      <HubBeginnerGuide />
+
+      <div className="hub-summary" aria-label="协作任务概览">
+        <div className="hub-summary__card">
+          <span className="hub-summary__label">进行中主任务</span>
+          <strong className="hub-summary__value tt-num">{activeCount}</strong>
+        </div>
+        <div className={`hub-summary__card${blockedCount > 0 ? ' hub-summary__card--warn' : ''}`}>
+          <span className="hub-summary__label">阻塞 / 待处理</span>
+          <strong className="hub-summary__value tt-num">{blockedCount}</strong>
+        </div>
+        <div className={`hub-summary__card${ownerUnreadCount > 0 ? ' hub-summary__card--accent' : ''}`}>
+          <span className="hub-summary__label">发给你（站主）的未读信</span>
+          <strong className="hub-summary__value tt-num">{ownerUnreadCount}</strong>
+        </div>
+        <div className="hub-summary__card">
+          <span className="hub-summary__label">已结项主任务</span>
+          <strong className="hub-summary__value tt-num">{done.length}</strong>
+        </div>
+      </div>
+
       <div className="hub__toolbar">
         <p className="hub__unread" data-hub-unread>
           {hubUnreadText(data.unread)}
@@ -304,7 +395,7 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
           size="sm"
           className="hub-inbox-button"
           data-hub-inbox-button
-          aria-label={hubInboxButtonLabel(ownerUnread(data.unread))}
+          aria-label={hubInboxButtonLabel(ownerUnreadCount)}
           onClick={openInboxDrawer}
         >
           站主收件箱
@@ -313,9 +404,24 @@ export function HubStatusView({ data, getLetters, getInbox, reload }: { data: Hu
       {stopDone !== null && <p className="hub-task-done">{stopDone}</p>}
       {budgetDone !== null && <p className="hub-task-done">{budgetDone}</p>}
       {data.tasks.length === 0 ? (
-        <EmptyState title={EMPTY_TITLE} />
+        <EmptyState
+          title={EMPTY_TITLE}
+          description="点击右上角「新建主任务…」填写需求目标，再点击「启动 Hub 调度」即可开启多岗位协作。"
+        />
       ) : (
         <>
+          <div className="hub-legend" aria-label="阶段圆点颜色说明">
+            <span className="hub-legend__title">阶段圆点图例（从左到右对应上方 9 步）：</span>
+            <span className="hub-legend__items">
+              {STAGE_LEGEND.map((item) => (
+                <span key={item.status} className="hub-legend__item">
+                  <span className="hub-legend__dot" data-status={item.status} aria-hidden="true" />
+                  <span>{item.label}</span>
+                </span>
+              ))}
+            </span>
+            <span className="hub-legend__tip">悬停圆点看阶段详情 · 点击任务号看交接信件</span>
+          </div>
           <HubTaskTable label="没结项的主任务" tasks={open} onOpen={openLetters} onStop={openStop} onBudget={openBudget} onRecheck={openRecheck} />
           {done.length > 0 && (
             <div className="hub__done">

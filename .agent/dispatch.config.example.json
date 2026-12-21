@@ -1,5 +1,5 @@
 {
-  "_说明": "themis install 自动生成的开箱即用默认配置：已预置 Quizs 工人运行时、四家模型档案与七端全岗位绑定。可在桌面端或 themis config 命令中按需修改。",
+  "_说明": "themis install 自动生成的默认配置：已预置 Quizs 工人运行时；添加凭据后可在桌面端「角色与模型」或 themis config 命令中按角色选择模型。",
   "allowed_executors": [],
   "_worktree_root说明": "worktree 的父目录，必须在仓库之外；为 null 时使用系统临时目录下的受控 worktrees/。Windows 上路径过长时可设为短路径，例如 C:/Code/.tt-worktrees。",
   "worktree_root": null,
@@ -18,82 +18,7 @@
       "adapter": "quizs"
     }
   },
-  "profiles": {
-    "quizs-deepseek-high": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "deepseek",
-        "id": "deepseek-flash"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "quizs-minimax-high": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "minimax",
-        "id": "MiniMax-M3.1-Flash"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "quizs-minimax-max": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "minimax",
-        "id": "MiniMax-M3.1-Flash"
-      },
-      "options": {
-        "thinking": "max"
-      }
-    },
-    "quizs-glm": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "glm",
-        "id": "glm-5.4"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    },
-    "quizs-step-high": {
-      "runtime": "quizs",
-      "model": {
-        "provider": "stepfun",
-        "id": "step-5"
-      },
-      "options": {
-        "thinking": "high"
-      }
-    }
-  },
-  "roles": {
-    "execution": {
-      "mode": "headless",
-      "profile": "quizs-step-high"
-    }
-  },
-  "hub_roles": {
-    "coordinator": {
-      "profile": "quizs-deepseek-high"
-    },
-    "planner": {
-      "profile": "quizs-deepseek-high"
-    },
-    "contract": {
-      "profile": "quizs-minimax-high"
-    },
-    "gate": {
-      "profile": "quizs-step-high"
-    },
-    "audit": {
-      "profile": "quizs-minimax-max"
-    },
-    "exec": {
-      "profile": "quizs-step-high"
-    }
-  }
+  "profiles": {},
+  "roles": {},
+  "hub_roles": {}
 }

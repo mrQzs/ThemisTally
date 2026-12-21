@@ -10,14 +10,16 @@
   padding-left: var(--tt-space-3);
   padding-right: 140px; /* UI 文档 5.2 :352 右内边距 140，留给原生窗口控件 */
   background: var(--tt-titlebar);
-  border-bottom: 1px solid var(--tt-border);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--tt-border);
   -webkit-app-region: drag;
 }
 .tt-titlebar button,
 .tt-titlebar a,
 .tt-titlebar [role="menu"],
 .tt-titlebar .tt-shell-menu-wrap,
-.tt-titlebar .tt-pill-wrap {
+.tt-titlebar .tt-pill-wrap,
+.tt-titlebar .tt-tooltip-wrap {
   -webkit-app-region: no-drag;
 }
 .tt-titlebar .tt-shell-menu-wrap,
@@ -28,7 +30,13 @@
 .tt-logo { flex: none; }
 .tt-logo__mark { fill: var(--tt-logo-mark); }
 .tt-logo__tally { fill: var(--tt-logo-tally); }
-.tt-titlebar__product { font: var(--tt-title-sm); color: var(--tt-text-1); white-space: nowrap; }
+.tt-titlebar__product {
+  display: inline-flex;
+  align-items: center;
+  font: var(--tt-title-sm);
+  color: var(--tt-text-1);
+  white-space: nowrap;
+}
 .tt-titlebar__divider {
   width: 1px;
   height: 18px; /* Main 画布 :20 产品名后竖线高 18 */

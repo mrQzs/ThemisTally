@@ -132,6 +132,9 @@ function RoleBindFormDialog({
           options={options}
           help={candidates.length === 0 ? REASON_NO_PROFILES : undefined}
         />
+        <p className="hb-msg">
+          模式说明：无头 = AI 模型自动后台执行；交互式宿主 = 跟随当前对话工具；手工 = 人工编写；关闭 = 暂不启用。
+        </p>
         {headless && (
           <Select
             label="profile"

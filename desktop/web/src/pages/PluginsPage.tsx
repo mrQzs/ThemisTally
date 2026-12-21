@@ -22,7 +22,7 @@ export default function PluginsPage() {
   return (
     <PageFrame<PluginsData>
       title="插件"
-      description="启停前先预览权限变化；锁与资源哈希由内核核对"
+      description="管理扩展能力插件：启用或停用前可先预览权限变化；点击列表行可查看资源锁与校验详情"
       load={getPlugins}
       isEmpty={isPluginsEmpty}
       empty={{

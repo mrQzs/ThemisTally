@@ -90,6 +90,9 @@ export function HubSweepDialog({ onClose }: { onClose: () => void }) {
       </>}
     >
       <div className="hsp-dialog">
+        <p className="hsp-intro">
+          「站主回归」是指由你发起一次全套门禁测试：确认标记后，后台调度器会在下一轮对当前最新代码自动跑完整回归检查。
+        </p>
         {busy === 'preview' && <p>预览中…</p>}
         {preview !== null && <>
           <dl className="hsp-rows">

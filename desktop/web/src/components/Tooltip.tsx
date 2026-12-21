@@ -2,6 +2,7 @@
 // 挂到 body 下的挂载层，固定定位在包裹元素正上方居中；aria-describedby 用 cloneElement 加到子元素，不要求子元素转发 ref。
 import { cloneElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { MountLayer } from './overlay/MountLayer';
+import './Tooltip.css';
 
 // 悬停/聚焦到出现的时延（UI 文档 7.23）。
 const SHOW_DELAY = 400;
@@ -92,7 +93,8 @@ export function Tooltip({ content, children }: TooltipProps) {
   useEffect(() => clearTimer, []);
 
   const rect = wrapRef.current?.getBoundingClientRect();
-  const top = rect ? rect.top : 0;
+  const placeBelow = rect != null && rect.top < 40;
+  const top = rect ? (placeBelow ? rect.bottom : rect.top) : 0;
   const left = rect ? rect.left + rect.width / 2 : 0;
 
   const trigger = cloneElement(children, {
@@ -112,7 +114,7 @@ export function Tooltip({ content, children }: TooltipProps) {
       {trigger}
       {visible && (
         <MountLayer>
-          <div className="tt-tooltip tt-fc" role="tooltip" id={tipId} style={{ top, left }}>
+          <div className={placeBelow ? 'tt-tooltip tt-tooltip--below tt-fc' : 'tt-tooltip tt-fc'} role="tooltip" id={tipId} style={{ top, left }}>
             {content}
           </div>
         </MountLayer>

@@ -8,6 +8,256 @@
   gap: var(--tt-space-4);
 }
 
+/* 新手指南与九阶段流程图：帮助用户一眼看懂「七端」「信箱」「站主」与九个圆点。 */
+.hub-guide {
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-lg);
+  background: var(--tt-surface-1);
+  padding: var(--tt-space-3) var(--tt-space-4);
+}
+
+.hub-guide__summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tt-space-2);
+}
+
+.hub-guide__summary::-webkit-details-marker {
+  display: none;
+}
+
+.hub-guide__title {
+  font: var(--tt-title-sm);
+  color: var(--tt-text-1);
+}
+
+.hub-guide__toggle {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-3);
+}
+
+.hub-guide__body {
+  margin-top: var(--tt-space-3);
+  padding-top: var(--tt-space-3);
+  border-top: 1px solid var(--tt-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+.hub-guide__terms {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--tt-space-3);
+}
+
+.hub-guide__term {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  padding: var(--tt-space-2) var(--tt-space-3);
+  background: var(--tt-surface-2);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-md);
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+.hub-guide__term strong {
+  font: var(--tt-text-sm-medium);
+  color: var(--tt-text-1);
+}
+
+.hub-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-1);
+}
+
+.hub-pipeline__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tt-space-1);
+}
+
+.hub-pipeline__arrow {
+  color: var(--tt-text-3);
+  font: var(--tt-text-caption);
+}
+
+.hub-pipeline__step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tt-space-1);
+  padding: var(--tt-space-1) var(--tt-space-2);
+  border-radius: var(--tt-radius-md);
+  border: 1px solid var(--tt-border);
+  background: var(--tt-surface-2);
+}
+
+.hub-pipeline__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tt-space-4);
+  height: var(--tt-space-4);
+  border-radius: var(--tt-radius-full);
+  background: var(--tt-tone-brand-bg);
+  color: var(--tt-tone-brand-fg);
+  font: var(--tt-text-caption-strong);
+}
+
+.hub-pipeline__name {
+  font: var(--tt-text-caption-strong);
+  color: var(--tt-text-1);
+}
+
+.hub-pipeline__desc {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-3);
+}
+
+.hub-guide__steps {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-tone-info-bg);
+  color: var(--tt-tone-info-fg);
+  font: var(--tt-text-sm);
+}
+
+.hub-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--tt-space-3);
+}
+
+.hub-summary__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  padding: var(--tt-space-3);
+  background: var(--tt-surface-1);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-lg);
+}
+
+.hub-summary__card--warn {
+  border-color: var(--tt-tone-warning-fg);
+}
+
+.hub-summary__card--accent {
+  border-color: var(--tt-accent);
+}
+
+.hub-summary__label {
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+.hub-summary__value {
+  font: var(--tt-title-lg);
+  color: var(--tt-text-1);
+}
+
+/* 阶段圆点图例：解释 6 种圆点状态，不复用 .hub-cell 类以免影响行内九格计数。 */
+.hub-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2) var(--tt-space-3);
+  padding: var(--tt-space-2) var(--tt-space-3);
+  background: var(--tt-surface-1);
+  border: 1px solid var(--tt-border);
+  border-radius: var(--tt-radius-md);
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+.hub-legend__title {
+  color: var(--tt-text-1);
+  font: var(--tt-text-caption-strong);
+}
+
+.hub-legend__items {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tt-space-2) var(--tt-space-3);
+}
+
+.hub-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tt-space-1);
+}
+
+.hub-legend__dot {
+  display: inline-block;
+  width: var(--tt-space-2);
+  height: var(--tt-space-2);
+  border-radius: var(--tt-radius-full);
+}
+
+.hub-legend__dot[data-status='idle'] {
+  background: var(--tt-tone-neutral-bg);
+}
+
+.hub-legend__dot[data-status='assigned'] {
+  background: var(--tt-accent);
+}
+
+.hub-legend__dot[data-status='delivered'] {
+  background: var(--tt-tone-success-fg);
+}
+
+.hub-legend__dot[data-status='failed'] {
+  background: var(--tt-danger);
+}
+
+.hub-legend__dot[data-status='paused'] {
+  background: var(--tt-tone-warning-fg);
+}
+
+.hub-legend__dot[data-status='none'] {
+  background: transparent;
+  border: 1px solid var(--tt-border);
+}
+
+.hub-legend__tip {
+  color: var(--tt-text-3);
+  margin-left: auto;
+}
+
+.hub-inbox__guide,
+.hub-letters__guide,
+.hub-turns__guide {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  border: 1px solid var(--tt-border);
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}
+
+@container tt-content (max-width: 807px) {
+  .hub-guide__terms {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hub-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hub-legend__tip {
+    margin-left: 0;
+  }
+}
+
 /* 页首工具行：未读数与「站主收件箱」按钮横向排列、窄宽换行。 */
 .hub__toolbar {
   display: flex;
@@ -154,14 +404,17 @@
 /* 任务号那一格的按钮：等宽字形（照 tt-table__mono 的 mono-sm，压过 tt-btn--sm 的字号）。 */
 .tt-table td .hub-task-button {
   font: var(--tt-mono-sm);
+  vertical-align: middle;
 }
 
 /* 任务号后面的操作区：停止、追加预算、重新核验按钮。 */
 .hub-task-ops {
   display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--tt-space-1);
   margin-left: var(--tt-space-1);
+  vertical-align: middle;
 }
 
 /* 停止或追加预算之后页首那一行，放在工具行下面。回执的 notes 一行一条（换行照原样显示）。 */

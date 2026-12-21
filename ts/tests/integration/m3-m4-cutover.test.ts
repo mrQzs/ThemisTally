@@ -113,10 +113,12 @@ describe("M3/M4 integration: Quizs cutover & zero-pi / zero-Python invariants", 
     for (const [id, rt] of Object.entries(cfg.runtimes)) {
       expect(rt.adapter).not.toBe("pi");
     }
+    expect(Object.keys(cfg.profiles ?? {})).toEqual([]);
     for (const post of ["coordinator", "planner", "contract", "gate", "audit", "exec"]) {
-      const profileId = cfg.hub_roles[post]?.profile;
-      expect(profileId).toBeTruthy();
-      expect(cfg.runtimes[cfg.profiles[profileId!]!.runtime]?.adapter).toBe("quizs");
+      const profileId = cfg.hub_roles?.[post]?.profile;
+      if (profileId) {
+        expect(cfg.runtimes[cfg.profiles[profileId]!.runtime]?.adapter).toBe("quizs");
+      }
     }
   });
 

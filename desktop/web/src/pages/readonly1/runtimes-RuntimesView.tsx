@@ -75,7 +75,7 @@ export function RuntimesView({ runtimes, quizs, reload }: RuntimesViewProps) {
       ),
       版本: '—',
       操作: (
-        <>
+        <span className="rt-ops">
           {canProbe(rt.source) && <ProbeRuntimeAction runtime={rt.id} />}
           {canModels(rt.adapter, rt.source) && <ModelsRuntimeAction runtime={rt.id} />}
           <Button
@@ -85,14 +85,14 @@ export function RuntimesView({ runtimes, quizs, reload }: RuntimesViewProps) {
           >
             删除…
           </Button>
-        </>
+        </span>
       ),
     };
   });
 
   return (
     <div className="rt" data-page="runtimes">
-      <Section title="已登记">
+      <Section title="已登记" description="列出本机已识别的 AI 命令行工具（内置 Quizs 无需额外安装）；如果新安装了工具，可点击右上角「扫描 PATH」自动发现">
         {runtimes.length === 0 ? (
           <EmptyState title="还没有登记的 runtime" description="用页头的[手动登记…]登记运行时：填运行时 ID、适配器与命令（可选）" />
         ) : (
@@ -106,7 +106,7 @@ export function RuntimesView({ runtimes, quizs, reload }: RuntimesViewProps) {
           />
         )}
       </Section>
-      <Section title="就绪检查">
+      <Section title="就绪检查" description="一键检测当前运行环境、依赖工具与凭据是否已满足运行条件">
         <div className="rt-ready-area">
           <RuntimeDoctor />
         </div>

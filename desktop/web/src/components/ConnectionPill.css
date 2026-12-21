@@ -1,7 +1,7 @@
 /* 连接胶囊（组件板 :435–437、断线页 :289–298、:448–450、UI 文档 7.20、handoff :148）：
    胶囊高 24、圆角 full、surface-1、text-caption、text-2；圆点 8（已连接 success-fg、重连中 warning-fg、已断开 danger-fg）；
    悬停 surface-3。浮层绝对定位、右对齐、在胶囊下方、宽 240、阴影 2、层级 popover；小键值表标签列 64、pid mono-sm。 */
-.tt-pill-wrap { position: relative; display: inline-block; }
+.tt-pill-wrap { position: relative; display: inline-flex; align-items: center; }
 .tt-pill {
   display: inline-flex;
   align-items: center;
@@ -51,3 +51,10 @@
 .tt-pill-pop__list dt { color: var(--tt-text-3); }
 .tt-pill-pop__list dd { margin: 0; color: var(--tt-text-1); }
 .tt-pill-pop__pid { font: var(--tt-mono-sm); }
+.tt-pill-pop__hint {
+  margin: var(--tt-space-2) 0 0;
+  padding-top: var(--tt-space-2);
+  border-top: 1px solid var(--tt-border);
+  font: var(--tt-text-caption);
+  color: var(--tt-text-2);
+}

@@ -96,7 +96,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
       render(<App />);
       await settle();
 
-      const globalBtn = findButton(document, '不绑定仓库，先配置账号与模型');
+      const globalBtn = findButton(document, '暂不选择仓库，先配置账号与模型');
       fireEvent.click(globalBtn);
       await settle();
       expect(startSpy, scenario).toHaveBeenCalledWith('__global__');
@@ -117,7 +117,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
 
     const banner = document.querySelector('.tt-global-banner');
     expect(banner).not.toBeNull();
-    expect(textOf(banner)).toContain('全局配置模式（未绑定仓库）');
+    expect(textOf(banner)).toContain('当前为全局配置模式（暂未选择项目仓库）');
 
     const bindBtn = findButton(banner!, '绑定仓库并应用当前配置');
     fireEvent.click(bindBtn);
@@ -433,8 +433,14 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     await settle();
     expect(hoisted.spies['refreshAccount']).toHaveBeenCalledWith('codex-sub-default');
 
-    fireEvent.click(findButton(codexRow, '注销'));
+    fireEvent.click(findButton(codexRow, '删除'));
     await settle();
+    const deleteDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(deleteDlg).not.toBeNull();
+    expect(textOf(deleteDlg)).toContain('删除凭据 codex-sub-default？');
+    fireEvent.click(findButton(deleteDlg, '确认删除'));
+    await settle();
+    expect(hoisted.spies['logoutAccount']).toHaveBeenCalledWith('codex-sub-default');
     expect(document.querySelector('[data-account-id="codex-sub-default"]')).toBeNull();
   });
 
@@ -544,6 +550,12 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     fireEvent.click(findButton(document, '添加 / 登录账号'));
     await settle();
     const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog.querySelector('[data-wizard-step="1"]')).not.toBeNull();
+    fireEvent.click(findButton(dialog, '手动自定义供应商 →'));
+    expect(dialog.querySelector('[data-wizard-step="2"]')).not.toBeNull();
+    const adv1 = dialog.querySelector('details.tt-accounts__advanced') as HTMLDetailsElement;
+    expect(adv1).not.toBeNull();
+    expect(adv1.open).toBe(true);
     const provSelect = controlByLabel(dialog, '服务提供商') as HTMLSelectElement;
     expect(Array.from(provSelect.options).map((o) => o.value)).toEqual([
       'claude-sub',
@@ -565,7 +577,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
 
     // 1. Official API Key login flow (openai-api) hides OAuth risk warning & saves with API Key tag
     fireEvent.change(provSelect, { target: { value: 'openai-api' } });
-    expect(textOf(dialog)).toContain('官方 API Key 路由');
+    expect(textOf(dialog)).toContain('密钥仅保存在本机加密保险库');
     expect(textOf(dialog)).not.toContain('风控策略');
     const apiKeyInput = controlByLabel(dialog, 'API Key') as HTMLInputElement;
     expect(apiKeyInput.type).toBe('password');
@@ -587,12 +599,13 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(textOf(openaiRow)).not.toContain('查询用量');
     expect(textOf(openaiRow)).not.toContain('刷新令牌');
 
-    // Also verify deepseek-api uses the same official API Key flow
+    // Also verify deepseek-api uses the same official API Key flow (Step 1 preset -> Step 2 key)
     fireEvent.click(findButton(document, '添加 / 登录账号'));
     await settle();
     const dsDialog = document.querySelector('[role="dialog"]') as HTMLElement;
-    fireEvent.change(controlByLabel(dsDialog, '服务提供商'), { target: { value: 'deepseek-api' } });
-    expect(textOf(dsDialog)).toContain('官方 API Key 路由');
+    fireEvent.click(dsDialog.querySelector('[data-preset-id="deepseek-api"]') as HTMLButtonElement);
+    expect(dsDialog.querySelector('[data-wizard-step="2"]')).not.toBeNull();
+    expect(textOf(dsDialog)).toContain('密钥仅保存在本机加密保险库');
     fireEvent.change(controlByLabel(dsDialog, 'API Key'), { target: { value: 'sk-deepseek-test-key-123456' } });
     fireEvent.click(findButton(dsDialog, '保存 API Key'));
     await settle();
@@ -604,6 +617,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     fireEvent.click(findButton(document, '添加 / 登录账号'));
     await settle();
     const devDialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(findButton(devDialog, '手动自定义供应商 →'));
     fireEvent.change(controlByLabel(devDialog, '服务提供商'), { target: { value: 'copilot-oauth' } });
     expect(textOf(devDialog)).toContain('风控策略');
     const copilotModeSelect = controlByLabel(devDialog, '认证方式') as HTMLSelectElement;
@@ -643,6 +657,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     fireEvent.click(findButton(document, '添加 / 登录账号'));
     await settle();
     const qwenDialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(findButton(qwenDialog, '手动自定义供应商 →'));
     fireEvent.change(controlByLabel(qwenDialog, '服务提供商'), { target: { value: 'qwen-oauth' } });
     const qwenModeSelect = controlByLabel(qwenDialog, '认证方式') as HTMLSelectElement;
     expect(qwenModeSelect.value).toBe('pkce');
@@ -661,8 +676,10 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     await settle();
   });
 
-  it('CC Switch alignment & existing models visibility: presets auto-fill custom relay, connectivity test fetches models, edit updates in-place, and configured models appear in Credentials page', async () => {
+  it('CC Switch alignment & role-model visibility: hides uncredentialed legacy profiles, manages selectable models without default_model, edits in-place, and displays Role -> Model after configuration', async () => {
     let store: AccountSummary[] = [];
+    let configuredProfileBound = false;
+    let probeModelsToReturn: string[] = ['anthropic/claude-sonnet-4', 'openai/gpt-5-pro'];
     hoisted.overrides['listSecrets'] = async () => ({
       ok: true,
       exit_code: 0,
@@ -695,16 +712,34 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
             options: { thinking: 'high' },
             credential_env: [],
           },
-          {
-            id: 'quizs-step-high',
-            runtime: 'quizs',
-            adapter: 'quizs',
-            provider: 'stepfun',
-            model: 'step-5',
-            options: { thinking: 'high' },
-            credential_env: [],
-          },
+          ...(configuredProfileBound
+            ? [
+                {
+                  id: 'openrouter-gpt5',
+                  runtime: 'quizs',
+                  adapter: 'quizs',
+                  provider: 'custom-api',
+                  model: 'openai/gpt-5-pro',
+                  options: { thinking: 'high' },
+                  credential_env: [],
+                  account: 'openrouter-default',
+                },
+              ]
+            : []),
         ],
+      },
+      output: [],
+      messages: [],
+      command: [],
+      elapsed_ms: 1,
+    });
+    hoisted.overrides['getRoles'] = async () => ({
+      ok: true,
+      exit_code: 0,
+      data: {
+        roles: configuredProfileBound
+          ? [{ role: 'execution', binding: { mode: 'headless', profile: 'openrouter-gpt5' }, profile: 'openrouter-gpt5' }]
+          : [],
       },
       output: [],
       messages: [],
@@ -715,10 +750,9 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
       ok: true,
       exit_code: 0,
       data: {
-        posts: [
-          { post: 'coordinator', profile: 'quizs-deepseek-high' },
-          { post: 'exec', profile: 'quizs-step-high' },
-        ],
+        posts: configuredProfileBound
+          ? [{ post: 'coordinator', profile: 'openrouter-gpt5', source: 'config' }]
+          : [{ post: 'coordinator', profile: 'quizs-deepseek-high', source: 'config' }],
       },
       output: [],
       messages: [],
@@ -741,7 +775,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
         label?: string;
         base_url?: string;
         api_format?: AccountSummary['api_format'];
-        default_model?: string;
+        models?: string[] | null;
         notes?: string;
       };
       const next: AccountSummary = {
@@ -752,7 +786,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
         label: args.label ?? null,
         base_url: args.base_url ?? null,
         api_format: args.api_format ?? null,
-        default_model: args.default_model ?? null,
+        models: args.models ?? null,
         notes: args.notes ?? null,
         has_secret: true,
         has_refresh_token: false,
@@ -766,18 +800,18 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
         label?: string | null;
         base_url?: string | null;
         api_format?: AccountSummary['api_format'];
-        default_model?: string | null;
+        models?: string[] | null;
         notes?: string | null;
       };
       store = store.map((a) =>
         a.account_id === args.account_id
           ? {
               ...a,
-              label: args.label ?? a.label,
-              base_url: args.base_url ?? a.base_url,
+              label: args.label === undefined ? a.label : args.label,
+              base_url: args.base_url === undefined ? a.base_url : args.base_url,
               api_format: args.api_format ?? a.api_format,
-              default_model: args.default_model ?? a.default_model,
-              notes: args.notes ?? a.notes,
+              models: args.models === undefined ? a.models : args.models,
+              notes: args.notes === undefined ? a.notes : args.notes,
             }
           : a,
       );
@@ -796,9 +830,9 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
           latency_ms: 73,
           endpoint: 'https://openrouter.ai/api/v1/chat/completions',
           models_endpoint: 'https://openrouter.ai/api/v1/models',
-          models: ['anthropic/claude-sonnet-4', 'openai/gpt-5-pro'],
+          models: [...probeModelsToReturn],
           error: null,
-          note: '连接正常，已获取 2 个可用模型',
+          note: probeModelsToReturn.length > 0 ? `连接正常，已获取 ${probeModelsToReturn.length} 个可用模型` : '未开放 /v1/models',
           checked_at: '2026-12-16T10:00:00Z',
         },
         output: [],
@@ -811,45 +845,41 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     render(<SecretsPage />);
     await settle();
 
-    // 1. Existing configured models are visible directly on Credentials page with role labels
-    expect(textOf(document.body)).toContain('已有模型与凭据状态（2 个 Profile）');
-    const dsProfileRow = document.querySelector('[data-profile-id="quizs-deepseek-high"]') as HTMLElement;
-    expect(dsProfileRow).not.toBeNull();
-    expect(textOf(dsProfileRow)).toContain('deepseek/deepseek-flash');
-    expect(textOf(dsProfileRow)).toContain('用于岗位 协调人');
-    expect(textOf(dsProfileRow)).toContain('未配置供应商凭据');
+    // 1. Uncredentialed legacy profiles (like quizs-deepseek-high) are NOT shown on Credentials page
+    expect(textOf(document.body)).not.toContain('quizs-deepseek-high');
+    expect(textOf(document.body)).not.toContain('已有模型与凭据状态');
 
-    // 2. Clicking "配置凭据" on existing DeepSeek model pre-fills deepseek-api + deepseek-flash
-    fireEvent.click(findButton(dsProfileRow, '配置凭据'));
-    await settle();
-    const profDialog = document.querySelector('[role="dialog"]') as HTMLElement;
-    expect((controlByLabel(profDialog, '服务提供商') as HTMLSelectElement).value).toBe('deepseek-api');
-    expect((controlByLabel(profDialog, '默认模型（可选）') as HTMLInputElement).value).toBe('deepseek-flash');
-    expect((controlByLabel(profDialog, 'API 请求地址（Base URL）') as HTMLInputElement).value).toBe('https://api.deepseek.com');
-    fireEvent.click(findButton(profDialog, '取消'));
-    await settle();
-
-    // 3. CC Switch preset click (OpenRouter) auto-fills custom-api + base_url + default_model + fetches models via testAccountConnection
+    // 2. CC Switch preset click (OpenRouter) auto-fills custom-api + base_url WITHOUT a forced default_model field
     fireEvent.click(findButton(document, '添加 / 登录账号'));
     await settle();
     const dlg = document.querySelector('[role="dialog"]') as HTMLElement;
     const orPreset = dlg.querySelector('[data-preset-id="openrouter"]') as HTMLButtonElement;
     expect(orPreset).not.toBeNull();
     fireEvent.click(orPreset);
+    const orDetails = dlg.querySelector('details.tt-accounts__advanced') as HTMLDetailsElement;
+    expect(orDetails.open).toBe(false);
+    fireEvent.click(orDetails.querySelector('summary')!);
     expect((controlByLabel(dlg, '服务提供商') as HTMLSelectElement).value).toBe('custom-api');
     expect((controlByLabel(dlg, 'API 请求地址（Base URL）') as HTMLInputElement).value).toBe('https://openrouter.ai/api/v1');
-    expect((controlByLabel(dlg, '默认模型（可选）') as HTMLInputElement).value).toBe('anthropic/claude-sonnet-4');
+    expect(textOf(dlg)).not.toContain('默认模型（可选）');
 
+    // 3. Connectivity test fetches models -> populates removable selectable-model chips; user can also add/remove models
     fireEvent.change(controlByLabel(dlg, 'API Key'), { target: { value: 'sk-or-v1-test-key-9876543210' } });
     fireEvent.click(findButton(dlg, '测试连接'));
     await settle();
     expect(hoisted.spies['testAccountConnection']).toHaveBeenCalled();
     expect(textOf(dlg)).toContain('73 ms');
-    expect(textOf(dlg)).toContain('openai/gpt-5-pro');
+    expect(dlg.querySelector('[data-custom-model="anthropic/claude-sonnet-4"]')).not.toBeNull();
+    expect(dlg.querySelector('[data-custom-model="openai/gpt-5-pro"]')).not.toBeNull();
 
-    // Pick fetched model chip and save
-    fireEvent.click(findButton(dlg, 'openai/gpt-5-pro'));
-    expect((controlByLabel(dlg, '默认模型（可选）') as HTMLInputElement).value).toBe('openai/gpt-5-pro');
+    // Remove one fetched model and manually add another custom model (CC Switch style)
+    fireEvent.click(dlg.querySelector('button[aria-label="移除模型 anthropic/claude-sonnet-4"]') as HTMLButtonElement);
+    expect(dlg.querySelector('[data-custom-model="anthropic/claude-sonnet-4"]')).toBeNull();
+    const customModelInput = controlByLabel(dlg, '新增可选模型（读取不到接口模型时手动添加）') as HTMLInputElement;
+    fireEvent.change(customModelInput, { target: { value: 'deepseek/deepseek-r1' } });
+    fireEvent.click(findButton(dlg, '新增模型'));
+    expect(dlg.querySelector('[data-custom-model="deepseek/deepseek-r1"]')).not.toBeNull();
+
     fireEvent.click(findButton(dlg, '保存 API Key'));
     await settle();
 
@@ -859,21 +889,23 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
         account_id: 'openrouter-default',
         base_url: 'https://openrouter.ai/api/v1',
         api_format: 'openai.chat.v1',
-        default_model: 'openai/gpt-5-pro',
+        models: ['openai/gpt-5-pro', 'deepseek/deepseek-r1'],
       }),
     );
 
-    // 4. Saved custom relay card shows Base URL, default model, and supports Edit + Card Test
+    // 4. Saved custom relay card shows Base URL & selectable models, and supports Edit (removing a model really removes it)
     const orRow = document.querySelector('[data-account-id="openrouter-default"]') as HTMLElement;
     expect(orRow).not.toBeNull();
     expect(textOf(orRow)).toContain('https://openrouter.ai/api/v1');
     expect(textOf(orRow)).toContain('openai/gpt-5-pro');
+    expect(textOf(orRow)).toContain('deepseek/deepseek-r1');
 
     fireEvent.click(findButton(orRow, '编辑'));
     await settle();
     const editDlg = document.querySelector('[role="dialog"]') as HTMLElement;
     expect(textOf(editDlg)).toContain('编辑供应商凭据');
-    fireEvent.change(controlByLabel(editDlg, '备注名称（可选）'), { target: { value: '团队 OpenRouter' } });
+    fireEvent.change(controlByLabel(editDlg, '显示名称（可选）'), { target: { value: '团队 OpenRouter' } });
+    fireEvent.click(editDlg.querySelector('button[aria-label="移除模型 deepseek/deepseek-r1"]') as HTMLButtonElement);
     fireEvent.click(findButton(editDlg, '保存修改'));
     await settle();
 
@@ -881,9 +913,179 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
       expect.objectContaining({
         account_id: 'openrouter-default',
         label: '团队 OpenRouter',
+        models: ['openai/gpt-5-pro'],
       }),
     );
     expect(textOf(document.querySelector('[data-account-id="openrouter-default"]'))).toContain('团队 OpenRouter');
+
+    // 5. When endpoint cannot list models (/v1/models returns []), dialog prompts CC Switch manual model entry & validates input
+    probeModelsToReturn = [];
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dlgEmpty = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(dlgEmpty.querySelector('[data-preset-id="custom-openai"]') as HTMLButtonElement);
+    fireEvent.change(controlByLabel(dlgEmpty, 'API 请求地址（Base URL）'), { target: { value: 'https://relay.example.test/v1' } });
+    fireEvent.change(controlByLabel(dlgEmpty, 'API Key'), { target: { value: 'sk-relay-123456' } });
+    fireEvent.click(findButton(dlgEmpty, '测试连接'));
+    await settle();
+    expect(textOf(dlgEmpty)).toContain('未能从接口自动读取到可用模型列表');
+    const customInput2 = controlByLabel(dlgEmpty, '新增可选模型（读取不到接口模型时手动添加）') as HTMLInputElement;
+    fireEvent.change(customInput2, { target: { value: 'bad model!' } });
+    fireEvent.click(findButton(dlgEmpty, '新增模型'));
+    expect(textOf(dlgEmpty)).toContain('模型 ID 格式不正确');
+    fireEvent.change(customInput2, { target: { value: 'my-model-a, my-model-b' } });
+    fireEvent.click(findButton(dlgEmpty, '新增模型'));
+    fireEvent.click(findButton(dlgEmpty, '保存 API Key'));
+    await settle();
+    expect(hoisted.spies['loginAccount']).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: 'custom-api',
+        models: ['my-model-a', 'my-model-b'],
+      }),
+    );
+
+    // 6. Once roles are configured with the credentialed profile, Credentials page displays "Role -> Model"
+    configuredProfileBound = true;
+    fireEvent.click(findButton(document, '刷新账号'));
+    await settle();
+    expect(textOf(document.body)).toContain('角色与已配置模型（2 项）');
+    const execRow = document.querySelector('[data-role-binding="role:execution"]') as HTMLElement;
+    const coordRow = document.querySelector('[data-role-binding="hub:coordinator"]') as HTMLElement;
+    expect(textOf(execRow)).toContain('执行');
+    expect(textOf(execRow)).toContain('custom-api/openai/gpt-5-pro');
+    expect(textOf(coordRow)).toContain('协调人');
+    expect(textOf(coordRow)).toContain('custom-api/openai/gpt-5-pro');
+
+    // 7. Regression: Credential cards distinguish preset models vs probed/configured models vs empty custom relay;
+    // Card test -> Edit dialog must NOT show contradictory empty-models warning;
+    // adding a 2nd account for same provider generates unique account_id; editing official provider keeps base_url null.
+    probeModelsToReturn = ['deepseek-chat', 'deepseek-reasoner'];
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dsAdd1 = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(dsAdd1.querySelector('[data-preset-id="deepseek-api"]') as HTMLButtonElement);
+    fireEvent.change(controlByLabel(dsAdd1, 'API Key'), { target: { value: 'sk-ds-first-123456' } });
+    fireEvent.click(findButton(dsAdd1, '保存 API Key'));
+    await settle();
+
+    // Official preset saved with API Key only -> shows preset models hint instead of misleading empty hint
+    const dsRowBeforeTest = document.querySelector('[data-account-id="deepseek-api-default"]') as HTMLElement;
+    expect(dsRowBeforeTest).not.toBeNull();
+    expect(textOf(dsRowBeforeTest)).toContain('可用模型（预设）：');
+    expect(textOf(dsRowBeforeTest)).toContain('（点「测试连接」可拉取最新）');
+    expect(textOf(dsRowBeforeTest)).not.toContain('可点击「测试连接」读取可用模型，或在「编辑」中手动新增');
+
+    // CN preset (通义千问 / aliyun-bailian, provider=custom-api with known preset base_url) saved with API Key only -> also shows preset models
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const qwenAdd = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(qwenAdd.querySelector('[data-preset-id="aliyun-bailian"]') as HTMLButtonElement);
+    fireEvent.change(controlByLabel(qwenAdd, 'API Key'), { target: { value: 'sk-qwen-key-only-123456' } });
+    fireEvent.click(findButton(qwenAdd, '保存 API Key'));
+    await settle();
+    const qwenRow = document.querySelector('[data-account-id="aliyun-bailian-default"]') as HTMLElement;
+    expect(qwenRow).not.toBeNull();
+    expect(textOf(qwenRow)).toContain('可用模型（预设）：');
+    expect(textOf(qwenRow)).toContain('qwen3-coder-plus');
+    expect(textOf(qwenRow)).toContain('（点「测试连接」可拉取最新）');
+    expect(textOf(qwenRow)).not.toContain('可点击「测试连接」读取可用模型，或在「编辑」中手动新增');
+
+    // Unknown custom relay saved with API Key only (no models) -> shows empty fetch/manual-add prompt
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const unknownAdd = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(unknownAdd.querySelector('[data-preset-id="custom-openai"]') as HTMLButtonElement);
+    fireEvent.change(controlByLabel(unknownAdd, 'API 请求地址（Base URL）'), { target: { value: 'https://unknown.relay.test/v1' } });
+    fireEvent.change(controlByLabel(unknownAdd, 'API Key'), { target: { value: 'sk-unknown-relay-123456' } });
+    fireEvent.click(findButton(unknownAdd, '保存 API Key'));
+    await settle();
+    const unknownRow = document.querySelector('[data-account-id="custom-openai-2"]') as HTMLElement;
+    expect(unknownRow).not.toBeNull();
+    expect(textOf(unknownRow)).toContain('可点击「测试连接」读取可用模型，或在「编辑」中手动新增');
+    expect(textOf(unknownRow)).not.toContain('可用模型（预设）：');
+    expect(textOf(unknownRow)).not.toContain('可选模型：');
+
+    // Search box finds preset-backed credential by its preset model name
+    const searchInput = document.querySelector('input[aria-label="筛选已保存凭据"]') as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'qwen3-coder-plus' } });
+    expect(document.querySelector('[data-account-id="aliyun-bailian-default"]')).not.toBeNull();
+    expect(document.querySelector('[data-account-id="custom-openai-2"]')).toBeNull();
+    fireEvent.change(searchInput, { target: { value: '' } });
+
+    const dsRow = document.querySelector('[data-account-id="deepseek-api-default"]') as HTMLElement;
+    expect(dsRow).not.toBeNull();
+    fireEvent.click(findButton(dsRow, '测试连接'));
+    await settle();
+    // After probing, card transitions from 「可用模型（预设）」 to 「可选模型：...」
+    expect(textOf(dsRow)).toContain('可选模型：deepseek-chat、deepseek-reasoner');
+    expect(textOf(dsRow)).not.toContain('可用模型（预设）：');
+    fireEvent.click(findButton(dsRow, '编辑'));
+    await settle();
+    const dsEditDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(textOf(dsEditDlg)).toContain('读取到 2 个可用模型');
+    expect(textOf(dsEditDlg)).not.toContain('未能从接口自动读取到可用模型列表');
+    fireEvent.change(controlByLabel(dsEditDlg, '显示名称（可选）'), { target: { value: '我的 DeepSeek' } });
+    // Remove deepseek-reasoner in Edit -> card & search MUST reflect only remaining saved model (no stale cardProbes resurrection)
+    fireEvent.click(dsEditDlg.querySelector('button[aria-label="移除模型 deepseek-reasoner"]') as HTMLButtonElement);
+    fireEvent.click(findButton(dsEditDlg, '保存修改'));
+    await settle();
+    expect(hoisted.spies['updateAccount']).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        account_id: 'deepseek-api-default',
+        label: '我的 DeepSeek',
+        base_url: null,
+        models: ['deepseek-chat'],
+      }),
+    );
+    const dsRowAfterEdit = document.querySelector('[data-account-id="deepseek-api-default"]') as HTMLElement;
+    expect(textOf(dsRowAfterEdit)).toContain('可选模型：deepseek-chat');
+    expect(textOf(dsRowAfterEdit)).not.toContain('deepseek-reasoner');
+
+    // Removing ALL models in Edit reverts official preset card back to preset models hint
+    fireEvent.click(findButton(dsRowAfterEdit, '编辑'));
+    await settle();
+    const dsClearDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(dsClearDlg.querySelector('button[aria-label="移除模型 deepseek-chat"]') as HTMLButtonElement);
+    fireEvent.click(findButton(dsClearDlg, '保存修改'));
+    await settle();
+    const dsRowCleared = document.querySelector('[data-account-id="deepseek-api-default"]') as HTMLElement;
+    expect(textOf(dsRowCleared)).toContain('可用模型（预设）：');
+    expect(textOf(dsRowCleared)).not.toContain('可选模型：');
+
+    // Testing inside Edit dialog on an empty custom relay and then clicking 「取消」 MUST NOT pollute the card with unsaved models
+    probeModelsToReturn = ['phantom-unsaved-model'];
+    const unknownRowBeforeEdit = document.querySelector('[data-account-id="custom-openai-2"]') as HTMLElement;
+    fireEvent.click(findButton(unknownRowBeforeEdit, '编辑'));
+    await settle();
+    const unknownEditDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(findButton(unknownEditDlg, '测试连接'));
+    await settle();
+    expect(unknownEditDlg.querySelector('[data-custom-model="phantom-unsaved-model"]')).not.toBeNull();
+    fireEvent.click(findButton(unknownEditDlg, '取消'));
+    await settle();
+    const unknownRowAfterCancel = document.querySelector('[data-account-id="custom-openai-2"]') as HTMLElement;
+    expect(textOf(unknownRowAfterCancel)).toContain('可点击「测试连接」读取可用模型，或在「编辑」中手动新增');
+    expect(textOf(unknownRowAfterCancel)).not.toContain('phantom-unsaved-model');
+
+    // Editing CN preset saved under custom-api (aliyun-bailian) shows its own preset quick-add chips instead of generic custom-api defaults
+    const qwenRowForEdit = document.querySelector('[data-account-id="aliyun-bailian-default"]') as HTMLElement;
+    fireEvent.click(findButton(qwenRowForEdit, '编辑'));
+    await settle();
+    const qwenEditDlg = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(textOf(qwenEditDlg)).toContain('+ qwen3-coder-plus');
+    expect(textOf(qwenEditDlg)).not.toContain('+ gpt-5');
+    fireEvent.click(findButton(qwenEditDlg, '取消'));
+    await settle();
+
+    // Selecting deepseek-api manually in Advanced when deepseek-api-default already exists must generate deepseek-api-2
+    fireEvent.click(findButton(document, '添加 / 登录账号'));
+    await settle();
+    const dsAdd2 = document.querySelector('[role="dialog"]') as HTMLElement;
+    fireEvent.click(findButton(dsAdd2, '手动自定义供应商 →'));
+    fireEvent.change(controlByLabel(dsAdd2, '服务提供商'), { target: { value: 'deepseek-api' } });
+    expect((controlByLabel(dsAdd2, '账号 ID') as HTMLInputElement).value).toBe('deepseek-api-2');
+    fireEvent.click(findButton(dsAdd2, '取消'));
+    await settle();
   });
 
   it('Windows typography fix: base.css avoids antialiased grayscale smoothing and tokens.css separates crisp UI sans from monospace', () => {
@@ -1102,11 +1304,11 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(hoisted.spies['bindProfileAccount']).not.toHaveBeenCalled();
   });
 
-  it('RolesPage drives "一键全部复用" (role.apply_all) and RoleMatcherModal (role.match) through two-step WriteConfirmDialog', async () => {
+  it('RolesPage drives "一键全部复用" (role.apply_all) and RoleMatcherModal (role.match) directly without secondary confirmation modal when safe', async () => {
     render(<RolesPage />);
     await settle();
 
-    // 1. 一键全部复用 -> WriteConfirmDialog -> applyAllRoles with confirmation
+    // 1. 一键全部复用 -> direct preview + applyAllRoles (no redundant 2nd confirm dialog)
     fireEvent.click(findButton(document, '一键全部复用'));
     await settle();
     const applyAllDlg = document.querySelector('[role="dialog"]') as HTMLElement;
@@ -1114,16 +1316,11 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     fireEvent.click(findButton(applyAllDlg, '确认全部复用'));
     await settle();
 
-    const applyAllConfirmDlg = document.querySelector('[role="dialog"]') as HTMLElement;
-    expect(applyAllConfirmDlg).not.toBeNull();
-    expect(textOf(applyAllConfirmDlg.querySelector('.tt-dialog__title'))).toContain('将所有岗位统一绑定到');
-    expect(hoisted.spies['applyAllRoles']).toHaveBeenCalledTimes(0);
-    fireEvent.click(findButton(applyAllConfirmDlg, '确认…'));
-    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(hoisted.spies['applyAllRoles']).toHaveBeenCalledTimes(1);
     expect(typeof hoisted.spies['applyAllRoles'].mock.calls[0]?.[1]).toBe('string');
 
-    // 2. RoleMatcherModal 8-question wizard -> WriteConfirmDialog -> applyMatch with confirmation
+    // 2. RoleMatcherModal 8-question wizard -> direct preview + applyMatch (no redundant 2nd confirm dialog)
     fireEvent.click(findButton(document, '自动匹配模型'));
     await settle();
     const matcherDlg = document.querySelector('[role="dialog"]') as HTMLElement;
@@ -1138,12 +1335,7 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
 
     fireEvent.click(findButton(matcherDlg, '一键应用匹配结果'));
     await settle();
-    const matchConfirmDlg = document.querySelector('[role="dialog"]') as HTMLElement;
-    expect(matchConfirmDlg).not.toBeNull();
-    expect(textOf(matchConfirmDlg.querySelector('.tt-dialog__title'))).toBe('应用角色智能匹配？');
-    expect(hoisted.spies['applyMatch']).toHaveBeenCalledTimes(0);
-    fireEvent.click(findButton(matchConfirmDlg, '确认…'));
-    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(hoisted.spies['applyMatch']).toHaveBeenCalledTimes(1);
     expect(typeof hoisted.spies['applyMatch'].mock.calls[0]?.[1]).toBe('string');
   });
