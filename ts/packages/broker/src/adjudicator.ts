@@ -1097,37 +1097,23 @@ export class BrokerAdjudicator {
       };
     }
 
-    // Dispatch by tool
-    if (call.tool === 'mail_send') {
-      return this.executeMailSend(ctx, attempt, {
-        callId,
-        acceptedResponseId,
-        callIndex,
-        operationKey,
-        argsSha,
-        args: call.arguments,
-      });
-    }
+    const renewToolLease = (): void => {
+      if (ctx.abortController.signal.aborted || this.#abortedAttempts.has(attempt.attempt_id)) return;
+      const nowMono = Math.floor(performance.now());
+      const nextLease = Math.floor(Math.min(nowMono + V2_LEASE_TTL_MS, ctx.turnDeadlineMonoMs));
+      this.#controlDb.db
+        .prepare(`UPDATE attempts SET lease_deadline_mono_ms = ? WHERE attempt_id = ? AND status = 'RUNNING'`)
+        .run(nextLease, attempt.attempt_id);
+    };
+    renewToolLease();
+    const toolKeepalive = setInterval(renewToolLease, Math.max(1000, Math.floor(V2_LEASE_TTL_MS / 3)));
+    toolKeepalive.unref?.();
 
-    let envelope: V2ToolResultEnvelope;
-    switch (call.tool) {
-      case 'fs_read':
-        envelope = await this.executeFsRead(ctx, attempt, callId, call.arguments);
-        break;
-      case 'fs_list':
-        envelope = await this.executeFsList(ctx, attempt, callId, call.arguments);
-        break;
-      case 'fs_search':
-        envelope = await this.executeFsSearch(ctx, attempt, callId, call.arguments);
-        break;
-      case 'fs_write':
-        envelope = await this.executeFsWrite(ctx, attempt, callId, call.arguments);
-        break;
-      case 'fs_patch':
-        envelope = await this.executeFsPatch(ctx, attempt, callId, call.arguments);
-        break;
-      case 'bash_exec':
-        envelope = await this.executeBashExec(ctx, attempt, {
+    let envelope!: V2ToolResultEnvelope;
+    try {
+      // Dispatch by tool
+      if (call.tool === 'mail_send') {
+        return await this.executeMailSend(ctx, attempt, {
           callId,
           acceptedResponseId,
           callIndex,
@@ -1135,14 +1121,44 @@ export class BrokerAdjudicator {
           argsSha,
           args: call.arguments,
         });
-        return {
-          result: envelope,
-          state_version: this.#controlDb.latestTaskStateVersion(attempt.task_id),
-          event_seq: envelope.audit_event_seq,
-        };
-      case 'state_record':
-        envelope = this.executeStateRecord(ctx, attempt, callId, call.arguments);
-        break;
+      }
+
+      switch (call.tool) {
+        case 'fs_read':
+          envelope = await this.executeFsRead(ctx, attempt, callId, call.arguments);
+          break;
+        case 'fs_list':
+          envelope = await this.executeFsList(ctx, attempt, callId, call.arguments);
+          break;
+        case 'fs_search':
+          envelope = await this.executeFsSearch(ctx, attempt, callId, call.arguments);
+          break;
+        case 'fs_write':
+          envelope = await this.executeFsWrite(ctx, attempt, callId, call.arguments);
+          break;
+        case 'fs_patch':
+          envelope = await this.executeFsPatch(ctx, attempt, callId, call.arguments);
+          break;
+        case 'bash_exec':
+          envelope = await this.executeBashExec(ctx, attempt, {
+            callId,
+            acceptedResponseId,
+            callIndex,
+            operationKey,
+            argsSha,
+            args: call.arguments,
+          });
+          return {
+            result: envelope,
+            state_version: this.#controlDb.latestTaskStateVersion(attempt.task_id),
+            event_seq: envelope.audit_event_seq,
+          };
+        case 'state_record':
+          envelope = this.executeStateRecord(ctx, attempt, callId, call.arguments);
+          break;
+      }
+    } finally {
+      clearInterval(toolKeepalive);
     }
 
     // Persist tool_calls row for non-bash, non-mail tools
