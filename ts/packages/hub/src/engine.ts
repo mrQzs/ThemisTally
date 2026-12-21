@@ -448,6 +448,8 @@ export class Engine implements Landing {
       if (rosterSpec(to).adapter === "quizs") {
         if (typeof brief !== "string" || !pyStrip(brief)) return "开工、返工要附 brief（下一阶段任务书的 Markdown 全文）";
         this.writeBrief(meta.get("task-id") as string, brief);
+      } else if (typeof brief === "string" && pyStrip(brief)) {
+        this.writeBrief(meta.get("task-id") as string, brief);
       }
       if (kind === "返工" && stage === "3-gate-pre" && hotfixReason(live)) {
         // 第 108 轮（themistally-15 指出）：热修补交付提交了、却没锁定（baseline 没过）时 ts.oracle.sha 是那个失败的提交；再发返工要沿用

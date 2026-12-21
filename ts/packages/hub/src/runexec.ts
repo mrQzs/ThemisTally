@@ -214,6 +214,11 @@ export async function dispatchAttempt(hub: Hub, ts: PyDict, deps: ExecDeps = REA
     return new Map<string, PyValue>([["摘要", "prepare 失败，执行端没有开始"], ["提交", "无"], ["验证", tail(out, 15n)], ["偏离", "无"], ["需协调人决定", "无"], ["证据", "无"]]);
   }
   const runDir = pyResolve(purePathStr(hub.repo, match.group));
+  const stageBrief = purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-5-exec`), "brief.md");
+  if (isFile(stageBrief)) {
+    const briefText = pyStrip(readText(stageBrief));
+    if (briefText) writeTextAtomic(purePathStr(runDir, "coordinator-brief.md"), `${briefText}${LF}`);
+  }
   dict(pyItem(ts, "contract")).set("dispatched", true); // 这个版本派遣过了：之后再改（热修补）就要出新版本
   if (state !== null) await hub.saveState(state); // 第 233 轮（候选 #114）：派遣过了也先落盘
   let budget = 1800n;

@@ -224,7 +224,8 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     .map(([id, spec]) => `${id}(${spec.allow_script ? "argv|script" : "argv"})`)
     .join(", ");
   const v2PathHint =
-    `[v2 工具路径提示] 调用 fs_read / fs_list / fs_search / fs_write / fs_patch 时，所有仓库文件路径必须以 src/ 开头（例如 src/desktop/web/src/pages/RolesPage.tsx）；写草稿或报告用 draft/<文件名>；调用 bash_exec 时 cwd 必须设为 build/ 或 tmp/（不得用 src/），runner_profile 只能使用已注册项：${registeredProfiles || "无"}（未列出的如 bash/npm/npx/cmd 均会被拒绝，最终 V01–V05 由内核 check --fresh 独立运行）。\n\n`;
+    `[v2 工具路径提示] 调用 fs_read / fs_list / fs_search / fs_write / fs_patch 时，所有仓库文件路径必须以 src/ 开头（例如 src/desktop/web/src/pages/RolesPage.tsx）；写草稿或报告用 draft/<文件名>；调用 bash_exec 时 cwd 必须设为 build/ 或 tmp/（不得用 src/），runner_profile 只能使用已注册项：${registeredProfiles || "无"}（未列出的如 bash/npm/npx/cmd 均会被拒绝）。` +
+    `[沙箱只读提示] bash_exec 运行在低完整性（Low IL）沙箱下，src/ 对子进程物理只读（防止命令篡改源码/门禁）；凡需要向 src/ 内写临时文件或产物的工具（例如 Vite/Vitest 写入 vite.config.ts.timestamp-*.mjs 或 build 写入 dist/）报 EPERM 属预期安全隔离，绝非环境阻塞——切勿因此报告 BLOCKED。请用 fs_patch / fs_write 完成修改后直接写 draft/report.md 并调用 mail_send(disposition="DELIVERED")，交付后内核会以完整权限自动运行全套验收检查（check --fresh）。\n\n`;
 
   const startMs = Date.now();
   const kernel = await BrokerKernel.open({
@@ -957,6 +958,15 @@ async function prepareQuizsBrokerLaunch(
   const inputs = purePathStr(folder, "inputs");
   pathMkdir(inputs, true, false);
   for (const name of ["plan.md", "instruction.md"]) copyfile(path.join(runDir, name), purePathStr(inputs, name));
+  const coordinatorBriefPath = path.join(runDir, "coordinator-brief.md");
+  let coordinatorBriefSection = "";
+  if (isFile(coordinatorBriefPath)) {
+    const rawBrief = readFileSync(coordinatorBriefPath, "utf8").trim();
+    if (rawBrief.length > 0) {
+      copyfile(coordinatorBriefPath, purePathStr(inputs, "coordinator-brief.md"));
+      coordinatorBriefSection = formatCoordinatorBriefPromptSection(rawBrief);
+    }
+  }
   const draftDir = purePathStr(folder, "draft");
   const buildDir = purePathStr(folder, "build");
   const tmpDir = purePathStr(folder, "tmp");
@@ -979,6 +989,14 @@ async function prepareQuizsBrokerLaunch(
     account,
     model: pyItem(executor, "model") as string,
   });
-  const promptText = systemText ? `${systemText}${LF}${LF}${promptBuf.toString("utf8")}` : promptBuf.toString("utf8");
+  const basePrompt = systemText ? `${systemText}${LF}${LF}${promptBuf.toString("utf8")}` : promptBuf.toString("utf8");
+  const promptText = coordinatorBriefSection ? `${coordinatorBriefSection}${basePrompt}` : basePrompt;
   return { inputsDir: inputs, draftDir, buildDir, tmpDir, promptText, runnerProfiles, providerBundle };
+}
+
+/** Format coordinator-brief.md as a top-level section prepended to the executor prompt. */
+export function formatCoordinatorBriefPromptSection(briefText: string): string {
+  const trimmed = briefText.trim();
+  if (!trimmed) return "";
+  return `## 协调人本轮指示（inputs/coordinator-brief.md）${LF}${LF}${trimmed}${LF}${LF}---${LF}${LF}`;
 }
