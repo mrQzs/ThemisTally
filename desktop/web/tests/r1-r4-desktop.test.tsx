@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AccountProviderDescriptor, AccountSummary } from '../src/api';
 
 const hoisted = vi.hoisted(() => ({
@@ -1492,5 +1492,21 @@ describe('M5 Acceptance: Desktop Web R1-R4 Flows & IT-02/IT-07/IT-08', () => {
     expect(hoisted.spies['applyAllRoles']).toHaveBeenCalled();
     const lastCall = hoisted.spies['applyAllRoles'].mock.calls[hoisted.spies['applyAllRoles'].mock.calls.length - 1];
     expect(lastCall[0]).toEqual(expect.objectContaining({ include_all_dispatcher: true }));
+
+    // 取消勾选后再次应用，断言 applyAllRoles 第一个参数不含 include_all_dispatcher
+    fireEvent.click(findButton(document, '一键全部复用'));
+    await settle();
+    const applyAllDlg2 = document.querySelector('[role="dialog"]') as HTMLElement;
+    const cbx = screen.getByRole('checkbox', { name: /同时覆盖交互式/ });
+    expect(cbx.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(cbx);
+    expect(cbx.getAttribute('aria-checked')).toBe('false');
+    hoisted.spies['applyAllRoles'].mockClear();
+    fireEvent.click(findButton(applyAllDlg2, '确认全部复用'));
+    await settle();
+    expect(hoisted.spies['applyAllRoles']).toHaveBeenCalled();
+    const uncheckedArgs = hoisted.spies['applyAllRoles'].mock.calls[0]?.[0];
+    expect(uncheckedArgs).toBeTruthy();
+    expect(uncheckedArgs.include_all_dispatcher).toBeUndefined();
   });
 });

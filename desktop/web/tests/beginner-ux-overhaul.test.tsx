@@ -254,6 +254,17 @@ describe('Beginner UX Overhaul: Inline Settings, Simplified Roles, Understandabl
       expect.any(String),
     );
 
+    // 1.1 取消勾选后再次应用，断言 applyAllRoles 第一个参数不含 include_all_dispatcher
+    fireEvent.click(checkbox);
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+    hoisted.spies['applyAllRoles'].mockClear();
+    fireEvent.click(findButton(quick, '一键应用到全部'));
+    await settle();
+    expect(hoisted.spies['applyAllRoles']).toHaveBeenCalled();
+    const uncheckedArgs = hoisted.spies['applyAllRoles'].mock.calls[0]?.[0];
+    expect(uncheckedArgs).toBeTruthy();
+    expect(uncheckedArgs.include_all_dispatcher).toBeUndefined();
+
     // 2. Inline role change survives parent re-render (e.g. opening & closing RoleMatcherModal)
     const execRow = quick.querySelector('[data-quick-role="execution"]') as HTMLElement;
     const execSelect = execRow.querySelector('select') as HTMLSelectElement;

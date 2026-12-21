@@ -286,7 +286,6 @@ describe('JEV 决策端配置对话框（t104）', () => {
         calls.getRaw.push({ path, timeout });
         if (path.startsWith('/api/v1/jobs/')) {
           getRawCallCount++;
-          // 第一次返回 running，之后返回 succeeded
           const state = getRawCallCount === 1 ? 'running' : 'succeeded';
           return Promise.resolve({
             status: 200,
@@ -322,15 +321,20 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    // 先让 startJob 的 Promise 解析
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await settle();
-    // 再推进 500ms 触发轮询
+    
+    // 推进 500ms 后检查轮询次数
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await settle();
-    // 再推进 500ms 使第 2 次轮询拿到 succeeded
+    const getRawCallsAt500ms = calls.getRaw.filter((c) => c.path.startsWith('/api/v1/jobs/')).length;
+    expect(getRawCallsAt500ms).toBeGreaterThanOrEqual(1);
+    
+    // 再推进 500ms（总计 1000ms）后检查轮询次数
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await settle();
+    const getRawCallsAt1000ms = calls.getRaw.filter((c) => c.path.startsWith('/api/v1/jobs/')).length;
+    expect(getRawCallsAt1000ms).toBeGreaterThanOrEqual(2);
 
     const jobPost = calls.postRaw.find((c) => c.path === '/api/v1/jobs');
     expect(jobPost).toBeTruthy();
@@ -522,5 +526,278 @@ describe('JEV 决策端配置对话框（t104）', () => {
 
     expect(configRefreshCount).toBeGreaterThanOrEqual(2);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('诊断成功时 output+messages 逐行显示', async () => {
+    vi.useFakeTimers();
+    try {
+    let getRawCallCount = 0;
+    const client = makeClient({
+      get: vi.fn((path: string) => {
+        calls.get.push({ path });
+        if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
+        if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
+        return Promise.resolve(ok({}));
+      }),
+      postRaw: vi.fn((path: string, body: unknown) => {
+        calls.postRaw.push({ path, body });
+        if (path === '/api/v1/jobs') {
+          return Promise.resolve({
+            status: 201,
+            body: { id: 'job-lines', kind: 'doctor', state: 'queued', reason: null, created_ms: 1000, started_ms: null, finished_ms: null, envelope: null },
+          });
+        }
+        return Promise.resolve({ status: 200, body: {} });
+      }),
+      getRaw: vi.fn((path: string) => {
+        calls.getRaw.push({ path });
+        if (path.startsWith('/api/v1/jobs/')) {
+          getRawCallCount++;
+          const state = getRawCallCount === 1 ? 'running' : 'succeeded';
+          return Promise.resolve({
+            status: 200,
+            body: {
+              id: 'job-lines',
+              kind: 'doctor',
+              state,
+              reason: null,
+              created_ms: 1000,
+              started_ms: state === 'running' ? null : 1100,
+              finished_ms: state === 'succeeded' ? 1500 : null,
+              envelope: state === 'succeeded' ? {
+                ok: true,
+                exit_code: 0,
+                data: { ready: true },
+                output: ['line-alpha', 'line-beta'],
+                messages: ['msg-gamma'],
+                command: ['config', 'doctor', '--json'],
+                elapsed_ms: 400,
+              } : null,
+            },
+          });
+        }
+        return Promise.resolve({ status: 200, body: {} });
+      }),
+    });
+    setLiveClientForTests(client);
+
+    const onClose = vi.fn();
+    const reload = vi.fn().mockResolvedValue(undefined);
+    render(<JevConfigDialog onClose={onClose} reload={reload} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+
+    fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await settle();
+
+    expect(screen.getByText('通过')).toBeTruthy();
+    const outputEl = document.querySelector('.jev-diag__output');
+    expect(outputEl).toBeTruthy();
+    const text = outputEl!.textContent || '';
+    expect(text).toContain('line-alpha');
+    expect(text).toContain('line-beta');
+    expect(text).toContain('msg-gamma');
+
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('诊断成功时 output+messages 都空但 data 非空，显示 JSON', async () => {
+    vi.useFakeTimers();
+    try {
+    let getRawCallCount = 0;
+    const client = makeClient({
+      get: vi.fn((path: string) => {
+        calls.get.push({ path });
+        if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
+        if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
+        return Promise.resolve(ok({}));
+      }),
+      postRaw: vi.fn((path: string, body: unknown) => {
+        calls.postRaw.push({ path, body });
+        if (path === '/api/v1/jobs') {
+          return Promise.resolve({
+            status: 201,
+            body: { id: 'job-json', kind: 'doctor', state: 'queued', reason: null, created_ms: 1000, started_ms: null, finished_ms: null, envelope: null },
+          });
+        }
+        return Promise.resolve({ status: 200, body: {} });
+      }),
+      getRaw: vi.fn((path: string) => {
+        calls.getRaw.push({ path });
+        if (path.startsWith('/api/v1/jobs/')) {
+          getRawCallCount++;
+          const state = getRawCallCount === 1 ? 'running' : 'succeeded';
+          return Promise.resolve({
+            status: 200,
+            body: {
+              id: 'job-json',
+              kind: 'doctor',
+              state,
+              reason: null,
+              created_ms: 1000,
+              started_ms: state === 'running' ? null : 1100,
+              finished_ms: state === 'succeeded' ? 1500 : null,
+              envelope: state === 'succeeded' ? {
+                ok: true,
+                exit_code: 0,
+                data: { ready: true, roles: ['execution'] },
+                output: [],
+                messages: [],
+                command: ['config', 'doctor', '--json'],
+                elapsed_ms: 400,
+              } : null,
+            },
+          });
+        }
+        return Promise.resolve({ status: 200, body: {} });
+      }),
+    });
+    setLiveClientForTests(client);
+
+    const onClose = vi.fn();
+    const reload = vi.fn().mockResolvedValue(undefined);
+    render(<JevConfigDialog onClose={onClose} reload={reload} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+
+    fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await settle();
+
+    expect(screen.getByText('通过')).toBeTruthy();
+    const outputEl = document.querySelector('.jev-diag__output');
+    expect(outputEl).toBeTruthy();
+    const text = outputEl!.textContent || '';
+    expect(text).toContain('"ready"');
+    expect(text).toContain('"roles"');
+
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('诊断成功时 output+messages+data 全空，显示「（诊断没有输出）」', async () => {
+    vi.useFakeTimers();
+    try {
+    let getRawCallCount = 0;
+    const client = makeClient({
+      get: vi.fn((path: string) => {
+        calls.get.push({ path });
+        if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
+        if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
+        return Promise.resolve(ok({}));
+      }),
+      postRaw: vi.fn((path: string, body: unknown) => {
+        calls.postRaw.push({ path, body });
+        if (path === '/api/v1/jobs') {
+          return Promise.resolve({
+            status: 201,
+            body: { id: 'job-empty', kind: 'doctor', state: 'queued', reason: null, created_ms: 1000, started_ms: null, finished_ms: null, envelope: null },
+          });
+        }
+        return Promise.resolve({ status: 200, body: {} });
+      }),
+      getRaw: vi.fn((path: string) => {
+        calls.getRaw.push({ path });
+        if (path.startsWith('/api/v1/jobs/')) {
+          getRawCallCount++;
+          const state = getRawCallCount === 1 ? 'running' : 'succeeded';
+          return Promise.resolve({
+            status: 200,
+            body: {
+              id: 'job-empty',
+              kind: 'doctor',
+              state,
+              reason: null,
+              created_ms: 1000,
+              started_ms: state === 'running' ? null : 1100,
+              finished_ms: state === 'succeeded' ? 1500 : null,
+              envelope: state === 'succeeded' ? {
+                ok: true,
+                exit_code: 0,
+                data: null,
+                output: [],
+                messages: [],
+                command: ['config', 'doctor', '--json'],
+                elapsed_ms: 400,
+              } : null,
+            },
+          });
+        }
+        return Promise.resolve({ status: 200, body: {} });
+      }),
+    });
+    setLiveClientForTests(client);
+
+    const onClose = vi.fn();
+    const reload = vi.fn().mockResolvedValue(undefined);
+    render(<JevConfigDialog onClose={onClose} reload={reload} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+
+    fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await settle();
+
+    expect(screen.getByText('通过')).toBeTruthy();
+    expect(screen.getByText('（诊断没有输出）')).toBeTruthy();
+
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('重新检测后第二次响应提供可区分的清单值并断言回应后更新', async () => {
+    let configCallCount = 0;
+    const client = makeClient({
+      get: vi.fn((path: string) => {
+        calls.get.push({ path });
+        if (path === '/api/v1/config') {
+          configCallCount++;
+          if (configCallCount === 1) {
+            return Promise.resolve(ok(CONFIG_DATA));
+          }
+          return Promise.resolve(ok({
+            decisions: {
+              mode: 'on',
+              configured_mode: 'on',
+              reason: 'configured',
+              marker_present: false,
+              model: 'jev-model-v2',
+              base_url: 'https://api.typesafe.ai:8443/v2',
+              points: ['report-screen', 'code-review'],
+              env_var_name: 'TYPESAFE_API_KEY',
+              battery_lock: 'ok',
+              error: null,
+            },
+            keys: [],
+          }));
+        }
+        if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA));
+        return Promise.resolve(ok({}));
+      }),
+    });
+    setLiveClientForTests(client);
+
+    const onClose = vi.fn();
+    const reload = vi.fn().mockResolvedValue(undefined);
+    render(<JevConfigDialog onClose={onClose} reload={reload} />);
+    await settle();
+
+    expect(screen.getByText('存在 .agent/DECISIONS_OFF 标记')).toBeTruthy();
+    expect(screen.getByText('已停用')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    await waitFor(() => {
+      expect(screen.queryByText('正在检测环境…')).toBeTruthy();
+    });
+    await settle();
+
+    expect(screen.getByText('没有停用标记')).toBeTruthy();
+    expect(screen.getByText('正常')).toBeTruthy();
+    expect(screen.getByText('jev-model-v2')).toBeTruthy();
   });
 });
