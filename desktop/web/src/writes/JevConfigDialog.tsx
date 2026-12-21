@@ -115,21 +115,30 @@ export function JevConfigDialog({ onClose, reload }: { onClose: () => void; relo
     }
   }, [decisions, userTouchedMode]);
 
+  const pollJobId = job?.id ?? null;
+  const pollJobActive = job != null && (job.state === 'queued' || job.state === 'running');
+
   useEffect(() => {
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-    if (job && (job.state === 'queued' || job.state === 'running')) {
-      const jobId = job.id;
+    if (pollJobId && pollJobActive) {
+      const id = pollJobId;
       pollTimerRef.current = setInterval(() => {
         if (!aliveRef.current) return;
-        getJob(jobId).then((reply) => {
+        getJob(id).then((reply) => {
           if (!aliveRef.current) return;
           if (reply.status === 200 && reply.body.ok && reply.body.data) {
-            setJob(reply.body.data);
+            setJob((prev) => {
+              if (!prev || (prev.state !== 'queued' && prev.state !== 'running')) return prev;
+              return reply.body.data as JobView;
+            });
           } else if (reply.status === 404) {
-            setJob((prev) => prev ? { ...prev, state: 'failed', envelope: reply.body } : prev);
+            setJob((prev) => {
+              if (!prev || (prev.state !== 'queued' && prev.state !== 'running')) return prev;
+              return { ...prev, state: 'failed', envelope: reply.body };
+            });
           }
         }).catch(() => {});
       }, 500);
@@ -140,7 +149,7 @@ export function JevConfigDialog({ onClose, reload }: { onClose: () => void; relo
         pollTimerRef.current = null;
       }
     };
-  }, [job]);
+  }, [pollJobId, pollJobActive]);
 
   const { start, flow, busy: writeBusy } = useWriteFlow(async () => {
     recheck();

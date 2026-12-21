@@ -309,11 +309,11 @@ describe('JEV 决策端配置对话框（t104）', () => {
     const onClose = vi.fn();
     const reload = vi.fn().mockResolvedValue(undefined);
     render(<JevConfigDialog onClose={onClose} reload={reload} />);
-    await vi.runAllTimersAsync();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    await vi.advanceTimersByTimeAsync(600);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     await settle();
 
     const jobPost = calls.postRaw.find((c) => c.path === '/api/v1/jobs');
@@ -367,17 +367,17 @@ describe('JEV 决策端配置对话框（t104）', () => {
     const onClose = vi.fn();
     const reload = vi.fn().mockResolvedValue(undefined);
     render(<JevConfigDialog onClose={onClose} reload={reload} />);
-    await vi.runAllTimersAsync();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    await vi.advanceTimersByTimeAsync(600);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     await settle();
 
     expect(screen.getByText('检测中')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '取消诊断' }));
-    await vi.runAllTimersAsync();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await settle();
 
     const cancelCall = calls.postRaw.find((c) => c.path === '/api/v1/jobs/job-doc-2/cancel');
@@ -419,16 +419,16 @@ describe('JEV 决策端配置对话框（t104）', () => {
     const onClose = vi.fn();
     const reload = vi.fn().mockResolvedValue(undefined);
     const { unmount } = render(<JevConfigDialog onClose={onClose} reload={reload} />);
-    await vi.runAllTimersAsync();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: '运行环境诊断' }));
-    await vi.advanceTimersByTimeAsync(600);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
     await settle();
 
     const before = calls.getRaw.filter((c) => c.path.startsWith('/api/v1/jobs/')).length;
     unmount();
-    await vi.advanceTimersByTimeAsync(2000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     const after = calls.getRaw.filter((c) => c.path.startsWith('/api/v1/jobs/')).length;
     expect(after).toBe(before);
 
