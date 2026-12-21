@@ -73,9 +73,16 @@ async function createToolHarness(opts: {
       project_id: 'proj_tools',
       task_id: taskId,
       attempt_id: attemptId,
-      worker_name: role === 'planner' ? 'planner-opus' : role === 'auditor' ? 'audit-sonnet' : 'exec-step',
+      worker_name:
+        role === 'dispatcher'
+          ? 'womovie-c8'
+          : role === 'planner'
+            ? 'planner-opus'
+            : role === 'auditor'
+              ? 'audit-sonnet'
+              : 'exec-step',
       role,
-      attempt_purpose: 'STAGE',
+      attempt_purpose: role === 'dispatcher' ? 'COORDINATE' : 'STAGE',
       session_id: `sess_${taskId}`,
       phase,
       stage_revision: 1,
@@ -1273,6 +1280,98 @@ describe('Broker real-time adjudication for all 7 Appendix A tools', () => {
       });
       assert.equal(writeRes.ok, false);
       assert.equal(writeRes.code, 'POLICY_DENIED');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('dispatcher terminal mail_send validates draft/coordinator-letters.json schema on HANDOFF as well as DELIVERED', async () => {
+    const h = await createToolHarness({
+      role: 'dispatcher',
+      phase: 'PLAN',
+      requireRoleSchemaValidation: true,
+    });
+    try {
+      // 1. HANDOFF without draft/coordinator-letters.json -> VALIDATION_REJECTED
+      const missingRes = await h.callTool('mail_send', {
+        to: 'exec-step',
+        in_reply_to: null,
+        kind: 'HANDOFF',
+        disposition: 'HANDOFF',
+        summary: 'handoff without letters',
+        verification: 'checked',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(missingRes.ok, false);
+      assert.equal(missingRes.code, 'VALIDATION_REJECTED');
+
+      // 2. HANDOFF with invalid letter schema (extra "evidence", missing required Chinese keys) -> VALIDATION_REJECTED with params
+      writeFileSync(
+        join(h.draftDir, 'coordinator-letters.json'),
+        JSON.stringify([{ to: 'exec-step', type: '返工', task_id: 'T104-5-exec', in_reply_to: 'none', evidence: ['a'] }]),
+        'utf8',
+      );
+      writeFileSync(join(h.draftDir, 'state.md'), 'state checkpoint', 'utf8');
+      const badSchemaRes = await h.callTool('mail_send', {
+        to: 'exec-step',
+        in_reply_to: null,
+        kind: 'HANDOFF',
+        disposition: 'HANDOFF',
+        summary: 'handoff with bad letters schema',
+        verification: 'checked',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(badSchemaRes.ok, false);
+      assert.equal(badSchemaRes.code, 'VALIDATION_REJECTED');
+      assert.ok(
+        String(badSchemaRes.error?.message ?? '').includes('missingProperty') ||
+          String(badSchemaRes.error?.message ?? '').includes('additionalProperty'),
+        `Expected schema detail params in error message, got: ${badSchemaRes.error?.message}`,
+      );
+
+      // 3. Valid coordinator-letters.json -> HANDOFF succeeds & finalizes
+      writeFileSync(
+        join(h.draftDir, 'coordinator-letters.json'),
+        JSON.stringify([
+          {
+            to: 'exec-step',
+            type: '返工',
+            task_id: 'T104-5-exec',
+            in_reply_to: 'none',
+            摘要: '返工修复测试',
+            提交: '无',
+            验证: '内核 check',
+            偏离: '无',
+            需协调人决定: '无',
+            证据: 'attempt-002/V03.log',
+            brief: '修复测试导入',
+          },
+        ]),
+        'utf8',
+      );
+      const okRes = await h.callTool('mail_send', {
+        to: 'exec-step',
+        in_reply_to: null,
+        kind: 'HANDOFF',
+        disposition: 'HANDOFF',
+        summary: 'handoff valid letters',
+        verification: 'checked',
+        deviation: '无',
+        decision_needed: '无',
+        evidence_ids: [],
+        candidate_manifest_sha256: null,
+        commit_oid: null,
+      });
+      assert.equal(okRes.ok, true);
+      assert.equal(h.controlDb.getAttempt(h.manifest.attempt_id)!.status, 'FINALIZED');
     } finally {
       await h.close();
     }

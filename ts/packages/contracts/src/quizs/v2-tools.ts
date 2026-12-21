@@ -422,9 +422,16 @@ export function validateV2ToolInput(raw: unknown): V2ToolValidationResult {
   };
   if (!compiledToolInput(normalized)) {
     const first = compiledToolInput.errors?.[0];
+    const params = first?.params && typeof first.params === 'object' ? ` (${JSON.stringify(first.params)})` : '';
+    const fsWriteHint =
+      tool === 'fs_write'
+        ? ' [fs_write rules: CREATE_ONLY requires expected_sha256=null and string content; REPLACE requires expected_sha256="sha256:<64hex>" and string content; DELETE requires expected_sha256="sha256:<64hex>" and content=null]'
+        : '';
     return {
       ok: false,
-      error: first ? `${first.instancePath || '/'} ${first.message ?? 'schema mismatch'}`.trim() : 'Schema validation failed',
+      error: first
+        ? `${first.instancePath || '/'} ${first.message ?? 'schema mismatch'}${params}${fsWriteHint}`.trim()
+        : `Schema validation failed${fsWriteHint}`,
     };
   }
   const typed = normalized as unknown as V2ToolCallInput;

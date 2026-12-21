@@ -79,7 +79,7 @@
 
 ## 3. 输出
 
-怎么交、交什么格式，见本回合输入末尾的“交差”一节：使用 `fs_write` 将本轮下发的信件数组写入 `draft/coordinator-letters.json`（格式符合岗位 schema），将进度断点写入 `draft/state.md`，可选用 `state_record` 记进度，最后调用 `mail_send`（`to="womovie-c8"`、`kind="DELIVERY"`、`disposition="DELIVERED"`、`in_reply_to=null`、`summary="..."`、`verification="..."`、`deviation="无"`、`decision_needed="无"`、`evidence_ids=[]`、`candidate_manifest_sha256=null`、`commit_oid=null`）结束本回合（不要在正文输出孤立 json 代码块）。
+怎么交、交什么格式，见本回合输入末尾的“交差”一节：使用 `fs_write` 将本轮下发的信件数组写入 `draft/coordinator-letters.json`（格式符合岗位 schema），将进度断点写入 `draft/state.md`，可选用 `state_record` 记进度，最后调用 `mail_send`（`to` 填本轮目标工人之一如 `"exec-step"`/`"contract-glm"`/`"gate-sonnet"`/`"audit-sonnet"`/`"planner-opus"`，禁止填自己 `"womovie-c8"`；`kind="HANDOFF"`、`disposition="HANDOFF"` 或 `"DELIVERED"`、`in_reply_to=null`、`summary="..."`、`verification="..."`、`deviation="无"`、`decision_needed="无"`、`evidence_ids=[]`、`candidate_manifest_sha256=null`、`commit_oid=null`）结束本回合（不要在正文输出孤立 json 代码块）。
 - letters 可以有多封，也可以一封没有（[]）：站主的回复只是确认、这一回合没有要推进的事时就给 []，不用回信说收到；
 - 给站主只能发 汇报 或 提问，等待、停止、通过只发给工人（T041、T043 的协调人都先给站主发了 等待，被拒收，多用一个回合）；
 - 开工、返工必须附 brief；

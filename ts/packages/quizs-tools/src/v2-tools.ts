@@ -66,7 +66,8 @@ const V2_TOOL_DEFS: readonly ToolDefinition[] = [
   {
     name: 'fs_write',
     effect: 'write',
-    description: 'Create, replace, or delete a regular file under an authorized writable logical root with SHA-256 and generation CAS.',
+    description:
+      'Create, replace, or delete a regular file under an authorized writable logical root with SHA-256 and generation CAS. Rules: mode=CREATE_ONLY requires expected_sha256=null and string content; mode=REPLACE requires expected_sha256="sha256:<64hex>" and string content; mode=DELETE requires expected_sha256="sha256:<64hex>" and content=null; expected_generation is the attempt-wide generation integer (0 initially, then new_generation/actual_generation returned by prior writes).',
     schema: {
       $schema: JSON_SCHEMA_DIALECT,
       type: 'object',

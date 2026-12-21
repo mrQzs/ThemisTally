@@ -4063,7 +4063,9 @@ export class BrokerAdjudicator {
       }
     }
 
-    if (args.disposition === 'DELIVERED') {
+    const requiresDispatcherSchema =
+      ctx.manifest.role === 'dispatcher' && (args.disposition === 'DELIVERED' || args.disposition === 'HANDOFF');
+    if (args.disposition === 'DELIVERED' || requiresDispatcherSchema) {
       if (ctx.manifest.role === 'executor' && args.candidate_manifest_sha256 === null) {
         return 'executor DELIVERED mail_send requires candidate_manifest_sha256';
       }
@@ -4188,8 +4190,12 @@ export class BrokerAdjudicator {
       this.#schemaCache.set(schemaPath, validator);
     }
     if (!validator(payload)) {
-      const first = validator.errors?.[0];
-      return `Role deliverable schema validation failed: ${first ? `${first.instancePath || '/'} ${first.message ?? ''}` : 'invalid deliverable'}`;
+      const details = (validator.errors ?? []).slice(0, 6).map((err) => {
+        const path = err.instancePath || '/';
+        const params = err.params && typeof err.params === 'object' ? JSON.stringify(err.params) : '';
+        return `${path} ${err.message ?? ''}${params ? ` (${params})` : ''}`.trim();
+      });
+      return `Role deliverable schema validation failed: ${details.length > 0 ? details.join('; ') : 'invalid deliverable'}`;
     }
     return null;
   }

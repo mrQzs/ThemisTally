@@ -484,7 +484,7 @@ export function turnPrompt(
   parts.push("", "## 交差（写入 draft 产物并调用 mail_send）", "",
     `- 这一回合做完，先把本岗位的草稿产物通过 ${draftTools} 写入 \`draft/\` 根目录：`,
     role === "coordinator"
-      ? "  - `draft/coordinator-letters.json`（JSON 数组，含下发的信件）与 `draft/state.md`（进度断点）"
+      ? "  - `draft/coordinator-letters.json`（JSON 数组；每封信必填字符串字段：`to`、`type`（开工/返工/通过/等待/停止/汇报/提问）、`task_id`、`in_reply_to`（所回复 msg-id 或 `\"none\"`）、`摘要`、`提交`、`验证`、`偏离`、`需协调人决定`、`证据`（字符串，不是数组）；`开工`/`返工` 另必填 `brief`；禁止其他多余字段）与 `draft/state.md`（进度断点）"
       : role === "planner"
         ? "  - `draft/report.md`、`draft/state.md`、`draft/external-facts.json`（如有下游须知另写 `draft/downstream-notes.txt`）"
         : role === "contract"
@@ -496,7 +496,9 @@ export function turnPrompt(
             : role === "audit"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes`）"
               : "  - `draft/report.md`、`draft/state.md`",
-    "- 然后调用 `mail_send`（`to=\"womovie-c8\"` 等有效收信人，`kind=\"DELIVERY\"` / `disposition=\"DELIVERED\"` 等）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。",
+    role === "coordinator"
+      ? "- 然后调用 `mail_send`（`to` 填有效目标工人如 `\"exec-step\"` / `\"contract-glm\"` / `\"gate-sonnet\"` / `\"audit-sonnet\"` / `\"planner-opus\"`，禁止自发给 `\"womovie-c8\"`；`kind=\"HANDOFF\"`、`disposition=\"HANDOFF\"` 或 `\"DELIVERED\"`）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。"
+      : "- 然后调用 `mail_send`（`to=\"womovie-c8\"` 等有效收信人，`kind=\"DELIVERY\"` / `disposition=\"DELIVERED\"` 等）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。",
     "- 交差以 `draft/` 产物与 `mail_send` 为准，不在正文中输出孤立 JSON 代码块。", "");
   if (role === "gate" && gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post") {
     parts.push(GATE_CONTRACT_CHECKS_EXTRA_OUTPUT);
