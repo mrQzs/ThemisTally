@@ -423,14 +423,24 @@ export function validateV2ToolInput(raw: unknown): V2ToolValidationResult {
   if (!compiledToolInput(normalized)) {
     const first = compiledToolInput.errors?.[0];
     const params = first?.params && typeof first.params === 'object' ? ` (${JSON.stringify(first.params)})` : '';
+    let gotHint = '';
+    if (first?.instancePath) {
+      let cur: unknown = normalized;
+      for (const seg of first.instancePath.split('/').slice(1)) {
+        if (cur !== null && typeof cur === 'object') cur = (cur as Record<string, unknown>)[seg];
+        else { cur = undefined; break; }
+      }
+      if (cur === 'null') gotHint = ' [received string "null"; use JSON literal null without quotes]';
+      else if (cur !== undefined) gotHint = ` [received ${cur === null ? 'null' : typeof cur}]`;
+    }
     const fsWriteHint =
       tool === 'fs_write'
-        ? ' [fs_write rules: CREATE_ONLY requires expected_sha256=null and string content; REPLACE requires expected_sha256="sha256:<64hex>" and string content; DELETE requires expected_sha256="sha256:<64hex>" and content=null]'
+        ? ' [fs_write rules: CREATE_ONLY requires expected_sha256=null (JSON null) and string content; REPLACE requires expected_sha256="sha256:<64hex>" and string content; DELETE requires expected_sha256="sha256:<64hex>" and content=null]'
         : '';
     return {
       ok: false,
       error: first
-        ? `${first.instancePath || '/'} ${first.message ?? 'schema mismatch'}${params}${fsWriteHint}`.trim()
+        ? `${first.instancePath || '/'} ${first.message ?? 'schema mismatch'}${params}${gotHint}${fsWriteHint}`.trim()
         : `Schema validation failed${fsWriteHint}`,
     };
   }
