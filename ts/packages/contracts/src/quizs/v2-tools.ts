@@ -396,6 +396,14 @@ export function applyV2ToolDefaults(tool: V2ToolName, rawArgs: Record<string, un
     if (copy['ignore_case'] === undefined) copy['ignore_case'] = false;
     if (copy['context'] === undefined) copy['context'] = 0;
     if (copy['limit'] === undefined) copy['limit'] = 100;
+  } else if (tool === 'fs_write') {
+    if (copy['mode'] === 'CREATE_ONLY' && copy['expected_sha256'] === undefined) copy['expected_sha256'] = null;
+    if (copy['mode'] === 'DELETE' && copy['content'] === undefined) copy['content'] = null;
+  } else if (tool === 'mail_send') {
+    if (copy['in_reply_to'] === undefined) copy['in_reply_to'] = null;
+    if (copy['disposition'] === undefined) copy['disposition'] = null;
+    if (copy['candidate_manifest_sha256'] === undefined) copy['candidate_manifest_sha256'] = null;
+    if (copy['commit_oid'] === undefined) copy['commit_oid'] = null;
   } else if (tool === 'bash_exec') {
     if (copy['cwd'] === undefined) copy['cwd'] = 'build/';
     if (copy['timeout_ms'] === undefined) copy['timeout_ms'] = 120000;
@@ -430,12 +438,12 @@ export function validateV2ToolInput(raw: unknown): V2ToolValidationResult {
         if (cur !== null && typeof cur === 'object') cur = (cur as Record<string, unknown>)[seg];
         else { cur = undefined; break; }
       }
-      if (cur === 'null') gotHint = ' [received string "null"; use JSON literal null without quotes]';
+      if (cur === 'null') gotHint = ' [received string "null"; omit this field or use JSON literal null without quotes]';
       else if (cur !== undefined) gotHint = ` [received ${cur === null ? 'null' : typeof cur}]`;
     }
     const fsWriteHint =
       tool === 'fs_write'
-        ? ' [fs_write rules: CREATE_ONLY requires expected_sha256=null (JSON null) and string content; REPLACE requires expected_sha256="sha256:<64hex>" and string content; DELETE requires expected_sha256="sha256:<64hex>" and content=null]'
+        ? ' [fs_write rules: CREATE_ONLY requires omitting expected_sha256 (or JSON null) and string content; REPLACE requires expected_sha256="sha256:<64hex>" and string content; DELETE requires expected_sha256="sha256:<64hex>" and omitting content (or JSON null)]'
         : '';
     return {
       ok: false,

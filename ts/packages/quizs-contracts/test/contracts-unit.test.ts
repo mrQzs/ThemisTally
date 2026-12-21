@@ -68,6 +68,40 @@ describe('@themis/quizs-contracts unit suite', () => {
         arguments: { path: 'src/new.ts', content: 'hi', mode: 'CREATE_ONLY', expected_sha256: SHA, expected_generation: 0 },
       }).ok,
     ).toBe(false);
+    // Omitted nullable fields default cleanly to null for CREATE_ONLY / DELETE / mail_send, while REPLACE still requires expected_sha256
+    expect(
+      validateV2ToolInput({
+        tool: 'fs_write',
+        arguments: { path: 'src/new.ts', content: 'hi', mode: 'CREATE_ONLY', expected_generation: 0 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateV2ToolInput({
+        tool: 'fs_write',
+        arguments: { path: 'src/new.ts', content: 'hi', mode: 'REPLACE', expected_generation: 1 },
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateV2ToolInput({
+        tool: 'fs_write',
+        arguments: { path: 'src/new.ts', mode: 'DELETE', expected_sha256: SHA, expected_generation: 1 },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateV2ToolInput({
+        tool: 'mail_send',
+        arguments: {
+          to: 'exec-step',
+          kind: 'HANDOFF',
+          disposition: 'HANDOFF',
+          summary: 'handoff without nullable keys',
+          verification: 'ok',
+          deviation: '无',
+          decision_needed: '无',
+          evidence_ids: [],
+        },
+      }).ok,
+    ).toBe(true);
 
     // bash_exec requires argv XOR script
     expect(validateV2ToolInput({ tool: 'bash_exec', arguments: { runner_profile: 'bun', argv: ['test'] } }).ok).toBe(true);

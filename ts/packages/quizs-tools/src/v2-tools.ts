@@ -67,12 +67,12 @@ const V2_TOOL_DEFS: readonly ToolDefinition[] = [
     name: 'fs_write',
     effect: 'write',
     description:
-      'Create, replace, or delete a regular file under an authorized writable logical root with SHA-256 and generation CAS. Rules: mode=CREATE_ONLY requires expected_sha256=null and string content; mode=REPLACE requires expected_sha256="sha256:<64hex>" and string content; mode=DELETE requires expected_sha256="sha256:<64hex>" and content=null; expected_generation is the attempt-wide generation integer (0 initially, then new_generation/actual_generation returned by prior writes).',
+      'Create, replace, or delete a regular file under an authorized writable logical root with SHA-256 and generation CAS. Rules: mode=CREATE_ONLY omit expected_sha256 (or pass null) with string content; mode=REPLACE requires expected_sha256="sha256:<64hex>" and string content; mode=DELETE requires expected_sha256="sha256:<64hex>" and omit content (or pass null); expected_generation is the attempt-wide generation integer (0 initially, then new_generation/actual_generation returned by prior writes).',
     schema: {
       $schema: JSON_SCHEMA_DIALECT,
       type: 'object',
       additionalProperties: false,
-      required: ['path', 'content', 'mode', 'expected_sha256', 'expected_generation'],
+      required: ['path', 'mode', 'expected_generation'],
       properties: {
         path: { type: 'string', minLength: 1, maxLength: 1024 },
         content: { type: ['string', 'null'], maxLength: 1048576 },
@@ -157,16 +157,12 @@ const V2_TOOL_DEFS: readonly ToolDefinition[] = [
       additionalProperties: false,
       required: [
         'to',
-        'in_reply_to',
         'kind',
-        'disposition',
         'summary',
         'verification',
         'deviation',
         'decision_needed',
         'evidence_ids',
-        'candidate_manifest_sha256',
-        'commit_oid',
       ],
       properties: {
         to: { enum: [...V2_ROSTER_WORKERS] },
