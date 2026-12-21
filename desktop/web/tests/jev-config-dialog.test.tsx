@@ -413,17 +413,13 @@ describe('JEV 决策端配置对话框（t104）', () => {
             }),
           });
         }
-        return Promise.resolve({ status: 200, body: ok(null) });
-      }),
-      postRaw: vi.fn((path: string, body: unknown) => {
-        calls.postRaw.push({ path, body });
         if (path === '/api/v1/config/decisions') {
           const b = body as { mode: string; confirmation: string };
           expect(b.mode).toBe('shadow');
           expect(b.confirmation).toBe('confirm-shadow-1');
           return Promise.resolve({ status: 200, body: ok(null) });
         }
-        return Promise.resolve({ status: 200, body: {} });
+        return Promise.resolve({ status: 200, body: ok(null) });
       }),
     });
     setLiveClientForTests(client);
@@ -443,7 +439,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
     await settle();
 
     await waitFor(() => {
-      expect(calls.postRaw.some((c) => c.path === '/api/v1/config/decisions')).toBeTruthy();
+      expect(calls.post.some((c) => c.path === '/api/v1/config/decisions')).toBeTruthy();
     });
     await settle();
 
