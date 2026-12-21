@@ -48,6 +48,7 @@ import {
 } from './readonly1/roles-logic';
 import { NewProfileAction } from '../writes/ProfileForm';
 import { PresetSaveAction } from '../writes/PresetSaveForm';
+import { JevConfigAction } from '../writes/JevConfigDialog';
 import { useWriteFlow } from '../writes/useWriteFlow';
 import { WriteFlow } from '../writes/WriteConfirmDialog';
 import { liveClient } from '../live/mode';
@@ -178,7 +179,7 @@ function ApplyAllRolesAction({ reload }: { reload: () => Promise<void> }) {
   const [noQuizsWarning, setNoQuizsWarning] = useState(false);
   const [selectedSource, setSelectedSource] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
-  const [includeAll, setIncludeAll] = useState(false);
+  const [includeAll, setIncludeAll] = useState(true);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [modalNotice, setModalNotice] = useState<string | null>(null);
@@ -632,6 +633,7 @@ export default function RolesPage() {
       actions={(reload) => (
         <>
           <ApplyAllRolesAction reload={reload} />
+          <JevConfigAction reload={reload} />
           <Button variant="secondary" size="md" onClick={() => setMatcherOpen(true)}>
             自动匹配模型
           </Button>

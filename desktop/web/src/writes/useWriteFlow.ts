@@ -128,7 +128,11 @@ function successTextOf(action: WriteAction, args: WriteArgs): string {
   if (action === 'hub.unset') return `已恢复缺省 ${args.post}`;
   if (action === 'role.set') return `已改角色绑定 ${args.role}`;
   if (action === 'role.match') return '已应用角色智能匹配结果';
-  if (action === 'role.apply_all') return `已将所选岗位统一绑定到 ${args.profile}`;
+  if (action === 'role.apply_all') {
+    return args.include_all_dispatcher === 'true'
+      ? `已将全部核心角色与多端岗位统一绑定到 ${args.profile}`
+      : `已将多端岗位与执行端统一绑定到 ${args.profile}`;
+  }
   if (action === 'config.decisions') return `已将决策端（JEV）模式改为 ${args.mode}`;
   if (action === 'preset.save') return `已保存方案 ${args.name}`;
   return `已回滚到 #${args.number} 之后`;

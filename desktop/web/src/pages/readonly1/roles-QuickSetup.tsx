@@ -284,7 +284,7 @@ export function RolesQuickSetup({
   const [allModel, setAllModel] = useState<string>(() =>
     accounts[0] ? resolveAccountModels(accounts[0], accountProviders, providerPresets).models[0] ?? '' : '',
   );
-  const [includeAllDispatcher, setIncludeAllDispatcher] = useState(false);
+  const [includeAllDispatcher, setIncludeAllDispatcher] = useState(true);
   const [roleDrafts, setRoleDrafts] = useState<Record<string, SelectionDraft>>({});
   const [hubDrafts, setHubDrafts] = useState<Record<string, SelectionDraft>>({});
 
@@ -653,7 +653,7 @@ export function RolesQuickSetup({
             <div className="rl-quick__all-info">
               <strong className="rl-quick__all-title">最省心方式：一个模型管全部</strong>
               <span className="rl-quick__all-hint">
-                选一个凭据和它提供的模型，一键分配给所有 6 个多端协作岗位与核心「执行端」，默认保留规划审核/合同/调度的安全设置。
+                选一个凭据和它提供的模型，默认同时应用到全部 6 个多端协作岗位与全部 4 个核心工作角色；如需保留规划审核给当前对话宿主或保持调度代理关闭，取消勾选下方选项即可。
               </span>
             </div>
             {allSourceOptions.length > 0 ? (
@@ -788,7 +788,7 @@ export function RolesQuickSetup({
                 )}
 
                 <Checkbox
-                  label="同时应用到规划审核、合同与调度角色（覆盖默认宿主/关闭设置）"
+                  label="同时应用到规划审核、合同与调度角色（默认已勾选；取消勾选则保留规划审核给当前对话宿主、调度代理保持关闭）"
                   checked={includeAllDispatcher}
                   onChange={setIncludeAllDispatcher}
                 />

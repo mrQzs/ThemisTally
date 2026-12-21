@@ -1,0 +1,126 @@
+/* JEV 决策端配置对话框：jev- 前缀，只用已定义 --tt-* 令牌。 */
+.jev-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+.jev-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-3);
+}
+
+.jev-group__title {
+  font: var(--tt-title-sm);
+  color: var(--tt-text-1);
+  margin: 0 0 var(--tt-space-1) 0;
+}
+
+.jev-group {
+  margin: 0;
+  padding: 0;
+}
+
+.jev-group dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-1);
+  margin: 0;
+}
+
+.jev-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--tt-space-2);
+}
+
+.jev-row dt {
+  min-width: var(--tt-space-12);
+  font: var(--tt-text-caption-strong);
+  color: var(--tt-text-3);
+  flex-shrink: 0;
+}
+
+.jev-row dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--tt-space-2);
+  font: var(--tt-text-sm);
+  color: var(--tt-text-1);
+  flex-wrap: wrap;
+}
+
+.jev-actions {
+  display: flex;
+  gap: var(--tt-space-2);
+  flex-wrap: wrap;
+}
+
+.jev-diag {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-2);
+  margin-top: var(--tt-space-2);
+}
+
+.jev-diag__status {
+  display: flex;
+  align-items: baseline;
+  gap: var(--tt-space-2);
+}
+
+.jev-diag__status-label {
+  font: var(--tt-text-caption-strong);
+  color: var(--tt-text-3);
+}
+
+.jev-diag__output {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  font: var(--tt-mono-sm);
+  color: var(--tt-text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.jev-diag__error {
+  margin: 0;
+  padding: var(--tt-space-2) var(--tt-space-3);
+  border-radius: var(--tt-radius-md);
+  background: var(--tt-surface-2);
+  font: var(--tt-mono-sm);
+  color: var(--tt-danger-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.jev-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tt-space-2);
+  margin-top: var(--tt-space-3);
+}
+
+.jev-config__title {
+  font: var(--tt-title-sm);
+  color: var(--tt-text-1);
+  margin: 0;
+}
+
+.jev-loading {
+  font: var(--tt-text-sm);
+  color: var(--tt-text-2);
+  margin: 0;
+}
+
+.jev-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--tt-space-2);
+}
