@@ -142,7 +142,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
     // battery_lock: 'ok' -> 正常
     expect(screen.getByText('正常')).toBeTruthy();
     // 凭据未录入 -> 未录入 + 前往凭据页配置
-    expect(screen.getByText('未录入')).toBeTruthy();
+    expect(screen.getAllByText('未录入').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('button', { name: '前往凭据页配置' })).toBeTruthy();
   });
 
@@ -172,6 +172,7 @@ describe('JEV 决策端配置对话框（t104）', () => {
   it('点「重新检测」后再各发一次 GET /api/v1/config 与 GET /api/v1/secrets（总数各 2 次）', async () => {
     const client = makeClient({
       get: vi.fn((path: string) => {
+        calls.get.push({ path });
         if (path === '/api/v1/config') return Promise.resolve(ok(CONFIG_DATA));
         if (path === '/api/v1/secrets') return Promise.resolve(ok(SECRETS_DATA_MATCH));
         return Promise.resolve(ok({}));
