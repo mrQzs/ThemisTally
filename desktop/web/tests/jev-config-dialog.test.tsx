@@ -1,6 +1,6 @@
 // JEV 决策端配置对话框测试（t104）：并行环境检测、doctor 作业轮询/取消、模式选择与 useWriteFlow 保存。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { JevConfigDialog, JevConfigAction } from '../src/writes/JevConfigDialog';
 import { setLiveClientForTests, type LiveClient } from '../src/live/mode';
 import type { Envelope } from '../src/api';
@@ -796,8 +796,10 @@ describe('JEV 决策端配置对话框（t104）', () => {
     });
     await settle();
 
-    expect(screen.getByText('没有停用标记')).toBeTruthy();
-    expect(screen.getByText('正常')).toBeTruthy();
+    const markerRow = screen.getByText('停用标记').closest('.jev-row') as HTMLElement;
+    expect(markerRow).toBeTruthy();
+    expect(within(markerRow).getByText('没有停用标记')).toBeTruthy();
+    expect(within(markerRow).getByText('正常')).toBeTruthy();
     expect(screen.getByText('jev-model-v2')).toBeTruthy();
   });
 });
