@@ -4081,15 +4081,16 @@ export class BrokerAdjudicator {
           const stateText = readDraft('state.md');
           if (ctx.manifest.role === 'dispatcher') {
             const lettersRaw = readDraft('coordinator-letters.json');
+            if (lettersRaw === null || lettersRaw.trim().length === 0) {
+              return 'Missing required draft deliverable coordinator-letters.json for dispatcher role: write draft/coordinator-letters.json via fs_write before terminal mail_send';
+            }
             let letters: unknown[] = [];
-            if (lettersRaw !== null) {
-              try {
-                const parsed = parseJson(lettersRaw);
-                if (!Array.isArray(parsed)) return 'coordinator-letters.json must be a JSON array';
-                letters = parsed;
-              } catch {
-                return 'coordinator-letters.json is invalid JSON';
-              }
+            try {
+              const parsed = parseJson(lettersRaw);
+              if (!Array.isArray(parsed)) return 'coordinator-letters.json must be a JSON array';
+              letters = parsed;
+            } catch {
+              return 'coordinator-letters.json is invalid JSON';
             }
             const payload = {
               letters,
