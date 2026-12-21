@@ -35,7 +35,7 @@ import { DirLock, type Hub, type HubState } from "./mailbox.ts";
 import { REGRESSION_SECONDS_PER_GATE } from "./prompt.ts";
 import { kernelEnv, kernelPytest, kernelPytestEnv } from "./runpd.ts";
 import { type ExecDeps, REAL_EXEC_DEPS, attemptContract, checkLabel, checksLog, execMarks, runGit, runMerged, scratchWorktree } from "./runexec.ts";
-import { gateFile } from "./taskstate.ts";
+import { gateFile, gatePostModeOf } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
 const NUL = String.fromCharCode(0);
@@ -262,6 +262,7 @@ export function rerunNote(rerun: SweepRerun): string {
  * 不碰主工作区。第 235 轮（候选 #117①）：红的不多就在同一棵树上逐条单跑（sweepRerun），全过算一过性的，交回通过。
  */
 export async function regressionSweep(hub: Hub, ts: PyDict, deps: SweepDeps = REAL_SWEEP_DEPS): Promise<[boolean, string]> {
+  if (gatePostModeOf(ts) === "contract_checks") return [true, "contract_checks 模式：跳过旧 Python 门禁回归"];
   if (!gateBaselines(hub.repo).length) return [true, "合入后没有门禁基准可跑"];
   const tip = pyStrip(git(["rev-parse", "HEAD"], hub.repo));
   const [code, out, tests, rerun] = await scratchWorktree(hub, "sweep", tip,
@@ -461,7 +462,10 @@ export async function rehearseLanding(hub: Hub, ts: PyDict, deps: SweepDeps = RE
           await hub.appendEvent("landing.rehearsal_skipped", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["why", dropped]]);
           return null;
         }
-        const [gateCode, gateOut, gateTests] = await deps.sweepGates(path, deps.sweepSeconds);
+        const skipLegacyGates = gatePostModeOf(ts) === "contract_checks";
+        const [gateCode, gateOut, gateTests] = skipLegacyGates
+          ? ([0, "contract_checks 模式：跳过旧 Python 门禁回归", []] as SweepResult)
+          : await deps.sweepGates(path, deps.sweepSeconds);
         // 第 208 轮（候选 #87②）：T068 与 T071 的预演都红在环境上（T071 那次 13 条都是 esbuild 读 %TEMP% 撞上占用），红的不多就当场单跑
         const failed = gateCode > 0 ? failedGateIds(gateOut) : [];
         const again = failed.length > 0 && failed.length <= REHEARSAL_RERUN_LIMIT ? await deps.rerunGates(path, failed, deps.sweepSeconds) : null;
