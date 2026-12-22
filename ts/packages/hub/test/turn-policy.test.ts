@@ -215,6 +215,9 @@ describe("Hub turn policy, role matrix, and prompt surface (P0-2, P1-3, P1-6, P2
     const hub = new Hub(repo);
     hub.ensure();
     seedLiveFiles(hub, "stepfun");
+    seedLiveFiles(hub, "minimax");
+    seedLiveFiles(hub, "deepseek");
+    seedLiveFiles(hub, "glm");
     mkdirSync(join(repo, ".agent", "plans"), { recursive: true });
     writeFileSync(
       hub.statePath(),
@@ -242,21 +245,27 @@ describe("Hub turn policy, role matrix, and prompt surface (P0-2, P1-3, P1-6, P2
       const runner = new TurnRunner(hub);
       await runner.run("gate-sonnet", "T001-3-gate-pre", repo, "role", "prompt");
       await runner.run("gate-sonnet", "T001-6-gate-post", repo, "role", "prompt");
+      await runner.run("womovie-c8", "T001", repo, "role", "prompt");
     } finally {
       spy.mockRestore();
     }
 
-    expect(captured.length).toBe(2);
+    expect(captured.length).toBe(3);
     const preReq = captured[0]!;
     const postReq = captured[1]!;
+    const coordReq = captured[2]!;
 
     expect(preReq.role).toBe("gate-pre");
     expect(preReq.phase).toBe("GATE_PRE");
     expect(preReq.writeRules?.some((r) => r.root === "src" && r.pattern === "**")).toBe(false);
     expect(preReq.writeRules?.some((r) => r.root === "src" && r.pattern === "tests/test_gate_t001_*")).toBe(true);
     expect(preReq.writeRules?.some((r) => r.root === "src" && r.pattern === "positive.patch")).toBe(true);
-    expect(preReq.denyRules).toContain("src/core.ts");
-    expect(preReq.denyRules).toContain("tests/test_gate_*_whitebox*");
+    // Write-protection rules go to writeDenyRules so gate/coordinator can still read baseline tests & forbidden files
+    expect(preReq.denyRules).toEqual([]);
+    expect(preReq.writeDenyRules).toContain("src/core.ts");
+    expect(preReq.writeDenyRules).toContain("tests/test_gate_*_whitebox*");
+    expect(preReq.limits?.max_denials).toBe(12);
+    expect(preReq.promptText).toContain("cwd 必须设为 build/ 或 tmp/");
 
     expect(postReq.role).toBe("gate-post");
     expect(postReq.phase).toBe("GATE_POST");
@@ -266,9 +275,17 @@ describe("Hub turn policy, role matrix, and prompt surface (P0-2, P1-3, P1-6, P2
     for (const rule of postSrcTestRules) {
       expect(rule.actions).toEqual(["create"]);
     }
-    expect(postReq.denyRules).toContain("tests/test_gate_*_baseline*");
-    expect(postReq.denyRules).toContain("tests/test_gate_t001_baseline*");
-    expect(postReq.denyRules).toContain("src/core.ts");
+    expect(postReq.denyRules).toEqual([]);
+    expect(postReq.writeDenyRules).toContain("tests/test_gate_*_baseline*");
+    expect(postReq.writeDenyRules).toContain("tests/test_gate_t001_baseline*");
+    expect(postReq.writeDenyRules).toContain("src/core.ts");
+    expect(postReq.limits?.max_denials).toBe(12);
+    expect(postReq.promptText).toContain("argv[0]");
+
+    expect(coordReq.role).toBe("dispatcher");
+    expect(coordReq.denyRules).toEqual([]);
+    expect(coordReq.writeDenyRules).toContain("tests/test_gate_*_baseline*");
+    expect(coordReq.writeDenyRules).toContain("src/core.ts");
   });
 
   it("P1-3 & P1-6: TurnRunner never spoofs effort_effective, rejects missing/mismatched model, and fails closed on missing auditor review.json", async () => {
@@ -279,6 +296,9 @@ describe("Hub turn policy, role matrix, and prompt surface (P0-2, P1-3, P1-6, P2
     const hub = new Hub(repo);
     hub.ensure();
     seedLiveFiles(hub, "stepfun");
+    seedLiveFiles(hub, "minimax");
+    seedLiveFiles(hub, "deepseek");
+    seedLiveFiles(hub, "glm");
     seedLiveFiles(hub, "minimax");
 
     const runner = new TurnRunner(hub);

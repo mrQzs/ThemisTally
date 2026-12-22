@@ -234,6 +234,7 @@ function roleMapping(
   attemptPurpose: "STAGE" | "COORDINATE";
   writeRules: V2WriteRule[];
   denyRules: string[];
+  writeDenyRules: string[];
 } {
   const [mainTask, stageSuffix] = stageOf(sessionKey);
   const taskLower = mainTask ? mainTask.toLowerCase() : null;
@@ -245,7 +246,8 @@ function roleMapping(
       phase: "PLAN",
       attemptPurpose: "COORDINATE",
       writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
-      denyRules: [...new Set([...contractScope.forbiddenPaths, "tests/test_gate_*_baseline*", "tests/test_gate_*"])],
+      denyRules: [],
+      writeDenyRules: [...new Set([...contractScope.forbiddenPaths, "tests/test_gate_*_baseline*", "tests/test_gate_*"])],
     };
   }
   if (spec.role === "planner") {
@@ -255,7 +257,8 @@ function roleMapping(
       phase: "PLAN",
       attemptPurpose: "STAGE",
       writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
-      denyRules: [...new Set([...contractScope.forbiddenPaths, "tests/test_gate_*_baseline*", "tests/test_gate_*"])],
+      denyRules: [],
+      writeDenyRules: [...new Set([...contractScope.forbiddenPaths, "tests/test_gate_*_baseline*", "tests/test_gate_*"])],
     };
   }
   if (spec.role === "contract") {
@@ -265,7 +268,8 @@ function roleMapping(
       phase: "CONTRACT",
       attemptPurpose: "STAGE",
       writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
-      denyRules: [...new Set(contractScope.forbiddenPaths.filter((rule) => !isOwnTaskGatePattern(rule, taskLower)))],
+      denyRules: [],
+      writeDenyRules: [...new Set(contractScope.forbiddenPaths.filter((rule) => !isOwnTaskGatePattern(rule, taskLower)))],
     };
   }
   if (spec.role === "gate") {
@@ -278,12 +282,12 @@ function roleMapping(
         { root: "draft", pattern: "**", actions: ["create", "modify", "delete"] },
         { root: "tmp", pattern: "**", actions: ["create", "modify", "delete"] },
       ];
-      const denySet = new Set<string>(["tests/test_gate_*_baseline*"]);
+      const writeDenySet = new Set<string>(["tests/test_gate_*_baseline*"]);
       for (const rule of contractScope.forbiddenPaths) {
         if (isOwnTaskGatePattern(rule, taskLower)) {
-          denySet.add(`tests/test_gate_${taskLower}_baseline*`);
+          writeDenySet.add(`tests/test_gate_${taskLower}_baseline*`);
         } else {
-          denySet.add(rule);
+          writeDenySet.add(rule);
         }
       }
       return {
@@ -292,7 +296,8 @@ function roleMapping(
         phase: "GATE_POST",
         attemptPurpose: "STAGE",
         writeRules: whiteboxRules,
-        denyRules: [...denySet],
+        denyRules: [],
+        writeDenyRules: [...writeDenySet],
       };
     }
     const gatePreTestRules: V2WriteRule[] = [];
@@ -309,9 +314,9 @@ function roleMapping(
         gatePreTestRules.push({ root: "src", pattern: staticPath, actions: ["create", "modify"] });
       }
     }
-    const gatePreDeny = new Set<string>(["tests/test_gate_*_whitebox*"]);
+    const gatePreWriteDeny = new Set<string>(["tests/test_gate_*_whitebox*"]);
     for (const rule of contractScope.forbiddenPaths) {
-      if (!isOwnTaskGatePattern(rule, taskLower)) gatePreDeny.add(rule);
+      if (!isOwnTaskGatePattern(rule, taskLower)) gatePreWriteDeny.add(rule);
     }
     return {
       workerName: "gate-sonnet",
@@ -324,7 +329,8 @@ function roleMapping(
         { root: "draft", pattern: "**", actions: ["create", "modify", "delete"] },
         { root: "tmp", pattern: "**", actions: ["create", "modify", "delete"] },
       ],
-      denyRules: [...gatePreDeny],
+      denyRules: [],
+      writeDenyRules: [...gatePreWriteDeny],
     };
   }
   const isAuditPost = stageSuffix === "7-audit-post";
@@ -334,7 +340,8 @@ function roleMapping(
     phase: isAuditPost ? "AUDIT_POST" : "AUDIT_PRE",
     attemptPurpose: "STAGE",
     writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
-    denyRules: [...new Set(contractScope.forbiddenPaths.filter((rule) => !isOwnTaskGatePattern(rule, taskLower)))],
+    denyRules: [],
+    writeDenyRules: [...new Set(contractScope.forbiddenPaths.filter((rule) => !isOwnTaskGatePattern(rule, taskLower)))],
   };
 }
 
@@ -763,7 +770,16 @@ export class TurnRunner {
             runnerProfiles = await buildQuizsRunnerProfiles(where, gateCacheRoot, Object.fromEntries(env), "gate");
           }
 
-          const fullPrompt = `${rolePrompt}${LF}${LF}${prompt}`;
+          const registeredProfiles = runnerProfiles
+            ? Object.entries(runnerProfiles)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([id, p]) => `${id}(${p.allow_script ? "argv|script" : "argv"})`)
+                .join(", ")
+            : "";
+          const v2BashHint = runnerProfiles
+            ? `[v2 bash_exec 提示] 调用 bash_exec 时 cwd 必须设为 build/ 或 tmp/（不得用 src/）；runner_profile 只能选已注册项：${registeredProfiles}；argv 形式的 profile（如 bun / pytest / git-ro / node）在 argv[0] 直接写子命令或参数（例如 bun 用 ["test", ...]，git-ro 用 ["status"]），切勿在 argv[0] 重复写可执行文件名（如 ["bun", "test"] 会被拒）。${LF}${LF}`
+            : "";
+          const fullPrompt = `${v2BashHint}${rolePrompt}${LF}${LF}${prompt}`;
           const kernel = await BrokerKernel.open({
             repoRoot: this.hub.repo,
             quizsCommand: quizsCmd,
@@ -808,12 +824,13 @@ export class TurnRunner {
               readRoots,
               writeRules: mapped.writeRules,
               denyRules: mapped.denyRules,
+              writeDenyRules: mapped.writeDenyRules,
               backendProfile: "TOOLS_ONLY",
               providerRef: provider,
               modelId: spec.model ?? "",
               requestedThinkingLevel: mapThinkingLevel(spec.thinking),
               degradationPolicy: "reject",
-              limits: { timeout_ms: (spec.timeout ?? 1800) * 1000, command_timeout_ms: 120_000 },
+              limits: { timeout_ms: (spec.timeout ?? 1800) * 1000, command_timeout_ms: 120_000, max_denials: 12 },
               ...(runnerProfiles ? { runnerProfiles } : {}),
               providerBundle,
               roots: { src: where, inputs: inputsDir, draft: draftDir, build: buildDir, tmp: tmpDir, ...(depsDir !== undefined ? { deps: depsDir } : {}) },
