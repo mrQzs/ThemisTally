@@ -19,7 +19,7 @@ import { pyMkdtemp } from "@themis/base/pytempfile";
 import { pyEq } from "@themis/base/pyvalue";
 import { cmdCleanup } from "./attempt-commands.ts";
 import { type BranchArgs, type TrailerRules, branchTrailers, candidateCommit } from "./branch.ts";
-import { firstPoints, headOf, nextNumber, pad3, raisedChecks, runCommandItem, worktreeRoot } from "./command-runner.ts";
+import { firstPoints, headOf, nextNumber, pad3, raisedChecks, runCommandItem, stageIgnoredNativeBinaries, worktreeRoot } from "./command-runner.ts";
 import { resolveCommit } from "./contract-plan.ts";
 import { SHA_RE } from "./contract.ts";
 import { gitIdentityProblem } from "./doctor.ts";
@@ -397,6 +397,7 @@ async function verifyOnTip(
   if (statSync(patch).size > 0) gitChecked(["apply", "--binary", "--whitespace=nowarn", patch], workspace);
   const autocrlf = pyGet(meta, "git_autocrlf");
   if (snapshotTree(workspace, head, outDir, "integrate", autocrlf) !== mergedTree) throw new DispatchError(`验证副本与合并结果不一致：${workspace}`);
+  stageIgnoredNativeBinaries(repo.root, workspace);
   const setup = pyIter(pyItem(contract, "setup")) as PyDict[];
   if (setup.length) {
     const setupDir = path.join(outDir, "setup");

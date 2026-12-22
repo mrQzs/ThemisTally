@@ -21,6 +21,7 @@ import { PyKeyedDict, PySet, hashKey, pyLess, pySorted } from "@themis/base/pyse
 import { pyMkdtemp } from "@themis/base/pytempfile";
 import { pyEq } from "@themis/base/pyvalue";
 import { type SuperviseOptions, type SuperviseResult, runSupervised } from "@themis/base/supervise";
+import { stageIgnoredNativeBinaries } from "@themis/dispatcher/command-runner";
 import { normalizeContract } from "@themis/dispatcher/contract";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { MUTATION_DEFAULT_TIMEOUT } from "@themis/dispatcher/mutate";
@@ -165,6 +166,7 @@ export async function addWorktree(hub: Hub, path: string, commit: string,
       await withFileLock(purePathStr(hub.root, "ledger", ".git-worktrees.lock"), () => {
         git(["worktree", "add", "--detach", path, commit], hub.repo);
       });
+      stageIgnoredNativeBinaries(hub.repo, path);
       return;
     } catch (caught) {
       const error = caught instanceof FileLockTimeout ? new HubError(caught.message, EXIT_BLOCKED) : caught;

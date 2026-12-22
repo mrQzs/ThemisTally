@@ -14,7 +14,7 @@ import { cmpCodePoints, codePoints, pyLen, pySplitlines, pyStrip } from "@themis
 import { pyMkdtemp } from "@themis/base/pytempfile";
 import { pyEq } from "@themis/base/pyvalue";
 import { ProtocolError } from "@themis/base/protocols";
-import { prepareFreshWorkspace, raisedChecks, runCommandItem, nextNumber, worktreeRoot } from "./command-runner.ts";
+import { prepareFreshWorkspace, raisedChecks, runCommandItem, nextNumber, stageIgnoredNativeBinaries, worktreeRoot } from "./command-runner.ts";
 import { type PlanContext, loadFixedContractPair, planKeyFromArg, printMessages, validatePlan } from "./contract-plan.ts";
 import { PLACEHOLDER_RE } from "./contract.ts";
 import {
@@ -281,6 +281,7 @@ export async function cmdBaseline(args: BaselineArgs, out: PyOut, ctx: PlanConte
   const started = utcNow();
   try {
     gitChecked(["worktree", "add", "--detach", workspace, base], repo.root);
+    stageIgnoredNativeBinaries(repo.root, workspace);
     for (const item of contract.get("setup") as PyDict[]) {
       const record = await runCommandItem(item, workspace, env, outDir, grace);
       if (!pyTruthy(record.get("passed") as PyValue)) {

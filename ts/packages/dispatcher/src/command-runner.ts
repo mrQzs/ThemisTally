@@ -1,7 +1,7 @@
 // pi_dispatch 的命令运行器（迁移第 ④b3 片）：合同的检查项与 setup 怎么跑、记录怎么写；baseline 与 check --fresh 的干净副本；
 // worktree 根与 checks/、baseline/、verdicts/ 的编号。④b5 mutate、④b7 prepare、④b8 integrate 也用它。
 // 记录字段的次序照 Python 的字典；整数一律是 bigint（写进 JSON 时与 Python 的 int 一致）。
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { utcNow } from "@themis/base/clock";
@@ -19,7 +19,7 @@ import { ensureArgvSafe } from "./argv.ts";
 import { childEnv } from "./process-env.ts";
 import { sha256File, strArg } from "./evidence.ts";
 import { snapshotTree } from "./gitops.ts";
-import { DispatchError, EXIT_USAGE, type Repo, gitChecked } from "./repo.ts";
+import { DispatchError, EXIT_USAGE, type Repo, git, gitChecked } from "./repo.ts";
 import { latestNumbered } from "./status.ts";
 
 const WIN = process.platform === "win32";
@@ -229,6 +229,19 @@ function sameNumber(left: PyValue, right: PyValue): boolean {
   return typeof a === typeof b ? a === b : Number(a) === Number(b);
 }
 
+/** 若主仓库存在已忽略的 dist/native 原生组件（如自迭代测试依赖的 broker-pipe.exe / worktree-*.exe），复制到干净副本且不污染 git 状态。 */
+export function stageIgnoredNativeBinaries(repoRoot: string, workspace: string): void {
+  const src = path.join(repoRoot, "dist", "native");
+  const dst = path.join(workspace, "dist", "native");
+  if (!isDir(src) || isDir(dst)) return;
+  if (git(["check-ignore", "-q", "dist/native/probe"], workspace).status !== 0) return;
+  try {
+    cpSync(src, dst, { recursive: true, force: true });
+  } catch {
+    // best-effort: non-native repos or busy files should not abort setup
+  }
+}
+
 /** _run_setup：合同的 setup 依次跑在 run_dir/setup 里，失败就停。 */
 export async function runSetup(runDir: string, workDir: string, contract: PyDict, config: PyDict): Promise<PyDict[]> {
   const results: PyDict[] = [];
@@ -264,6 +277,7 @@ export async function prepareFreshWorkspace(
   if (snapshotTree(workspace, base, outDir, "fresh", autocrlf) !== candidate.get("tree")) {
     throw new DispatchError(`干净副本与候选树不一致：${workspace}`);
   }
+  stageIgnoredNativeBinaries(repo.root, workspace);
   const setup = contract.get("setup") as PyDict[];
   if (setup.length) {
     const setupDir = path.join(outDir, "setup");

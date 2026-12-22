@@ -14,7 +14,7 @@ import { cmpCodePoints, codePoints, pyIntParse, pyStrip } from "@themis/base/pyr
 import { strictJsonLoads } from "@themis/base/protocols";
 import { pyMkdtemp } from "@themis/base/pytempfile";
 import { pyEq } from "@themis/base/pyvalue";
-import { runSetup, worktreeRoot } from "./command-runner.ts";
+import { runSetup, stageIgnoredNativeBinaries, worktreeRoot } from "./command-runner.ts";
 import { type PlanContext, effectiveAllowKernelConfig, jsonParseError, planKeyFromArg, printMessages, repoProtectedPaths, validatePlan, verifyPlannerPublication } from "./contract-plan.ts";
 import { validateContract } from "./contract.ts";
 import { readJson, setState, sha256File, writeJson } from "./evidence.ts";
@@ -342,6 +342,7 @@ async function freezeAndSetUp(
   writeJson(path.join(runDir, "meta.json"), meta, true);
   setState(runDir, "PREPARING");
   gitChecked(["worktree", "add", "--detach", worktree, contract.get("base_sha") as string], repo.root);
+  stageIgnoredNativeBinaries(repo.root, worktree);
   const setup = await runSetup(runDir, worktree, contract, config);
   if (setup.length) writeJson(path.join(runDir, "setup.json"), setup, true);
   const failed = setup.filter((item) => !pyTruthy(item.get("passed") ?? null));
