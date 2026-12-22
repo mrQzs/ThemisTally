@@ -16,6 +16,7 @@ import { pyWinErrorMessage } from "@themis/base/supervise";
 import { pyEq } from "@themis/base/pyvalue";
 import { writeJson } from "@themis/dispatcher/evidence";
 import { effectiveAllowKernelConfig } from "@themis/dispatcher/contract-plan";
+import { compilePatterns, matches } from "@themis/dispatcher/patterns";
 import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import {
   buildQuizsProviderBundle,
@@ -209,7 +210,16 @@ function loadActiveContractScope(hub: Hub, mainTask: string | null, workspace: s
 function isOwnTaskGatePattern(rule: string, taskLower: string | null): boolean {
   if (!taskLower) return false;
   const norm = rule.replace(/\\/gu, "/").toLowerCase();
-  return norm.startsWith(`tests/test_gate_${taskLower}_`) || norm.startsWith(`src/tests/test_gate_${taskLower}_`);
+  if (norm.startsWith(`tests/test_gate_${taskLower}_`) || norm.startsWith(`src/tests/test_gate_${taskLower}_`)) {
+    return true;
+  }
+  const stripped = norm.startsWith("src/") ? norm.slice(4) : norm;
+  if (!stripped) return false;
+  try {
+    return matches(compilePatterns([stripped], true), `tests/test_gate_${taskLower}_baseline.py`);
+  } catch {
+    return false;
+  }
 }
 
 function roleMapping(

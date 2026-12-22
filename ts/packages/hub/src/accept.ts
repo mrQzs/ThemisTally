@@ -247,9 +247,11 @@ async function collectOnly(workspace: string, file: string): Promise<[number, st
   const cmd = [...kernelPytest(), "--collect-only", "-q", file];
   const dir = mkdtempSync(join(tmpdir(), "themis-collect-"));
   const out = join(dir, "output");
+  const pytestRoot = join(dir, "pytest-root");
+  mkdirSync(pytestRoot, { recursive: true });
   try {
     const result = await runSupervised(cmd, {
-      cwd: workspace, env: [...kernelPytestEnv()], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: 600, grace: 0, handleSignals: false,
+      cwd: workspace, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: 600, grace: 0, handleSignals: false,
     });
     if (result.timed_out) throw new PyCrash("TimeoutExpired", `Command '${pyReprValue(cmd)}' timed out after 600 seconds`); // str(TimeoutExpired)
     if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);

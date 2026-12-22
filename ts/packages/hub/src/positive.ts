@@ -2,7 +2,9 @@
 // positive_failures、positive_check、positive_run：在一次性的副本上把正例补丁打到基线、放进门禁文件，只跑 static_tests 列的用例，要全过才收。
 // 不进重活车道：只跑几个静态用例，与 collect-only 同一量级（几秒，POSITIVE_TIMEOUT 封顶）；排车道要等别的主任务的基线检查，当场重交就没有意义了。
 import { spawnSync } from "node:child_process";
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, rmdirSync, statSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { utcCompact } from "@themis/base/clock";
 import { pyGet, pyItem, pyPercentD, pyReprValue, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { pyDecodeUtf8Replace } from "@themis/base/pyio";
@@ -171,11 +173,17 @@ async function positiveRun(hub: Hub, ts: PyDict, workspace: string, expected: st
     const target = purePathStr(scratch, expected);
     mkdirSync(purePathParent(target), { recursive: true });
     copyFileSync(purePathStr(workspace, expected), target);
-    const result = await deps.runSupervised([...kernelPytest(), ...nodes, "-rfE", "-vv", "--tb=no"], {
-      // 同一秒里又核验一次时照新的写（补丁也是照新的复制）
-      cwd: scratch, env: [...kernelPytestEnv()], stdout: { path: logPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
-      handleSignals: true,
-    });
+    const pytestRoot = mkdtempSync(join(tmpdir(), "themis-positive-pytest-"));
+    let result;
+    try {
+      result = await deps.runSupervised([...kernelPytest(), ...nodes, "-rfE", "-vv", "--tb=no"], {
+        // 同一秒里又核验一次时照新的写（补丁也是照新的复制）
+        cwd: scratch, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: logPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
+        handleSignals: true,
+      });
+    } finally {
+      rmSync(pytestRoot, { recursive: true, force: true });
+    }
     const text = pyDecodeUtf8Replace(readFileSync(logPath));
     const [counts] = pytestOutcomes(logPath);
     const soft = SOFT_OUTCOMES.filter((name) => pyTruthy(counts.get(name) ?? null)).map((name) => `${pyPercentD(counts.get(name))} 个 ${name}`);

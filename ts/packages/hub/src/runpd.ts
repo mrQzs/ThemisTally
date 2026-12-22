@@ -59,10 +59,11 @@ export function kernelEnv(): Map<string, string> {
   return env;
 }
 
-/** 门禁测试的 pytest：工人的环境，另加 PYTHONDONTWRITEBYTECODE（断言改写不留 __pycache__）。 */
-export function kernelPytestEnv(): Map<string, string> {
+/** 门禁测试的 pytest：工人的环境，另加 PYTHONDONTWRITEBYTECODE（断言改写不留 __pycache__）；传 tempRoot 时隔离 pytest 临时根目录避免 Windows 共享 %TEMP% 权限冲突。 */
+export function kernelPytestEnv(tempRoot?: string): Map<string, string> {
   const env = workerEnv();
   env.set("PYTHONDONTWRITEBYTECODE", "1");
+  if (tempRoot) env.set("PYTEST_DEBUG_TEMPROOT", tempRoot);
   return env;
 }
 

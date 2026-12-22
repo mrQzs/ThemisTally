@@ -1,7 +1,8 @@
 // pi_dispatch 的命令运行器（迁移第 ④b3 片）：合同的检查项与 setup 怎么跑、记录怎么写；baseline 与 check --fresh 的干净副本；
 // worktree 根与 checks/、baseline/、verdicts/ 的编号。④b5 mutate、④b7 prepare、④b8 integrate 也用它。
 // 记录字段的次序照 Python 的字典；整数一律是 bigint（写进 JSON 时与 Python 的 int 一致）。
-import { statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { utcNow } from "@themis/base/clock";
 import { PyCrash, type PyOut, pyFloatOf, pyGet, pyIntOf, pyItem, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
@@ -171,14 +172,22 @@ export async function runCommandItem(item: PyDict, workDir: string, env: Readonl
     throw error;
   }
   const logPath = path.join(outDir, `${cid}.log`);
-  const result = await runSupervised(argv, {
-    cwd,
-    env: [...runEnv],
-    stdout: { path: logPath, how: "create-new" },
-    stderr: "stdout",
-    timeout: Number(item.get("timeout_seconds")),
-    grace,
-  });
+  const invokesPytest = argv.some((arg) => arg === "pytest" || /(?:^|[\\/])pytest(?:\.exe)?$/iu.test(arg));
+  const pytestRoot = invokesPytest && !runEnv.has("PYTEST_DEBUG_TEMPROOT") ? mkdtempSync(path.join(tmpdir(), "themis-check-pytest-")) : null;
+  if (pytestRoot !== null) runEnv.set("PYTEST_DEBUG_TEMPROOT", pytestRoot);
+  let result: SuperviseResult;
+  try {
+    result = await runSupervised(argv, {
+      cwd,
+      env: [...runEnv],
+      stdout: { path: logPath, how: "create-new" },
+      stderr: "stdout",
+      timeout: Number(item.get("timeout_seconds")),
+      grace,
+    });
+  } finally {
+    if (pytestRoot !== null) rmSync(pytestRoot, { recursive: true, force: true });
+  }
   const text = stripAnsiEscapes(pyReadTextReplace(logPath));
   const patterns = (key: string): PyDict[] =>
     (pyGet(item, key, []) as string[]).map((pattern) =>

@@ -5,7 +5,9 @@
 // 做集合与排序、乘加都照 Python 的语义，报错的类型与文字也照 Python（设计稿第 4 节第三张表）。
 // deps 只给契约用（themistally-15 定的，设计稿第 3 节、第 10 节）：用例当时换掉的 run_pd、worktree_root，以及白盒测试那一次
 // run_supervised 与 mkdtemp 照记录注入。生产调用方不传。
-import { copyFileSync, existsSync, lstatSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { utcCompact, utcNow } from "@themis/base/clock";
 import { readText, writeText } from "@themis/base/fsutil";
 import { FileLockTimeout, withFileLock } from "@themis/base/native";
@@ -315,10 +317,11 @@ export async function acceptGatePost(hub: Hub, ts: PyDict, workspace: string, ou
   gatePost.set("whitebox_file", relative(whiteboxCopy, hub.repo));
   const whiteboxLog = purePathStr(evidence, `whitebox-${stamp}.log`);
   // Job Object 监督：超时连同子进程一起清掉；输出进文件（独占新建，标准错误同一个句柄），不整份读进内存
+  const pytestRoot = mkdtempSync(join(tmpdir(), "themis-whitebox-pytest-"));
   const result = await deps.runSupervised([...kernelPytest(), expected, "-q", "-rfE"], {
-    cwd: purePathStr(workspace), env: [...kernelPytestEnv()], stdout: { path: whiteboxLog, how: "create-new" }, stderr: "stdout", timeout: 1800, grace: 15,
+    cwd: purePathStr(workspace), env: [...kernelPytestEnv(pytestRoot)], stdout: { path: whiteboxLog, how: "create-new" }, stderr: "stdout", timeout: 1800, grace: 15,
     handleSignals: true,
-  });
+  }).finally(() => rmSync(pytestRoot, { recursive: true, force: true }));
   const whiteboxTail = tailFile(whiteboxLog, 15n);
   gatePost.set("whitebox_seconds", result.wall_seconds);
   gatePost.set("whitebox_exit", result.exit_code === null ? null : BigInt(result.exit_code));

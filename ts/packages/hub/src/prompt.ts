@@ -653,19 +653,23 @@ function contractParts(hub: Hub, ts: PyDict, parts: PyValue[]): void {
     "- executor 行照抄：" + code(executorLine(hubBindings(hub.repo))[1]) + "；integration_actions 写 " + code("local_branch, merge") + "。",
     ...(allowSelfModifyOf(ts) ? ["- Identity 必须包含 " + code("- allow_kernel_self_modify: true") + "（本任务已授权在受控范围内修改内核 TS 文件）。"] : []),
     "- Scope 的 forbidden_paths 包含 " + code(gatePattern(ts)) + "（门禁测试，执行端不能碰）。");
-  if (contractChecksMode) {
-    parts.push("- 本任务采用 `contract_checks` 战后校验模式：Validation commands 编写 TS/Bun 原生必要检查（如 "
+  if (contractChecksMode && tierOf(ts) === "L1") {
+    parts.push("- 本任务采用 L1 + `contract_checks` 校验模式：Validation commands 编写 TS/Bun 原生必要检查（如 "
       + code("- V01（必要）：`bun test ...` · cwd：ts · 超时：600s · 期望退出码：0")
       + " 或 `bun run typecheck`），无需 `python -m pytest tests/test_gate_<t>_baseline.py`。");
   } else {
     parts.push("- Validation commands 要有一条门禁检查，照这个格式写（ID 可以换，但要是一个大写字母加两位数字，调度器只认这种编号）："
       + code("- G01（必要，基线应失败）：" + code(`python -m pytest ${gateFile(ts, "baseline")} -q`) + " · cwd：仓库根 · 超时：600s · 期望退出码：0 · 输出须匹配：" + code(`${BS}d+ passed`))
       + "。门禁测试由门禁端稍后写好、内核做成基线提交，你只写这一行。");
-    const regression = regressionGates(hub, ts);
-    if (regression.length) {
-      parts.push("- 先前各片的门禁基准测试是回归测试，Validation commands 要有一条回归检查，照这个格式写："
-        + code("- R01（必要，基线应通过）：" + code(`python -m pytest ${regression.join(" ")} -q`) + ` · cwd：仓库根 · 超时：${regressionSeconds(regression.length)}s · 期望退出码：0 · 输出须匹配：` + code(`${BS}d+ passed`))
-        + "。");
+    if (contractChecksMode) {
+      parts.push("- 本任务采用 L2 + `contract_checks` 战后校验模式：除上述战前门禁检查 G01 外，Validation commands 编写 TS/Bun 原生必要检查（如 `bun run typecheck`、`bun test ...`），无需添加旧 Python 门禁回归检查 R01。");
+    } else {
+      const regression = regressionGates(hub, ts);
+      if (regression.length) {
+        parts.push("- 先前各片的门禁基准测试是回归测试，Validation commands 要有一条回归检查，照这个格式写："
+          + code("- R01（必要，基线应通过）：" + code(`python -m pytest ${regression.join(" ")} -q`) + ` · cwd：仓库根 · 超时：${regressionSeconds(regression.length)}s · 期望退出码：0 · 输出须匹配：` + code(`${BS}d+ passed`))
+          + "。");
+      }
     }
   }
   parts.push(`- Validation commands：${VITEST_WORKERS_NOTE}。`); // 第 233 轮（候选 #112①）

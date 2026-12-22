@@ -627,6 +627,8 @@ async function routeHub(rest: readonly string[], globalRepo: string | null, out:
         "no-jev": { type: "boolean" },
         "cap-usd": { type: "string" },
         "cap-tokens": { type: "string" },
+        "allow-self-modify": { type: "boolean" },
+        "gate-post-mode": { type: "string" },
       });
       const task = reqPos(p.positionals, 0, "task");
       noExtraPos(p.positionals, 1);
@@ -642,6 +644,8 @@ async function routeHub(rest: readonly string[], globalRepo: string | null, out:
         no_jev: boolOpt(p, "no-jev"),
         cap_usd: numOpt(p, "cap-usd", null),
         cap_tokens: intOpt(p, "cap-tokens", null),
+        allow_self_modify: boolOpt(p, "allow-self-modify"),
+        gate_post_mode: strOpt(p, "gate-post-mode"),
       };
       return await runHub(["task", "new"], ns, hubCtx, out);
     }

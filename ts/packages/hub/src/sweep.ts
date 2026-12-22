@@ -4,7 +4,7 @@
 // deps 只给契约用：用例当时换掉的 sweep_gates、rehearse_landing、调度器的 find_bun 与 read_kernel_impl、ts_install_if_stale 的 runner，以及
 // 几个时限照记录注入；生产调用方不传。门禁基准在临时 worktree 里真跑：Python 是 subprocess.run 加 timeout（超时只杀 pytest 本身），这里照
 // accept.ts 的先例经 runSupervised，超时整棵树一起结束（计划第 10 节）。
-import { mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { utcNow } from "@themis/base/clock";
@@ -162,8 +162,10 @@ export async function sweepGates(path: string, seconds = SWEEP_SECONDS): Promise
   const dir = mkdtempSync(join(tmpdir(), "themis-sweep-"));
   try {
     const out = join(dir, "output");
+    const pytestRoot = join(dir, "pytest-root");
+    mkdirSync(pytestRoot, { recursive: true });
     const result = await runSupervised([...kernelPytest(), "-q", "-rfE", ...tests], {
-      cwd: path, env: [...kernelPytestEnv()], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: limit, grace: 0, handleSignals: false,
+      cwd: path, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: limit, grace: 0, handleSignals: false,
     });
     if (result.timed_out) return [-1, `超过 ${pyPercentD(limit)} 秒没有跑完`, tests];
     if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);
@@ -194,8 +196,10 @@ export async function rerunFailedGates(path: string, ids: readonly string[], sec
   const dir = mkdtempSync(join(tmpdir(), "themis-rerun-"));
   try {
     const out = join(dir, "output");
+    const pytestRoot = join(dir, "pytest-root");
+    mkdirSync(pytestRoot, { recursive: true });
     const result = await runSupervised([...kernelPytest(), "-q", "-rfE", ...ids], {
-      cwd: path, env: [...kernelPytestEnv()], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: seconds, grace: 0, handleSignals: false,
+      cwd: path, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: seconds, grace: 0, handleSignals: false,
     });
     if (result.timed_out) return [-1, `超过 ${pyPercentD(seconds)} 秒没有跑完`];
     if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);
