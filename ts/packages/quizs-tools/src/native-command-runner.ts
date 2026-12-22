@@ -24,10 +24,10 @@ function acceptRestoration(event:Extract<RunnerEvent,{type:'isolation'}>):'resto
 
 // This is also the handoff gate: inspection never clears a marker. Repair uses the same caller-
 // observed restoration/deletion boundary as a command; neither reads workspace files or credentials.
-export function nativeWorktreeIsolation(executable:string,cwd:string,repair=false):Promise<{state:'restored'|'isolation_unrestored';snapshot_path:string|null}> {
+export function nativeWorktreeIsolation(executable:string,cwd:string,repair=false,timeoutMs=NATIVE_RESTORE_GRACE_MS):Promise<{state:'restored'|'isolation_unrestored';snapshot_path:string|null}> {
   return new Promise((resolve,reject)=>{
     execFile(executable,[repair?'--repair-isolation':'--isolation-status','--cwd',cwd],
-      {windowsHide:true,encoding:'utf8',timeout:NATIVE_RESTORE_GRACE_MS,maxBuffer:65536},(error,stdout)=>{
+      {windowsHide:true,encoding:'utf8',timeout:timeoutMs,maxBuffer:65536},(error,stdout)=>{
         let event:Extract<RunnerEvent,{type:'isolation'}>|undefined;
         try{for(const line of stdout.split(/\r?\n/).filter(Boolean)){
           const value=JSON.parse(line) as RunnerEvent;if(value.type==='isolation')event=value;
@@ -57,8 +57,9 @@ function hasGitEntry(rootPath:string):boolean {
   }
 }
 
-export function createNativeCommandRunner(executable:string,limits:NativeJobLimits=readNativeJobLimits()):CommandRunner {
+export function createNativeCommandRunner(executable:string,limits:NativeJobLimits=readNativeJobLimits(),restoreGraceMs=NATIVE_RESTORE_GRACE_MS):CommandRunner {
   if(!/^[A-Za-z]:\\[^\u0000-\u001f"]+\.exe$/iu.test(executable)||!existsSync(executable))throw new QuizsError('USAGE','Native worktree runner is unavailable',2);
+  const restoreGrace=Math.max(NATIVE_RESTORE_GRACE_MS,restoreGraceMs);
   return {
     async assertRestored(cwd:string):Promise<void>{
       const status=await nativeWorktreeIsolation(executable,cwd);
@@ -106,7 +107,7 @@ export function createNativeCommandRunner(executable:string,limits:NativeJobLimi
         let started=false,ended:CommandOutcome['ended']='exited',exitCode:number|null=null,settled=false,buffer='',exitSeen=false;
         let isolation:CommandOutcome['isolation_state']='isolation_unrestored';
         let requested:CommandOutcome['ended']|undefined,grace:NodeJS.Timeout|undefined;
-        let restoreUntil=options.deadlineMonotonicMs+NATIVE_RESTORE_GRACE_MS;
+        let restoreUntil=options.deadlineMonotonicMs+restoreGrace;
         const finish=()=>{
           if(settled)return;settled=true;
           clearTimeout(timer);if(grace)clearTimeout(grace);options.signal.removeEventListener('abort',abort);
@@ -115,11 +116,11 @@ export function createNativeCommandRunner(executable:string,limits:NativeJobLimi
         const stop=(reason:CommandOutcome['ended'])=>{
           if(settled||requested)return;
           requested=reason;
-          restoreUntil=Math.min(restoreUntil,performance.now()+NATIVE_RESTORE_GRACE_MS);
+          restoreUntil=Math.min(restoreUntil,performance.now()+restoreGrace);
           child.stdin.write(reason+'\n');
           // Hard termination is only the backstop. Without an observed restoration the native
           // journal remains outside the Low root and every later ingress refuses that identity.
-          grace=setTimeout(()=>child.kill(),NATIVE_RESTORE_GRACE_MS);
+          grace=setTimeout(()=>child.kill(),restoreGrace);
         };
         const abort=()=>stop('cancelled');
         const timer=setTimeout(()=>stop('deadline'),remaining);

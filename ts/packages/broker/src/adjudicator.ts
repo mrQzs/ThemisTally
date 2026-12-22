@@ -44,7 +44,7 @@ import {
 } from '@themis/contracts/quizs/v2-tools';
 import { windowsCommandLine, type ResolvedCommand } from '@themis/quizs-tools/command-policy';
 import type { CommandRunOptions } from '@themis/quizs-tools/worktree-tools';
-import { createNativeCommandRunner } from '@themis/quizs-tools/native-command-runner';
+import { createNativeCommandRunner, nativeWorktreeIsolation } from '@themis/quizs-tools/native-command-runner';
 import type { NativeJobLimits } from '@themis/quizs-tools/native-job-limits';
 import { createNativeWorktreeFs, type WorktreeFsBackend } from '@themis/quizs-tools/native-worktree-fs';
 import { sha256Prefixed, type AttemptRow, type ControlDb, type TaskRow } from './control-db.ts';
@@ -3297,7 +3297,7 @@ export class BrokerAdjudicator {
           commandLine: windowsCommandLine([absExe, ...resolvedCmd.argv]),
           environment: runnerEnv,
         };
-        const runner = createNativeCommandRunner(this.#worktreeRunnerExe, jobLimits);
+        const runner = createNativeCommandRunner(this.#worktreeRunnerExe, jobLimits, 30_000);
         const runOptions: CommandRunOptions & { writableRoot?: string } = {
           cwd: safeCwd.fullPath,
           writableRoot,
@@ -3318,7 +3318,35 @@ export class BrokerAdjudicator {
             return 'continue';
           },
         };
-        const outcome = await runner.run(command, runOptions);
+        let outcome = await runner.run(command, runOptions);
+        if (outcome.isolation_state === 'isolation_unrestored' && !outcome.started && !cmdAbort.signal.aborted) {
+          const repaired = await nativeWorktreeIsolation(this.#worktreeRunnerExe, writableRoot, true, 60_000).catch(
+            () => ({ state: 'isolation_unrestored' as const, snapshot_path: null }),
+          );
+          this.#controlDb.appendEvent({
+            taskId: attempt.task_id,
+            attemptId: attempt.attempt_id,
+            kind: 'tool.bash_exec.isolation_repaired',
+            actorPrincipal: `worker:${attempt.worker_id}`,
+            payload: {
+              call_id: callId,
+              command_run_id: commandRunId,
+              writable_root: cwdParsed.root,
+              phase: 'pre_start',
+              ok: repaired.state === 'restored',
+            },
+          });
+          if (repaired.state === 'restored') {
+            stdoutChunks.length = 0;
+            stderrChunks.length = 0;
+            totalBytes = 0;
+            logComplete = true;
+            outcome = await runner.run(command, {
+              ...runOptions,
+              deadlineMonotonicMs: performance.now() + effectiveTimeout,
+            });
+          }
+        }
         rawExitCode = outcome.exit_code;
         timedOut = outcome.ended === 'deadline';
         if (outcome.ended === 'cancelled' && signalName === null) signalName = 'SIGKILL';
@@ -3326,6 +3354,24 @@ export class BrokerAdjudicator {
         if (outcome.isolation_state === 'isolation_unrestored') {
           isolationUnrestored = true;
           if (outcome.started) unknownOutcome = true;
+          if (!cmdAbort.signal.aborted) {
+            const repaired = await nativeWorktreeIsolation(this.#worktreeRunnerExe, writableRoot, true, 60_000).catch(
+              () => ({ state: 'isolation_unrestored' as const, snapshot_path: null }),
+            );
+            this.#controlDb.appendEvent({
+              taskId: attempt.task_id,
+              attemptId: attempt.attempt_id,
+              kind: 'tool.bash_exec.isolation_repaired',
+              actorPrincipal: `worker:${attempt.worker_id}`,
+              payload: {
+                call_id: callId,
+                command_run_id: commandRunId,
+                writable_root: cwdParsed.root,
+                phase: 'post_run',
+                ok: repaired.state === 'restored',
+              },
+            });
+          }
         }
       } else {
         let spawnExe = resolvedCmd.executable;

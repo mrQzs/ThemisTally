@@ -346,6 +346,18 @@ export class Engine implements Landing {
     ts = pyItem(current.tasks(), main) as PyDict;
     popKey(ts, "coordinator_turn");
     popKey(ts, "routed"); // 第 112 轮：内核代办记录这一回合看过了
+    if (delivered === 0 && rejected.length === 0 && pyLenValue(or(pyGet(output, "letters"), [])) === 0 && pyEq(pyGet(ts, "status"), "active")) {
+      const stages = pyGet(ts, "stages");
+      const anyBusy = stages instanceof Map && [...stages.values()].some((stage) => stageBusy(stage));
+      const hasHeld = pyTruthy(pyGet(ts, "held"));
+      const pendingUnread = Object.keys(ROSTER).some((a) => this.hub.unread(a).some((path) => letterMain(path) === main));
+      const awaitingAfter = pyTruthy(pyGet(ts, "after")) && !pyTruthy(pyGet(ts, "after_released"))
+        && stages instanceof Map && pyEq(pyGet(or(pyGet(stages, "1-plan"), new Map()), "status"), "delivered");
+      const awaitingFacts = pyTruthy(pyGet(or(pyGet(ts, "external_facts"), new Map()), "pending"));
+      if (!anyBusy && !hasHeld && !pendingUnread && !awaitingAfter && !awaitingFacts) {
+        rejected.push(`本回合未发出任何信件（letters 为空），但主任务 ${main} 当前既没有在跑的阶段，也没有待发扣信或未读信：空列表不会触发内核核验或推进流转，请按“内核此刻允许的下一步”发信（开工/返工/通过，或向站主提问）`);
+      }
+    }
     if (rejected.length > 0) {
       const count = pyIntOf(pyGet(ts, "coordinator_rejections", 0n)) + 1n;
       ts.set("coordinator_rejections", count);

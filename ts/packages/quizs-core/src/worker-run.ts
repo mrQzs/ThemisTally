@@ -907,18 +907,36 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
           totalToolCalls++;
 
           const opKey = `${acceptedResponseId}:${idx}:${item.id}`;
-          const rpcRes = await ipc.call<V2ToolResultEnvelope>('worker.tool', {
-            attempt_id: manifest.attempt_id,
-            kernel_epoch: manifest.kernel_epoch,
-            fence: manifest.fence,
-            accepted_response_id: acceptedResponseId,
-            call_index: idx,
-            operation_key: opKey,
-            idempotency_key: opKey,
-            call_id: item.id,
-            tool: item.name,
-            arguments: item.args,
-          });
+          let toolRpcTimeoutMs = 120_000;
+          if (item.name === 'bash_exec') {
+            const rawTimeout = item.args['timeout_ms'];
+            const requestedCmdMs =
+              typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+                ? rawTimeout
+                : 120_000;
+            const boundedCmdMs = Math.min(requestedCmdMs, manifest.limits.command_timeout_ms);
+            const remainingTurnMs = Math.max(0, Math.floor(turnDeadlineMono - performance.now()));
+            toolRpcTimeoutMs = Math.max(
+              120_000,
+              Math.min(boundedCmdMs + 120_000, Math.max(120_000, remainingTurnMs + 30_000)),
+            );
+          }
+          const rpcRes = await ipc.call<V2ToolResultEnvelope>(
+            'worker.tool',
+            {
+              attempt_id: manifest.attempt_id,
+              kernel_epoch: manifest.kernel_epoch,
+              fence: manifest.fence,
+              accepted_response_id: acceptedResponseId,
+              call_index: idx,
+              operation_key: opKey,
+              idempotency_key: opKey,
+              call_id: item.id,
+              tool: item.name,
+              arguments: item.args,
+            },
+            toolRpcTimeoutMs,
+          );
 
           const toolEnv = rpcRes.result;
           snapshot.messages.push({
