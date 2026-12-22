@@ -1353,7 +1353,12 @@ export class BrokerAdjudicator {
     }
 
     const safe = assertSafeLocalPath(rootDir, relPath, true);
-    if (!safe.ok) return { errorCode: 'POLICY_DENIED', message: safe.reason };
+    if (!safe.ok) {
+      return {
+        errorCode: safe.reason.startsWith('Path does not exist:') ? 'TOOL_ERROR' : 'POLICY_DENIED',
+        message: safe.reason,
+      };
+    }
     const st = statSync(safe.fullPath);
     if (!st.isFile()) return { errorCode: 'TOOL_ERROR', message: 'Target is not a regular file' };
     if (st.size > MAX_READ_FILE_BYTES) return { errorCode: 'PAYLOAD_TOO_LARGE', message: 'File exceeds 8 MiB limit' };
@@ -1728,14 +1733,15 @@ export class BrokerAdjudicator {
 
     const safeDir = assertSafeLocalPath(rootDir, parsed.relPath, true);
     if (!safeDir.ok) {
+      const isMissing = safeDir.reason.startsWith('Path does not exist:');
       const seq = this.#controlDb.appendEvent({
         taskId: attempt.task_id,
         attemptId: attempt.attempt_id,
-        kind: 'tool.fs_list.denied',
+        kind: isMissing ? 'tool.fs_list.failed' : 'tool.fs_list.denied',
         actorPrincipal: `worker:${attempt.worker_id}`,
         payload: { call_id: callId, dir: args.dir, reason: safeDir.reason },
       });
-      return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, safeDir.reason, seq);
+      return this.makeErrorEnvelope(callId, isMissing ? 'TOOL_ERROR' : 'POLICY_DENIED', false, safeDir.reason, seq);
     }
 
     const allEntries: Array<{ path: string; type: 'file' | 'directory'; size_bytes: number; sha256: string | null }> = [];
@@ -2836,14 +2842,15 @@ export class BrokerAdjudicator {
     } else {
       const safe = assertSafeLocalPath(rootDir, parsed.relPath, true);
       if (!safe.ok) {
+        const isMissing = safe.reason.startsWith('Path does not exist:');
         const seq = this.#controlDb.appendEvent({
           taskId: attempt.task_id,
           attemptId: attempt.attempt_id,
-          kind: 'tool.fs_patch.denied',
+          kind: isMissing ? 'tool.fs_patch.failed' : 'tool.fs_patch.denied',
           actorPrincipal: `worker:${attempt.worker_id}`,
           payload: { call_id: callId, path: parsed.normalized, reason: safe.reason },
         });
-        return this.makeErrorEnvelope(callId, 'POLICY_DENIED', false, safe.reason, seq);
+        return this.makeErrorEnvelope(callId, isMissing ? 'TOOL_ERROR' : 'POLICY_DENIED', false, safe.reason, seq);
       }
       const current = readFileSync(safe.fullPath);
       const actualSha = sha256Prefixed(current);
