@@ -1,0 +1,334 @@
+{
+  "schema_version": 1,
+  "task_id": "t105-gate-claim-triage-p1",
+  "plan_version": 20,
+  "title": "P1：门禁异议协调端立案裁决与同指纹防缠讼拉黑",
+  "repository": "ThemisTally",
+  "base_sha": "242269b4df5b03204d9a5c98118f5974faab8d46",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/coordinator.md",
+      "scripts/hub/schemas/coordinator.json",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/exec.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/mutations/hub-*.ts.json",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/triage.ts",
+      "ts/packages/hub/test/gate-claim-triage.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/triage.ts",
+      "ts/packages/hub/test/gate-claim-triage.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t105_*.py",
+      "desktop/**",
+      "ts/tools/**",
+      "ts/packages/cli/src/embedded-assets.ts"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t105_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`extractNormativeContract` 对 `plan_version` / `base_sha` / `executor` 三行动态元数据与 `Rework` / `Retry` / `Tombstone` / `Gate Compat` / `站主决定` 动态尾节（含中英文括号变体）稳定，保留其余规范章节与 Identity 其他行，`normativeContractSha256` 为 64 位小写 hex 且只随规范条款变化",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "规范合同指纹必须只反映合同真正的规范条款，不能被升版或追加日志改写"
+    },
+    {
+      "id": "D02",
+      "text": "`locateNormalizedSubstring` 空白折叠后返回原始 1-based `[startLine, endLine]`（支持跨行、缩进、CRLF），少于 8 归一化码点与篡改引用拒收；`assertNoCodeLeak` 按码点/非空行/围栏/diff 行拦截且放行含 `class Engine` 的中文归因；`readGitBlobText` 拒绝空、绝对路径、盘符、反斜杠、`..`、NUL 并在失败时返回 `null`",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "裁决引用必须是可核对的真实原文与真实行号，不能靠幻觉或代码/补丁绕过"
+    },
+    {
+      "id": "D03",
+      "text": "`triage.ts` 的 `gateClaimFingerprint` 按 `normativeSha:oracleSha` 统一计算（无 oracle.sha 时回退 `base_head`）；`validateTriageVerdict` 校验版本、期望决策、规范正文合同引用、锁定集合内的门禁文件与锁定提交树测试引用、`adjudication_note` 物理限制，成功返回含双引用双行号/fingerprint/timestamp 的规范化记录，失败给中文原因且无副作用",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "立案必须有双向原文证据，指纹算法只能有一份"
+    },
+    {
+      "id": "D04",
+      "text": "`scripts/hub/schemas/coordinator.json` 只使用 11 个关键字，顶层 `required` 仍为 `[\"letters\", \"state\"]`，可选 `triage_verdict` 是 7 字段封闭对象、版本 `const` 与三枚举正确、字符串 `minLength/maxLength` 与合同一致，`schemaProblems` 无问题",
+      "evidence": [
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "Hub 复核器与 Broker 静态校验必须对同一份 Schema 达成一致"
+    },
+    {
+      "id": "D05",
+      "text": "Broker 在 dispatcher terminal `mail_send` 静态校验可选 `draft/triage-verdict.json`（缺失保持旧 payload；空白/非法 JSON/非纯对象/多余字段/错版本/错枚举/超长均被拒；合法则与 `letters` 一起通过），Broker 不读状态/Git/不引入 Hub 依赖；Hub `readDraftDeliverable` 仅在文件存在且为合法 Map 时挂 `triage_verdict` 键，不存在不挂键，非法 JSON 返回 `null`",
+      "evidence": [
+        "V02",
+        "V04",
+        "G01"
+      ],
+      "intent": "畸形裁决在静态入口被挡住，普通协调回合 100% 不受影响"
+    },
+    {
+      "id": "D06",
+      "text": "`guard` 可选第三参数向后兼容；`exec.gate_claim` 为真时，无对应决策对 `5-exec`/`3-gate-pre`/`2-contract` 的返工均被拦且指引含 `draft/triage-verdict.json` 与三枚举；`REJECT_GATE_CLAIM` 只放行 `5-exec`、`APPROVE_GATE_HOTFIX` 只放行 `3-gate-pre`、`REWIND_CONTRACT` 只放行 `2-contract`；`allowedMoves` 与 `stageStatusTable` 给出三选一提示；站主 `owner_rework` 优先级不变",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "三决策必须分别只放行对应阶段，旧调用与站主覆盖不能被破坏"
+    },
+    {
+      "id": "D07",
+      "text": "`REJECT_GATE_CLAIM` 链路先完成只读校验与 guard 再产生副作用；校验通过后取证归档到 `.agent/mailbox/tasks/<主任务>/evidence/triage-<utcCompact>.json` 且同秒重试不覆盖，置 `exec.gate_claim = false`，去重追加指纹到 `rejected_gate_claims`，写 `pending_gate_adjudication`（含双引用双行号、note 与实际相对证据路径），记 `gate_claim.rejected`，投递返工信给 `5-exec` 并标 `assigned`；拒收（缺裁决/错决策/错引用/错目标）不改阶段状态、不写证据/黑名单/pending、不投信，记 `letter.rejected`；`deliverCoordinatorLetter` 不直接调用 `runExec`/`startRework`/`startRetry`",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "驳回必须可取证、可追溯且不破坏状态机原子性"
+    },
+    {
+      "id": "D08",
+      "text": "`APPROVE_GATE_HOTFIX` 校验通过后取证归档、保留 `exec.gate_claim = true`、把裁决记录写进 `ts.hotfix.adjudication` 且保留 `previous_oracle` 等既有字段、记 `gate_claim.hotfix_approved`、放行 `3-gate-pre`；`REWIND_CONTRACT` 校验通过后取证归档、置 `exec.gate_claim = false`、记 `gate_claim.contract_rewound`、放行 `2-contract`，不写黑名单/pending；两者缺裁决或错决策均拒收",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "批准热修补与退回合同必须走各自既有闭环且不误伤热修补状态"
+    },
+    {
+      "id": "D09",
+      "text": "`pending_gate_adjudication` 横幅仅注入新版合同的 `## Rework` / `## Retry` 动态尾节，标题逐字 `### 战前门禁异议裁决（已驳回，以本合同与锁定基准测试为准）`，含合同引用与真实行号、`file:Lstart-Lend`、`adjudication_note` 与取证路径；仅在成功写盘且 `setContractBase` / `revalidateContract` 无错后删除；建版失败保留；只消费一次；注入前后 `normativeContractSha256` 不变",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "执行端必须在新版合同里看到已驳回裁决，且横幅不能改变规范指纹"
+    },
+    {
+      "id": "D10",
+      "text": "`finishExec` 支持 `executor-report.json` 可选 `gate_disputes` 且非空优先于旧正则，空/缺失回退旧 `gateClaims` / `unreportedGateClaims`；门禁检查全绿或已配置门禁但未跑到且存在非门禁失败时，不置 `exec.gate_claim`/`gate_claims`，记 `exec.gate_claim_ignored` 并在“验证”写明“门禁基准测试未失败或未进入裁决，忽略门禁异议”；空 `latestChecks` 不得当作门禁全绿；正常门禁失败仍置位",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "把无效甩锅挡在锁死返工之前，同时不放过真实门禁失败"
+    },
+    {
+      "id": "D11",
+      "text": "同 `(normativeSha, oracleSha)` 指纹命中 `rejected_gate_claims` 时不置 `exec.gate_claim`/`gate_claims`，记 `exec.gate_claim_suppressed` 并在“验证”写明“同一合同与基准测试版本下的门禁异议已被裁决驳回，不再锁定执行端返工”；`oracle.sha` 变化或规范合同正文改写后指纹变化、申诉权恢复；老状态缺新键安全回退；指纹读取与写入共用 `gateClaimFingerprint`",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "防同指纹缠讼，同时保留新基准或新合同下的合法申诉"
+    },
+    {
+      "id": "D12",
+      "text": "`OUTPUT_SPECS.coordinator` 补充可选 `draft/triage-verdict.json` 说明；`prompt.ts` 仅在 `exec.gate_claim` 为真时给出 7 字段、三枚举与物理限制规则，`gate_claim` 为假无额外输入；`scripts/hub/coordinator.md` 新增“战前门禁异议立案裁决”规则且不动既有规则；`embedded-assets.ts` 未改",
+      "evidence": [
+        "V02",
+        "V03",
+        "G01",
+        "review"
+      ],
+      "intent": "协调端能按同一协议立案，普通回合不多负负担"
+    },
+    {
+      "id": "D13",
+      "text": "新建 `ts/packages/hub/test/gate-claim-triage.test.ts` 存在，用真实模块覆盖 D01–D12 所列行为（含 Broker/AJv 静态校验与 real Engine/Hub/git 全链路），无 skip/only/todo，不复制业务逻辑；既有五个 Hub 测试、Broker 测试与 contracts 测试一字未改且全绿",
+      "evidence": [
+        "V02",
+        "V03",
+        "V04",
+        "G01"
+      ],
+      "intent": "新协议用真实实现证明，不靠放宽或空断言"
+    },
+    {
+      "id": "D14",
+      "text": "`ts/packages/contracts/test/mutation-specs.test.ts` 通过（V03）；仅在合法改写导致锚点原文失配时同步 `ts/mutations/hub-*.ts.json` 的真实新原文，未删减、弱化或新增变异项，未改非 `hub-*.ts.json` 变异文件；热修补条件原句（X09）优先保持原字面",
+      "evidence": [
+        "V03"
+      ],
+      "intent": "既有变异检查能力不能因本次自修改被削弱"
+    },
+    {
+      "id": "D15",
+      "text": "所有修改严格落在 Scope 允许集合内：只改 11 个既有文件（其中 `ts/packages/hub/package.json` 只加两个 exports，`ts/mutations/hub-*.ts.json` 只同步真实锚点原文）+ 新增 3 个文件（`normative.ts`、`triage.ts`、`gate-claim-triage.test.ts`），无删除；`tests/test_gate_t105_*.py`、`tests/test_gate_*_baseline.py` 与其余 `tests/**`、`desktop/**`、`docs/**`、`ts/tools/**`、`embedded-assets.ts`、`schema.ts`、`commands.ts`、既有 Hub 测试、`ts/package.json`、`ts/bun.lock`、`scripts/**` 里除允许两个之外的文件均未动，依赖无变化",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "越界改动会直接判负并破坏他人契约"
+    },
+    {
+      "id": "D16",
+      "text": "兼容性保持：旧 Python 门禁基准一字未改；不推翻任务书任何过渡断言（T097 `test_transitional_pending_is_empty` 等）；两个前端过渡用例不在修改范围；`exec.gate_claim` 为假时两参数 `deliverCoordinatorLetter`、普通协调回合、既有 Broker 行为与旧状态（缺 `rejected_gate_claims`/`pending_gate_adjudication`/`hotfix.adjudication`/`exec.gate_claims`）全部照旧，安全回退不崩",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "review"
+      ],
+      "intent": "新协议只服务本片能力，不制造回退"
+    },
+    {
+      "id": "D17",
+      "text": "验证闭环成立：G01（`tests/test_gate_t105_baseline.py`）在基线上失败、实现后通过；V01（`bun run typecheck`）、V02（`bun test packages/hub/test`，实际执行新测试文件）、V03（schemas/source-hygiene/mutation-specs）、V04（`bun test --max-concurrency 4 tests/broker`）全部退出 0 且通过计数匹配",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "G01"
+      ],
+      "intent": "门禁红转绿且既有回归全部保持绿色"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 18,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 26909,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
