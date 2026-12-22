@@ -41,6 +41,7 @@ import { runnerElsewhere } from "./requeue.ts";
 import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
+import { gateClaimFingerprint, type TriageDecision, validateTriageVerdict } from "./triage.ts";
 import { REDELIVER_CLOCK, REDELIVER_TIMEOUT_LETTER, lastPlan, redeliveryLimit } from "./redeliver.ts";
 import { TurnRunner } from "./turn.ts";
 
@@ -333,7 +334,7 @@ export class Engine implements Landing {
     const rejected: string[] = [];
     let delivered = 0;
     for (const item of pyIter(or(pyGet(output, "letters"), []))) {
-      const reason = await this.deliverCoordinatorLetter(current, item);
+      const reason = await this.deliverCoordinatorLetter(current, item, COORDINATOR, pyGet(output, "triage_verdict"));
       if (reason && pyTruthy(resume) && (pyTruthy(pyGet(resume, "turn")) || pyTruthy(pyGet(resume, "routing"))) && reason.includes(BUSY_GUARD)) {
         // 第 94 轮：上一回合跑完了、投递做到一半，续接的回合照原样重发了已经投递的开工、返工：不算协调人出错、不发核验信
         await this.hub.appendEvent("coordinator.resent", [["task", main], ["to", pyGet(item, "to")], ["task_id", pyGet(item, "task_id")]]);
@@ -428,7 +429,7 @@ export class Engine implements Landing {
    * 协调人一封信的投递：形状、guard、brief 落盘、返工计数、热修补、站主指定的返工。第 112 轮起内核代办例行流转也走这里（sender 是内核）。
    * 交回拒收的原因，投递了交回 null。
    */
-  async deliverCoordinatorLetter(state: StateLike, item: PyValue, sender: string = COORDINATOR): Promise<string | null> {
+  async deliverCoordinatorLetter(state: StateLike, item: PyValue, sender: string = COORDINATOR, triageVerdict?: PyValue): Promise<string | null> {
     if (!(item instanceof Map)) return "信不是对象";
     const text = (key: string, fallback: string): string => pyStrValue(or(pyGet(item, key), fallback));
     // 第 153 轮：msg-id 里站主的 ASCII 别名是 owner，协调人常照着把收信人也写成 owner（pi 时期内核发的 15 封拒收通知里 4 封、
@@ -442,24 +443,87 @@ export class Engine implements Landing {
     if (errors.length > 0) return errors.join("；");
     const [main, suffix] = stageOf(meta.get("task-id"));
     const ts = pyGet(tasksOf(state), main || "") as PyDict | null;
-    const reason = guard(ts, meta);
-    if (reason) {
-      await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", meta.get("to") as string], ["type", meta.get("type") as string],
-        ["task_id", meta.get("task-id") as string], ["reason", reason]]);
-      return reason;
-    }
     const kind = meta.get("type") as string;
     const to = meta.get("to") as string;
+    // T105: 裁决旁路——exec.gate_claim 为真且返工到 5-exec/3-gate-pre/2-contract 时，需要 triage-verdict.json
+    const triage = triageVerdict ?? (item instanceof Map ? item.get("triage_verdict") : null);
+    const needsTriage = sender === COORDINATOR && ts instanceof Map && pyTruthy(pyGet(pyItem(ts, "exec"), "gate_claim"))
+      && kind === "返工" && (suffix === "5-exec" || suffix === "3-gate-pre" || suffix === "2-contract")
+      && !pyEq(pyGet(or(pyGet(ts, "owner_rework"), new Map()), "suffix"), suffix);
+    // B3: 先做所有可能拒收的检查，再做任何副作用
+    let expectedDecision: TriageDecision | null = null;
+    let triageRecord: PyDict | null = null;
+    if (needsTriage) {
+      expectedDecision = suffix === "5-exec" ? "REJECT_GATE_CLAIM" : suffix === "3-gate-pre" ? "APPROVE_GATE_HOTFIX" : "REWIND_CONTRACT";
+      const [record, reason] = validateTriageVerdict(this.hub, ts as PyDict, triage ?? null, expectedDecision);
+      if (reason) {
+        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", to], ["type", kind],
+          ["task_id", meta.get("task-id") as string], ["reason", reason]]);
+        return `裁决核验失败：${reason}（请先写 draft/triage-verdict.json，decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract），或给站主发提问`;
+      }
+      triageRecord = record;
+      const guardReason = guard(ts, meta, { gateClaimDecision: expectedDecision });
+      if (guardReason) {
+        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", to], ["type", kind],
+          ["task_id", meta.get("task-id") as string], ["reason", guardReason]]);
+        return guardReason;
+      }
+    } else {
+      const reason = guard(ts, meta);
+      if (reason) {
+        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", meta.get("to") as string], ["type", meta.get("type") as string],
+          ["task_id", meta.get("task-id") as string], ["reason", reason]]);
+        return reason;
+      }
+    }
+    // 前置检查：reworkCarry 和 brief 校验
     const [carry, problem] = reworkCarry(this.hub, ts as PyDict, kind, suffix, item); // 第 235 轮（候选 #111③）
     if (problem !== null) return problem;
     if (carry !== null) fields.set("接手候选", carry.line);
     if ((kind === "开工" || kind === "返工") && WORKERS.includes(to)) {
-      const live = ts as PyDict; // guard 放行了开工、返工，主任务一定登记过
-      const stage = suffix as string;
       const brief = pyGet(item, "brief");
       if (rosterSpec(to).adapter === "quizs") {
         if (typeof brief !== "string" || !pyStrip(brief)) return "开工、返工要附 brief（下一阶段任务书的 Markdown 全文）";
-        this.writeBrief(meta.get("task-id") as string, brief);
+      }
+    }
+    // 所有检查通过，现在做副作用
+    if (needsTriage && triageRecord && expectedDecision) {
+      const live = ts as PyDict;
+      const evidencePath = await this.archiveTriageEvidence(live, triageRecord as PyDict);
+      const rec = triageRecord as PyDict;
+      rec.set("evidence_path", evidencePath);
+      if (expectedDecision === "REJECT_GATE_CLAIM") {
+        (pyItem(live, "exec") as PyDict).set("gate_claim", false);
+        const fingerprint = rec.get("fingerprint") as string;
+        const rejected = live.get("rejected_gate_claims");
+        const list: string[] = rejected instanceof Array ? rejected as string[] : [];
+        if (!list.includes(fingerprint)) list.push(fingerprint);
+        live.set("rejected_gate_claims", list);
+        live.set("pending_gate_adjudication", rec);
+        await this.hub.appendEvent("gate_claim.rejected", [["task", pyItem(live, "task")], ["decision", expectedDecision],
+          ["fingerprint", fingerprint], ["contract_lines", rec.get("contract_lines") as PyValue],
+          ["gate_test_file", rec.get("gate_test_file") as string], ["gate_test_lines", rec.get("gate_test_lines") as PyValue],
+          ["evidence_path", evidencePath]]);
+      } else if (expectedDecision === "APPROVE_GATE_HOTFIX") {
+        // gate_claim 保持为真，不写黑名单与 pending
+        await this.hub.appendEvent("gate_claim.hotfix_approved", [["task", pyItem(live, "task")], ["decision", expectedDecision],
+          ["fingerprint", rec.get("fingerprint") as string], ["contract_lines", rec.get("contract_lines") as PyValue],
+          ["gate_test_file", rec.get("gate_test_file") as string], ["gate_test_lines", rec.get("gate_test_lines") as PyValue],
+          ["evidence_path", evidencePath]]);
+      } else {
+        (pyItem(live, "exec") as PyDict).set("gate_claim", false);
+        await this.hub.appendEvent("gate_claim.contract_rewound", [["task", pyItem(live, "task")], ["decision", expectedDecision],
+          ["fingerprint", rec.get("fingerprint") as string], ["contract_lines", rec.get("contract_lines") as PyValue],
+          ["gate_test_file", rec.get("gate_test_file") as string], ["gate_test_lines", rec.get("gate_test_lines") as PyValue],
+          ["evidence_path", evidencePath]]);
+      }
+    }
+    if ((kind === "开工" || kind === "返工") && WORKERS.includes(to)) {
+      const live = ts as PyDict;
+      const stage = suffix as string;
+      const brief = pyGet(item, "brief");
+      if (rosterSpec(to).adapter === "quizs") {
+        this.writeBrief(meta.get("task-id") as string, brief as string);
       } else if (typeof brief === "string" && pyStrip(brief)) {
         this.writeBrief(meta.get("task-id") as string, brief);
       }
@@ -472,6 +536,10 @@ export class Engine implements Landing {
         live.set("hotfix", hotfix);
         if (pyTruthy(pyGet(pyItem(live, "exec"), "gate_claims"))) { // 门禁端重新交付时 ts["exec"] 会清空：原话与 attempt 先存下
           hotfix.set("claims", pyItem(pyItem(live, "exec"), "gate_claims")).set("run_dir", pyGet(pyItem(live, "exec"), "run_dir"));
+        }
+        // T105: APPROVE_GATE_HOTFIX 时，把裁决记录存到 hotfix.adjudication
+        if (triageRecord) {
+          hotfix.set("adjudication", triageRecord);
         }
         await this.hub.appendEvent("hotfix.started", [["task", pyItem(live, "task")], ["reason", pyItem(hotfix, "reason")]]);
       }
@@ -497,6 +565,25 @@ export class Engine implements Landing {
     if (carry !== null) await noteCarry(this.hub, ts as PyDict, carry, msg);
     await this.hub.saveState(state);
     return null;
+  }
+
+  /** T105: 归档裁决取证到 .agent/mailbox/tasks/<主任务>/evidence/triage-<utcCompact>.json，同秒不覆盖。 */
+  async archiveTriageEvidence(ts: PyDict, record: PyDict): Promise<string> {
+    const task = pyStrValue(pyItem(ts, "task"));
+    const mainTask = task.split("-")[0] || task;
+    const evidenceDir = purePathStr(this.hub.taskDir(mainTask), "evidence");
+    mkdirSync(evidenceDir, { recursive: true });
+    const base = `triage-${utcCompact()}`;
+    let attempt = 0;
+    let fileName = `${base}.json`;
+    while (existsSync(purePathStr(evidenceDir, fileName))) {
+      attempt++;
+      fileName = `${base}-${attempt}.json`;
+    }
+    const relPath = `.agent/mailbox/tasks/${mainTask}/evidence/${fileName}`;
+    record.set("evidence_path", relPath);
+    writeTextAtomic(purePathStr(evidenceDir, fileName), JSON.stringify(Object.fromEntries(record), null, 2));
+    return relPath;
   }
 
   writeBrief(taskId: string, brief: string): void {

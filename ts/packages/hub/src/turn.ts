@@ -369,7 +369,7 @@ function readJsonArrayOrNull(filePath: string): PyValue[] | null {
   }
 }
 
-function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: string | null, workspaceDir: string): PyValue {
+export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: string | null, workspaceDir: string): PyValue {
   let mail: Record<string, unknown> = {};
   if (outboxBodyJson) {
     try {
@@ -394,7 +394,22 @@ function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: 
         return null;
       }
     }
-    return new Map<string, PyValue>([["letters", letters], ["state", stateText]]);
+    const result = new Map<string, PyValue>([["letters", letters], ["state", stateText]]);
+    // T105: 可选旁路 draft/triage-verdict.json
+    const triageRaw = readDraft("triage-verdict.json");
+    if (triageRaw !== null) {
+      try {
+        const parsed = loads(triageRaw);
+        if (parsed instanceof Map) {
+          result.set("triage_verdict", parsed);
+        } else {
+          return null; // 非法 JSON 返回 null
+        }
+      } catch {
+        return null; // 解析失败返回 null
+      }
+    }
+    return result;
   }
   const reportText = readDraft("report.md");
   if (reportText === null) return null;

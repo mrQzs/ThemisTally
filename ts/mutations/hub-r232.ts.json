@@ -68,8 +68,8 @@
     {
       "name": "T13 TS 复检没过的检查不进返工节",
       "file": "ts/packages/hub/src/runexec.ts",
-      "old": "leftovers, recheckLines(recheck))}`, false);",
-      "new": "leftovers, \"\")}`, false);"
+      "old": "let reworkText = reworkSection(previous, sha, blockers, number, why, rebuilt, state === \"TIMEOUT\", leftovers, recheckLines(recheck));",
+      "new": "let reworkText = reworkSection(previous, sha, blockers, number, why, rebuilt, state === \"TIMEOUT\", leftovers, \"\");"
     },
     {
       "name": "T14 TS 战后的 worktree 还建在旧基线上",

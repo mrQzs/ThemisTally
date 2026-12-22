@@ -579,6 +579,42 @@ function coordinatorParts(
   // 第 151 轮：协调人每回合开新会话（第 147 轮），上次留下的断点由内核附上，不用它每回合先去读
   const lastState = readText(purePathStr(taskDir, "state.md"));
   if (lastState) parts.push("", "## 你上次留下的 state.md", "", lastState);
+
+  // T105: 当 exec.gate_claim 为真时，加入 draft/triage-verdict.json 的字段说明与三选一规则
+  const exec = pyGet(ts, "exec");
+  if (exec instanceof Map && pyTruthy(pyGet(exec, "gate_claim"))) {
+    parts.push("", "## 战前门禁异议立案裁决（内核）", "",
+      "执行端声称门禁测试有错（exec.gate_claim 为真）。如果你要给 exec-step（5-exec）、gate-sonnet（3-gate-pre）或 contract-glm（2-contract）发返工，",
+      "必须先用 fs_read/fs_search 核对当前合同正文与锁定基准测试源码，然后写 draft/triage-verdict.json，格式如下：",
+      "",
+      "```json",
+      "{",
+      '  "schema_version": "themis.triage.v1",',
+      '  "task_id": "<主任务 ID，如 T105>",',
+      '  "decision": "REJECT_GATE_CLAIM | APPROVE_GATE_HOTFIX | REWIND_CONTRACT",',
+      '  "normative_contract_quote": "<合同规范正文的精确原文子串>",',
+      '  "gate_test_file": "<锁定集合中的门禁测试文件路径>",',
+      '  "gate_test_quote": "<锁定提交树中该测试文件的精确原文子串>",',
+      '  "adjudication_note": "<裁决依据，限 240 码点、最多 3 非空行、禁代码围栏与 diff>"',
+      "}",
+      "```",
+      "",
+      "**三选一规则**：",
+      "- `REJECT_GATE_CLAIM`：驳回门禁异议，返工 5-exec（执行端）",
+      "- `APPROVE_GATE_HOTFIX`：批准门禁热修补，返工 3-gate-pre（门禁端）",
+      "- `REWIND_CONTRACT`：退回合同，返工 2-contract（合同端）",
+      "",
+      "**引用要求**：",
+      "- `normative_contract_quote` 必须是当前规范合同正文的精确原文子串（归一化后至少 8 字符），不得引用动态追加的 Rework/Retry/站主决定日志",
+      "- `gate_test_file` 必须在当前锁定的门禁测试集合内（oracle.files 或匹配 gatePattern）",
+      "- `gate_test_quote` 必须是锁定提交树中该测试文件的精确原文子串（归一化后至少 8 字符）",
+      "",
+      "**注意**：",
+      "- 只有在 exec.gate_claim 为真且要发这三类返工之一时才必须写 draft/triage-verdict.json",
+      "- 给站主发提问或汇报不需要写",
+      "- 站主回复清 gate_claim 的最高优先级不变",
+      "- 内核核验不通过会以核验信退回且不产生任何状态副作用");
+  }
 }
 
 function workerParts(hub: Hub, ts: PyDict, agent: string, taskId: string, workspace: string, parts: PyValue[], shown: (path: PyValue) => string): void {

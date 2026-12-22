@@ -38,13 +38,14 @@ import { contractPaths, tail } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
   GATE_COMPAT_FILE, RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt,
-  failedChecksBrief, failureLines, gateClaims, gateCompatReport, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
+  failedChecksBrief, failureLines, gateClaims, gateCompatReport, gateDisputes, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
 } from "./exec.ts";
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
 import { LaneBusy, checkMismatches, checkedInLane, checksSeconds, regressionFloors, withHeavyLane } from "./heavy.ts";
 import { TEMPLATE_DIR, git } from "./kernel.ts";
 import { DirLock, type Hub, type HubState, holdLetters } from "./mailbox.ts";
-import { jevModeOf, relativeTo, tierOf } from "./taskstate.ts";
+import { gatePattern, jevModeOf, relativeTo, tierOf } from "./taskstate.ts";
+import { gateClaimFingerprint } from "./triage.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -376,8 +377,32 @@ export async function startRework(hub: Hub, ts: PyDict, previous: string, why: P
     const [md] = contractPaths(hub, ts);
     // 之前的重派说明写着“从 base_sha 重新开始”，和这一节矛盾；它列的失败是旧候选、旧门禁上的
     const text = rstripLf(dropRetrySections(readText(md)));
-    writeText(md, `${text}${LF}${LF}${reworkSection(previous, sha, blockers, number, why, rebuilt, state === "TIMEOUT", leftovers, recheckLines(recheck))}`, false);
+    let reworkText = reworkSection(previous, sha, blockers, number, why, rebuilt, state === "TIMEOUT", leftovers, recheckLines(recheck));
+    // T105: 注入裁决横幅（如果有 pending_gate_adjudication）
+    const pendingAdjudication = pyGet(ts, "pending_gate_adjudication");
+    if (pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+      const contractLines = pyGet(pendingAdjudication, "contract_lines");
+      const normativeQuote = pyStrValue(pyGet(pendingAdjudication, "normative_contract_quote"));
+      const gateTestFile = pyStrValue(pyGet(pendingAdjudication, "gate_test_file"));
+      const gateTestLines = pyGet(pendingAdjudication, "gate_test_lines");
+      const gateTestQuote = pyStrValue(pyGet(pendingAdjudication, "gate_test_quote"));
+      const adjudicationNote = pyStrValue(pyGet(pendingAdjudication, "adjudication_note"));
+      const evidencePath = pyStrValue(pyGet(pendingAdjudication, "evidence_path"));
+      const banner = `${LF}${LF}### 战前门禁异议裁决（已驳回，以本合同与锁定基准测试为准）${LF}${LF}` +
+        `- 合同正文引用：第 ${Array.isArray(contractLines) ? contractLines.join("-") : ""} 行${LF}` +
+        `  「${normativeQuote}」${LF}` +
+        `- 门禁测试文件：${gateTestFile}:${Array.isArray(gateTestLines) ? `L${gateTestLines[0]}-L${gateTestLines[1]}` : ""}${LF}` +
+        `  「${gateTestQuote}」${LF}` +
+        `- 裁决依据：${adjudicationNote}${LF}` +
+        `- 取证路径：${evidencePath}${LF}`;
+      reworkText += banner;
+    }
+    writeText(md, `${text}${LF}${LF}${reworkText}`, false);
     problems = await setContractBase(hub, ts, sha, deps);
+    // T105: 只有在成功写入合同并且 setContractBase 成功后，才能删除 pending_gate_adjudication
+    if (!problems.length && pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+      ts.delete("pending_gate_adjudication");
+    }
   }
   if (problems.length) return `返工合同没有建成：${problems.join("；")}`;
   if (rebuilt && pyTruthy(pyGet(ts, "rework_chain"))) {
@@ -646,16 +671,42 @@ export async function ensureReworkScope(hub: Hub, ts: PyDict, deps: ExecDeps = R
  * 第 120 轮起只剩越界或补丁为空的走这里。
  */
 export async function startRetry(hub: Hub, ts: PyDict, failed: string, deps: ExecDeps = REAL_EXEC_DEPS): Promise<string[]> {
+  let problems: string[] = [];
   if (pyTruthy(pyGet(pyItem(ts, "contract"), "dispatched"))) {
-    const problems = await bumpContractVersion(hub, ts);
+    problems = await bumpContractVersion(hub, ts);
     if (problems.length) return problems;
   }
   const [md] = contractPaths(hub, ts);
   const notes = setDefault(ts, "retry_notes");
-  writeText(md, `${rstripLf(readText(md))}${LF}${LF}${retrySection(failed, ts, BigInt(pyLenValue(notes)) + 1n)}`, false);
+  let retryText = retrySection(failed, ts, BigInt(pyLenValue(notes)) + 1n);
+  // T105: 注入裁决横幅（如果有 pending_gate_adjudication）
+  const pendingAdjudication = pyGet(ts, "pending_gate_adjudication");
+  if (pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+    const contractLines = pyGet(pendingAdjudication, "contract_lines");
+    const normativeQuote = pyStrValue(pyGet(pendingAdjudication, "normative_contract_quote"));
+    const gateTestFile = pyStrValue(pyGet(pendingAdjudication, "gate_test_file"));
+    const gateTestLines = pyGet(pendingAdjudication, "gate_test_lines");
+    const gateTestQuote = pyStrValue(pyGet(pendingAdjudication, "gate_test_quote"));
+    const adjudicationNote = pyStrValue(pyGet(pendingAdjudication, "adjudication_note"));
+    const evidencePath = pyStrValue(pyGet(pendingAdjudication, "evidence_path"));
+    const banner = `${LF}${LF}### 战前门禁异议裁决（已驳回，以本合同与锁定基准测试为准）${LF}${LF}` +
+      `- 合同正文引用：第 ${Array.isArray(contractLines) ? contractLines.join("-") : ""} 行${LF}` +
+      `  「${normativeQuote}」${LF}` +
+      `- 门禁测试文件：${gateTestFile}:${Array.isArray(gateTestLines) ? `L${gateTestLines[0]}-L${gateTestLines[1]}` : ""}${LF}` +
+      `  「${gateTestQuote}」${LF}` +
+      `- 裁决依据：${adjudicationNote}${LF}` +
+      `- 取证路径：${evidencePath}${LF}`;
+    retryText += banner;
+  }
+  writeText(md, `${rstripLf(readText(md))}${LF}${LF}${retryText}`, false);
   pyListOf(notes, "append").push(purePathName(failed));
   await hub.appendEvent("exec.retry_noted", [["task", pyItem(ts, "task")], ["previous", purePathName(failed)], ["contract", pyItem(pyItem(ts, "contract"), "key")]]);
-  return deps.revalidateContract(hub, ts, deps);
+  problems = await deps.revalidateContract(hub, ts, deps);
+  // T105: 只有在成功写入合同并且 revalidateContract 成功后，才能删除 pending_gate_adjudication
+  if (!problems.length && pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+    ts.delete("pending_gate_adjudication");
+  }
+  return problems;
 }
 
 /** str(v.get("text") if isinstance(v, dict) and v.get("text") else v)。 */
@@ -683,20 +734,98 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
   ts.set("exec", exec);
   await hub.appendEvent("exec.finished", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["status", status], ["check_exit", BigInt(checkCode)],
     ["scope_violations", BigInt(pyLenValue(violations))]]);
-  let claims = checkCode !== 0 ? gateClaims(report) : [];
-  const unreported = checkCode !== 0 && !pyTruthy(report) ? unreportedGateClaims(runDir) : [];
-  if (!claims.length) claims = unreported;
-  if (claims.length) {
+  // T105: 门禁异议优先级与过滤
+  let claims: string[] = [];
+  let gateClaimSuppressed = false;
+  let gateClaimIgnored = false;
+  if (checkCode !== 0) {
+    // 优先级 1: gate_disputes 结构化申诉
+    const disputes = gateDisputes(report);
+    if (disputes.length > 0) {
+      claims = disputes;
+    } else {
+      // 优先级 2: 旧正则匹配
+      claims = gateClaims(report);
+      if (!claims.length && !pyTruthy(report)) {
+        claims = unreportedGateClaims(runDir);
+      }
+    }
+  }
+  // T105: 门禁全绿过滤
+  if (claims.length > 0) {
+    const checks = latestChecks(runDir);
+    const checksArr = Array.isArray(checks) ? checks : [];
+    const oracleFiles = pyGet(pyItem(ts, "oracle"), "files");
+    const oracleLocked = pyTruthy(pyItem(ts, "oracle"));
+    const gatePatternStr = gatePattern(ts);
+    // 分类检查项：门禁 vs 非门禁
+    const gateChecks: any[] = [];
+    const nonGateChecks: any[] = [];
+    for (const check of checksArr) {
+      const argv = pyGet(check, "argv");
+      if (!Array.isArray(argv)) continue;
+      const isGate = argv.some((arg: any) => {
+        if (typeof arg !== "string") return false;
+        // 精确匹配 oracle.files
+        if (Array.isArray(oracleFiles) && oracleFiles.includes(arg)) return true;
+        // 匹配 gatePattern
+        const pattern = gatePatternStr.replace("*", "(.+)");
+        const regex = new RegExp(`^${pattern}$`);
+        return regex.test(arg);
+      });
+      if (isGate) {
+        gateChecks.push(check);
+      } else {
+        nonGateChecks.push(check);
+      }
+    }
+    // 情形 A: 门禁全绿或门禁未跑但有其他失败
+    const gateAllPassed = gateChecks.length > 0 && gateChecks.every((c: any) => {
+      const status = pyGet(c, "status");
+      const passed = pyGet(c, "passed");
+      return status === "passed" || passed === true;
+    });
+    const noGateButConfigured = gateChecks.length === 0 && (Array.isArray(oracleFiles) && oracleFiles.length > 0 || oracleLocked);
+    const hasNonGateFailure = nonGateChecks.some((c: any) => {
+      const status = pyGet(c, "status");
+      const passed = pyGet(c, "passed");
+      return status === "failed" || passed === false;
+    });
+    if (gateAllPassed || (noGateButConfigured && hasNonGateFailure)) {
+      gateClaimIgnored = true;
+      claims = [];
+      await hub.appendEvent("exec.gate_claim_ignored", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["reason", "门禁基准测试未失败或未进入裁决"]]);
+    }
+  }
+  // T105: 同指纹抑制
+  if (claims.length > 0) {
+    const { fingerprint } = gateClaimFingerprint(hub, ts);
+    const rejected = pyGet(ts, "rejected_gate_claims");
+    if (Array.isArray(rejected) && rejected.includes(fingerprint)) {
+      gateClaimSuppressed = true;
+      claims = [];
+      await hub.appendEvent("exec.gate_claim_suppressed", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["fingerprint", fingerprint]]);
+    }
+  }
+  if (claims.length > 0) {
     exec.set("gate_claim", true); // 门禁热修补或站主答复之前不能返工执行端（_guard_rework）
     exec.set("gate_claims", claims.slice(0, 8).map((claim) => codePoints(claim).slice(0, 600).join(""))); // 热修补时交给门禁端
     await hub.appendEvent("exec.gate_claimed", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["claims", BigInt(claims.length)]]);
   }
+  // T105: 没交报告时的思考摘录（用于 deviation）
+  const unreported = !pyTruthy(report) ? unreportedGateClaims(runDir) : [];
   const listing = (name: string): string => pyIter(or(pyGet(report, name), [])).map(textOf).join("；") || "无";
   const done = pyIter(or(pyGet(report, "dod"), [])).filter((item) => item instanceof Map)
     .map((item) => `${pyStrValue(pyGet(item, "id"))}:${pyStrValue(pyGet(item, "status"))}`).join("、") || "（报告没有 DoD）";
   let verdictLine = `内核 check --fresh：${checkCode === 0 ? "通过" : `失败（退出码 ${checkCode}）`}；范围违规 ${pyLenValue(violations)} 条；attempt 状态 ${status}`;
   const failed = checkCode !== 0 ? failedChecksBrief(runDir) : "";
   if (failed) verdictLine += `；没过的检查：${failed}`;
+  // T105: 门禁异议处理状态
+  if (gateClaimIgnored) {
+    verdictLine += `；门禁基准测试未失败或未进入裁决，忽略门禁异议`;
+  } else if (gateClaimSuppressed) {
+    verdictLine += `；同一合同与基准测试版本下的门禁异议已被裁决驳回，不再锁定执行端返工`;
+  }
   for (const item of pyIter(or(pyGet(ts, "flaky"), [])).slice(flakyBefore)) { // 第 155 轮：重跑之后才相符的，写给协调人看
     const names = pyIter(pyItem(item, "failed")).slice(0, 3).map(pyStrValue).join("、");
     verdictLine += `；全量回归 ${pyIter(pyItem(item, "checks")).map(pyStrValue).join("、")} 第一次红（${names || "没读出用例名"}），内核原样重跑一次相符`;
@@ -731,7 +860,9 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
   const changedText = pyTruthy(collectErrors) ? "没收上来（收集出错）" : `${changed} 个文件`;
   // 第 111 轮：没有待决项就写“无”
   const pending: [string, string][] = [["合同矛盾", listing("contract_conflicts")], ["未决问题", listing("unresolved_questions")]];
-  const decide = (claims.length ? "执行端说门禁测试有错（原话见下面与“偏离”）：给 gate-sonnet 发返工（热修补），或给站主发提问；门禁重新交付或站主答复之前，"
+  // T105: 当门禁异议被忽略或抑制时，不再提示热修补或提问
+  const showGateClaimPrompt = claims.length > 0 && !gateClaimIgnored && !gateClaimSuppressed;
+  const decide = (showGateClaimPrompt ? "执行端说门禁测试有错（原话见下面与“偏离”）：给 gate-sonnet 发返工（热修补），或给站主发提问；门禁重新交付或站主答复之前，"
     + "内核不放行执行端返工。" : "") + stalled + pending.filter(([, text]) => text !== "无").map(([name, text]) => `${name}：${text}`).join("；");
   const fields = new Map<string, PyValue>([
     ["摘要", codePoints(`执行端自述 ${saidText}；DoD：${done}；候选改动 ${changedText}`).slice(0, 400).join("")],

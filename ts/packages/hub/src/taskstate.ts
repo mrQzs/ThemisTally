@@ -202,16 +202,31 @@ export function hotfixReason(ts: PyDict): string | null {
   return null;
 }
 
-function guardRework(ts: PyDict, suffix: string): string | null {
+function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?: string }): string | null {
   if (tierOf(ts) === "L1" && !L1_STAGE_ORDER.includes(suffix)) return `L1 轻量模式跳过阶段 ${suffix}（流程：${L1_STAGE_ORDER.join(" → ")}）`;
   const stage = stageAt(ts, suffix);
   const status = pyItem(stage, "status");
   if (stageBusy(stage)) return `阶段 ${suffix} 正在进行，不能返工`;
   if (pyEq(pyGet(orDict(pyGet(ts, "owner_rework")), "suffix"), suffix)) return null;
   const execution = pyItem(ts, "exec");
+  // T105: 裁决放行时立即返回，跳过后续所有检查
   if (suffix === "5-exec" && pyTruthy(pyGet(execution, "gate_claim"))) {
-    return "执行端说门禁测试有错，协调人核实不了：给 gate-sonnet 发返工（热修补，内核会把执行端的原话交给它逐条核实），" +
-      "或者给站主发提问；门禁重新交付或站主答复之前不能返工执行端";
+    if (options?.gateClaimDecision === "REJECT_GATE_CLAIM") {
+      return null;
+    }
+    return "执行端说门禁测试有错，协调人需先立案裁决：写 draft/triage-verdict.json（decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract），或给站主发提问；门禁重新交付或站主答复之前不能返工执行端";
+  }
+  if (suffix === "3-gate-pre" && pyTruthy(pyGet(execution, "gate_claim"))) {
+    if (options?.gateClaimDecision === "APPROVE_GATE_HOTFIX") {
+      return null;
+    }
+    return "执行端说门禁测试有错，协调人需先立案裁决：写 draft/triage-verdict.json（decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract），或给站主发提问";
+  }
+  if (suffix === "2-contract" && pyTruthy(pyGet(execution, "gate_claim"))) {
+    if (options?.gateClaimDecision === "REWIND_CONTRACT") {
+      return null;
+    }
+    return "执行端说门禁测试有错，协调人需先立案裁决：写 draft/triage-verdict.json（decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract），或给站主发提问";
   }
   if (suffix === "5-exec" && pyTruthy(pyGet(execution, "collect_failed"))) {
     return "上一轮 attempt 的候选没收上来（调度器收集出错），执行端的改动还在它的工作区里，从头重派会把它们丢掉。" +
@@ -229,8 +244,8 @@ function guardRework(ts: PyDict, suffix: string): string | null {
     return "合同预算的 attempt 已经用完，执行端派不出去：给站主发提问（出新版本合同追加预算，或站主接手）";
   }
   if (pyEq(status, "failed")) return null;
-  const auditPre = pyItem(ts, "audit_pre");
-  const auditPost = pyItem(ts, "audit_post");
+  const auditPre = pyGet(ts, "audit_pre", new Map()) as PyDict;
+  const auditPost = pyGet(ts, "audit_post", new Map()) as PyDict;
   const returnedBy = (audit: PyValue): boolean => pyEq(pyGet(audit, "verdict"), "返工") && returnStages(pyGet(audit, "target")).includes(suffix);
   for (const audit of [auditPre, auditPost]) {
     const targets = returnStages(pyGet(audit, "target"));
@@ -270,7 +285,7 @@ function atLeast(value: PyValue, limit: number): boolean {
 }
 
 /** 协调人这封信能不能投递：交回拒收原因，能投递时交回 null。前置条件只看内核写下的状态。 */
-export function guard(ts: PyDict | null, meta: Meta): string | null {
+export function guard(ts: PyDict | null, meta: Meta, options?: { gateClaimDecision?: string }): string | null {
   const kind = meta.get("type") ?? "";
   const receiver = meta.get("to") ?? "";
   const taskId = meta.get("task-id") ?? "";
@@ -291,7 +306,7 @@ export function guard(ts: PyDict | null, meta: Meta): string | null {
     return `站主指定了 ${upstream} 返工，还没发：先给它发返工。它重新交付会把 ${suffix} 作废`;
   }
   if (kind === "开工") return guardStart(ts, suffix);
-  if (kind === "返工") return guardRework(ts, suffix);
+  if (kind === "返工") return guardRework(ts, suffix, options);
   if (kind === "通过") {
     if (suffix === "5-exec") {
       if (!pyEq(pyGet(pyItem(ts, "audit_post"), "verdict"), "通过")) return "终审还没有通过，不能结项";
@@ -329,6 +344,11 @@ export function moveBase(ts: PyDict, headSha: string): PyValue {
 export function allowedMoves(ts: PyDict): string[] {
   const task = str(pyItem(ts, "task"));
   const moves: string[] = [];
+  // T105: 当 exec.gate_claim 为真时，显式提示裁决立案选项
+  const exec = pyGet(ts, "exec");
+  if (exec instanceof Map && pyTruthy(pyGet(exec, "gate_claim"))) {
+    moves.push(`裁决立案（exec.gate_claim 为真）：写 draft/triage-verdict.json，decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract`);
+  }
   for (const suffix of activeStagesFor(ts)) {
     const worker = STAGE_WORKER[suffix] as string;
     for (const kind of ["开工", "返工"]) {
@@ -533,6 +553,10 @@ export function stageStatusTable(ts: PyDict): string {
     facts.push(`- 返工链：${listOf(chain).map((link) => `${str(pyItem(link, "from"))} 的候选 → 返工提交 ${strHead(pyItem(link, "commit"), 10)}（${str(pyItem(link, "contract"))}）`).join("；")}`);
   }
   if (pyEq(pyGet(execution, "attempts_left"), 0n)) facts.push("- 合同预算的 attempt 已经用完：执行端派不出去，要站主决定");
+  // T105: 当 exec.gate_claim 为真时，显式提示裁决立案选项
+  if (pyTruthy(pyGet(execution, "gate_claim"))) {
+    facts.push("- 战前门禁异议（exec.gate_claim 为真）：写 draft/triage-verdict.json 立案裁决，decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract");
+  }
   const reworks = pyGet(ts, "reworks");
   if (pyTruthy(reworks)) {
     if (!isDict(reworks)) throw new PyCrash("AttributeError", `'${pyTypeName(reworks)}' object has no attribute 'items'`);

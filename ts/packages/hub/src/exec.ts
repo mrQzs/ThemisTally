@@ -826,6 +826,27 @@ export function reworkSection(previous: string, sha: PyValue, blockers: PyValue,
 }
 
 /** 执行报告里“门禁测试有错”的说法（第 51 轮；第 167 轮补上“门禁文件自身缺陷”与“需要、请、由门禁端修、补、确认”，前面是“无”“不”的不算）。 */
+/** T105: 结构化门禁异议（gate_disputes），优先于旧正则。 */
+export function gateDisputes(report: PyValue): string[] {
+  const disputes = pyGet(report, "gate_disputes");
+  if (!Array.isArray(disputes) || disputes.length === 0) return [];
+  const summaries: string[] = [];
+  for (const item of disputes) {
+    if (!(item instanceof Map)) continue;
+    const parts: string[] = [];
+    const testFile = pyGet(item, "test_file");
+    if (typeof testFile === "string" && testFile.length > 0) parts.push(testFile);
+    const testCase = pyGet(item, "test_case");
+    if (typeof testCase === "string" && testCase.length > 0) parts.push(testCase);
+    const reason = pyGet(item, "reason");
+    if (typeof reason === "string" && reason.length > 0) parts.push(reason);
+    const excerpt = pyGet(item, "contract_excerpt");
+    if (typeof excerpt === "string" && excerpt.length > 0) parts.push(excerpt);
+    if (parts.length > 0) summaries.push(parts.join("；"));
+  }
+  return summaries;
+}
+
 export const GATE_CLAIM_RE = compilePy(
   "门禁[端测试探针用例的文件自身本]*(?:缺陷|有错|写错|出错|错误|的错|问题|bug)|(?<![无不])(?:需要?|请|由)门禁端?(?:修|补|确认)|探针.{0,12}(?:泄漏|缺陷|有错)" +
   "|(?:任何|所有)实现都|gate (?:test )?(?:defect|bug)", FLAG_IGNORECASE);

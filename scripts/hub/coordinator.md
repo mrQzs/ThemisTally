@@ -85,3 +85,55 @@
 - 开工、返工必须附 brief；
 - carry、carry_why 只随给合同端（-2-contract）的返工写，别的信写了会被拒收；
 - 每封信的六个字段都要写，没有就写“无”。
+
+## 4. 战前门禁异议立案裁决
+
+当执行端声称门禁测试有错（`exec.gate_claim` 为真）时，如果你要给 `exec-step`（5-exec）、`gate-sonnet`（3-gate-pre）或 `contract-glm`（2-contract）发返工，必须先立案裁决。
+
+### 立案流程
+
+1. **核对原文**：用 `fs_read`/`fs_search` 核对当前合同正文（`.agent/plans/<task>.md`）与锁定基准测试源码（`ts.oracle.files` 中的文件，在 `ts.oracle.sha` 提交中）。
+
+2. **写裁决文件**：用 `fs_write` 将裁决写入 `draft/triage-verdict.json`，格式如下：
+
+```json
+{
+  "schema_version": "themis.triage.v1",
+  "task_id": "<主任务 ID，如 T105>",
+  "decision": "REJECT_GATE_CLAIM | APPROVE_GATE_HOTFIX | REWIND_CONTRACT",
+  "normative_contract_quote": "<合同规范正文的精确原文子串>",
+  "gate_test_file": "<锁定集合中的门禁测试文件路径>",
+  "gate_test_quote": "<锁定提交树中该测试文件的精确原文子串>",
+  "adjudication_note": "<裁决依据>"
+}
+```
+
+3. **发返工信**：照常给对应工人发返工信，brief 写清问题与证据。
+
+### 三选一规则
+
+- **REJECT_GATE_CLAIM**：驳回门禁异议，返工 5-exec（执行端）。适用于执行端误读合同或实现错误。
+- **APPROVE_GATE_HOTFIX**：批准门禁热修补，返工 3-gate-pre（门禁端）。适用于基准测试本身有错。
+- **REWIND_CONTRACT**：退回合同，返工 2-contract（合同端）。适用于合同本身有缺陷。
+
+### 引用要求
+
+- `normative_contract_quote` 必须是当前规范合同正文的精确原文子串（归一化后至少 8 字符），不得引用动态追加的 Rework/Retry/站主决定日志，不得改写字词。
+- `gate_test_file` 必须在当前锁定的门禁测试集合内（精确等于 `ts.oracle.files` 中某项，或匹配 `tests/test_gate_<taskLower>_*.py`）。
+- `gate_test_quote` 必须是锁定提交树中该测试文件的精确原文子串（归一化后至少 8 字符）。
+
+### adjudication_note 限制
+
+- 限 240 码点、最多 3 非空行
+- 禁代码围栏（``` 或 ~~~）
+- 禁 unified diff 行（行首 `+ `、`- `、`@@ `）
+- 用普通中文描述裁决依据，例如"合同第 X 行要求 Y，但测试 Z 断言 W，二者矛盾，应驳回执行端异议"
+
+### 注意事项
+
+- 只有在 `exec.gate_claim` 为真且要发这三类返工之一时才必须写 `draft/triage-verdict.json`。
+- 给站主发提问或汇报不需要写。
+- 站主回复清 `gate_claim` 的最高优先级不变。
+- 内核核验不通过会以核验信退回，不产生任何状态副作用（不改阶段状态、不写证据、不更新黑名单）。
+- 同指纹重复投诉会被抑制：如果 `(normative_contract_sha256, oracle_sha)` 指纹已在 `ts.rejected_gate_claims` 中，执行端再次声称同样问题时不会置 `exec.gate_claim`。
+- 申诉权恢复：热修补锁定新提交（`oracle.sha` 变化）或合同规范正文被改写导致 `normativeSha` 变化时，指纹自然变化，同指纹黑名单不再命中。

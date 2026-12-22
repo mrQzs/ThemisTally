@@ -36,7 +36,9 @@
     "./redeliver": "./src/redeliver.ts",
     "./self-discover": "./src/self-discover.ts",
     "./self-readiness": "./src/self-readiness.ts",
-    "./self-iterate": "./src/self-iterate.ts"
+    "./self-iterate": "./src/self-iterate.ts",
+    "./normative": "./src/normative.ts",
+    "./triage": "./src/triage.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

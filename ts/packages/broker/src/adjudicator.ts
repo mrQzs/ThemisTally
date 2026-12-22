@@ -4171,10 +4171,25 @@ export class BrokerAdjudicator {
             } catch {
               return 'coordinator-letters.json is invalid JSON';
             }
-            const payload = {
+            const payload: Record<string, unknown> = {
               letters,
               state: stateText ?? args.summary,
             };
+            // T105: 可选旁路 draft/triage-verdict.json
+            const triageRaw = readDraft('triage-verdict.json');
+            if (triageRaw !== null) {
+              if (triageRaw.trim().length === 0) return 'draft/triage-verdict.json is empty';
+              let parsedTriage: unknown;
+              try {
+                parsedTriage = parseJson(triageRaw);
+              } catch {
+                return 'draft/triage-verdict.json is not valid JSON';
+              }
+              if (parsedTriage === null || typeof parsedTriage !== 'object' || Array.isArray(parsedTriage)) {
+                return 'draft/triage-verdict.json must be a JSON object';
+              }
+              payload['triage_verdict'] = parsedTriage;
+            }
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
             if (err !== null) return err;
           } else {

@@ -28,6 +28,20 @@
         }
       }
     },
-    "state": {"type": "string", "description": "你的进度断点，Markdown"}
+    "state": {"type": "string", "description": "你的进度断点，Markdown"},
+    "triage_verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "task_id", "decision", "normative_contract_quote", "gate_test_file", "gate_test_quote", "adjudication_note"],
+      "properties": {
+        "schema_version": {"type": "string", "const": "themis.triage.v1"},
+        "task_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "decision": {"type": "string", "enum": ["REJECT_GATE_CLAIM", "APPROVE_GATE_HOTFIX", "REWIND_CONTRACT"]},
+        "normative_contract_quote": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "gate_test_file": {"type": "string", "minLength": 1, "maxLength": 260},
+        "gate_test_quote": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "adjudication_note": {"type": "string", "minLength": 1, "maxLength": 600}
+      }
+    }
   }
 }
