@@ -1,0 +1,288 @@
+{
+  "schema_version": 1,
+  "task_id": "t106-tombstone-reset-p2",
+  "plan_version": 4,
+  "title": "P2：执行端断链重置墓志铭（startTombstoneReset）、轨道 A 排雷注入与首轮越界/编译直退",
+  "repository": "ThemisTally",
+  "base_sha": "f35a89900be29d16d74b2ffd0f190c6dba141db6",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/exec.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/land.ts",
+      "ts/packages/hub/src/sweep.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "scripts/hub/coordinator.md",
+      "scripts/hub/schemas/coordinator.json",
+      "ts/mutations/hub-*.ts.json",
+      "ts/packages/hub/src/tombstone.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/tombstone.ts",
+      "ts/packages/hub/test/tombstone-reset.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t106_*.py",
+      "tests/test_gate_*_baseline.py",
+      "tests/**",
+      "desktop/**",
+      "docs/**",
+      "ts/tools/**",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/commands.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/triage.ts",
+      "ts/packages/hub/src/index.ts",
+      "ts/packages/hub/test/exec-brief-forwarding.test.ts",
+      "ts/packages/hub/test/gate-claim-triage.test.ts",
+      "ts/packages/hub/test/hub-it06.test.ts",
+      "ts/packages/hub/test/self-iterate.test.ts",
+      "ts/packages/hub/test/single-model-reuse.test.ts",
+      "ts/packages/hub/test/turn-policy.test.ts",
+      "ts/tests/**",
+      "ts/packages/contracts/**",
+      "ts/packages/base/**",
+      "ts/packages/config/**",
+      "ts/packages/dispatcher/**",
+      "ts/packages/ui/**",
+      "ts/package.json",
+      "ts/bun.lock",
+      "scripts/dispatch-pi.sh",
+      "scripts/hub/worker.md",
+      "scripts/hub/questions/**",
+      "scripts/hub/schemas/audit.json",
+      "scripts/hub/schemas/contract.json",
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/schemas/planner.json"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t106_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`tombstone.ts` 的 `normalizedPatchSha256`、`attemptCheckSnapshot`、`analyzeExecConvergence` 按第二节口径工作：空/空白补丁为 `EMPTY`，CRLF 与临时 index 头不影响哈希；同补丁同失败集触发 `identicalToPrevious`，V01 过 V02 红 → V01 红 V02 过识别 `hasRegression` 与 `regressedCheckIds`，无回归且失败权重严格下降才 `strictlyDecreasingFailures === true`，`lastFailureOrigin` 区分 `check`/`audit_post`/`none`，版本与已核验 attempt 口径排除旧版本、in-flight、ABANDONED、空 checks",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "收敛/回归/死锁判定必须基于真实历史检查，不能靠猜或目录存在"
+    },
+    {
+      "id": "D02",
+      "text": "`validateTombstone` 完整执行条数与结构校验、`assertNoCodeLeak` 限长与禁伪代码、`5-exec` 历史 attempt 失败日志/SCOPE/AUDIT 原文反查、轨道 A 报告/`problems`/`audit_history` 语料反查、干净基线 `readGitBlobText` + 锚点原文反查并自动填入真实 1-based `start_line`/`end_line`，`KEEP_REWORK_CHAIN` 硬门槛与轨道 A 只许 `ORACLE_RESET_WITH_TOMBSTONE` 生效，伪造日志/文件/符号/超条数/代码围栏/diff 行全部拒收并给出可定位原因",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "墓志铭必须是有原文证据的约束，不能让协调端或模型幻想"
+    },
+    {
+      "id": "D03",
+      "text": "`coordinator.json` 新增可选 `tombstone` 仍只用 11 个关键字、顶层 `required` 仍为 `[\"letters\",\"state\"]`、各层 `additionalProperties:false`、`schema_version`/`strategy` 的 `const`/`enum` 正确；`schemaProblems` 空；Broker 与 `readDraftDeliverable` 对 `draft/tombstone.json` 做到缺文件兼容、合法挂键、空白/非法 JSON/非对象可恢复拒收，并覆盖真实 `BrokerAdjudicator.handleRpc('worker.bootstrap' / 'worker.tool' mail_send)` + `ControlDb` + `issueLaunchTicket` 两段式（缺文件、合法、空白、非法 JSON、非对象、多余字段、非法枚举）",
+      "evidence": [
+        "V02",
+        "V04",
+        "G01"
+      ],
+      "intent": "畸形旁路必须挡在静态入口，普通回合零负担"
+    },
+    {
+      "id": "D04",
+      "text": "`guard`/`guardRework` 向后兼容地执行零进展硬熔断（`identicalToPrevious` 时拒收且文案逐字含死锁提示）与强制墓志铭门槛（`lastFailureOrigin === \"check\"` 且累计失败 ≥2 或回归时缺 `draft/tombstone.json` 拒收）；`deliverCoordinatorLetter` 在任何副作用前完成 tombstone 反查校验，合法记录归档到 `evidence/tombstone-<utcCompact>.json`（同秒 `-N` 不覆盖）、按 `5-exec` 写 `pending_tombstone` / 轨道 A 写 `stages[suffix].tombstone` 并记 `exec.tombstone_scheduled`；任何拒收零业务副作用（无证据文件、state/stage/reworks/门禁状态不变、不投信），只允许 `letter.rejected` 账本事件；既有 T105 立案链路与 `owner_rework` 优先级不变",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "投信与执行分离、拒收原子化，非法墓志铭不污染状态"
+    },
+    {
+      "id": "D05",
+      "text": "`startTombstoneReset` 完整闭环：历史链 tip 写 `refs/themis/abandoned/<contract_task>/<latestAttemptName>`；旧链迁入 `rework_chain_superseded` 并删除 `rework_chain`；`base_sha` 切回 `oracle.sha`（L1 无 oracle 切回 `base_head`）；从 `written_version` 原版合同还原干净 `## Scope`（原版缺失/无 Scope 时拒绝并保留 `pending_tombstone`）且 `oracle.files` 仍在 `forbidden_paths`；剥净旧 `## Rework`/`## Retry`/旧 `## Tombstone`（新合同不含“不要从头重写”）；写入 `## Tombstone（负空间墓志铭，内核校验注入）`（含干净基线声明、已证伪路径、`path:Lstart-Lend` 锚点；有 `pending_gate_adjudication` 时一并附裁决横幅）并通过 `revalidateContract`，且断链后规范合同哈希等于原版；仅成功后消费 `pending_tombstone`（及随附 `pending_gate_adjudication`）、记 `exec.tombstone_reset` 并进入 `dispatchAttempt`（仍经 `execWindow`/预算/执行模型同步）；校验失败时保留 `pending_tombstone`、不迁链、不派新 attempt",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "真正切断污染返工链并回到干净基线，且任何失败都可安全重试"
+    },
+    {
+      "id": "D06",
+      "text": "`KEEP_REWORK_CHAIN` 只在 `strictlyDecreasingFailures && !hasRegression` 通过校验后生效；`startRework` 把墓志铭摘要附在 `## Rework` 末尾并在 `setContractBase` 成功后才消费 `pending_tombstone`，失败保留；轨道 A 连续返工 ≥2 且阶段有已校验 `tombstone` 时 `cleanRebootSection`/`turnPrompt` 注入已证伪做法与真实行号锚点，无 tombstone 时 Clean Reboot 文案与现状逐字相同；`coordinatorParts` 在 `5-exec` 检查失败唤醒协调端时展示收敛摘要与是否强制 `draft/tombstone.json`；`constants.ts` 与 `scripts/hub/coordinator.md` 追加同一协议说明且保留既有文字",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "轨道 A 重启不失忆，协调端基于客观数据决策"
+    },
+    {
+      "id": "D07",
+      "text": "`routineMoves` 保持两参兼容，按第七节 6 个条件实现首轮明朗失败直退 `5-exec`：首轮纯范围越界或红的全部检查均不涉及战前门禁（`oracle.files`/`gatePattern`）时由内核例行返工不唤醒；红在门禁基准测试、`TIMEOUT`、第 2 次及以上失败、`gate_claim`/`stalled`/`collect_failed`/`conflicts`/末次预算、空检查记录、无法解析 repo 或老状态缺字段时一律准确唤醒协调端",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "只自动化低风险第一次失败，绝不自动化门禁争议或末次预算"
+    },
+    {
+      "id": "D08",
+      "text": "新建 `ts/packages/hub/test/tombstone-reset.test.ts` 存在，直接调用真实生产模块与真实 RPC 夹具，覆盖任务书四组验收矩阵（收敛/回归/死锁/audit_post；反幻觉与自动行号；真实 Broker RPC 畸形矩阵；`startTombstoneReset` 全闭环与零副作用拒收、revalidate 失败保留 pending；轨道 A Clean Reboot 注入与 `routineMoves` 六条件全矩阵及老状态兼容），无 skip/only/todo、不复制业务逻辑；既有 Hub/Broker/contracts 测试一字未改且全绿",
+      "evidence": [
+        "V02",
+        "V03",
+        "V04",
+        "G01"
+      ],
+      "intent": "新能力用真实实现证明，不靠放宽或空断言"
+    },
+    {
+      "id": "D09",
+      "text": "所有改动严格落在 Scope 允许集合内（新增仅 `tombstone.ts` 与 `tombstone-reset.test.ts`；修改仅允许清单文件；`package.json` 只加 `./tombstone` exports；`ts/mutations/hub-*.ts.json` 只同步真实新原文，未删减/弱化/新增变异项）；无依赖变化、无桌面端改动、无生成资产手改、无越界文件；V01–V04 全部退出 0 且输出匹配、G01 由红转绿；`land.ts`/`sweep.ts` 未改时报告已说明依据",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "G01",
+        "scope",
+        "review"
+      ],
+      "intent": "不越界、不破坏他人契约与既有回归能力"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
