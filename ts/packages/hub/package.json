@@ -28,7 +28,6 @@
     "./runexec": "./src/runexec.ts",
     "./runner": "./src/runner.ts",
     "./runpd": "./src/runpd.ts",
-    "./tombstone": "./src/tombstone.ts",
     "./schema": "./src/schema.ts",
     "./sweep": "./src/sweep.ts",
     "./taskstate": "./src/taskstate.ts",
