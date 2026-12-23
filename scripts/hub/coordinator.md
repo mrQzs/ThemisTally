@@ -137,3 +137,49 @@
 - 内核核验不通过会以核验信退回，不产生任何状态副作用（不改阶段状态、不写证据、不更新黑名单）。
 - 同指纹重复投诉会被抑制：如果 `(normative_contract_sha256, oracle_sha)` 指纹已在 `ts.rejected_gate_claims` 中，执行端再次声称同样问题时不会置 `exec.gate_claim`。
 - 申诉权恢复：热修补锁定新提交（`oracle.sha` 变化）或合同规范正文被改写导致 `normativeSha` 变化时，指纹自然变化，同指纹黑名单不再命中。
+
+## T106 墓志铭（draft/tombstone.json）
+
+当执行端 `5-exec` 累计失败 ≥2 次或出现回归震荡时，可另写 `draft/tombstone.json` 约束执行端避开已证伪路径并锚定干净基线。
+
+### 触发条件
+
+- `5-exec`：`lastFailureOrigin === "check"` 且（`failedCheckAttempts >= 2` 或 `hasRegression === true`）时强制。
+- 轨道 A（非执行端）：连续返工 ≥2 且可选附带。
+
+### 两种策略
+
+- **ORACLE_RESET_WITH_TOMBSTONE**：断链重置，切回干净基线 `oracle.sha`（L1 无 oracle 切回 `base_head`），剥离旧 `## Rework`/`## Retry`/旧 `## Tombstone`，注入 `## Tombstone（负空间墓志铭，内核校验注入）`。
+- **KEEP_REWORK_CHAIN**：沿用污染的 rework_chain，必须满足 `strictlyDecreasingFailures === true && !hasRegression`。轨道 A 不允许此策略。
+
+### JSON 字段与条数
+
+```json
+{
+  "schema_version": "themis.tombstone.v1",
+  "task_id": "<主任务 ID>",
+  "strategy": "ORACLE_RESET_WITH_TOMBSTONE | KEEP_REWORK_CHAIN",
+  "keep_chain_reason": "<KEEP_REWORK_CHAIN 时必填，≤400 码点>",
+  "falsified_approaches": [
+    {
+      "attempt": "<attempt-NNN>",
+      "what_was_tried": "<≤160 码点，≤2 非空行>",
+      "failed_check_id": "<V01/G01/SCOPE/AUDIT>",
+      "evidence_quote": "<真实失败日志/轨道 A 报告/audit_history 原文，≤2000 码点>"
+    }
+  ],
+  "overlooked_repo_anchors": [
+    {
+      "file_path": "<干净基线提交树中的文件路径>",
+      "anchor_quote": "<基线文件原文，≤2000 码点>",
+      "relevance_hint": "<≤100 码点，≤2 非空行>"
+    }
+  ]
+}
+```
+
+- `falsified_approaches` 长度 1..4，`overlooked_repo_anchors` 长度 0..4。
+- 禁代码围栏（``` 或 ~~~）与 unified diff 行（行首 `+ `、`- `、`@@ `）。
+- 证据必须来自真实失败日志（`5-exec`）、轨道 A 报告/`problems`/`audit_history`（轨道 A）、SCOPE 的 `scope.json` 或 AUDIT 的 `audit_history`。
+- 锚点必须来自干净基线提交树（`oracle.sha` 或 `base_head`），内核自动定位行号并写入 `start_line`/`end_line`。
+- 畸形或伪造会被拒收且零副作用（不改状态、不写证据、不投信）。

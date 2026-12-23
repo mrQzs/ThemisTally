@@ -4190,8 +4190,28 @@ export class BrokerAdjudicator {
               }
               payload['triage_verdict'] = parsedTriage;
             }
+            // T106: 可选旁路 draft/tombstone.json
+            const tombstoneRaw = readDraft('tombstone.json');
+            if (tombstoneRaw !== null) {
+              if (tombstoneRaw.trim().length === 0) return 'draft/tombstone.json is empty';
+              let parsedTombstone: unknown;
+              try {
+                parsedTombstone = parseJson(tombstoneRaw);
+              } catch {
+                return 'draft/tombstone.json is not valid JSON';
+              }
+              if (parsedTombstone === null || typeof parsedTombstone !== 'object' || Array.isArray(parsedTombstone)) {
+                return 'draft/tombstone.json must be a JSON object';
+              }
+              payload['tombstone'] = parsedTombstone;
+            }
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
-            if (err !== null) return err;
+            if (err !== null) {
+              if (tombstoneRaw !== null && err.includes('/tombstone')) {
+                return `draft/tombstone.json: ${err}`;
+              }
+              return err;
+            }
           } else {
             if (reportText === null || reportText.trim().length === 0) {
               return `Missing required draft deliverable report.md for role ${ctx.manifest.role}`;

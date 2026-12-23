@@ -409,6 +409,20 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
         return null; // 解析失败返回 null
       }
     }
+    // T106: 可选旁路 draft/tombstone.json
+    const tombstoneRaw = readDraft("tombstone.json");
+    if (tombstoneRaw !== null) {
+      try {
+        const parsed = loads(tombstoneRaw);
+        if (parsed instanceof Map) {
+          result.set("tombstone", parsed);
+        } else {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
     return result;
   }
   const reportText = readDraft("report.md");

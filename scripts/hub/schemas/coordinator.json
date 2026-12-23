@@ -42,6 +42,44 @@
         "gate_test_quote": {"type": "string", "minLength": 1, "maxLength": 2000},
         "adjudication_note": {"type": "string", "minLength": 1, "maxLength": 600}
       }
+    },
+    "tombstone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "task_id", "strategy", "falsified_approaches", "overlooked_repo_anchors"],
+      "properties": {
+        "schema_version": {"type": "string", "const": "themis.tombstone.v1"},
+        "task_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "strategy": {"type": "string", "enum": ["ORACLE_RESET_WITH_TOMBSTONE", "KEEP_REWORK_CHAIN"]},
+        "keep_chain_reason": {"type": "string", "minLength": 1, "maxLength": 400},
+        "falsified_approaches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["attempt", "what_was_tried", "failed_check_id", "evidence_quote"],
+            "properties": {
+              "attempt": {"type": "string", "minLength": 1, "maxLength": 64},
+              "what_was_tried": {"type": "string", "minLength": 1, "maxLength": 160},
+              "failed_check_id": {"type": "string", "minLength": 1, "maxLength": 64},
+              "evidence_quote": {"type": "string", "minLength": 1, "maxLength": 2000}
+            }
+          }
+        },
+        "overlooked_repo_anchors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file_path", "anchor_quote", "relevance_hint"],
+            "properties": {
+              "file_path": {"type": "string", "minLength": 1, "maxLength": 260},
+              "anchor_quote": {"type": "string", "minLength": 1, "maxLength": 2000},
+              "relevance_hint": {"type": "string", "minLength": 1, "maxLength": 100}
+            }
+          }
+        }
+      }
     }
   }
 }

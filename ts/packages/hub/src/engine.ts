@@ -38,6 +38,7 @@ import { spendCapProblem } from "./spend.ts";
 import { afterTaskSummaries, letterFromOutput, rolePrompt, turnPrompt } from "./prompt.ts";
 import { isolationAsk, repairIsolation } from "./quizs.ts";
 import { runnerElsewhere } from "./requeue.ts";
+import { validateTombstone } from "./tombstone.ts";
 import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
@@ -469,7 +470,11 @@ export class Engine implements Landing {
         return guardReason;
       }
     } else {
-      const reason = guard(ts, meta);
+      // T106 P2: 传递 tombstone 和 repo 给 guard
+      const tombstone = item.get("tombstone");
+      const guardOpts: { tombstone?: PyValue; repo: string } = { repo: this.hub.repo };
+      if (tombstone !== undefined) guardOpts.tombstone = tombstone;
+      const reason = guard(ts, meta, guardOpts);
       if (reason) {
         await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", meta.get("to") as string], ["type", meta.get("type") as string],
           ["task_id", meta.get("task-id") as string], ["reason", reason]]);
@@ -485,6 +490,18 @@ export class Engine implements Landing {
       if (rosterSpec(to).adapter === "quizs") {
         if (typeof brief !== "string" || !pyStrip(brief)) return "开工、返工要附 brief（下一阶段任务书的 Markdown 全文）";
       }
+    }
+    // T106 P2: 墓志铭反查校验（全部只读校验的最后一步，严格早于任何副作用）
+    const rawTombstone = item.get("tombstone");
+    let tombstoneRecord: PyDict | null = null;
+    if (kind === "返工" && suffix && WORKERS.includes(to) && rawTombstone !== undefined && rawTombstone !== null) {
+      const [record, reason] = validateTombstone({ repo: this.hub.repo }, ts as PyDict, suffix, rawTombstone);
+      if (reason) {
+        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", to], ["type", kind],
+          ["task_id", meta.get("task-id") as string], ["reason", `墓志铭核验失败：${reason}`]]);
+        return `墓志铭核验失败：${reason}`;
+      }
+      tombstoneRecord = record;
     }
     // 所有检查通过，现在做副作用
     if (needsTriage && triageRecord && expectedDecision) {
@@ -555,6 +572,25 @@ export class Engine implements Landing {
         const reworks = dict(live.get("reworks") as PyValue, "get"); // reworks[suffix] = reworks.get(suffix, 0) + 1：先算右边
         reworks.set(stage, pyIntOf(pyGet(reworks, stage, 0n)) + 1n);
       }
+      // T106 P2: 墓志铭归档与暂存（副作用区）
+      if (tombstoneRecord && kind === "返工") {
+        const live = ts as PyDict;
+        const evidencePath = await this.archiveTombstoneEvidence(live, tombstoneRecord);
+        tombstoneRecord.set("evidence_path", evidencePath);
+        if (suffix === "5-exec") {
+          live.set("pending_tombstone", tombstoneRecord);
+        } else {
+          const stages = pyGet(live, "stages");
+          if (stages instanceof Map) {
+            const stageRecord = stages.get(suffix);
+            if (stageRecord instanceof Map) {
+              stageRecord.set("tombstone", tombstoneRecord);
+            }
+          }
+        }
+        await this.hub.appendEvent("exec.tombstone_scheduled", [["task", pyItem(live, "task")], ["target", suffix],
+          ["strategy", pyGet(tombstoneRecord, "strategy")], ["evidence_path", evidencePath]]);
+      }
       const target = dict(pyItem(pyItem(live, "stages"), stage), "[]=");
       target.set("status", "assigned");
       target.set("assigned_at", utcNow());
@@ -583,6 +619,42 @@ export class Engine implements Landing {
     const relPath = `.agent/mailbox/tasks/${mainTask}/evidence/${fileName}`;
     record.set("evidence_path", relPath);
     writeTextAtomic(purePathStr(evidenceDir, fileName), JSON.stringify(Object.fromEntries(record), null, 2));
+    return relPath;
+  }
+
+  /** T106 P2: 归档墓志铭取证到 .agent/mailbox/tasks/<主任务>/evidence/tombstone-<utcCompact>.json，同秒不覆盖。 */
+  async archiveTombstoneEvidence(ts: PyDict, record: PyDict): Promise<string> {
+    const task = pyStrValue(pyItem(ts, "task"));
+    const mainTask = task.split("-")[0] || task;
+    const evidenceDir = purePathStr(this.hub.taskDir(mainTask), "evidence");
+    mkdirSync(evidenceDir, { recursive: true });
+    const base = `tombstone-${utcCompact()}`;
+    let attempt = 0;
+    let fileName = `${base}.json`;
+    while (existsSync(purePathStr(evidenceDir, fileName))) {
+      attempt++;
+      fileName = `${base}-${attempt}.json`;
+    }
+    const relPath = `.agent/mailbox/tasks/${mainTask}/evidence/${fileName}`;
+    record.set("evidence_path", relPath);
+    // T106 P2: 递归序列化 Map 为普通对象（嵌套的 overlooked_repo_anchors 数组里的 Map 也要转）
+    const serializeValue = (value: PyValue): unknown => {
+      if (value instanceof Map) {
+        const obj: Record<string, unknown> = {};
+        for (const [k, v] of value.entries()) {
+          obj[String(k)] = serializeValue(v);
+        }
+        return obj;
+      }
+      if (Array.isArray(value)) {
+        return value.map(serializeValue);
+      }
+      if (typeof value === "bigint") {
+        return Number(value);
+      }
+      return value;
+    };
+    writeTextAtomic(purePathStr(evidenceDir, fileName), JSON.stringify(serializeValue(record), null, 2));
     return relPath;
   }
 

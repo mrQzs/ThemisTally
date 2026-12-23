@@ -34,10 +34,10 @@ import { type ContractDeps, REAL_DEPS, bumpContractVersion, setContractBase, syn
 import { EXIT_BLOCKED, KERNEL, OWNER, QUIZS_OUTPUT_CUT, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS } from "./constants.ts";
 import { checkLabel, checksLog, runContractChecks as runContractChecksLeaf } from "./contract-checks.ts";
 export { attemptContract, checkLabel, checksLog } from "./contract-checks.ts";
-import { contractPaths, tail } from "./contract.ts";
+import { contractPaths, tail, SCOPE_SECTION_RE } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
-  GATE_COMPAT_FILE, RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt,
+  GATE_COMPAT_FILE, RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, attemptsOf, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt,
   failedChecksBrief, failureLines, gateClaims, gateCompatReport, gateDisputes, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
 } from "./exec.ts";
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
@@ -159,27 +159,40 @@ export async function runExec(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_D
       // 第 242 轮（候选 #129）：上一次派这一版合同时执行端撞上环境类错误：返工版本、重派说明、补范围都做过了，直接重派（再走一遍会第二次 branch --rework）
       return dispatchAttempt(hub, ts, deps, state);
     }
-    const carry = carrySource(hub, ts);
-    // 第 232 轮（候选 #107）：门禁热修补之后先在新的基准测试上复检现成的候选，全过就直接用它交差、不重派；没过照旧重派，返工节里附上复检没过的检查
-    const recheck = carry !== null ? await hotfixRecheck(hub, ts, carry[0], carry[1], deps) : null;
-    if (carry !== null && recheck !== null && pyTruthy(recheck.get("ok"))) {
-      ts.delete("owner_carry");
-      return recheckFields(hub, ts, carry[0], recheck);
-    }
-    if (carry !== null) {
-      const problem = await startRework(hub, ts, carry[0], carry[1], deps, recheck);
+    // T106 P2: 断链重置分支——检查 pending_tombstone
+    let tombstoneResetDone = false;
+    const pendingTombstone = pyGet(ts, "pending_tombstone");
+    if (pendingTombstone instanceof Map && pyStrValue(pyGet(pendingTombstone, "strategy")) === "ORACLE_RESET_WITH_TOMBSTONE") {
+      const problem = await startTombstoneReset(hub, ts, deps);
       if (problem) {
         stop(problem);
-        return notStarted("返工版本没有建成，执行端没有开始", problem, carry[0]);
+        return notStarted("断链重置没有建成，执行端没有开始", problem, pyItem(pyItem(ts, "contract"), "md"));
       }
+      tombstoneResetDone = true;
     }
-    const failed = carry === null ? failedAttempt(ts) : null;
-    if (failed !== null) {
-      const problems = await startRetry(hub, ts, failed, deps);
-      if (problems.length) {
-        const problem = `重派合同没有建成：${problems.join("；")}`;
-        stop(problem);
-        return notStarted("重派合同没有建成，执行端没有开始", problem, failed);
+    if (!tombstoneResetDone) {
+      const carry = carrySource(hub, ts);
+      // 第 232 轮（候选 #107）：门禁热修补之后先在新的基准测试上复检现成的候选，全过就直接用它交差、不重派；没过照旧重派，返工节里附上复检没过的检查
+      const recheck = carry !== null ? await hotfixRecheck(hub, ts, carry[0], carry[1], deps) : null;
+      if (carry !== null && recheck !== null && pyTruthy(recheck.get("ok"))) {
+        ts.delete("owner_carry");
+        return recheckFields(hub, ts, carry[0], recheck);
+      }
+      if (carry !== null) {
+        const problem = await startRework(hub, ts, carry[0], carry[1], deps, recheck);
+        if (problem) {
+          stop(problem);
+          return notStarted("返工版本没有建成，执行端没有开始", problem, carry[0]);
+        }
+      }
+      const failed = carry === null ? failedAttempt(ts) : null;
+      if (failed !== null) {
+        const problems = await startRetry(hub, ts, failed, deps);
+        if (problems.length) {
+          const problem = `重派合同没有建成：${problems.join("；")}`;
+          stop(problem);
+          return notStarted("重派合同没有建成，执行端没有开始", problem, failed);
+        }
       }
     }
     let problems = await ensureReworkScope(hub, ts, deps);
@@ -397,11 +410,53 @@ export async function startRework(hub: Hub, ts: PyDict, previous: string, why: P
         `- 取证路径：${evidencePath}${LF}`;
       reworkText += banner;
     }
+    // T106 P2: KEEP_REWORK_CHAIN 墓志铭排雷摘要（仅校验成功后消费）
+    const pendingTombstone = pyGet(ts, "pending_tombstone");
+    const keepTombstone = pendingTombstone instanceof Map && pyStrValue(pyGet(pendingTombstone, "strategy")) === "KEEP_REWORK_CHAIN"
+      ? pendingTombstone
+      : null;
+    if (keepTombstone !== null) {
+      const keepLines: string[] = [`${LF}${LF}### 墓志铭摘要（KEEP_REWORK_CHAIN，内核校验注入）`, ""];
+      const keepReason = pyStrValue(pyGet(keepTombstone, "keep_chain_reason", ""));
+      if (keepReason) keepLines.push(`- 沿用返工链依据：${keepReason}`);
+      const falsified = pyGet(keepTombstone, "falsified_approaches", []);
+      if (Array.isArray(falsified) && falsified.length > 0) {
+        keepLines.push("- 已证伪路径（禁止重走）：");
+        for (const item of falsified) {
+          if (item instanceof Map) {
+            const attempt = pyStrValue(pyGet(item, "attempt", ""));
+            const failedCheckId = pyStrValue(pyGet(item, "failed_check_id", ""));
+            const whatWasTried = pyStrValue(pyGet(item, "what_was_tried", ""));
+            const evidenceQuote = pyStrValue(pyGet(item, "evidence_quote", ""));
+            keepLines.push(`  - ${attempt}（${failedCheckId}）：${whatWasTried}${evidenceQuote ? `（证据：${evidenceQuote}）` : ""}`);
+          }
+        }
+      }
+      const anchors = pyGet(keepTombstone, "overlooked_repo_anchors", []);
+      if (Array.isArray(anchors) && anchors.length > 0) {
+        keepLines.push("- 落笔前必读基线锚点：");
+        for (const item of anchors) {
+          if (item instanceof Map) {
+            const filePath = pyStrValue(pyGet(item, "file_path", ""));
+            const startLine = pyGet(item, "start_line", 0);
+            const endLine = pyGet(item, "end_line", 0);
+            const relevanceHint = pyStrValue(pyGet(item, "relevance_hint", ""));
+            keepLines.push(`  - ${filePath}:L${startLine}-L${endLine}：${relevanceHint}`);
+          }
+        }
+      }
+      reworkText += `${keepLines.join(LF)}${LF}`;
+    }
     writeText(md, `${text}${LF}${LF}${reworkText}`, false);
     problems = await setContractBase(hub, ts, sha, deps);
-    // T105: 只有在成功写入合同并且 setContractBase 成功后，才能删除 pending_gate_adjudication
-    if (!problems.length && pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
-      ts.delete("pending_gate_adjudication");
+    // T105 / T106: 只有在成功写入合同并且 setContractBase 成功后，才能消费 pending_gate_adjudication / KEEP_REWORK_CHAIN pending_tombstone
+    if (!problems.length) {
+      if (pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+        ts.delete("pending_gate_adjudication");
+      }
+      if (keepTombstone !== null) {
+        ts.delete("pending_tombstone");
+      }
     }
   }
   if (problems.length) return `返工合同没有建成：${problems.join("；")}`;
@@ -433,6 +488,269 @@ function dropRetrySections(text: string): string {
     at = match.end;
   }
   return out + fromPoints(points, at);
+}
+
+/** T106 P2: 动态尾节清理（Rework/Retry/Tombstone）。 */
+export const DYNAMIC_SECTION_RE = compilePy(`(?ms)^## (?:Rework|Retry|Tombstone)(?:$|[ (（:：][^${LF}]*)${BS}r?${BS}n.*?(?=^## |${BS}Z)`);
+
+/** DYNAMIC_SECTION_RE.sub("", text)。 */
+function dropDynamicExecSections(text: string): string {
+  const points = toPoints(text);
+  let out = "";
+  let at = 0;
+  for (const match of DYNAMIC_SECTION_RE.finditer(points)) {
+    out += fromPoints(points, at, match.start);
+    at = match.end;
+  }
+  return out + fromPoints(points, at);
+}
+
+/** T106 P2: 确保还原后的 ## Scope.forbidden_paths 覆盖全部 ts.oracle.files；已被 glob 覆盖时原样返回。 */
+function ensureOracleForbiddenPaths(text: string, oracleFiles: readonly string[]): string {
+  if (oracleFiles.length === 0) return text;
+  const currentForbidden = pyIter(or(mdScopeLists(text).get("forbidden_paths") ?? null, [])) as string[];
+  const compiled = compilePatterns(currentForbidden);
+  const missing = oracleFiles.filter((file) => !matches(compiled, file));
+  if (missing.length === 0) return text;
+
+  const lines = text.split(LF);
+  const scopeStart = lines.findIndex((line) => /^##[ \t]+Scope[ \t]*$/u.test(pyStrip(line)));
+  if (scopeStart < 0) return text;
+  const after = lines.findIndex((line, at) => at > scopeStart && line.startsWith("## "));
+  const scopeEnd = after < 0 ? lines.length : after;
+  const rowRe = /^[ \t]*[-*][ \t]+forbidden_paths[ \t]*[:：][ \t]*(.*)$/u;
+  const itemRe = /^[ \t]{2,}[-*][ \t]+(.+?)[ \t]*$/u;
+  const row = lines.findIndex((line, at) => at > scopeStart && at < scopeEnd && rowRe.test(line));
+  if (row < 0) {
+    const insertBlock = ["- forbidden_paths:", ...missing.map((item) => `  - ${item}`)];
+    return [...lines.slice(0, scopeEnd), ...insertBlock, ...lines.slice(scopeEnd)].join(LF);
+  }
+  const rest = (rowRe.exec(lines[row] as string) as RegExpExecArray)[1] as string;
+  let items: string[] = [];
+  let stop = row + 1;
+  if (rest && !rest.startsWith("无") && !["none", "[]"].includes(rest.toLowerCase())) {
+    items = rest.split(/[,，、;；]/u).map((v) => v.replace(/^[` ]+|[` ]+$/gu, "")).filter(Boolean);
+  } else {
+    for (let m = stop < scopeEnd ? itemRe.exec(lines[stop] as string) : null; m; m = stop < scopeEnd ? itemRe.exec(lines[stop] as string) : null) {
+      items.push((m[1] as string).replace(/^[` ]+|[` ]+$/gu, ""));
+      stop += 1;
+    }
+  }
+  const block = ["- forbidden_paths:", ...[...items, ...missing.filter((p) => !items.includes(p))].map((item) => `  - ${item}`)];
+  return [...lines.slice(0, row), ...block, ...lines.slice(stop)].join(LF);
+}
+
+/** T106 P2: 断链重置——切断污染的 rework_chain，切回干净基线，还原原版 Scope，注入墓志铭。 */
+export async function startTombstoneReset(hub: Hub, ts: PyDict, deps: ExecDeps = REAL_EXEC_DEPS): Promise<string | null> {
+  const pendingTombstone = pyGet(ts, "pending_tombstone");
+  if (!(pendingTombstone instanceof Map)) return "没有待消费的墓志铭记录";
+  const strategy = pyStrValue(pyGet(pendingTombstone, "strategy"));
+  if (strategy !== "ORACLE_RESET_WITH_TOMBSTONE") return null;
+
+  const contractTask = pyStrValue(pyItem(ts, "contract_task"));
+  const contract = pyItem(ts, "contract");
+  const runsDir = purePathStr(hub.repo, ".agent", "runs", contractTask);
+
+  // 1. 只读前置：定位 previous attempt
+  let previous: string | null = null;
+  const execRec = pyGet(ts, "exec");
+  const rawRunDir = execRec instanceof Map ? pyGet(execRec, "run_dir") : null;
+  if (typeof rawRunDir === "string" && rawRunDir && existsSync(rawRunDir) && statSync(rawRunDir).isDirectory()) {
+    previous = purePathStr(rawRunDir);
+  } else if (existsSync(runsDir)) {
+    previous = attemptsOf(runsDir).at(-1) ?? null;
+  }
+  const oldChain = pyGet(ts, "rework_chain");
+  const hasOldChain = Array.isArray(oldChain) && oldChain.length > 0;
+  if (hasOldChain && previous === null) {
+    return "断链重置找不到上一轮 attempt 目录，无法写取证引用";
+  }
+
+  // 2. 只读前置：读取原版合同（written_version）并提取原始 ## Scope
+  const writtenVerRaw = pyGet(contract, "written_version") ?? pyGet(contract, "version") ?? 1n;
+  const originalVersion = typeof writtenVerRaw === "bigint" ? writtenVerRaw : BigInt(String(writtenVerRaw));
+  const plansDir = purePathStr(hub.repo, ".agent", "plans");
+  const versionedOriginal = purePathStr(plansDir, `${contractTask}.v${originalVersion}.md`);
+  const unversionedOriginal = purePathStr(plansDir, `${contractTask}.md`);
+  let originalMdPath: string | null = null;
+  if (existsSync(versionedOriginal)) {
+    originalMdPath = versionedOriginal;
+  } else if (originalVersion === 1n && existsSync(unversionedOriginal)) {
+    originalMdPath = unversionedOriginal;
+  }
+  if (originalMdPath === null) {
+    return `找不到原版合同文件（${contractTask}.v${originalVersion}.md），无法还原干净 Scope`;
+  }
+  const originalText = readText(originalMdPath);
+  const scopeMatch = SCOPE_SECTION_RE.exec(originalText);
+  if (scopeMatch === null) {
+    return "无法从原版合同提取 Scope 节";
+  }
+  const originalScope = scopeMatch[0];
+
+  const [curMdPath] = contractPaths(hub, ts);
+  if (!existsSync(curMdPath)) {
+    return `找不到当前合同文件（${curMdPath}）`;
+  }
+
+  // 3. 确定干净基线（L2 用 oracle.sha，L1 无 oracle 回退 base_head）
+  const oracle = pyGet(ts, "oracle");
+  const cleanBaseSha = oracle instanceof Map && pyTruthy(pyGet(oracle, "sha"))
+    ? pyStrValue(pyGet(oracle, "sha"))
+    : pyStrValue(pyItem(ts, "base_head"));
+
+  // 4. 归档取证 ref（先于写盘和任何状态修改）
+  let abandonedRef: string | null = null;
+  if (hasOldChain) {
+    const lastLink = oldChain[oldChain.length - 1];
+    const tip = lastLink instanceof Map ? pyStrValue(pyGet(lastLink, "commit", "")) : "";
+    if (!tip) return "rework_chain 末尾缺少 commit，无法写入取证引用";
+    const verifyCommit = runGit(["cat-file", "-e", `${tip}^{commit}`], hub.repo, "ignore");
+    if (verifyCommit.status !== 0) {
+      return `rework_chain 末尾提交 ${tip} 不存在，无法写入断链取证引用`;
+    }
+    const latestAttemptName = purePathName(previous as string);
+    abandonedRef = `refs/themis/abandoned/${contractTask}/${latestAttemptName}`;
+    const upd = runGit(["update-ref", abandonedRef, tip], hub.repo, "pipe");
+    if (upd.status !== 0) {
+      return `写入断链取证引用 ${abandonedRef} 失败：${pyDecodeUtf8Replace(upd.stderr).trim() || "git update-ref 失败"}`;
+    }
+  }
+
+  // 5. 若上一轮未记 REVISE，先补记 REVISE
+  if (previous !== null && getState(previous) !== "REVISE") {
+    const review = writeReview(hub, ts, previous, "REVISE");
+    const failureClass = getState(previous) === "TIMEOUT" ? "TIMEOUT" : "EXECUTION_ERROR";
+    const [code, out] = await deps.runPd(hub, ["verdict", previous, "--verdict", "REVISE", "--class", failureClass, "--review", review]);
+    if (code !== 0) return `verdict REVISE 被调度器拒绝：${LF}${tail(out, 15n)}`;
+  }
+
+  // 6. 升版（若当前版本已派遣）
+  const dispatched = pyGet(contract, "dispatched");
+  if (pyTruthy(dispatched)) {
+    const bumpProblems = await bumpContractVersion(hub, ts);
+    if (bumpProblems.length) {
+      return `升版失败：${bumpProblems.join("；")}`;
+    }
+  }
+
+  // 7. 构造新版合同：剥动态尾节、还原原版 Scope、确保 oracle.files 仍在 forbidden_paths、追加 ## Tombstone
+  const [newMdPath] = contractPaths(hub, ts);
+  let newText = dropDynamicExecSections(readText(newMdPath));
+  newText = newText.replace(SCOPE_SECTION_RE, (matched) => {
+    const trailing = matched.endsWith(`${LF}${LF}`) ? `${LF}${LF}` : LF;
+    return `${rstripLf(originalScope)}${trailing}`;
+  });
+  const oracleFiles = oracle instanceof Map && Array.isArray(pyGet(oracle, "files"))
+    ? (pyGet(oracle, "files") as PyValue[]).map(pyStrValue).filter(Boolean)
+    : [];
+  newText = ensureOracleForbiddenPaths(newText, oracleFiles);
+
+  const evidencePath = pyStrValue(pyGet(pendingTombstone, "evidence_path", ""));
+  const falsified = pyGet(pendingTombstone, "falsified_approaches", []);
+  const anchors = pyGet(pendingTombstone, "overlooked_repo_anchors", []);
+  const tombstoneLines: string[] = [
+    "## Tombstone（负空间墓志铭，内核校验注入）",
+    "",
+    `- 已切回干净基线：${BT}${cleanBaseSha}${BT}（旧 ${BT}## Rework${BT}/${BT}## Retry${BT}/旧 ${BT}## Tombstone${BT} 已剥离，工作区从干净基线重新开始）`,
+  ];
+  if (abandonedRef !== null) {
+    tombstoneLines.push(`- 旧 ${BT}rework_chain${BT} 已迁入 ${BT}rework_chain_superseded${BT}；取证引用：${BT}${abandonedRef}${BT}`);
+  } else {
+    tombstoneLines.push(`- 无旧 ${BT}rework_chain${BT}（直接基于干净基线重置）`);
+  }
+  if (evidencePath) {
+    tombstoneLines.push(`- 墓志铭取证路径：${BT}${evidencePath}${BT}`);
+  }
+  tombstoneLines.push("", "### 已证伪路径（禁止重走）", "");
+  if (Array.isArray(falsified) && falsified.length > 0) {
+    for (const item of falsified) {
+      if (item instanceof Map) {
+        const attempt = pyStrValue(pyGet(item, "attempt", ""));
+        const failedCheckId = pyStrValue(pyGet(item, "failed_check_id", ""));
+        const whatWasTried = pyStrValue(pyGet(item, "what_was_tried", ""));
+        const evidenceQuote = pyStrValue(pyGet(item, "evidence_quote", ""));
+        tombstoneLines.push(`- ${attempt}（${failedCheckId}）：${whatWasTried}${evidenceQuote ? `；证据原文：「${evidenceQuote}」` : ""}`);
+      }
+    }
+  } else {
+    tombstoneLines.push("（无）");
+  }
+  tombstoneLines.push("", "### 落笔前必读基线代码锚点", "");
+  if (Array.isArray(anchors) && anchors.length > 0) {
+    for (const item of anchors) {
+      if (item instanceof Map) {
+        const filePath = pyStrValue(pyGet(item, "file_path", ""));
+        const startLine = pyGet(item, "start_line", 0);
+        const endLine = pyGet(item, "end_line", 0);
+        const relevanceHint = pyStrValue(pyGet(item, "relevance_hint", ""));
+        const anchorQuote = pyStrValue(pyGet(item, "anchor_quote", ""));
+        tombstoneLines.push(`- ${filePath}:L${startLine}-L${endLine}：${relevanceHint}${anchorQuote ? `（锚点原文：「${anchorQuote}」）` : ""}`);
+      }
+    }
+  } else {
+    tombstoneLines.push("（无）");
+  }
+
+  const pendingAdjudication = pyGet(ts, "pending_gate_adjudication");
+  if (pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+    const contractLines = pyGet(pendingAdjudication, "contract_lines");
+    const normativeQuote = pyStrValue(pyGet(pendingAdjudication, "normative_contract_quote", ""));
+    const gateTestFile = pyStrValue(pyGet(pendingAdjudication, "gate_test_file", ""));
+    const gateTestLines = pyGet(pendingAdjudication, "gate_test_lines");
+    const gateTestQuote = pyStrValue(pyGet(pendingAdjudication, "gate_test_quote", ""));
+    const adjudicationNote = pyStrValue(pyGet(pendingAdjudication, "adjudication_note", ""));
+    const adjEvidencePath = pyStrValue(pyGet(pendingAdjudication, "evidence_path", ""));
+    tombstoneLines.push(
+      "",
+      "### 战前门禁异议裁决（已驳回，以本合同与锁定基准测试为准）",
+      "",
+      `- 合同正文引用：第 ${Array.isArray(contractLines) ? contractLines.join("-") : ""} 行`,
+      `  「${normativeQuote}」`,
+      `- 门禁测试文件：${gateTestFile}:${Array.isArray(gateTestLines) ? `L${gateTestLines[0]}-L${gateTestLines[1]}` : ""}`,
+      `  「${gateTestQuote}」`,
+      `- 裁决依据：${adjudicationNote}`,
+      `- 取证路径：${adjEvidencePath}`,
+    );
+  }
+
+  newText = `${rstripLf(newText)}${LF}${LF}${tombstoneLines.join(LF)}${LF}`;
+
+  // 8. 写盘并重新校验（校验失败时不迁移链、不消费 pending_tombstone / pending_gate_adjudication）
+  writeTextAtomic(newMdPath, newText);
+  const problems = await setContractBase(hub, ts, cleanBaseSha, deps);
+  if (problems.length) {
+    return `断链重置合同没有通过校验：${problems.join("；")}`;
+  }
+
+  // 9. 仅在校验成功后：记录 base_sha、迁出 rework_chain、消费 pending、记账本
+  const liveContract = pyItem(ts, "contract");
+  if (liveContract instanceof Map) {
+    liveContract.set("base_sha", cleanBaseSha);
+  }
+  const supersededCount = hasOldChain ? oldChain.length : 0;
+  if (hasOldChain) {
+    const superseded = pyListOf(setDefault(ts, "rework_chain_superseded"), "extend");
+    const chain = ts.get("rework_chain") as PyValue;
+    ts.delete("rework_chain");
+    superseded.push(...pyIter(chain));
+  }
+  ts.delete("pending_tombstone");
+  if (pendingAdjudication instanceof Map && pyTruthy(pendingAdjudication)) {
+    ts.delete("pending_gate_adjudication");
+  }
+
+  const eventFields: Array<readonly [string, PyValue]> = [
+    ["task", pyItem(ts, "task")],
+    ["strategy", "ORACLE_RESET_WITH_TOMBSTONE"],
+    ["base", cleanBaseSha],
+    ["superseded", BigInt(supersededCount)],
+  ];
+  if (abandonedRef !== null) eventFields.push(["abandoned_ref", abandonedRef]);
+  if (evidencePath) eventFields.push(["evidence_path", evidencePath]);
+  await hub.appendEvent("exec.tombstone_reset", eventFields);
+
+  return null;
 }
 
 /**

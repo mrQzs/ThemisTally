@@ -10,6 +10,8 @@ import {
   BUSY_GUARD, DEPENDS, HANDOFF_FIELD, type JevMode, L1_ROUTINE_NEXT, L1_STAGE_ORDER, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, RETURN_TARGETS, ROUTINE_NEXT,
   STAGE_ORDER, STAGE_WORKER, type TaskTier, WORKERS,
 } from "./constants.ts";
+import { analyzeExecConvergence } from "./tombstone.ts";
+import { latestChecks } from "./exec.ts";
 import { type Meta, parseLetter, splitReturnNames, stageOf } from "./letters.ts";
 
 const LF = String.fromCharCode(10);
@@ -202,7 +204,7 @@ export function hotfixReason(ts: PyDict): string | null {
   return null;
 }
 
-function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?: string }): string | null {
+function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?: string | undefined; tombstone?: PyValue | undefined; repo?: string | undefined }): string | null {
   if (tierOf(ts) === "L1" && !L1_STAGE_ORDER.includes(suffix)) return `L1 轻量模式跳过阶段 ${suffix}（流程：${L1_STAGE_ORDER.join(" → ")}）`;
   const stage = stageAt(ts, suffix);
   const status = pyItem(stage, "status");
@@ -242,6 +244,21 @@ function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?:
   }
   if (suffix === "5-exec" && pyEq(pyGet(execution, "attempts_left"), 0n)) {
     return "合同预算的 attempt 已经用完，执行端派不出去：给站主发提问（出新版本合同追加预算，或站主接手）";
+  }
+  // T106 P2: 强制墓志铭门槛与零进展熔断（仅 5-exec）
+  if (suffix === "5-exec" && options?.repo) {
+    const convergence = analyzeExecConvergence({ repo: options.repo }, ts);
+    // 强制墓志铭门槛：lastFailureOrigin === "check" 且 (failedCheckAttempts >= 2 或 hasRegression)
+    if (convergence.lastFailureOrigin === "check" && (convergence.failedCheckAttempts >= 2 || convergence.hasRegression)) {
+      const tombstone = options.tombstone;
+      if (tombstone === undefined || tombstone === null) {
+        return "失败来源为 check 且累计失败 ≥2 或有回归，必须附 draft/tombstone.json（策略可选 ORACLE_RESET_WITH_TOMBSTONE 断链重置，或 KEEP_REWORK_CHAIN 需严格单调递减且无回归）";
+      }
+    }
+    // 零进展硬熔断：identicalToPrevious 时拒绝
+    if (convergence.identicalToPrevious) {
+      return "最近两轮 attempt 产出了完全相同的补丁且失败检查毫无变化，模型已陷入确定性死锁：请给 contract-glm 返工细化步骤，或给站主发提问";
+    }
   }
   if (pyEq(status, "failed")) return null;
   const auditPre = pyGet(ts, "audit_pre", new Map()) as PyDict;
@@ -285,7 +302,7 @@ function atLeast(value: PyValue, limit: number): boolean {
 }
 
 /** 协调人这封信能不能投递：交回拒收原因，能投递时交回 null。前置条件只看内核写下的状态。 */
-export function guard(ts: PyDict | null, meta: Meta, options?: { gateClaimDecision?: string }): string | null {
+export function guard(ts: PyDict | null, meta: Meta, options?: { gateClaimDecision?: string | undefined; tombstone?: PyValue | undefined; repo?: string | undefined }): string | null {
   const kind = meta.get("type") ?? "";
   const receiver = meta.get("to") ?? "";
   const taskId = meta.get("task-id") ?? "";
@@ -385,7 +402,83 @@ export function routineMoves(texts: readonly string[], ts?: PyDict): [PyDict[], 
     const decision = pyStrip(fields.get("需协调人决定") || "无");
     if (decision !== "无" && decision !== "无。") return [[], `${sender} 的信里有需协调人决定的事`];
     const check = fields.get("内核核验") ?? "";
-    if (suffix === "5-exec" && !check.startsWith("通过")) return [[], "执行端的检查没过：原始失败还没人分诊，交协调人（错一次就是一个 attempt）"];
+    if (suffix === "5-exec" && !check.startsWith("通过")) {
+      const wakeMsg = "执行端的检查没过：原始失败还没人分诊，交协调人（错一次就是一个 attempt）";
+      // T106 P2: 六条件首轮明朗失败直退
+      if (ts === undefined) return [[], wakeMsg];
+      const exec = ts.get("exec");
+      if (!(exec instanceof Map)) return [[], wakeMsg];
+
+      // 条件1: 可定位 runs 且 failedCheckAttempts === 1
+      const runDir = exec.get("run_dir");
+      if (typeof runDir !== "string" || !runDir) return [[], wakeMsg];
+      const normalizedRunDir = runDir.replace(/\\/g, "/");
+      const runsMarker = "/.agent/runs/";
+      const markerIdx = normalizedRunDir.lastIndexOf(runsMarker);
+      if (markerIdx <= 0) return [[], wakeMsg];
+      const repo = normalizedRunDir.slice(0, markerIdx);
+
+      const contractTask = ts.get("contract_task");
+      if (typeof contractTask !== "string" || !contractTask) return [[], wakeMsg];
+
+      const convergence = analyzeExecConvergence({ repo }, ts);
+      if (convergence.failedCheckAttempts !== 1) return [[], wakeMsg];
+
+      // 条件2: attempts_left >= 1
+      const attemptsLeft = exec.get("attempts_left");
+      if (typeof attemptsLeft !== "bigint" || attemptsLeft < 1n) return [[], wakeMsg];
+
+      // 条件3: 无 gate_claim/stalled/collect_failed/conflicts
+      if (exec.get("gate_claim") || exec.get("stalled") || exec.get("collect_failed")) return [[], wakeMsg];
+      const conflicts = exec.get("conflicts");
+      if (typeof conflicts === "bigint" && conflicts > 0n) return [[], wakeMsg];
+
+      // 条件4: 需协调人决定为"无"或"无。"（已在前面检查过）
+
+      // 条件5: status !== "TIMEOUT"
+      const status = exec.get("status");
+      if (status === "TIMEOUT") return [[], wakeMsg];
+
+      // 条件6: 失败性质明朗（scope_violations > 0 或所有失败检查均非门禁）
+      const scopeViolations = exec.get("scope_violations");
+      const hasScopeViolation = typeof scopeViolations === "bigint" && scopeViolations > 0n;
+      const checks = latestChecks(runDir);
+
+      const oracle = ts.get("oracle");
+      const oracleFiles = oracle instanceof Map ? oracle.get("files") : [];
+      const oracleFileSet = new Set(Array.isArray(oracleFiles) ? oracleFiles.map((f) => String(f).replace(/\\/g, "/")) : []);
+
+      const gatePat = gatePattern(ts);
+      const escapedPat = gatePat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+      const gateRegex = new RegExp(`^${escapedPat}$`);
+
+      let failedCount = 0;
+      if (Array.isArray(checks)) {
+        for (const checkItem of checks) {
+          if (!(checkItem instanceof Map)) continue;
+          const checkStatus = checkItem.get("status");
+          if (checkStatus === "passed") continue;
+          failedCount += 1;
+
+          const argv = checkItem.get("argv");
+          if (!Array.isArray(argv)) return [[], wakeMsg];
+
+          const normalizedArgs = argv.map((arg) => String(arg).replace(/\\/g, "/"));
+          const argvStr = normalizedArgs.join(" ");
+          for (const oracleFile of oracleFileSet) {
+            if (oracleFile && argvStr.includes(oracleFile)) return [[], wakeMsg];
+          }
+          for (const arg of normalizedArgs) {
+            if (gateRegex.test(arg)) return [[], wakeMsg];
+          }
+        }
+      }
+      if (!hasScopeViolation && failedCount === 0) return [[], wakeMsg];
+
+      // 六条件全满足，直退返工
+      moves.push(move("返工", "5-exec"));
+      continue;
+    }
     if (!check.startsWith("通过")) {
       if (check.includes("审核结论缺失")) return [[], "审核结论缺失，交协调人"];
       moves.push(move("返工", suffix));

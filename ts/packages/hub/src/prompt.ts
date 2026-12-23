@@ -29,6 +29,7 @@ import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
 import { effectiveSpec } from "./quizs.ts";
 import { allowSelfModifyOf, gateFile, gatePattern, gatePostModeOf, stageStatusTable, tierOf, upstreamNotes } from "./taskstate.ts";
+import { analyzeExecConvergence } from "./tombstone.ts";
 
 const BS = String.fromCharCode(92);
 const TAB = String.fromCharCode(9);
@@ -403,8 +404,8 @@ export function afterTaskSummaries(hub: Hub, ts: PyDict, tasks: PyDict): string[
   return lines;
 }
 
-function cleanRebootSection(reworks: bigint): string[] {
-  return [
+function cleanRebootSection(reworks: bigint, tombstone?: PyValue): string[] {
+  const lines = [
     "",
     "## 干净重启（Clean Reboot，内核注入）",
     "",
@@ -412,6 +413,34 @@ function cleanRebootSection(reworks: bigint): string[] {
     "- 请忽略先前失败尝试中的错误假设与局部修补路径，直接以当前合同、任务书与本封返工信的要求为准，从头干净完成本阶段工作。",
     "- 交付前逐条核对返工信与合同约束，避免沿用前几轮失败的思路。",
   ];
+  if (tombstone instanceof Map) {
+    const falsified = pyGet(tombstone, "falsified_approaches", []);
+    if (Array.isArray(falsified) && falsified.length > 0) {
+      lines.push("", "### 已证伪路径（禁止重走）", "");
+      for (const item of falsified) {
+        if (item instanceof Map) {
+          const attempt = pyStrValue(pyGet(item, "attempt", ""));
+          const failedCheckId = pyStrValue(pyGet(item, "failed_check_id", ""));
+          const whatWasTried = pyStrValue(pyGet(item, "what_was_tried", ""));
+          lines.push(`- ${attempt}（${failedCheckId}）：${whatWasTried}`);
+        }
+      }
+    }
+    const anchors = pyGet(tombstone, "overlooked_repo_anchors", []);
+    if (Array.isArray(anchors) && anchors.length > 0) {
+      lines.push("", "### 落笔前必读基线锚点", "");
+      for (const item of anchors) {
+        if (item instanceof Map) {
+          const filePath = pyStrValue(pyGet(item, "file_path", ""));
+          const startLine = pyGet(item, "start_line", 0);
+          const endLine = pyGet(item, "end_line", 0);
+          const relevanceHint = pyStrValue(pyGet(item, "relevance_hint", ""));
+          lines.push(`- ${filePath}:L${startLine}-L${endLine}：${relevanceHint}`);
+        }
+      }
+    }
+  }
+  return lines;
 }
 
 export function turnPrompt(
@@ -515,7 +544,25 @@ export function turnPrompt(
     && stageReworks >= BigInt(CLEAN_REBOOT_REWORK_THRESHOLD)
     && letters.some((letter) => pyStrValue(letter).includes(`${LF}type: 返工${LF}`));
   if (cleanReboot === true || (cleanReboot === undefined && autoCleanReboot)) {
-    parts.push(...cleanRebootSection(stageReworks > 0n ? stageReworks : BigInt(CLEAN_REBOOT_REWORK_THRESHOLD)));
+    // T106 P2: 读取阶段墓志铭并传给 cleanRebootSection
+    let stageTombstone: PyValue | null = null;
+    if (suffix !== null) {
+      const stagesMap = pyGet(ts, "stages");
+      if (stagesMap instanceof Map) {
+        const stageRecord = stagesMap.get(suffix);
+        if (stageRecord !== undefined && stageRecord instanceof Map) {
+          const tomb = stageRecord.get("tombstone");
+          if (tomb !== undefined && tomb !== null) {
+            stageTombstone = tomb as PyValue;
+          }
+        }
+      }
+    }
+    if (stageTombstone !== null) {
+      parts.push(...cleanRebootSection(stageReworks > 0n ? stageReworks : BigInt(CLEAN_REBOOT_REWORK_THRESHOLD), stageTombstone));
+    } else {
+      parts.push(...cleanRebootSection(stageReworks > 0n ? stageReworks : BigInt(CLEAN_REBOOT_REWORK_THRESHOLD)));
+    }
   }
   return `${pyJoinStrings(LF, parts)}${LF}`;
 }
@@ -614,6 +661,25 @@ function coordinatorParts(
       "- 给站主发提问或汇报不需要写",
       "- 站主回复清 gate_claim 的最高优先级不变",
       "- 内核核验不通过会以核验信退回且不产生任何状态副作用");
+  }
+
+  // T106 P2: 执行端收敛分析（仅在 exec.check_ok === false 且有 run_dir 时）
+  if (exec instanceof Map && !pyTruthy(pyGet(exec, "check_ok")) && pyTruthy(pyGet(exec, "run_dir"))) {
+    const conv = analyzeExecConvergence(hub, ts);
+    const forceTombstone = conv.lastFailureOrigin === "check" && (conv.failedCheckAttempts >= 2 || conv.hasRegression);
+    parts.push("", "## 执行端收敛分析（内核）", "",
+      `- failedCheckAttempts: ${conv.failedCheckAttempts}`,
+      `- identicalToPrevious: ${conv.identicalToPrevious}${conv.identicalToPrevious ? " ⚠️ 死锁：不得继续普通返工，应给合同端返工或给站主提问" : ""}`,
+      `- hasRegression: ${conv.hasRegression}`,
+      `- regressedCheckIds: ${conv.regressedCheckIds.length > 0 ? conv.regressedCheckIds.join(", ") : "（无）"}`,
+      `- strictlyDecreasingFailures: ${conv.strictlyDecreasingFailures}`,
+      `- lastFailureOrigin: ${conv.lastFailureOrigin}`,
+      "",
+      forceTombstone
+        ? `- 强制要求 draft/tombstone.json：失败来源为 check 且累计失败 ≥2 或有回归。策略可选 ORACLE_RESET_WITH_TOMBSTONE（断链重置）或 KEEP_REWORK_CHAIN（需严格单调递减且无回归）。`
+        : `- 当前不强制 draft/tombstone.json。`,
+      "",
+      "KEEP_REWORK_CHAIN 的严格收敛门槛：strictlyDecreasingFailures === true 且 hasRegression === false。轨道 A 只许 ORACLE_RESET_WITH_TOMBSTONE。");
   }
 }
 

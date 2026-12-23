@@ -28,6 +28,7 @@
     "./runexec": "./src/runexec.ts",
     "./runner": "./src/runner.ts",
     "./runpd": "./src/runpd.ts",
+    "./tombstone": "./src/tombstone.ts",
     "./schema": "./src/schema.ts",
     "./sweep": "./src/sweep.ts",
     "./taskstate": "./src/taskstate.ts",
@@ -38,7 +39,8 @@
     "./self-readiness": "./src/self-readiness.ts",
     "./self-iterate": "./src/self-iterate.ts",
     "./normative": "./src/normative.ts",
-    "./triage": "./src/triage.ts"
+    "./triage": "./src/triage.ts",
+    "./tombstone": "./src/tombstone.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",
