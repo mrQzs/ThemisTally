@@ -416,4 +416,56 @@ describe('Broker IPC framing, Named Pipe peer auth, launch tickets, and --launch
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  test('worker.heartbeat bypasses IPC queue while a long-running worker.tool is in flight', async () => {
+    const dir = makeTempDir('themis-ipc-hb-');
+    try {
+      const stateDir = join(dir, 'broker-state');
+      let resolveStarted!: () => void;
+      const slowToolStarted = new Promise<void>((r) => {
+        resolveStarted = r;
+      });
+      let releaseSlowTool!: () => void;
+      const slowToolGate = new Promise<void>((r) => {
+        releaseSlowTool = r;
+      });
+
+      const ep = createBrokerIpcEndpoint({
+        stateDir,
+        attemptId: `att_${randomUUID()}`,
+        ...(process.platform === 'win32' ? { brokerPipeExe: BROKER_PIPE_EXE } : {}),
+        handler: async (method) => {
+          if (method === 'worker.tool') {
+            resolveStarted();
+            await slowToolGate;
+            return { result: { done: true }, state_version: 2, event_seq: 2 };
+          }
+          if (method === 'worker.heartbeat') {
+            return { result: { alive: true }, state_version: 2, event_seq: 1 };
+          }
+          throw new Error(`Unexpected method ${method}`);
+        },
+      });
+      await ep.start();
+      const client = new BrokerIpcClient(ep.pipePath);
+      try {
+        await client.connect();
+        const slowPromise = client.call<{ done: boolean }>('worker.tool', { slow: true }, 10_000);
+        await slowToolStarted;
+        const hbStart = performance.now();
+        const hbRes = await client.call<{ alive: boolean }>('worker.heartbeat', {}, 2_000);
+        const hbElapsed = performance.now() - hbStart;
+        assert.equal(hbRes.result.alive, true);
+        assert.equal(hbElapsed < 1_500, true, `Heartbeat waited ${hbElapsed}ms behind slow worker.tool`);
+        releaseSlowTool();
+        const toolRes = await slowPromise;
+        assert.equal(toolRes.result.done, true);
+      } finally {
+        await client.close();
+        await ep.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

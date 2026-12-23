@@ -181,6 +181,15 @@ async function handleJsonRpcPayload(
   }
 }
 
+function isOutOfBandRpcFrame(frame: Buffer): boolean {
+  try {
+    const parsed = parseJson(frame.toString('utf8'), V2_IPC_FRAME_MAX_BYTES) as Record<string, unknown>;
+    return parsed['method'] === 'worker.heartbeat';
+  } catch {
+    return false;
+  }
+}
+
 export class WindowsPipeBrokerServer implements BrokerIpcEndpoint {
   readonly pipePath: string;
   readonly #brokerPipeExe: string;
@@ -282,7 +291,7 @@ export class WindowsPipeBrokerServer implements BrokerIpcEndpoint {
           } catch {
             // Let JSON-RPC handler emit -32700
           }
-          this.#queue = this.#queue.then(async () => {
+          const dispatchFrame = async () => {
             if (this.#closed) return;
             const { response, closeAfter } = await handleJsonRpcPayload(frame, this.#peer, this.#handler);
             if (this.#closed) return;
@@ -297,7 +306,12 @@ export class WindowsPipeBrokerServer implements BrokerIpcEndpoint {
                 void this.close();
               }, 20);
             }
-          });
+          };
+          if (isOutOfBandRpcFrame(frame)) {
+            void dispatchFrame();
+          } else {
+            this.#queue = this.#queue.then(dispatchFrame);
+          }
         }
       });
     });
@@ -570,7 +584,7 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
             return;
           }
           for (const frame of frames) {
-            queue = queue.then(async () => {
+            const dispatchFrame = async () => {
               if (this.#closed || socket.destroyed) return;
               const { response, closeAfter } = await handleJsonRpcPayload(frame, connectionPeer, this.#handler);
               if (this.#closed || socket.destroyed) return;
@@ -578,7 +592,12 @@ export class PosixUdsBrokerServer implements BrokerIpcEndpoint {
               if (closeAfter) {
                 socket.end();
               }
-            });
+            };
+            if (isOutOfBandRpcFrame(frame)) {
+              void dispatchFrame();
+            } else {
+              queue = queue.then(dispatchFrame);
+            }
           }
         });
         socket.on('close', () => {
