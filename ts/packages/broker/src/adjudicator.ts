@@ -4293,6 +4293,36 @@ export class BrokerAdjudicator {
               letter['结论'] = reviewObj['conclusion'];
               letter['退回'] = typeof reviewObj['return_to'] === 'string' && reviewObj['return_to'].trim().length > 0 ? reviewObj['return_to'].trim() : '无';
               letter['阻塞项'] = typeof reviewObj['blockers'] === 'string' && reviewObj['blockers'].trim().length > 0 ? reviewObj['blockers'].trim() : '无';
+            } else if (ctx.manifest.role === 'gate-pre') {
+              // T109 B5: gate-pre 角色从 draft/gate-pre.json 提取 static_tests/dynamic_tests/positive_patch_file 并当场过角色 schema
+              const gatePreRaw = readDraft('gate-pre.json');
+              if (gatePreRaw !== null && gatePreRaw.trim().length > 0) {
+                let parsedGatePre: unknown;
+                try {
+                  parsedGatePre = parseJson(gatePreRaw);
+                } catch {
+                  return 'draft/gate-pre.json is not valid JSON';
+                }
+                if (parsedGatePre === null || typeof parsedGatePre !== 'object' || Array.isArray(parsedGatePre)) {
+                  return 'draft/gate-pre.json must be a JSON object';
+                }
+                const gatePreObj = parsedGatePre as Record<string, unknown>;
+                const allowedMetaKeys = new Set(['static_tests', 'dynamic_tests', 'positive_patch_file', 'downstream_notes']);
+                for (const key of Object.keys(gatePreObj)) {
+                  if (!allowedMetaKeys.has(key)) {
+                    extra[key] = gatePreObj[key];
+                  }
+                }
+                if ('static_tests' in gatePreObj) {
+                  extra['static_tests'] = gatePreObj['static_tests'];
+                }
+                if ('dynamic_tests' in gatePreObj) {
+                  extra['dynamic_tests'] = gatePreObj['dynamic_tests'];
+                }
+                if ('positive_patch_file' in gatePreObj) {
+                  extra['positive_patch_file'] = gatePreObj['positive_patch_file'];
+                }
+              }
             }
             const payload = {
               letter,
@@ -4301,7 +4331,12 @@ export class BrokerAdjudicator {
               ...extra,
             };
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
-            if (err !== null) return err;
+            if (err !== null) {
+              if (ctx.manifest.role === 'gate-pre' && readDraft('gate-pre.json') !== null) {
+                return `draft/gate-pre.json: ${err}`;
+              }
+              return err;
+            }
           }
         }
       }

@@ -28,6 +28,11 @@ import pytest
 
 SLOW_FIXTURE = "pipeline"
 
+# T109：把 scripts/hub 注入 sys.path，让门禁基准能 from gate_probe import ...
+_OWN_HUB_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "hub"
+if _OWN_HUB_SCRIPTS.is_dir() and str(_OWN_HUB_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_OWN_HUB_SCRIPTS))
+
 if os.name == "nt":
     # 跑测试时起的子进程都继承这个错误模式（与 pi_dispatch.QUIET_ERROR_MODE 相同，第 123 轮）：还在初始化时就收到
     # CTRL_BREAK 的子进程当场以 0xC0000142 退出，不弹“Application Error”硬错误框、不卡到有人点确定

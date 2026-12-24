@@ -22,7 +22,10 @@ import {
 import { type LaneDeps, REAL_LANE_DEPS, baselineMismatches, checkedInLane, checksSeconds } from "./heavy.ts";
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
-import { POSITIVE_PATCH_FILE, type PositiveDeps, positiveCheck } from "./positive.ts";
+import {
+  type GatePreFieldsValidation, POSITIVE_PATCH_FILE, type PositiveDeps, detectBaselineShortCircuits, detectBaselineUsageError,
+  gateSourceBanProblems, parseCollectedNodes, patchScopeProblems, positiveRun, readBaselineGateLog, validateGatePreFields,
+} from "./positive.ts";
 import { REAL_GATE_POST_DEPS } from "./gatepost.ts";
 import { nextContractVersion } from "./prompt.ts";
 import { kernelPytest, kernelPytestEnv, runPd } from "./runpd.ts";
@@ -251,7 +254,7 @@ async function collectOnly(workspace: string, file: string): Promise<[number, st
   mkdirSync(pytestRoot, { recursive: true });
   try {
     const result = await runSupervised(cmd, {
-      cwd: workspace, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: 600, grace: 0, handleSignals: false,
+      cwd: workspace, env: [...kernelPytestEnv(pytestRoot, workspace)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: 600, grace: 0, handleSignals: false,
     });
     if (result.timed_out) throw new PyCrash("TimeoutExpired", `Command '${pyReprValue(cmd)}' timed out after 600 seconds`); // str(TimeoutExpired)
     if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);
@@ -263,7 +266,8 @@ async function collectOnly(workspace: string, file: string): Promise<[number, st
 
 /**
  * 门禁端只能新增 tests/test_gate_<t>_baseline.py；内核提交、挂引用、改合同 base_sha、跑 baseline。
- * 第 241 轮：output 是门禁端这一回合的输出，给了就核验正例（positiveCheck）；不给（直接调用的旧用例）不核验。
+ * 第 241 轮 + T109 B7：output 给了就完成收集节点精确划分、源码禁令扫描、基线短路/用法错判定与静态+动态哨兵双验；
+ * output === null（直接调用的旧用例）走原路径。
  */
 export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, deps: ContractDeps = REAL_DEPS, output: PyValue = null,
   positiveDeps: PositiveDeps = REAL_GATE_POST_DEPS): Promise<string[]> {
@@ -280,27 +284,40 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
     return [`${expected} 收集失败（pytest --collect-only 退出码 ${collected}：语法错误、模块级导入失败或没有用例；被测的新符号要在用例函数里再 import）：${LF}`
       + tail(collectOut, 15n)];
   }
-  let positive: PyDict | null = null;
-  if (output !== null) { // 第 241 轮（候选 #126 想法②）：正例在提交之前核验，没过就当场退回，不升版、不挂引用
-    const [positiveProblems, record] = await positiveCheck(hub, ts, workspace, output, positiveDeps);
-    if (positiveProblems.length) return positiveProblems;
-    positive = record;
+  let gateFields: GatePreFieldsValidation | null = null;
+  if (output !== null) { // 第 241 轮（候选 #126 想法②）+ T109 B7：提交前先校验字段划分、补丁格式与源码禁令
+    const collectedNodes = parseCollectedNodes(collectOut, expected);
+    gateFields = validateGatePreFields(hub, ts, workspace, expected, output, collectedNodes);
+    if (gateFields.problems.length) return gateFields.problems;
+    if (!gateFields.exempt) {
+      const banProblems = gateSourceBanProblems(workspace, expected);
+      if (banProblems.length) return banProblems;
+    }
   }
+  const baseHead = pyStrValue(pyItem(ts, "base_head"));
+  const hadOracle = ts.has("oracle");
+  const prevOracle = hadOracle ? ts.get("oracle") : undefined;
+  const gateWsRaw = pyGet(pyItem(ts, "workspaces"), "gate");
+  const gateWs = gateWsRaw instanceof Map ? gateWsRaw : null;
+  const hadGateCommit = gateWs !== null && gateWs.has("commit");
+  const prevGateCommit = hadGateCommit ? gateWs.get("commit") : undefined;
+
   const hotfix = pyGet(ts, "hotfix");
   const previous = pyGet(pyTruthy(hotfix) ? hotfix : new Map(), "previous_oracle");
   if (pyTruthy(pyGet(pyItem(ts, "contract"), "dispatched"))) {
     const problems = await bumpContractVersion(hub, ts);
     if (problems.length) return problems;
   }
+  const ref = `refs/themis/oracle/${pyStrValue(pyItem(ts, "contract_task"))}/v${pyPercentD(pyItem(pyItem(ts, "contract"), "version"))}`;
+  const prevRefSha = pyStrip(git(["rev-parse", "--verify", "--quiet", ref], hub.repo, false));
+
   git(["add", "--", expected], workspace);
   const task = pyItem(ts, "task");
   git(["commit", "-q", "-m", `门禁端基准测试：${pyStrValue(task)}（gate-sonnet，hub）`], workspace);
   const sha = pyStrip(git(["rev-parse", "HEAD"], workspace));
-  const ref = `refs/themis/oracle/${pyStrValue(pyItem(ts, "contract_task"))}/v${pyPercentD(pyItem(pyItem(ts, "contract"), "version"))}`;
   git(["update-ref", ref, sha], hub.repo);
   dict(pyItem(pyItem(ts, "workspaces"), "gate")).set("commit", sha);
   ts.set("oracle", new Map<string, PyValue>([["sha", sha], ["ref", ref], ["files", [expected]], ["locked", false]]));
-  if (positive !== null) dict(pyItem(ts, "oracle")).set("positive", positive);
   await hub.appendEvent("oracle.committed", [["task", task], ["sha", sha], ["ref", ref]]);
   if (pyTruthy(previous)) { // 热修补：把测试差异留给重做的一审（审核端只看这一份差异）
     const diff = git(["diff", previous as string, sha, "--", expected], hub.repo);
@@ -330,6 +347,64 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
   if (code !== 0) return [`baseline 不符合预期（基准测试应在基线上失败，其余检查按合同）：${LF}${tail(out, 20n)}`];
   problems = hollowBaselineProblems(hub, out, expected);
   if (problems.length) return problems;
+
+  const rollbackAfterCommit = async (): Promise<void> => {
+    if (hadOracle && prevOracle !== undefined) ts.set("oracle", prevOracle);
+    else ts.delete("oracle");
+    if (gateWs !== null) {
+      if (hadGateCommit && prevGateCommit !== undefined) gateWs.set("commit", prevGateCommit);
+      else gateWs.delete("commit");
+    }
+    if (prevRefSha) git(["update-ref", ref, prevRefSha], hub.repo, false);
+    else git(["update-ref", "-d", ref], hub.repo, false);
+    await setContractBase(hub, ts, baseHead, deps);
+    git(["reset", "-q", "--mixed", baseHead], workspace, false);
+  };
+
+  let positive: PyDict | null = null;
+  if (gateFields !== null && !gateFields.exempt) {
+    const baselineLog = readBaselineGateLog(hub, out, expected);
+    const usageErr = detectBaselineUsageError(baselineLog);
+    if (usageErr !== null) {
+      await rollbackAfterCommit();
+      return [`基准测试在基线运行中触发探针用法错误（零容忍）：${usageErr}`];
+    }
+    const shortCircuit = detectBaselineShortCircuits(baselineLog, gateFields.dynamicTests);
+    const needPatch = gateFields.staticTests.length > 0 || shortCircuit.shortCircuited;
+    if (needPatch && !gateFields.hasPatch) {
+      await rollbackAfterCommit();
+      return [
+        `基准测试在基线上因模块/文件未建或子探针未达业务断言而短路（${shortCircuit.excerpt || "动态探针基线短路"}），`
+        + "必须同时提供工作目录根下的 positive.patch（静态正例 + 动态哨兵空壳桩）证明探针自身无语法/导入错误且能到达真实业务值断言",
+      ];
+    }
+    const record: PyDict = new Map<string, PyValue>([["tests", gateFields.staticTests]]);
+    if (gateFields.dynamicTests.length) record.set("dynamic_tests", gateFields.dynamicTests);
+    if (gateFields.hasPatch) {
+      const scopeProblems = patchScopeProblems(hub, ts, purePathStr(workspace, POSITIVE_PATCH_FILE));
+      if (scopeProblems.length) {
+        await rollbackAfterCommit();
+        return scopeProblems;
+      }
+      const positiveProblems = await positiveRun(
+        hub, ts, workspace, expected, gateFields.staticTests, record, positiveDeps, gateFields.dynamicTests,
+      );
+      if (positiveProblems.length) {
+        await rollbackAfterCommit();
+        return positiveProblems;
+      }
+    }
+    ts.set("positive_gate", true);
+    positive = record;
+    await hub.appendEvent("gate.positive", [
+      ["task", task],
+      ["tests", BigInt(gateFields.staticTests.length)],
+      ["dynamic_tests", BigInt(gateFields.dynamicTests.length)],
+      ["patch", record.get("patch") ?? null],
+    ]);
+  }
+  if (positive !== null) dict(pyItem(ts, "oracle")).set("positive", positive);
+
   dict(pyItem(ts, "oracle")).set("locked", true);
   dict(pyItem(ts, "contract")).set("sha256", contractDigest(hub, ts));
   if (pyTruthy(pyGet(ts, "hotfix"))) {

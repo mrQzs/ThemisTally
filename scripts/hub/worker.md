@@ -50,9 +50,13 @@
   - 读源文件文本做断言（CSS 规则、配置、常量）时，还要证明这个文件真的接进了产品：被某个模块 import，或者 `npm run build` 之后的 `dist` 里有它独有的内容（从文件里解析出来，不写死）。jsdom 不加载 CSS，只读 CSS 文本，文件写得再对，没接进应用也照样全绿：T009 的三份页面样式表没被 import，基准测试、461 条白盒测试与 157 条变异都没发现，到终审才查出来。
   - 前端探针给被测组件注入假服务（`setLiveClientForTests` 一类）时，照仓库里已绿的包内测试，按路径返回数据。写流程写前写后都要读一次快照，读接口一律回空的话，确认框停在“读取当前状态失败”，正确的实现也红（T052 的战前门禁因此被一审退回一次）。
   - 前端门禁里 `npm ci`、构建、Vitest 这类慢步骤，放进名为 `pipeline` 的会话级夹具。全量 pytest 默认跳过用到它的用例（`tests/conftest.py`）；合同检查和白盒测试都是点名运行，照常跑。
+  - 复用官方只读探针库（`scripts/hub/gate_probe.py`，`tests/conftest.py` 已自动注入当前 worktree 的 `scripts/hub` 到 `sys.path`）：战前可直接 `from gate_probe import run_capture, run_bun_probe, run_node_test_probe, make_vitest_pipeline`，严禁手搓 `bun:test` 字符串替换或手写 `marker_present()` 提前跳过；`[THEMIS:PROBE_USAGE_ERROR]` 零容忍，`[THEMIS:SHORT_CIRCUIT]` 代表主体前短路，`[THEMIS:BEHAVIORAL_ASSERT_FAIL]` + `__THEMIS_PROBE_RAN__` 代表进入主体后的真实业务断言失败。三类探针标准写法（各 ≤5 行）：
+    - Bun（`ts/packages/*`）：`run_bun_probe('import assert from "node:assert/strict";\nimport { fn } from "./packages/hub/src/mod.ts";\nassert.equal(fn(), 42);')`
+    - Node test（`desktop/shell` / `desktop/installer`）：`run_node_test_probe('const test = require("node:test"), assert = require("node:assert/strict");\ntest("behavior", () => assert.equal(require("./mod").v, 42));')`
+    - Vitest（`desktop/web`）：顶层写 `pipeline = make_vitest_pipeline(PROBE_TSX)`，用例内写 `def test_case(pipeline): pipeline.assert_case("目标用例标题")`（兼容 `conftest.py` 的 `pipeline` 慢夹具与 `run_capture` 4 元组缓存协议）。
   - 静态断言先读被改文件里同类条目的既有写法，按“整个文件里有没有”或“导出的值是什么”断言，不钉写在函数体或语句里；能用探针验行为就不用静态记号。（T097 a001 的 G01 三条、T099 a002 的 S02 都是断言钉了既有写法里没有的记号，执行端交了才发现，每次多一轮热修补加一次执行。）
-  - 交正例（第 241 轮）：静态断言（读源文件找键、正则、文案、导出名的那类）在基线上本来就红，正向要你自己证明。在 `draft/gate-pre.json` 写入 `{"static_tests": ["tests/test_gate_tNNN_baseline.py::用例名"], "positive_patch_file": "positive.patch"}`（没有静态断言时写 `{"static_tests": []}`，不交补丁）。内核在一份基线副本上打你的补丁、放进门禁文件、只跑这些用例：补丁打不上或有一条没过，当场退回。
-  - 正例的做法：在工作目录（`src`）里照合同只改出写死的片段（键名、白名单条目、文案、导出名），不必是能用的功能；跑一遍这些静态用例，都要过；用 `bash_exec` + `python -c` 调 subprocess 把 `git diff --binary -- <改过的文件>` 的输出写进工作目录根下的 `positive.patch`（`src/positive.patch`，新建的源文件先 `git add -N`，写完再 `git reset -q --`）；再用 `python -c` 调 `git checkout -- <改过的文件>`、删掉新建的源文件，把工作目录还原到只多门禁文件与 `positive.patch`（源文件的改动留着，内核会拒收）。
+  - 交正例与动态哨兵桩双验（第 241 轮 + G1）：在 `draft/gate-pre.json` 写入 `{"static_tests": ["tests/test_gate_tNNN_baseline.py::静态用例"], "dynamic_tests": ["tests/test_gate_tNNN_baseline.py::动态用例"], "positive_patch_file": "positive.patch"}`。`static_tests` 与 `dynamic_tests` 必须互斥且并集精确覆盖 `pytest --collect-only -q` 收集到的全部完整参数化 nodeid；只要 `static_tests` 非空或基线裸跑中存在任意动态用例短路（`[THEMIS:SHORT_CIRCUIT]`、`ImportError`/`ModuleNotFoundError`/`FileNotFoundError` 或文件存在性前置断言），内核就强制要求交工作目录根下的 `positive.patch`。内核在一次性基线副本上挂载工作区依赖、打上 `positive.patch` 后要求：`static_tests` 100% 全绿；`dynamic_tests` 0 error、0 skip/xfail、0 短路且至少 1 条死于真实业务 `AssertionError`（全绿即拒收，防空心探针）。
+  - `positive.patch` 省时写法与范围规则：在工作目录（`src`）里仅修改合同 Scope 允许的新增/修改路径（不得碰 `forbidden_paths` 或 `tests/`）——静态片段按合同写实让静态用例全绿；动态函数/模块只写返回固定哨兵假值（如 `-999` / `"__STUB__"`，不抛异常、不写完整算法）的最小空壳，让探针顺利进入主体并死在真实业务值断言；用 `bash_exec` + `python -c` 调 subprocess 把 `git diff --binary -- <改过的文件>` 写入工作目录根下的 `positive.patch`（`src/positive.patch`，新建源文件先 `git add -N`，写完再 `git reset -q --`），再还原/删掉源改动，确保工作目录只多门禁文件与 `positive.patch`。
 - **战后**（任务号以 `-6-gate-post` 结尾）：
   - 工作目录是“基线 + 执行端的候选补丁”。
   - 针对执行端的改法和它说明的偏离，**只增不改**地新增白盒边界测试文件。
@@ -68,7 +72,7 @@
   - 只按任务书改基准测试文件里有错的地方；
   - 改完的测试仍要在基线上失败，因为目标功能在基线上还不存在；
   - 不要放宽断言去迁就执行端的实现。重做的一审只看你改动的差异。
-  - 正例照战前交（`static_tests` 与 `positive.patch`）；第 241 轮落地之前就交过门禁、之后没交过正例的旧任务，热修补可以不交。
+  - 正例与动态哨兵照战前交（`static_tests`、`dynamic_tests` 与 `positive.patch`）；第 241 轮落地之前就交过门禁、之后没交过正例的旧任务，热修补可以不交。
 <!-- /角色 -->
 <!-- 角色:audit -->
 **`audit-sonnet`（审核端）**：只读，不改任何文件。
@@ -116,7 +120,7 @@
    - 通用：`draft/report.md`（报告正文）、`draft/state.md`（进度断点）
    - 规划端：另写 `draft/external-facts.json`（JSON 数组）
    - 合同端：另写 `draft/contract.md`（合同 Markdown 全文），若需声明 `gate_compat` 或 `downstream_notes` 另写 `draft/contract-meta.json`
-   - 门禁端：战前写 `draft/gate-pre.json`（`static_tests`、`positive_patch_file`）及 `src/positive.patch`；战后写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）及 `src/mutation-spec.json`
+   - 门禁端：战前写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`）及 `src/positive.patch`；战后写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）及 `src/mutation-spec.json`
    - 审核端：另写 `draft/review.json`（`{"conclusion":"通过|返工|无","return_to":"...","blockers":"..."}`）
 4. 调用 `mail_send`（`to="womovie-c8"`、`kind`、`disposition`、`summary`、`in_reply_to`、`commit_oid`、`verification`、`deviation`、`decision_needed`、`evidence_ids` 等）完成交差。内核会用对应岗位 JSON Schema 校验 `draft` 产物，不合格式时当场退回修改；不要在最终回复文本里输出孤立 JSON 代码块。
 

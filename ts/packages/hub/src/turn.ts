@@ -534,10 +534,14 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       ? (meta.get("static_tests") as PyValue[])
       : readJsonArrayOrNull(join(draftDir, "static-tests.json"));
     if (staticTests !== null) out.set("static_tests", staticTests);
+    const dynamicTests = meta && Array.isArray(meta.get("dynamic_tests"))
+      ? (meta.get("dynamic_tests") as PyValue[])
+      : null;
+    if (dynamicTests !== null) out.set("dynamic_tests", dynamicTests);
     const patchFile = meta?.get("positive_patch_file");
     if (typeof patchFile === "string" && patchFile.trim().length > 0) {
       out.set("positive_patch_file", patchFile.trim());
-    } else if (existsSync(join(workspaceDir, "positive.patch")) && staticTests !== null && staticTests.length > 0) {
+    } else if (existsSync(join(workspaceDir, "positive.patch"))) {
       out.set("positive_patch_file", "positive.patch");
     }
     if (downstreamNotes === "无" && meta !== null) {

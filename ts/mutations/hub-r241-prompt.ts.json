@@ -28,8 +28,8 @@
     {
       "name": "V03 TS static_tests 为空不写明",
       "file": "ts/packages/hub/src/prompt.ts",
-      "old": "\"\", ...(pyTruthy(pyGet(positive, \"tests\"))",
-      "new": "\"\", ...(true"
+      "old": "    if (!hasStatic && !hasDynamic) {\n      lines.push(\"- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。\");\n    }",
+      "new": "    if (false) {\n      lines.push(\"- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。\");\n    }"
     }
   ]
 }

@@ -195,7 +195,7 @@ export const OUTPUT_SPECS: Readonly<Record<string, string>> = {
 export const ROLE_EXTRA_OUTPUT: Readonly<Record<string, string>> = {
   planner: "另写入 `draft/external-facts.json`（JSON 数组：`[{\"fact\": \"<计划依赖的仓库外事实>\", \"source\": \"<出处>\", \"verified\": \"<核实的命令与结果；没核实就写“未核实”>\"}]`，没有仓库外事实就写 `[]`）",
   contract: "另写入 `draft/contract.md`（合同 Markdown 全文；若需声明推旧门禁 `gate_compat` 或 `downstream_notes`，可另写 `draft/contract-meta.json`：`{\"gate_compat\": [{\"file\": \"<tests/test_gate_tNNN_baseline.py>\", \"test\": \"<用例名或函数名>\", \"old\": \"<原值>\", \"new\": \"<新值>\"}], \"downstream_notes\": \"…\"}`）",
-  gate: "战前模式另在工作目录根（`src`）写 `positive.patch`（基线上只实现合同写死的片段、让静态用例全过，git diff 格式），并在 `draft/gate-pre.json` 写 `{\"static_tests\": [\"<tests/test_gate_tNNN_baseline.py::…>\"], \"positive_patch_file\": \"positive.patch\"}`（无静态断言时 `static_tests` 写 `[]`、不写补丁）；"
+  gate: "战前模式另在工作目录根（`src`）写 `positive.patch`（基线上静态片段写实、动态函数只返回固定哨兵假值如 `-999` / `\"__STUB__\"`，不抛异常不写完整算法，git diff 格式），并在 `draft/gate-pre.json` 写 `{\"static_tests\": [\"<tests/test_gate_tNNN_baseline.py::…>\"], \"dynamic_tests\": [\"<tests/test_gate_tNNN_baseline.py::…>\"], \"positive_patch_file\": \"positive.patch\"}`（static_tests 与 dynamic_tests 互斥且并集精确覆盖 --collect-only 全量参数化 nodeid；静态非空或基线动态短路时必须交 positive.patch）；"
     + "战后模式另在工作目录根（`src`）写 `mutation-spec.json`（`{\"commands\": [{\"id\": \"W1\", \"argv\": [\"python\", \"-m\", \"pytest\", \"<文件>\", \"-q\"]}], \"mutations\": [{\"name\": \"…\", \"file\": \"<相对路径>\", \"old\": \"<原文片段>\", \"new\": \"<改坏后的片段>\"}]}`），并在 `draft/gate-post.json` 写 `{\"mutation_spec_file\": \"mutation-spec.json\", \"unmutated\": [...], \"candidate_defects\": [...]}`（候选不满足合同时可仅交 `candidate_defects`，写进 `draft/gate-post.json`）。每条变异缺省要被每条 command 抓住（静态检查碰不到的行为改动加 `expect_missed`，等价改写加 `equivalent`）；交差前用 `bash_exec`（`cwd` 设为 `build/` 或 `tmp/`，通过参数引用 `src/` 文件）把每条 command 跑一遍都要退出 0",
   audit: "在 `draft/review.json` 填写 `conclusion`（`\"通过\"` 或 `\"返工\"`）、`return_to`（`\"合同端|门禁端|战后门禁|执行端|规划端\"`，一审只能退回规划端、合同端、门禁端；不是返工写 `\"无\"`）与 `blockers`（逐条列出必须改的问题；不是返工写 `\"无\"`）",
 };
@@ -355,6 +355,7 @@ export const QUIZS_WORKTREE_NOTE: readonly string[] = [
   "- `bash_exec` 只收白名单前缀/参数，没有 shell：管道、重定向、&&、cd、变量都没有，也跑不了 ls、cat、head、grep、rm 这类命令；`cwd` 仅限 `build/` 或 `tmp/`（不可设为 `src/`），可通过参数引用 `src/` 文件。"
     + "看文件用 `fs_read`、`fs_list`、`fs_search`（`fs_search` 支持在 `src/`、`inputs/`、`deps/` 中按正则或字面量检索文本与行号）；改文件用 `fs_write`、`fs_patch`（按阶段规则写入授权的 `src/...` 与 `draft/...`）。",
   "- `bash_exec` 只收这几种：`python -m pytest …`（只认报告类选项，-q、-rfE 都行）、`python -c 代码`、`python 文件.py …`、`node 文件.mjs …`、`bun test …`、`npm view` 与只读 git（status、log、diff、show、rev-parse、ls-files）。",
+  "- 战前门禁可直接复用官方只读探针库 `scripts/hub/gate_probe.py`（`tests/conftest.py` 已自动把当前 worktree 的 `scripts/hub` 注入 `sys.path`）：`from gate_probe import run_capture, run_bun_probe, run_node_test_probe, make_vitest_pipeline`，不再手搓 `bun:test` 字符串替换或 `marker_present()` 提前跳过。",
   "- 自己建的临时文件用 `python -c` 调 os.remove 删掉；不进仓库的探针、脚本交付前都要删。",
   "- 被拒的命令什么也没跑，结果里写明被拒的是哪个参数、这里收什么：照它改。",
 ];

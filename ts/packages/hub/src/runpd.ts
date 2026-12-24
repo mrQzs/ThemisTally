@@ -1,7 +1,7 @@
 // 内核调调度器与门禁测试命令（Step ⑥：已移除 KERNEL_IMPL_PATH、--pyargs-b64 与 Python 调度器入口，直接起 themis / process.execPath）。
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PyCrash, pyPercentD } from "@themis/base/pyfmt";
 import { pyDecodeUtf8Replace } from "@themis/base/pyio";
@@ -13,6 +13,7 @@ import { TOOL_VERSION } from "@themis/dispatcher/prepare";
 import { DECISIONS_KEY_ENV } from "./constants.ts";
 import { workerEnv } from "./delivery.ts";
 import type { Hub } from "./mailbox.ts";
+import { SCRIPTS_DIR } from "./kernel.ts";
 
 declare const THEMIS_COMPILED: boolean | undefined;
 
@@ -60,10 +61,22 @@ export function kernelEnv(): Map<string, string> {
 }
 
 /** 门禁测试的 pytest：工人的环境，另加 PYTHONDONTWRITEBYTECODE（断言改写不留 __pycache__）；传 tempRoot 时隔离 pytest 临时根目录避免 Windows 共享 %TEMP% 权限冲突。 */
-export function kernelPytestEnv(tempRoot?: string): Map<string, string> {
+export function kernelPytestEnv(tempRoot?: string, worktreeRoot?: string): Map<string, string> {
   const env = workerEnv();
   env.set("PYTHONDONTWRITEBYTECODE", "1");
   if (tempRoot) env.set("PYTEST_DEBUG_TEMPROOT", tempRoot);
+  const scriptsHub = join(SCRIPTS_DIR, "hub");
+  let existingPath = "";
+  for (const [key, value] of [...env.entries()]) {
+    if (key.toUpperCase() === "PYTHONPATH") {
+      if (!existingPath && value) existingPath = value;
+      env.delete(key);
+    }
+  }
+  const newPath = existingPath ? `${scriptsHub}${delimiter}${existingPath}` : scriptsHub;
+  env.set("PYTHONPATH", newPath);
+  if (worktreeRoot) env.set("THEMIS_WORKTREE_ROOT", worktreeRoot);
+  env.set("TT_FRONTEND_TESTS", "1");
   return env;
 }
 

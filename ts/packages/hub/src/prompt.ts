@@ -521,7 +521,7 @@ export function turnPrompt(
           : role === "gate"
             ? gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/gate-post.json`（`contract_checks` 模式无需 `tests/test_gate_<t>_whitebox.py` 或 `mutation-spec.json`）"
-              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`positive_patch_file`）与工作目录根 `src/positive.patch`；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
+              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`）与工作目录根 `src/positive.patch`；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
             : role === "audit"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes`）"
               : "  - `draft/report.md`、`draft/state.md`",
@@ -532,6 +532,19 @@ export function turnPrompt(
   if (role === "gate" && gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post") {
     parts.push(GATE_CONTRACT_CHECKS_EXTRA_OUTPUT);
   } else if (Object.hasOwn(ROLE_EXTRA_OUTPUT, role)) parts.push(ROLE_EXTRA_OUTPUT[role] as string);
+  if (role === "gate" && suffix === "3-gate-pre") {
+    parts.push("", "## 探针库用法（scripts/hub/gate_probe.py，conftest.py 已注入 sys.path）", "",
+      "- 可直接 `from gate_probe import run_capture, run_bun_probe, run_node_test_probe, make_vitest_pipeline`",
+      "- Bun 探针：`run_bun_probe(source, cwd=str(TS), timeout=30)` → 返回输出字符串或抛 AssertionError/GateProbeShortCircuitError/GateProbeUsageError",
+      "- Node test 探针：`run_node_test_probe(source, cwd=str(REPO_ROOT), timeout=30)` → 同上",
+      "- Vitest 探针：`pipeline = make_vitest_pipeline(PROBE_SOURCE)` 然后在用例里 `pipeline.assert_case(\"用例标题子串\")`",
+      "- 禁止手搓 `bun:test` 字符串替换，禁止用 `marker_present()` 一类提前跳过",
+      "- `[THEMIS:PROBE_USAGE_ERROR]` 零容忍：空源码、误引 bun:test、选择器 0/多匹配",
+      "- `[THEMIS:SHORT_CIRCUIT]`：缺模块、缺导出、语法错、0 子用例、超时等主体前短路",
+      "- `[THEMIS:BEHAVIORAL_ASSERT_FAIL]` + `__THEMIS_PROBE_RAN__`：进入主体后的真实断言失败",
+      "- 动态用例的哨兵桩只返回固定假值（如 `-999` / `\"__STUB__\"`），不抛异常、不写完整算法",
+      "- 补丁路径必须都在合同 Scope 的 allowed_modified_files 或 allowed_new_files 里，不得碰 forbidden_paths 或 tests/");
+  }
   if (suffix === "1-plan" || suffix === "2-contract") {
     const afterLines = afterTaskSummaries(hub, ts, loadHubTasksSafe(hub));
     if (afterLines.length > 0) parts.push("", "## 前置依赖任务摘要（--after，内核注入）", "", ...afterLines);
@@ -737,10 +750,22 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
   }
   if (archive.length) parts.push("", "## 战后门禁的存档（内核）", "", ...archive);
   const positive = stage === "4-audit-pre" ? pyGet(pyItem(ts, "oracle"), "positive") : null;
-  if (positive instanceof Map) { // 第 241 轮（候选 #126）：一审照正例读静态断言
-    parts.push("", "## 门禁端交的正例（内核在基线上打过补丁、跑过这些静态用例，都过了）", "", ...(pyTruthy(pyGet(positive, "tests"))
-      ? [`- 正例补丁：${inRepo(pyItem(positive, "patch"))}`, "- 静态用例：", ...pyIter(pyItem(positive, "tests")).map((node) => "  - " + BT + pyStrValue(node) + BT)]
-      : ["- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。"]));
+  if (positive instanceof Map) { // 第 241 轮（候选 #126）+ T109 B8：一审照正例读静态断言与动态哨兵桩
+    const hasStatic = pyTruthy(pyGet(positive, "tests"));
+    const hasDynamic = pyTruthy(pyGet(positive, "dynamic_tests"));
+    const lines: string[] = [];
+    if (pyTruthy(pyGet(positive, "patch"))) lines.push(`- 正例/哨兵补丁：${inRepo(pyItem(positive, "patch"))}`);
+    if (hasStatic) {
+      lines.push("- 静态用例（全绿通过）：", ...pyIter(pyItem(positive, "tests")).map((node) => "  - " + BT + pyStrValue(node) + BT));
+    }
+    if (hasDynamic) {
+      if (pyTruthy(pyGet(positive, "dynamic_log"))) lines.push(`- 动态哨兵核验日志：${inRepo(pyItem(positive, "dynamic_log"))}`);
+      lines.push("- 动态用例（哨兵桩下必达真实业务 AssertionError 且必败）：", ...pyIter(pyItem(positive, "dynamic_tests")).map((node) => "  - " + BT + pyStrValue(node) + BT));
+    }
+    if (!hasStatic && !hasDynamic) {
+      lines.push("- 门禁端说这份基准测试里没有静态断言（static_tests 是空的）。");
+    }
+    parts.push("", "## 门禁端交的正例（内核在基线上打过补丁：静态用例全绿、动态哨兵必达真实业务断言）", "", ...lines);
   }
   if (post && pyTruthy(pyGet(gatePost(), "defects"))) {
     parts.push("", "## 门禁端举证的候选缺陷（逐条裁定：成立的写进阻塞项、退回执行端；不成立的——白盒测试误读了合同——退回战后门禁；有缺陷时不能判通过）", "",

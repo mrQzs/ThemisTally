@@ -39,7 +39,8 @@
     "./self-iterate": "./src/self-iterate.ts",
     "./normative": "./src/normative.ts",
     "./triage": "./src/triage.ts",
-    "./tombstone": "./src/tombstone.ts"
+    "./tombstone": "./src/tombstone.ts",
+    "./positive-mounts": "./src/positive-mounts.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

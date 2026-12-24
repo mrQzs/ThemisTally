@@ -1,5 +1,5 @@
 {
-  "description": "门禁端交差（Broker v2 worker run：draft/report.md、draft/state.md + mail_send）：交给协调人的信、report.md 与 state.md 的全文；战前另交静态断言用例与正例补丁；战后另交变异清单文件名、没法变异的文件与候选缺陷。",
+  "description": "门禁端交差（Broker v2 worker run：draft/report.md、draft/state.md + mail_send）：交给协调人的信、report.md 与 state.md 的全文；战前另交 static_tests、dynamic_tests 与正例/哨兵补丁（静态非空或基线动态短路时必交 positive.patch）；战后另交变异清单文件名、没法变异的文件与候选缺陷。",
   "type": "object",
   "additionalProperties": false,
   "required": ["letter", "report", "state"],
@@ -24,10 +24,15 @@
     "state": {"type": "string", "description": "state.md 全文"},
     "static_tests": {
       "type": "array",
-      "description": "第 241 轮，战前：基准测试里静态断言（读源文件找键、正则、文案的那类）用例的 pytest 节点名，写成 tests/test_gate_tNNN_baseline.py::用例名；内核在基线加正例补丁的副本上只跑这些，要全过。没有静态断言写 []",
+      "description": "战前：基准测试里静态断言用例的 pytest 节点名（tests/test_gate_tNNN_baseline.py::用例名）；与 dynamic_tests 互斥且合起来覆盖本文件全部用例。内核在基线加正例补丁的副本上只跑这些，要全过。没有静态断言写 []；静态非空或基线动态短路时必须交 positive.patch",
       "items": {"type": "string", "minLength": 1}
     },
-    "positive_patch_file": {"type": "string", "const": "positive.patch", "description": "第 241 轮，战前：正例补丁写在工作目录根下的这个文件里（git diff 的格式，打在基线上，只实现合同写死的片段）；static_tests 不空时必给"},
+    "dynamic_tests": {
+      "type": "array",
+      "description": "战前：基准测试里动态行为/子探针用例的 pytest 节点名（tests/test_gate_tNNN_baseline.py::用例名）；与 static_tests 互斥且合起来覆盖本文件全部用例。动态用例在基线上必须因模块/文件未建或探针短路失败，打上哨兵桩后必须跑到真实业务值断言并失败",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "positive_patch_file": {"type": "string", "const": "positive.patch", "description": "战前：正例与动态哨兵补丁写在工作目录根下的这个文件里（git diff 格式，打在基线上，静态片段写实、动态函数返回固定哨兵假值）；static_tests 非空或基线动态短路时必给"},
     "mutation_spec_file": {"type": "string", "const": "mutation-spec.json", "description": "战后：变异清单写在工作目录根下的这个文件里"},
     "unmutated": {
       "type": "array",
