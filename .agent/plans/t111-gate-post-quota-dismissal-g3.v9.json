@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "task_id": "t111-gate-post-quota-dismissal-g3",
+  "plan_version": 9,
+  "title": "G3：战后变异动态配额、--deselect 真实杀死矩阵与 7-audit-post 越界缺陷零返工直通",
+  "repository": "ThemisTally",
+  "base_sha": "3917a8bf7c980384b507515bf34a3f80db1f71dc",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/schemas/audit.json",
+      "scripts/hub/worker.md",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/gatepost.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/exec.ts",
+      "ts/mutations/hub-*.ts.json"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/mutation-quota.ts",
+      "ts/packages/hub/test/gate-post-quota-and-dismissal.test.ts",
+      "ts/tests/broker/gate-post-schema.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t111_*.py",
+      "tests/test_gate_t*.py",
+      "tests/conftest.py",
+      "scripts/hub/gate_probe.py",
+      "ts/packages/dispatcher/src/mutate.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/contract.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/surface.ts",
+      "ts/packages/hub/src/positive.ts",
+      "ts/packages/hub/src/accept.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/package.json",
+      "ts/bun.lock",
+      "desktop/**",
+      "dist/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t111_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`computeMutationQuota` 严格按 `[M, max(M+4, min(24, M+4+ceil(L/25)))]` 计算且防死锁不变式成立（M=0 不拒收、M=30 上限 34 >= 30），单文件上限 `max(5, min(12, 3+ceil(fileChangedLines/20)))` 生效，`L` 不计空行/纯注释/删除行，`M=0` 与既有“至少一条变异”协议共存",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "几百条刷屏变异与“配额卡死 `unmutatedProblems`”两个真实痛点不再发生"
+    },
+    {
+      "id": "D02",
+      "text": "`parseCandidatePatchForQuota` 与 `mutationQuotaProblems` 把配额外的新建文件/跨模块接线必测、纯日志噪音拦截、非接线变异的 `candidate.patch` 修改 Hunk（±3 行）作用域、`mutation_meta` 与 `spec.mutations` 的 name 集合一一对应、`category` 虚标、`LITERAL_OR_CONST` 占比全部当场拒收，`candidate.patch` 为空/无 hunk 时降级不误拒",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "战后变异只打本次改动，不再漏测 import 接线"
+    },
+    {
+      "id": "D03",
+      "text": "`equivalent` 硬双锁生效（同文件已有非等价变异则零等价、单文件最多 1 条、全局 `min(2, max(1, floor(N*0.15)))` 且硬上限 2），`DEFENSIVE_UPSTREAM_GUARD` 的 `equivalent_guard_quote` 用 `locateNormalizedSubstring(..., 6)` 反向核实，meta 与 `equivalent` 字段不得矛盾",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "终审不再被成片 `equivalent` 举证拖垮"
+    },
+    {
+      "id": "D04",
+      "text": "`candidate_defects` 双原文反查与历史免疫生效：`normative_quote`（或不足 8 字符时回退 `contract`）在规范合同正文中定位、`dod_id` 存在于合同 DoD、`candidate_quote` 在 `where` 指向的候选文件里定位、`where` 越界与路径不可读被拒、`dismissed_whitebox_tests` 命中被拒、读不到生效合同时 fail-closed；`candidateDefects` 保留三字段兼容并透传三锚点",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "门禁不能再凭自由文本举证越界苛求"
+    },
+    {
+      "id": "D05",
+      "text": "有红灯白盒用例时 `acceptGatePost` 不再跳过变异：grounding 通过后把精确失败 nodeid 传进 `runMutations`，只对 `argv` 含本任务白盒文件的 pytest 命令成对追加 `--deselect <nodeid>`，原始清单先过 `unmutatedProblems`/配额/`--check-anchors`，`whiteboxPassedCount === 0` 时补入 `gateFile(ts, \"baseline\")`、`> 0` 时不补；`deselected_mutations_ok` 只在真实 `mutate` 跑完且 `mutationProblems` 为空时置 true，并归档 `mutate_exec_spec`/`deselect_nodes`；任何失败不写 `gate_post.defects`",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "取证由“争议用例 + 真实变异杀死矩阵”共同支撑，持久 `--deselect` 真实行为按已核实事实处理（含退出码 5）"
+    },
+    {
+      "id": "D06",
+      "text": "`defectRulingProblems` 与 `verifyDelivery` 实现 `defect_rulings` 与 `gate_post.defects` 按 `test` 的多重集合 1:1（数量相同、每个 test 恰一次、顺序无关）、四字段与三枚举、原文依据反查与 `CONFIRMED` 禁 `ABSENT_IN_NORMATIVE_CONTRACT`；`CONFIRMED_CONTRACT_BUG` 存在时禁止判通过；全部 `DISMISSED_*` 且 `deselected_mutations_ok === true` 且 `阻塞项 = 无` 时一次放行（`verifyDelivery` 返回 `[]`，随后真实交付块 `invalidateAfter(\"7-audit-post\")`（空操作）后进入 `afterDelivery`）；未跑矩阵或 `阻塞项` 非“无”不得直接通过；`contract_checks` 模式仍按旧句拒",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "越界缺陷零返工直通且真缺陷绝不放过"
+    },
+    {
+      "id": "D07",
+      "text": "`afterDelivery`/`handlePass` 在基线真实时序（`workerJob` 交付块先 `invalidateAfter(ts, \"7-audit-post\")`——因 `dependents(\"7-audit-post\") === []` 是空操作——再 `afterDelivery`，随后 `saveState`）下完成通过后状态生命周期与免疫记录：通过时在未被清空的 `ts.gate_post` 上就地删 `defects`、置 `ok = true`、写 `dismissed_defects`，并保留 `deselected_mutations_ok`/`mutate_exec_spec`/`deselect_nodes`/`mutation_counts`/`equivalent`/`expect_missed`/`unmutated`/`whitebox_counts` 等真实举证与矩阵结果；`audit_post.verdict = \"通过\"`；`audit_history` 任务级追加；`dismissed_whitebox_tests`（去重）与 `advisory_boundary_notes`（`[<ruling>] <test>：<note>`，去重）无论通过还是返工都追加，且不随任何 `invalidateAfter`（含 `5-exec` 重新交付清空 `gate_post` 的那次）清空；账本记 `audit_post.defects_dismissed` 事件（含 `task` 与 `tests`）；`guard` 放行后 `handlePass` 的结项核验信 `偏离` 栏含 `终审已驳回越界白盒苛求并记为非阻塞备注：` 与备注全文，结项（`finalize`/`tidyFinished`）不改写也不清空上述层、`ts.status = \"done\"` 后举证与矩阵结果仍在；返工时 `audit_history` 阻塞项含 `[CONFIRMED_CONTRACT_BUG] <test>：<note>` 与 `终审已驳回、免改的越界白盒用例（返工时不要照它们改）：<test…>`，且不删 `defects`、不置 `ok = true`",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "站主知情、后续门禁不能重提已驳回用例、返工只修真缺陷，且不要求从已清空状态恢复"
+    },
+    {
+      "id": "D08",
+      "text": "`contract_checks` 战后模式完全豁免：`acceptGatePostContractChecks`、`GATE_CONTRACT_CHECKS_EXTRA_OUTPUT`、该模式的提示词与 `verifyDelivery` 旧句零改动，`contract_checks` 任务不要求 `whitebox.py`/`mutation-spec.json`/`mutation_meta`/`defect_rulings`，`self-iterate.test.ts` 的契约用例保持通过",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "旧主任务与新主任务的 `contract_checks` 战场不被 G3 规则误伤"
+    },
+    {
+      "id": "D09",
+      "text": "`gate.json` 增 `mutation_meta` 与 `candidate_defects` 三可选锚点、`audit.json` 增 `defect_rulings`，两文件仍只用 11 关键字且 `required` 不变；Broker 新增 `gate-post` 分支（允许键白名单、未知键/错类型 fail-closed 归因 `draft/gate-post.json`）并在 `auditor` 分支转发 `defect_rulings`（归因 `draft/review.json`）；Hub 的 `turn.ts` 同步提取 `mutation_meta` 与 `defect_rulings`；`t109`/`t110` 基准钉住的 schema、`worker.md`、`constants.ts`、`turnPrompt`、`draft/gate-pre.json` 归因全部不变",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "新旁路字段真正到达内核且畸形数据在第一道边界被拒"
+    },
+    {
+      "id": "D10",
+      "text": "`scripts/hub/worker.md`、`ROLE_EXTRA_OUTPUT.gate`/`audit`、`OUTPUT_SPECS.audit`、`prompt.ts` 的 `gateParts`/`auditParts` 同步新协议（配额公式、`mutation_meta`、`--deselect`、红绿灯夹具要求、`defect_rulings` 三枚举与 `ABSENT_IN_NORMATIVE_CONTRACT`、零返工结项），删掉 `有缺陷时不能判通过`，保留全部既有令牌（含 `t109` 的探针令牌与 `t110` 的 G2 令牌）",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "后续门禁端与终审端实际按新协议交差"
+    },
+    {
+      "id": "D11",
+      "text": "新增的 hub 与 broker 测试覆盖 D01–D10 的正反例，`bun run typecheck` 与 V02/V03/V04 全部退出 0；`ts/mutations/hub-*.ts.json` 失配锚点按真实新原文同步，`mutation-specs.test.ts`、`schemas.test.ts`、`source-hygiene.test.ts` 全绿",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04"
+      ],
+      "intent": "新协议被真实实现的行为锁住而不是只靠文字描述"
+    },
+    {
+      "id": "D12",
+      "text": "所有改动与新增严格落在 Scope 允许集合内；无依赖/锁文件变化；未修改任何 `tests/test_gate_t*_baseline.py`、`tests/conftest.py`、`mutate.ts`、`schema.ts`、`desktop/**`、`dist/**`、`embedded-assets.ts`；无临时文件或调试产物残留；没有删除、跳过或弱化既有测试",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "候选可安全集成且不越界"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
