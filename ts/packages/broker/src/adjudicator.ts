@@ -4336,7 +4336,11 @@ export class BrokerAdjudicator {
             };
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
             if (err !== null) {
-              if (ctx.manifest.role === 'gate-pre' && readDraft('gate-pre.json') !== null) {
+              if (
+                ctx.manifest.role === 'gate-pre'
+                && readDraft('gate-pre.json') !== null
+                && (err.includes('/static_tests') || err.includes('/dynamic_tests') || err.includes('/positive_patch_file'))
+              ) {
                 return `draft/gate-pre.json: ${err}`;
               }
               return err;

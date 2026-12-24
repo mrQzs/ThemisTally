@@ -471,3 +471,130 @@ def test_make_vitest_pipeline_real_vitest_smoke(monkeypatch):
     if probe_dir.is_dir():
         leftovers += [p.name for p in probe_dir.iterdir() if p.name.startswith("__themis_gate_probe_")]
     assert leftovers == []
+
+
+def test_run_capture_cleans_temp_file_on_spawn_error(tmp_path, monkeypatch):
+    """B1：Popen 抛 FileNotFoundError 时必须清理已创建的磁盘输出临时文件，不泄漏。"""
+    temp_dir = tmp_path / "probe_tmp"
+    temp_dir.mkdir()
+    orig_mkstemp = gate_probe.tempfile.mkstemp
+
+    def scoped_mkstemp(*args, **kwargs):
+        kwargs.setdefault("dir", str(temp_dir))
+        return orig_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(gate_probe.tempfile, "mkstemp", scoped_mkstemp)
+    with pytest.raises(OSError):
+        gate_probe.run_capture(["__definitely_missing_binary_xyz_t109__"], str(REPO_ROOT), 5)
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_bun_probe_handles_regex_literals_before_imports():
+    """B2：正则字面量含反引号或 /* 时不得吞掉后续 import / bun:test 检测。"""
+    with pytest.raises(gate_probe.GateProbeUsageError) as exc_bt:
+        gate_probe.run_bun_probe('const re = /`/;\nimport { test } from "bun:test";\n', cwd=str(TS_DIR), timeout=15)
+    assert gate_probe.TAG_USAGE_ERROR in str(exc_bt.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_cmt:
+        gate_probe.run_bun_probe(
+            'const re = /\\/*foo/;\nimport { missing } from "./__themis_regex_missing__.ts";\n',
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_cmt.value)
+
+    ok_out = gate_probe.run_bun_probe(
+        'import assert from "node:assert/strict";\n'
+        'const r1 = /[\'"`/{}]/;\n'
+        'const n = 10 / 2;\n'
+        'assert.equal(r1.test("`") && n === 5, true);\n',
+        cwd=str(TS_DIR),
+        timeout=15,
+    )
+    assert gate_probe.PROBE_ENVELOPE_RAN in ok_out
+
+
+def test_node_probe_rejects_skip_todo_and_many_failures_hiding_non_assert():
+    """B2：Node test 探针拒收 skip/todo 子用例，且 >20 条断言失败后的非断言错误不会被截断掩盖。"""
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_skip:
+        gate_probe.run_node_test_probe(
+            'const test = require("node:test"); test("s", { skip: true }, () => { throw new Error("never"); });',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_skip.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_tskip:
+        gate_probe.run_node_test_probe(
+            'const test = require("node:test"); test("s", (t) => { t.skip("nope"); });',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_tskip.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_todo:
+        gate_probe.run_node_test_probe(
+            'const test = require("node:test"); test("t", { todo: true }, () => {});',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_todo.value)
+
+    # skip: false executes normally and passes
+    ok_out = gate_probe.run_node_test_probe(
+        'const test = require("node:test"); const assert = require("node:assert/strict");\n'
+        'test("runs", { skip: false }, () => assert.strictEqual(1, 1));',
+        cwd=str(REPO_ROOT),
+        timeout=15,
+    )
+    assert gate_probe.PROBE_ENVELOPE_RAN in ok_out
+
+    # 22 AssertionErrors followed by 1 non-assertion error must still classify as ShortCircuit
+    many_src = (
+        'const test = require("node:test"); const assert = require("node:assert/strict");\n'
+        'for (let i = 0; i < 22; i++) test("a" + i, () => assert.strictEqual(i, -1));\n'
+        'test("late_missing", () => require("./__missing_after_22__"));\n'
+    )
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_many:
+        gate_probe.run_node_test_probe(many_src, cwd=str(REPO_ROOT), timeout=20)
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_many.value)
+
+
+def test_vitest_report_rejects_timeout_and_unhandled_suite_failure():
+    """B3：Vitest 用例级超时与全绿但 success=false（teardown/未捕获异常）均判短路。"""
+    timeout_report = gate_probe.VitestPipelineReport(
+        json_data={
+            "numTotalTests": 1,
+            "testResults": [
+                {
+                    "status": "failed",
+                    "message": "",
+                    "assertionResults": [
+                        {"fullName": "suite slow case", "status": "failed", "failureMessages": ["Error: Test timed out in 5000ms."]},
+                    ],
+                }
+            ],
+        }
+    )
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as e_to:
+        timeout_report.assert_case("slow case")
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(e_to.value)
+
+    teardown_fail_report = gate_probe.VitestPipelineReport(
+        json_data={
+            "success": False,
+            "numTotalTests": 1,
+            "testResults": [
+                {
+                    "status": "passed",
+                    "message": "",
+                    "assertionResults": [
+                        {"fullName": "suite ok case", "status": "passed", "failureMessages": []},
+                    ],
+                }
+            ],
+        }
+    )
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as e_td:
+        teardown_fail_report.assert_case("ok case")
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(e_td.value)

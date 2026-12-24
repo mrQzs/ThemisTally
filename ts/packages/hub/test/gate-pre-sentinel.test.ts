@@ -757,6 +757,107 @@ describe("B7 acceptGatePre sentinel double-verification and rollback", () => {
     expect(bad.problems.length).toBe(1);
     expect(bad.problems[0]).toContain("互斥");
   });
+
+  test("hardened parsePatchPaths blocks -p1 prefix bypass, symlink retargeting, binary smuggling, and preserves spaces/rename paths", () => {
+    // -p1 prefix-stripping bypass (`+++ ts/tests/evil.py` would write `tests/evil.py` under `git apply`)
+    const bypass = [
+      "--- /dev/null",
+      "+++ ts/tests/evil.py",
+      "@@ -0,0 +1 @@",
+      "+bad",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(bypass).error).not.toBeNull();
+
+    // Existing symlink retargeting (`index <oid>..<oid> 120000`)
+    const retarget = [
+      "diff --git a/pkg/link b/pkg/link",
+      "index 1111111..2222222 120000",
+      "--- a/pkg/link",
+      "+++ b/pkg/link",
+      "@@ -1 +1 @@",
+      "-old",
+      "+/etc/passwd",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(retarget).error).toContain("120000");
+
+    // Filenames with spaces in unquoted diff --git
+    const withSpaces = [
+      "diff --git a/docs/my dir/spec file.md b/docs/my dir/spec file.md",
+      "--- a/docs/my dir/spec file.md",
+      "+++ b/docs/my dir/spec file.md",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(withSpaces)).toEqual({ paths: ["docs/my dir/spec file.md"], error: null });
+
+    // rename from / rename to must NOT strip a real leading `a/` or `b/` directory segment
+    const renameInADir = [
+      "diff --git a/a/foo.ts b/b/bar.ts",
+      "similarity index 100%",
+      "rename from a/foo.ts",
+      "rename to b/bar.ts",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(renameInADir)).toEqual({ paths: ["a/foo.ts", "b/bar.ts"], error: null });
+
+    // GIT binary patch must NOT allow hiding a subsequent `+++ b/tests/evil.py`
+    const binSmuggle = [
+      "diff --git a/pkg/ok.bin b/pkg/ok.bin",
+      "GIT binary patch",
+      "literal 2",
+      "JcmZQz0000300001",
+      "",
+      "--- /dev/null",
+      "+++ b/tests/evil.py",
+      "@@ -0,0 +1 @@",
+      "+bad",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(binSmuggle)).toEqual({ paths: ["pkg/ok.bin", "tests/evil.py"], error: null });
+  });
+
+  test("multiline AssertionError continuation lines quoting TypeError or GateProbeUsageError are not misclassified", () => {
+    const dynTmp = makeTempDir("t109-multiline-assert-");
+    const logFile = join(dynTmp, "multiline.log");
+    const multilineLog = [
+      "================================== FAILURES ===================================",
+      "_______________________________ test_dyn_multi ________________________________",
+      "    def test_dyn_multi():",
+      ">       run_bun_probe(SRC)",
+      "E       AssertionError: [THEMIS:BEHAVIORAL_ASSERT_FAIL] __THEMIS_PROBE_RAN__",
+      "E       TypeError: stderr diagnostic line inside behavioral assertion message",
+      "E       GateProbeUsageError: quoted expected error class name in assertion diff",
+      "=========================== short test summary info ===========================",
+      "FAILED tests/test_gate_t999_baseline.py::test_dyn_multi - AssertionError: [THEMIS:BEHAVIORAL_ASSERT_FAIL] __THEMIS_PROBE_RAN__",
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+    writeFileSync(logFile, multilineLog, "utf8");
+
+    expect(detectBaselineUsageError(multilineLog)).toBeNull();
+    expect(detectBaselineShortCircuits(multilineLog, ["tests/test_gate_t999_baseline.py::test_dyn_multi"]).shortCircuited).toBe(false);
+    expect(dynamicPositiveProblems({ exit_code: 1, timed_out: false }, logFile, dynTmp)).toEqual([]);
+  });
+
+  test("mountReadonlyNodeModules ignores malformed @themis/.. package names safely", () => {
+    const root = makeTempDir("t109-mount-dotdot-");
+    const main = join(root, "main");
+    const scratch = join(root, "scratch");
+    mkdirSync(join(main, "ts", "node_modules", "@themis"), { recursive: true });
+    mkdirSync(join(scratch, "ts", "packages", "evil"), { recursive: true });
+    writeFileSync(join(scratch, "ts", "packages", "evil", "package.json"), JSON.stringify({ name: "@themis/.." }), "utf8");
+
+    const handle = mountReadonlyNodeModules(main, scratch);
+    try {
+      expect(existsSync(join(scratch, "ts", "node_modules", "@themis"))).toBe(true);
+    } finally {
+      handle.detachAll();
+    }
+    expect(existsSync(join(scratch, "ts", "node_modules"))).toBe(false);
+  });
 });
 
 describe("B8 prompt wiring for gate-pre and audit-pre", () => {

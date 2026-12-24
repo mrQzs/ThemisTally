@@ -25,7 +25,7 @@ afterEach(() => {
   }
 });
 
-async function runGatePreMailSend(gatePreJsonContent: string | null) {
+async function runGatePreMailSend(gatePreJsonContent: string | null, summary = "gate pre delivered") {
   const dir = mkdtempSync(join(tmpdir(), "themis-broker-gatepre-"));
   cleanupDirs.push(dir);
   const srcDir = join(dir, "src");
@@ -166,7 +166,7 @@ async function runGatePreMailSend(gatePreJsonContent: string | null) {
           to: "womovie-c8",
           kind: "DELIVERY",
           disposition: "DELIVERED",
-          summary: "gate pre delivered",
+          summary,
           verification: "pytest ok",
           deviation: "无",
           decision_needed: "无",
@@ -232,5 +232,17 @@ describe("BrokerAdjudicator gate-pre draft/gate-pre.json schema validation", () 
     const envelope = (mailRes as { result: V2ToolResultEnvelope }).result;
     expect(envelope.ok).toBe(true);
     expect(attemptStatus).toBe("FINALIZED");
+  });
+
+  test("does not attribute unrelated letter schema failures to draft/gate-pre.json when gate-pre.json is valid", async () => {
+    const { mailRes, attemptStatus } = await runGatePreMailSend(
+      JSON.stringify({ static_tests: [], dynamic_tests: ["tests/test_gate_t109_baseline.py::test_d"] }),
+      "",
+    );
+    expect("result" in mailRes).toBe(true);
+    const envelope = (mailRes as { result: V2ToolResultEnvelope }).result;
+    expect(envelope.ok).toBe(false);
+    expect(envelope.error?.message ?? "").not.toContain("draft/gate-pre.json");
+    expect(attemptStatus).toBe("RUNNING");
   });
 });

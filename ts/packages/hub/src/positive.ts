@@ -61,7 +61,8 @@ const SHORT_CIRCUIT_EXC_PREFIX_RE = /^(?:[\w.]+\.)?GateProbeShortCircuitError(?:
 const NON_ASSERT_EXC_PREFIX_RE = new RegExp(`^(?:[\\w.]+\\.)?(?:${NON_ASSERT_EXC_NAMES.join("|")})(?:\\b|:|$)`, "u");
 const FILE_EXISTENCE_ASSERT_RE = /(?:不存在|is_file\s*\(\s*\)|exists\s*\(\s*\)|not found)/iu;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
-const SYMLINK_MODE_RE = /^(?:new file mode|new mode)\s+120000\b/u;
+const SYMLINK_MODE_RE = /^(?:(?:new file mode|new mode)\s+120000\b|index\s+[0-9a-f]+\.\.[0-9a-f]+\s+120000\b)/u;
+const BINARY_PATCH_DATA_RE = /^(?:(?:literal|delta)\s+\d+|[A-Za-z][0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]*)$/u;
 
 function hasBehavioralEnvelope(text: string): boolean {
   return text.includes(BEHAVIORAL_FAIL_TAG) || text.includes(PROBE_RAN_TAG);
@@ -321,14 +322,21 @@ export function detectBaselineUsageError(logText: string): string | null {
       return codePoints(pyStrip(entry.raw)).slice(0, POSITIVE_LINE_CHARS).join("");
     }
   }
+  let inAssertionBlock = false;
   for (const rawLine of pySplitlines(logText)) {
     const trimmed = pyStrip(rawLine);
+    if (/^_+\s+(.+?)\s+_+$/u.test(trimmed) || SUMMARY_INFO_RE.test(rawLine) || PYTEST_SUMMARY_RE.test(rawLine)) {
+      inAssertionBlock = false;
+      continue;
+    }
     if (trimmed.startsWith("E ") || trimmed.startsWith("E\t")) {
       const body = pyStrip(trimmed.slice(1));
-      if (USAGE_EXC_PREFIX_RE.test(body)) {
-        return codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("");
+      if (inAssertionBlock) continue;
+      if (ASSERTION_EXC_PREFIX_RE.test(body)) {
+        inAssertionBlock = true;
+        continue;
       }
-      if (!ASSERTION_EXC_PREFIX_RE.test(body) && body.includes(USAGE_ERROR_TAG)) {
+      if (USAGE_EXC_PREFIX_RE.test(body) || body.includes(USAGE_ERROR_TAG)) {
         return codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("");
       }
       continue;
@@ -455,11 +463,13 @@ function scanFailureBlocksForShortCircuit(
     }
     if (!trimmed.startsWith("E ") && !trimmed.startsWith("E\t")) continue;
     const body = pyStrip(trimmed.slice(1));
-    if (SHORT_CIRCUIT_EXC_PREFIX_RE.test(body) || NON_ASSERT_EXC_PREFIX_RE.test(body)) {
-      return { shortCircuited: true, excerpt: `${currentName}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}`, sawHeading };
-    }
-    if (!ASSERTION_EXC_PREFIX_RE.test(body) && body.includes(SHORT_CIRCUIT_TAG)) {
-      return { shortCircuited: true, excerpt: `${currentName}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}`, sawHeading };
+    if (!sawAssertionError) {
+      if (SHORT_CIRCUIT_EXC_PREFIX_RE.test(body) || NON_ASSERT_EXC_PREFIX_RE.test(body)) {
+        return { shortCircuited: true, excerpt: `${currentName}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}`, sawHeading };
+      }
+      if (!ASSERTION_EXC_PREFIX_RE.test(body) && body.includes(SHORT_CIRCUIT_TAG)) {
+        return { shortCircuited: true, excerpt: `${currentName}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}`, sawHeading };
+      }
     }
     if (ASSERTION_EXC_PREFIX_RE.test(body)) {
       sawAssertionError = true;
@@ -536,13 +546,16 @@ function unquoteDiffPath(raw: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
-function normalizeDiffPath(raw: string): string | null {
+function normalizeDiffPath(raw: string, requireABPrefix: boolean): string | null {
   let cleaned = pyStrip(raw);
   const tabIdx = cleaned.indexOf("\t");
   if (tabIdx >= 0) cleaned = cleaned.slice(0, tabIdx);
   cleaned = unquoteDiffPath(cleaned);
-  if (cleaned === "/dev/null") return null;
-  if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) cleaned = cleaned.slice(2);
+  if (requireABPrefix) {
+    if (cleaned === "/dev/null") return null;
+    if (!(cleaned.startsWith("a/") || cleaned.startsWith("b/"))) return "";
+    cleaned = cleaned.slice(2);
+  }
   cleaned = pyStrip(cleaned);
   if (!cleaned) return "";
   if (cleaned.includes(BS) || cleaned.startsWith("/") || /^[A-Za-z]:/u.test(cleaned)) return "";
@@ -551,13 +564,37 @@ function normalizeDiffPath(raw: string): string | null {
   return cleaned;
 }
 
+function parseDiffGitHeader(rawLine: string): [string, string] | null {
+  const m = /^diff --git ("(?:\\.|[^"\\])+"|\S+) ("(?:\\.|[^"\\])+"|\S+)$/u.exec(rawLine);
+  if (m) return [m[1] as string, m[2] as string];
+  const rest = rawLine.slice("diff --git ".length);
+  if (!rest.startsWith("a/")) return null;
+  const splits: [string, string][] = [];
+  let searchFrom = 2;
+  while (true) {
+    const idx = rest.indexOf(" b/", searchFrom);
+    if (idx < 0) break;
+    const left = rest.slice(0, idx);
+    const right = rest.slice(idx + 1);
+    if (left.slice(2) === right.slice(2)) return [left, right];
+    splits.push([left, right]);
+    searchFrom = idx + 3;
+  }
+  return splits.length === 1 ? (splits[0] as [string, string]) : null;
+}
+
 /** 解析 git unified diff 中全部新增/修改/删除的目标仓库相对 POSIX 路径（按 hunk 行计数跳过正文，防止正文中 `--- ` / `+++ ` 被误判为文件头）。 */
 export function parsePatchPaths(patchText: string): { readonly paths: string[]; readonly error: string | null } {
   const paths = new Set<string>();
   let sawHeader = false;
   let oldRem = 0;
   let newRem = 0;
+  let inBinaryPatch = false;
   for (const rawLine of pySplitlines(patchText)) {
+    if (inBinaryPatch) {
+      if (rawLine === "" || BINARY_PATCH_DATA_RE.test(rawLine)) continue;
+      inBinaryPatch = false;
+    }
     if (oldRem > 0 || newRem > 0) {
       if (rawLine === "" || rawLine.startsWith(" ")) {
         oldRem = Math.max(0, oldRem - 1);
@@ -578,6 +615,10 @@ export function parsePatchPaths(patchText: string): { readonly paths: string[]; 
       oldRem = 0;
       newRem = 0;
     }
+    if (rawLine === "GIT binary patch") {
+      inBinaryPatch = true;
+      continue;
+    }
     const hunk = HUNK_HEADER_RE.exec(rawLine);
     if (hunk) {
       oldRem = hunk[2] !== undefined ? Number(hunk[2]) : 1;
@@ -585,22 +626,22 @@ export function parsePatchPaths(patchText: string): { readonly paths: string[]; 
       continue;
     }
     if (SYMLINK_MODE_RE.test(rawLine)) {
-      return { paths: [], error: `positive.patch 禁止创建符号链接（mode 120000）：${rawLine.slice(0, 120)}` };
+      return { paths: [], error: `positive.patch 禁止创建或修改符号链接（mode 120000）：${rawLine.slice(0, 120)}` };
     }
     if (rawLine.startsWith("diff --git ")) {
       sawHeader = true;
-      const m = /^diff --git ("(?:\\.|[^"\\])+"|\S+) ("(?:\\.|[^"\\])+"|\S+)$/u.exec(rawLine);
-      if (!m) return { paths: [], error: `positive.patch 含无法解析的 diff 头：${rawLine.slice(0, 120)}` };
-      for (const side of [m[1] as string, m[2] as string]) {
-        const norm = normalizeDiffPath(side);
-        if (norm === "") return { paths: [], error: `positive.patch 含非法路径（禁止绝对路径、盘符、.. 或反斜杠）：${side}` };
+      const sides = parseDiffGitHeader(rawLine);
+      if (!sides) return { paths: [], error: `positive.patch 含无法解析的 diff 头：${rawLine.slice(0, 120)}` };
+      for (const side of sides) {
+        const norm = normalizeDiffPath(side, true);
+        if (norm === "") return { paths: [], error: `positive.patch 含非法路径（须带 a/ 或 b/ 前缀，禁止绝对路径、盘符、.. 或反斜杠）：${side}` };
         if (norm !== null) paths.add(norm);
       }
     } else if (rawLine.startsWith("--- ") || rawLine.startsWith("+++ ")) {
       sawHeader = true;
       const side = rawLine.slice(4);
-      const norm = normalizeDiffPath(side);
-      if (norm === "") return { paths: [], error: `positive.patch 含非法路径头：${rawLine.slice(0, 120)}` };
+      const norm = normalizeDiffPath(side, true);
+      if (norm === "") return { paths: [], error: `positive.patch 含非法路径头（须带 a/ 或 b/ 前缀）：${rawLine.slice(0, 120)}` };
       if (norm !== null) paths.add(norm);
     } else if (
       rawLine.startsWith("rename from ")
@@ -614,7 +655,7 @@ export function parsePatchPaths(patchText: string): { readonly paths: string[]; 
         : rawLine.startsWith("rename to ") || rawLine.startsWith("copy from ")
           ? rawLine.slice(10)
           : rawLine.slice(8);
-      const norm = normalizeDiffPath(side);
+      const norm = normalizeDiffPath(side, false);
       if (norm === "") return { paths: [], error: `positive.patch 含非法重命名/复制路径：${rawLine.slice(0, 120)}` };
       if (norm !== null) paths.add(norm);
     }
@@ -753,7 +794,15 @@ async function withScratch<T>(hub: Hub, commit: string, deps: PositiveDeps, fn: 
   await addWorktree(hub, path, commit);
   let detachFailed = false;
   try {
-    const mounts = mountReadonlyNodeModules(hub.repo, path);
+    let mounts: ReturnType<typeof mountReadonlyNodeModules>;
+    try {
+      mounts = mountReadonlyNodeModules(hub.repo, path);
+    } catch (error) {
+      if (error instanceof Error && (error as Error & { mountRollbackIncomplete?: boolean }).mountRollbackIncomplete) {
+        detachFailed = true;
+      }
+      throw error;
+    }
     try {
       return await fn(path);
     } finally {

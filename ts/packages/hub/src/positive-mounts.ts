@@ -90,15 +90,17 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
     createdLinks.push(linkPath);
   }
 
-  function rollbackOnMountError(): void {
+  function rollbackOnMountError(): boolean {
+    let allLinksRemoved = true;
     while (createdLinks.length > 0) {
       const linkPath = createdLinks.pop();
       if (linkPath === undefined) continue;
       try {
         if (isSymlink(linkPath)) safeRemoveLink(linkPath);
       } catch {
-        // best-effort rollback for partially mounted links
+        // best-effort rollback; checked immediately below
       }
+      if (pathPresent(linkPath)) allLinksRemoved = false;
     }
     while (createdRealDirs.length > 0) {
       const dirPath = createdRealDirs.pop();
@@ -109,6 +111,7 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
         // best-effort rollback for empty shell dirs
       }
     }
+    return allLinksRemoved;
   }
 
   try {
@@ -154,7 +157,7 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
           const pkgName = readPackageName(fullPkg);
           if (!pkgName || !pkgName.startsWith("@themis/")) continue;
           const shortName = pkgName.slice("@themis/".length);
-          if (!shortName || shortName.includes("/") || shortName.includes("\\")) continue;
+          if (!shortName || shortName === "." || shortName === ".." || shortName.includes("/") || shortName.includes("\\")) continue;
           workspaceLinks.push([fullPkg, shortName]);
         }
       }
@@ -168,7 +171,14 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
       }
     }
   } catch (error) {
-    rollbackOnMountError();
+    const rollbackClean = rollbackOnMountError();
+    if (!rollbackClean) {
+      const wrapped = new Error(
+        `mountReadonlyNodeModules failed and rollback left active links in ${scratchRoot}; refusing worktree cleanup: ${error instanceof Error ? error.message : String(error)}`,
+      ) as Error & { mountRollbackIncomplete?: boolean };
+      wrapped.mountRollbackIncomplete = true;
+      throw wrapped;
+    }
     throw error;
   }
 

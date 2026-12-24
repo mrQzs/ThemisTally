@@ -47,106 +47,73 @@ def run_capture(argv, cwd, timeout, env=None):
     tmp_fd, tmp_path = tempfile.mkstemp(prefix="themis-probe-")
     start = time.monotonic()
     timed_out = False
+    fd_closed = False
     try:
-        kwargs: dict[str, Any] = dict(
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=tmp_fd,
-            stderr=subprocess.STDOUT,
-            env=dict(os.environ) if env is None else dict(env),
-        )
-        if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        proc = subprocess.Popen(argv, **kwargs)
         try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+            kwargs: dict[str, Any] = dict(
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=tmp_fd,
+                stderr=subprocess.STDOUT,
+                env=dict(os.environ) if env is None else dict(env),
+            )
             if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                    capture_output=True,
-                )
-            else:
-                proc.kill()
+                kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            proc = subprocess.Popen(argv, **kwargs)
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        capture_output=True,
+                    )
+                else:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    pass
+            returncode = None if timed_out else proc.returncode
+        finally:
+            try:
+                os.close(tmp_fd)
             except Exception:
                 pass
-        returncode = None if timed_out else proc.returncode
-    finally:
-        try:
-            os.close(tmp_fd)
-        except Exception:
-            pass
-    elapsed = time.monotonic() - start
-    try:
+            fd_closed = True
+        elapsed = time.monotonic() - start
         with open(tmp_path, "rb") as fh:
             raw = fh.read()
+        output = raw.decode("utf-8", errors="replace")
+        return (returncode, timed_out, output, elapsed)
     finally:
+        if not fd_closed:
+            try:
+                os.close(tmp_fd)
+            except Exception:
+                pass
         try:
             os.unlink(tmp_path)
         except Exception:
             pass
-    output = raw.decode("utf-8", errors="replace")
-    return (returncode, timed_out, output, elapsed)
-
-
-def _run_split_files(argv, cwd, timeout, env=None):
-    """私有分流执行器：stdout 与 stderr 分别落盘，返回 ``(returncode, timed_out, stdout, stderr, elapsed)``。"""
-    out_fd, out_path = tempfile.mkstemp(prefix="themis-probe-out-")
-    err_fd, err_path = tempfile.mkstemp(prefix="themis-probe-err-")
-    start = time.monotonic()
-    timed_out = False
-    try:
-        kwargs: dict[str, Any] = dict(
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=out_fd,
-            stderr=err_fd,
-            env=dict(os.environ) if env is None else dict(env),
-        )
-        if os.name == "nt":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        proc = subprocess.Popen(argv, **kwargs)
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                    capture_output=True,
-                )
-            else:
-                proc.kill()
-            try:
-                proc.wait(timeout=10)
-            except Exception:
-                pass
-        returncode = None if timed_out else proc.returncode
-    finally:
-        for fd in (out_fd, err_fd):
-            try:
-                os.close(fd)
-            except Exception:
-                pass
-    elapsed = time.monotonic() - start
-    try:
-        stdout_text = Path(out_path).read_bytes().decode("utf-8", errors="replace")
-        stderr_text = Path(err_path).read_bytes().decode("utf-8", errors="replace")
-    finally:
-        for path in (out_path, err_path):
-            try:
-                os.unlink(path)
-            except Exception:
-                pass
-    return (returncode, timed_out, stdout_text, stderr_text, elapsed)
 
 
 # ---------------------------------------------------------------------------
 # _find_worktree_root（严禁从 gate_probe.__file__ 反推被测 worktree）
 # ---------------------------------------------------------------------------
+
+def _git_root_from_dir(directory: Path) -> Optional[Path]:
+    cur = directory
+    while True:
+        if (cur / ".git").exists():
+            return cur
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
 
 def _worktree_root_from_file(filename: Optional[str]) -> Optional[Path]:
     if not filename or filename.startswith("<"):
@@ -157,15 +124,7 @@ def _worktree_root_from_file(filename: Optional[str]) -> Optional[Path]:
         return None
     if resolved == _SELF_FILE:
         return None
-    directory = resolved.parent
-    while True:
-        if (directory / ".git").exists():
-            return directory
-        parent = directory.parent
-        if parent == directory:
-            break
-        directory = parent
-    return None
+    return _git_root_from_dir(resolved.parent)
 
 
 def _find_worktree_root(stack_depth: int = 0) -> Path:
@@ -306,15 +265,50 @@ def _extract_clause_bindings(clause: str) -> list[str]:
     return seen
 
 
+_REGEX_PREV_TOKENS = frozenset({
+    "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
+    "+", "-", "*", "%", "<", ">", "/", "${", "=>",
+    "return", "case", "throw", "typeof", "void", "in", "of", "new",
+    "delete", "yield", "await", "else", "do",
+})
+
+
+def _read_js_regex(source: str, pos: int) -> Optional[int]:
+    """尝试从 ``pos``（必须是 ``/``）读取单行 JS 正则字面量及标志，返回结束位置；不合法返回 ``None``。"""
+    n = len(source)
+    if pos >= n or source[pos] != "/":
+        return None
+    i = pos + 1
+    in_class = False
+    while i < n:
+        ch = source[i]
+        if ch in ("\r", "\n"):
+            return None
+        if ch == "\\" and i + 1 < n and source[i + 1] not in ("\r", "\n"):
+            i += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            i += 1
+            while i < n and source[i].isalpha():
+                i += 1
+            return i
+        i += 1
+    return None
+
+
 def _scan_js_imports(source: str) -> tuple[list[str], bool]:
-    """词法级扫描 JS/TS 源码：跳过注释/字符串/模板字面量，提取顶层值导入本地标识符并检测 bun:test 导入。"""
+    """词法级扫描 JS/TS 源码：跳过注释/字符串/模板字面量/正则字面量，提取顶层值导入本地标识符并检测 bun:test 导入。"""
     seen: list[str] = []
     uses_bun_test = False
     n = len(source)
     i = 0
     brace_depth = 0
     template_stack: list[int] = []
-    prev_non_ws = ""
+    prev_token = ""
 
     def advance_template(pos: int) -> int:
         while pos < n:
@@ -343,23 +337,31 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
             end = source.find("*/", i + 2)
             i = n if end < 0 else end + 2
             continue
+        if ch == "/" and prev_token in _REGEX_PREV_TOKENS:
+            reg_end = _read_js_regex(source, i)
+            if reg_end is not None:
+                i = reg_end
+                prev_token = "REGEX"
+                continue
         if ch in ("'", '"'):
             _val, nxt = _read_js_string(source, i)
             i = nxt if nxt > i else i + 1
-            prev_non_ws = ch
+            prev_token = "STR"
             continue
         if ch == "`":
             template_stack.append(brace_depth)
             nxt = advance_template(i + 1)
             if nxt <= n and nxt >= 2 and source[nxt - 2:nxt] == "${":
                 brace_depth += 1
+                prev_token = "${"
+            else:
+                prev_token = "TPL"
             i = nxt
-            prev_non_ws = "`"
             continue
         if ch == "{":
             brace_depth += 1
             i += 1
-            prev_non_ws = "{"
+            prev_token = "{"
             continue
         if ch == "}":
             if brace_depth > 0:
@@ -369,19 +371,27 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
                 nxt = advance_template(i)
                 if nxt <= n and nxt >= 2 and source[nxt - 2:nxt] == "${":
                     brace_depth += 1
+                    prev_token = "${"
+                else:
+                    prev_token = "TPL"
                 i = nxt
-            prev_non_ws = "}"
+            else:
+                prev_token = "}"
+            continue
+        if ch == "=" and i + 1 < n and source[i + 1] == ">":
+            i += 2
+            prev_token = "=>"
             continue
         if ch in _IDENT_START:
             word, end_pos = _read_ident(source, i)
-            if word == "require" and prev_non_ws != ".":
+            if word == "require" and prev_token != ".":
                 p = _skip_ws_and_comments(source, end_pos)
                 if p < n and source[p] == "(":
                     p2 = _skip_ws_and_comments(source, p + 1)
                     spec, _p3 = _read_js_string(source, p2)
                     if spec == "bun:test":
                         uses_bun_test = True
-            elif word == "import" and prev_non_ws != ".":
+            elif word == "import" and prev_token != ".":
                 p = _skip_ws_and_comments(source, end_pos)
                 if p < n and source[p] == "(":
                     p2 = _skip_ws_and_comments(source, p + 1)
@@ -393,7 +403,7 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
                     if spec == "bun:test":
                         uses_bun_test = True
                     i = p2
-                    prev_non_ws = ";"
+                    prev_token = ";"
                     continue
                 elif brace_depth == 0 and p < n and source[p] != ".":
                     # Top-level static import statement (possibly multi-line)
@@ -461,13 +471,13 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
                                 if ident not in seen:
                                     seen.append(ident)
                         i = stmt_end
-                        prev_non_ws = ";"
+                        prev_token = ";"
                         continue
             i = end_pos
-            prev_non_ws = word[-1]
+            prev_token = word
             continue
         i += 1
-        prev_non_ws = ch
+        prev_token = ch
     return seen, uses_bun_test
 
 
@@ -586,16 +596,23 @@ _NODE_REPORTER_CODE = (
     "let realTotal = 0;\n"
     "let realPass = 0;\n"
     "let realFail = 0;\n"
+    "let realSkip = 0;\n"
+    "let nonAssertFailCount = 0;\n"
     "const failures = [];\n"
     "function emit() {\n"
-    "  const payload = { realTotal, realPass, realFail, failures: failures.slice(0, 20) };\n"
-    '  try { writeSync(1, "__THEMIS_NODE_SUMMARY__" + JSON.stringify(payload) + "\\n"); } catch {}\n'
+    "  const payload = { realTotal, realPass, realFail, realSkip, nonAssertFailCount, failures: failures.slice(0, 20) };\n"
+    '  try { writeSync(1, "\\n__THEMIS_NODE_SUMMARY__" + JSON.stringify(payload) + "\\n"); } catch {}\n'
     "}\n"
     "export default async function* reporter(source) {\n"
     "  for await (const event of source) {\n"
     '    if (event.type === "test:pass" || event.type === "test:fail") {\n'
     "      const data = event.data;\n"
     "      if (data && data.name !== data.file) {\n"
+    "        if (Boolean(data.skip) || Boolean(data.todo)) {\n"
+    "          realSkip += 1;\n"
+    "          emit();\n"
+    "          continue;\n"
+    "        }\n"
     '        if (event.type === "test:pass") {\n'
     "          realTotal += 1;\n"
     "          realPass += 1;\n"
@@ -608,10 +625,15 @@ _NODE_REPORTER_CODE = (
     "          realTotal += 1;\n"
     "          realFail += 1;\n"
     '          const inner = err && err.cause && typeof err.cause === "object" ? err.cause : err;\n'
+    '          const causeName = inner && inner.name ? String(inner.name) : "";\n'
+    '          const causeCode = inner && inner.code ? String(inner.code) : "";\n'
+    '          if (causeName !== "AssertionError" && causeCode !== "ERR_ASSERTION") {\n'
+    "            nonAssertFailCount += 1;\n"
+    "          }\n"
     "          failures.push({\n"
     '            name: data.name || "",\n'
-    '            causeName: inner && inner.name ? String(inner.name) : "",\n'
-    '            causeCode: inner && inner.code ? String(inner.code) : "",\n'
+    "            causeName,\n"
+    "            causeCode,\n"
     "          });\n"
     "        }\n"
     "        emit();\n"
@@ -643,15 +665,16 @@ def run_node_test_probe(
         if cwd_path == detected_root or detected_root in cwd_path.parents:
             repo_root = detected_root
         else:
-            repo_root = cwd_path
+            repo_root = _git_root_from_dir(cwd_path) or cwd_path
 
     reporter_fd, reporter_path = tempfile.mkstemp(prefix="themis-node-reporter-", suffix=".mjs")
-    try:
-        probe_fd, probe_path = tempfile.mkstemp(prefix="__themis_node_probe_", suffix=ext, dir=str(cwd))
-    except OSError:
-        probe_fd, probe_path = tempfile.mkstemp(prefix="themis-node-probe-", suffix=ext)
+    probe_path: Optional[str] = None
     try:
         os.close(reporter_fd)
+        try:
+            probe_fd, probe_path = tempfile.mkstemp(prefix="__themis_node_probe_", suffix=ext, dir=str(cwd))
+        except OSError:
+            probe_fd, probe_path = tempfile.mkstemp(prefix="themis-node-probe-", suffix=ext)
         os.close(probe_fd)
         Path(probe_path).write_text(source, encoding="utf-8")
         Path(reporter_path).write_text(_NODE_REPORTER_CODE, encoding="utf-8")
@@ -668,10 +691,11 @@ def run_node_test_probe(
         rc, timed_out, output, _elapsed = run_capture(cmd, cwd, timeout, run_env)
     finally:
         for path in (reporter_path, probe_path):
-            try:
-                os.unlink(path)
-            except Exception:
-                pass
+            if path:
+                try:
+                    os.unlink(path)
+                except Exception:
+                    pass
 
     tail = _tail(output, 12)
     if timed_out:
@@ -683,7 +707,14 @@ def run_node_test_probe(
 
     real_total = int(summary.get("realTotal", 0))
     real_fail = int(summary.get("realFail", 0))
+    real_skip = int(summary.get("realSkip", 0))
+    non_assert_fail_count = int(summary.get("nonAssertFailCount", 0))
     failures = summary.get("failures", [])
+
+    if real_skip > 0:
+        raise GateProbeShortCircuitError(
+            f"{TAG_SHORT_CIRCUIT} run_node_test_probe 存在 {real_skip} 条 skip/todo 子用例（禁止跳过）: {tail}"
+        )
 
     if real_total == 0:
         raise GateProbeShortCircuitError(f"{TAG_SHORT_CIRCUIT} run_node_test_probe 0 真实子用例（退出码 {rc}）: {tail}")
@@ -692,7 +723,7 @@ def run_node_test_probe(
         return f"{output}\n{PROBE_ENVELOPE_RAN}"
 
     if real_fail > 0 and isinstance(failures, list) and len(failures) > 0:
-        all_assert = all(
+        all_assert = non_assert_fail_count == 0 and all(
             (f.get("causeName") == "AssertionError" or f.get("causeCode") == "ERR_ASSERTION")
             for f in failures
         )
@@ -714,7 +745,7 @@ _VITEST_ASSERT_PREFIX_RE = re.compile(r"^(?:AssertionError|TestingLibraryElement
 _VITEST_RUNTIME_SHORT_CIRCUIT_RE = re.compile(
     r"^(?:ReferenceError|SyntaxError|TypeError|URIError|EvalError)\b"
     r"|(?:Cannot find module|Cannot find package|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND"
-    r"|Failed to resolve import|Failed to load url|The URL must be of scheme file|ENOENT:)",
+    r"|Failed to resolve import|Failed to load url|The URL must be of scheme file|ENOENT:|Test timed out\b)",
 )
 
 
@@ -763,6 +794,11 @@ class VitestPipelineReport:
                 full_name = str(item.get("fullName", ""))
                 if title_substring in full_name:
                     matched.append(item)
+
+        if self._json.get("success") is False and all_cases and all(str(item.get("status", "")) == "passed" for item in all_cases):
+            raise GateProbeShortCircuitError(
+                f"{TAG_SHORT_CIRCUIT} Vitest 套件返回 success=false（疑似 teardown 或未捕获异常）\n{self._tail}"
+            )
 
         if len(matched) == 0:
             all_names = [str(item.get("fullName", "")) for item in all_cases]
@@ -831,15 +867,17 @@ def make_vitest_pipeline(
         unique = f"{time.time_ns()}_{os.getpid()}"
         probe_name = f"__themis_gate_probe_{unique}{probe_ext}"
         probe_file = probe_dir / probe_name
-        json_fd, json_path = tempfile.mkstemp(prefix="themis-vitest-json-", suffix=".json")
-        os.close(json_fd)
+        json_path: Optional[str] = None
 
         runner = caller_globals.get("run_capture")
         if not callable(runner):
             runner = run_capture
 
         def cleanup() -> None:
-            for target in (probe_file, Path(json_path)):
+            targets = [probe_file]
+            if json_path is not None:
+                targets.append(Path(json_path))
+            for target in targets:
                 try:
                     target.unlink()
                 except OSError:
@@ -851,6 +889,8 @@ def make_vitest_pipeline(
                     pass
 
         try:
+            json_fd, json_path = tempfile.mkstemp(prefix="themis-vitest-json-", suffix=".json")
+            os.close(json_fd)
             for directory in (web_dir, probe_dir):
                 if directory.is_dir():
                     for entry in directory.iterdir():
@@ -904,16 +944,20 @@ def make_vitest_pipeline(
 # ---------------------------------------------------------------------------
 
 def _extract_json_after(output: str, marker: str) -> Optional[dict]:
-    idx = output.rfind(marker)
-    if idx < 0:
-        return None
-    rest = output[idx + len(marker):]
-    line = rest.split("\n", 1)[0].strip()
-    try:
-        parsed = json.loads(line)
-        return parsed if isinstance(parsed, dict) else None
-    except Exception:
-        return None
+    pos = len(output)
+    while True:
+        idx = output.rfind(marker, 0, pos)
+        if idx < 0:
+            return None
+        rest = output[idx + len(marker):]
+        line = rest.split("\n", 1)[0].strip()
+        try:
+            parsed = json.loads(line)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        pos = idx
 
 
 def _tail(text: str, lines: int = 10) -> str:
