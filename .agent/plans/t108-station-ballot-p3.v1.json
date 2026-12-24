@@ -1,0 +1,307 @@
+{
+  "schema_version": 1,
+  "task_id": "t108-station-ballot-p3",
+  "plan_version": 1,
+  "title": "P3：可选式站主闭卷选票（draft/ballot.json）、仓库自证拦截与单跳确定性恢复",
+  "repository": "ThemisTally",
+  "base_sha": "1f7fea6aed908b63609b2334b569579e4ff21562",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/coordinator.json",
+      "scripts/hub/coordinator.md",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/cli/src/main.ts",
+      "ts/packages/hub/src/commands.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/mutations/*.ts.json"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/ballot.ts",
+      "ts/packages/hub/test/station-ballot*.test.ts",
+      "ts/mutations/station-ballot*.ts.json"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t108_*.py",
+      "tests/test_gate_t*.py",
+      "desktop/**",
+      "ts/packages/ui/src/redaction.ts",
+      "ts/packages/ui/src/writeroutes.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/tombstone.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/dispatcher/src/patterns.ts",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/packages/hub/package.json",
+      "ts/tsconfig.json",
+      "ts/vitest.config.ts"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t108_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test",
+        "packages/ui/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t072_baseline.py",
+        "tests/test_gate_t083_baseline.py",
+        "tests/test_gate_t085_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t105_baseline.py",
+        "tests/test_gate_t106_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": false,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "两类可选 draft（`draft/repo-bounce.json`、`draft/ballot.json`）缺省兼容旧行为，空文件/坏 JSON/非对象/错版本/不合 schema 被 Hub 与 Broker 一致地可恢复拒绝；coordinator schema 只增两个可选属性且只用 11 个关键字，`required` 仍为 `letters/state`",
+      "evidence": [
+        "G01",
+        "V03"
+      ],
+      "intent": "旧交差零回归，坏旁路不会悄悄被当缺省放行或崩溃"
+    },
+    {
+      "id": "D02",
+      "text": "`repo_bounce` 三类来源原文反查成功并把 `path:Lstart-Lend` 注入目标工人 brief 顶部与归档，伪造引用、代码围栏、越界路径、无对应开工/返工信全部拒收",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "协调端只能用仓库既有原文打回，禁止脑补答复"
+    },
+    {
+      "id": "D03",
+      "text": "选票发信前完成结构、键序、四动作交叉矩阵、L1/阶段合法性、受保护路径、`extra_attempts` 追加换算、`ORACLE_RESET` 前置与 40 行上限校验，坏票不进站主收件箱也不改任务状态",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "站主不会选到内核事后才发现非法的选项"
+    },
+    {
+      "id": "D04",
+      "text": "四类动作均可经 CLI `--choice`（含无 `--file` 自动正文）与现有回信框首行 `选 X` 两种入口在 `ownerSend` 锁内单跳到位，`womovie-c8` 未读为 0，目标阶段收到正确信件且 `OWNER_REWORK_STAGE` 的 `owner_text` 可见，`--help` 不存在的旧行为不回归",
+      "evidence": [
+        "G01",
+        "V02",
+        "V05"
+      ],
+      "intent": "站主拍板不再靠协调端二次传话且不丢状态变更"
+    },
+    {
+      "id": "D05",
+      "text": "`pending_ballot` 一次一票、同 id 幂等拒绝、新票替换记事件、`replyTo` 规则、自由文本与手工 `--rework`/停止正确清票并按旧路径回退、`taskFacts` 含票标识使预览令牌在换票/清票后失效",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "选票生命周期确定，预览与提交不会错配"
+    },
+    {
+      "id": "D06",
+      "text": "预算追加复用既有 `budgetPlan`/`raiseBudget` 且不重入状态锁；`ORACLE_RESET` 自动构造的墓志铭通过未改动的 `validateTombstone` 并由 `runExec` 既有消费链执行；dry-run 零副作用；注入失败时状态、票、预算与信件无半成品",
+      "evidence": [
+        "G01",
+        "V02",
+        "V05",
+        "V06"
+      ],
+      "intent": "高风险的锁、预算与断链重置路径可预测、可恢复"
+    },
+    {
+      "id": "D07",
+      "text": "协调端提示词与 `OUTPUT_SPECS.coordinator` 同步新流程；源码卫生与 mutation 锚点通过且新行为有能抓住缺陷的变异锚点与测试",
+      "evidence": [
+        "G01",
+        "V03"
+      ],
+      "intent": "后续协调端真的按新旁路交差，锚点不悄悄过期"
+    },
+    {
+      "id": "D08",
+      "text": "未触碰 `desktop/**`、`HUB_STATUS_ALLOW`（仍 21 条）、`HUB_REPLY_STATE_RE`、`PREVIEW_ALLOW`、六行预览与任何旧门禁（含 T106 原样）",
+      "evidence": [
+        "V05",
+        "V06",
+        "G01"
+      ],
+      "intent": "永久门禁与桌面既有协议零破损"
+    },
+    {
+      "id": "D09",
+      "text": "所有改动都在允许集合内，未改依赖清单与 `package.json`",
+      "evidence": [
+        "scope"
+      ]
+    },
+    {
+      "id": "D10",
+      "text": "没有删除、跳过或弱化既有测试",
+      "evidence": [
+        "review"
+      ]
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
