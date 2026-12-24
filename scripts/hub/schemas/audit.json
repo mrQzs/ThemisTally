@@ -24,6 +24,29 @@
       }
     },
     "report": {"type": "string", "minLength": 1, "description": "report.md 全文"},
-    "state": {"type": "string", "description": "state.md 全文"}
+    "state": {"type": "string", "description": "state.md 全文"},
+    "defect_rulings": {
+      "type": "array",
+      "description": "终审（7-audit-post）：当战后门禁举证了 candidate_defects 时，逐条按 test 给出 1:1 裁定",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "ruling", "normative_evidence_quote", "note"],
+        "properties": {
+          "test": {"type": "string", "minLength": 1, "maxLength": 260, "description": "对应 candidate_defects[].test"},
+          "ruling": {
+            "type": "string",
+            "enum": ["CONFIRMED_CONTRACT_BUG", "DISMISSED_UNDEFINED_BOUNDARY", "DISMISSED_GATE_TEST_DEFECT"]
+          },
+          "normative_evidence_quote": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 300,
+            "description": "规范合同正文精确子串；若合同确实未定义该边界，固定填写 ABSENT_IN_NORMATIVE_CONTRACT"
+          },
+          "note": {"type": "string", "minLength": 6, "maxLength": 240, "description": "确认缺陷时写修复要求；驳回越界时写留给站主的非阻塞结项备注"}
+        }
+      }
+    }
   }
 }

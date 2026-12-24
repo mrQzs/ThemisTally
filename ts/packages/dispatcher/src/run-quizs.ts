@@ -140,11 +140,33 @@ function isFile(file: string): boolean {
   }
 }
 
+function reclaimDeadQuizsPermits(mailbox: string): number {
+  const stateDir = purePathStr(mailbox, QUIZS_STATE_DIR);
+  if (!isFile(purePathStr(stateDir, QUIZS_PERMIT_DB))) return 0;
+  let permitStore: ProviderPermitStore | null = null;
+  try {
+    permitStore = new ProviderPermitStore(stateDir);
+    return permitStore.reclaimDeadUnknownRemote().length;
+  } catch {
+    return 0;
+  } finally {
+    try {
+      permitStore?.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
 /** run_quizs：cmd_run 的 Quizs 分支：预检、领取、写文件、起 quizs worker turn、collect。状态、输出与退出码同 pi 的 run。 */
 export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, sessions: SessionFactory, summary: SummaryContext): Promise<number> {
   const { repo, runDir, meta, contract, executor, env } = run;
   const workDir = purePathStr(pyItem(meta, "worktree") as string);
   const mailbox = purePathStr(repo.root, ".agent", "mailbox");
+  const reclaimedPre = reclaimDeadQuizsPermits(mailbox);
+  if (reclaimedPre > 0) {
+    out.print(`NOTE  已自动回收 ${reclaimedPre} 条已退出进程遗留的 unknown_remote 许可`);
+  }
   const quizsCmd = quizsExecCommand(repo, run.config, run.binding === null ? null : pyGet(run.binding, "runtime"), context);
   ensureArgvSafe(quizsCmd);
   const budget = pyItem(contract, "budget");
@@ -460,9 +482,10 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     const stopReason = telemetry?.stop_reason ?? (brokerOutcome.finalized ? "stop" : "error");
     const errorClass =
       telemetry?.error_class ?? (brokerOutcome.finalized ? null : (brokerOutcome.subReason ?? `EXIT_${brokerOutcome.normalizedCode}`));
+    const isExecBudgetExhausted = brokerOutcome.normalizedCode === 15 && errorClass === "BUDGET_EXHAUSTED";
     const cancelSource =
       brokerOutcome.normalizedCode === 15
-        ? (brokerOutcome.leaseExpired ? "lease_expired" : "deadline")
+        ? (isExecBudgetExhausted ? "budget_exhausted" : brokerOutcome.leaseExpired ? "lease_expired" : "deadline")
         : brokerOutcome.normalizedCode === 16
           ? "cancelled"
           : null;
@@ -473,7 +496,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
       ["error_class", errorClass],
       ["reason", outboxRow ? null : "worker_run"],
       ["cancel_source", cancelSource],
-      ["deadline_reached", brokerOutcome.normalizedCode === 15],
+      ["deadline_reached", brokerOutcome.normalizedCode === 15 && !isExecBudgetExhausted],
       ["deadline_ms", deadlineMs],
       ["thinking", new Map<string, PyValue>([
         ["requested", telemetry?.thinking.requested ?? requestedThinking],
@@ -525,12 +548,16 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     runInfo.set("spawn_error", brokerError);
   } finally {
     await kernel.close();
+    reclaimDeadQuizsPermits(mailbox);
   }
 
   const wallSeconds = Number(((Date.now() - startMs) / 1000).toFixed(3));
   const rawExit = brokerOutcome?.rawExitCode ?? (brokerError ? null : 1);
   runInfo.set("exit_code", rawExit !== null ? BigInt(rawExit) : null);
-  runInfo.set("timed_out", brokerOutcome?.normalizedCode === 15);
+  runInfo.set(
+    "timed_out",
+    brokerOutcome?.normalizedCode === 15 && brokerOutcome?.telemetry?.error_class !== "BUDGET_EXHAUSTED",
+  );
   runInfo.set("wall_seconds", wallSeconds);
   runInfo.set("ended_at", utcNow());
   writeJson(path.join(runDir, "run.json"), runInfo, true);

@@ -1,13 +1,13 @@
 // 站主闭卷选票与仓库原文自证打回（T108 P3）：结构校验、四动作交叉矩阵、选项解析、受保护路径检查、
 // 原文反查、选票签发与单跳恢复共享纯函数。
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { newMsgId, utcCompact, utcNow } from "@themis/base/clock";
 import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyGet, pyIntOf, pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyKey, type PyValue, loads } from "@themis/base/pyjson";
-import { purePathName, purePathStr } from "@themis/base/pypath";
+import { firstLinkComponent, purePathName, purePathStr } from "@themis/base/pypath";
 import { codePoints, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
 import { KERNEL_TS_PROTECTED, PROTECTED_PATTERNS, compilePatterns, matches } from "@themis/dispatcher/patterns";
@@ -465,12 +465,12 @@ export function computeBallotBudgetTarget(
     }
   }
 
-  const need = BigInt(attemptsStarted + MIN_ATTEMPTS_LEFT);
+  const need = BigInt(attemptsStarted) + extraAttempts;
   if (targetAttempts <= currentAttempts || targetAttempts < need || targetAttempts > 20n) {
     return fail(`追加 ${extraAttemptsStr} 次后上限 ${targetAttempts} 不合规（当前 ${currentAttempts}，已用 ${attemptsStarted}，须 > 当前、>= ${need} 且 <= 20）`);
   }
 
-  const wantedWall = BigInt(Math.trunc(wallSecondsUsed + MIN_ATTEMPTS_LEFT * perAttempt));
+  const wantedWall = BigInt(Math.trunc(wallSecondsUsed + Number(extraAttempts) * perAttempt));
   const nextWall = wallTotal > wantedWall ? wallTotal : wantedWall;
   return { currentAttempts, extraAttempts, targetAttempts, wallTotal: nextWall, error: null };
 }
@@ -734,19 +734,73 @@ export interface VerifiedContext {
   readonly endLine: number;
 }
 
+const BALLOT_RUNTIME_CONTEXT_PREFIXES = [
+  ".agent/runs/",
+  ".agent/plans/",
+  ".agent/mailbox/tasks/",
+  ".agent/reviews/",
+] as const;
+const BALLOT_RUNTIME_CONTEXT_MAX_BYTES = 4 * 1024 * 1024;
+
+function isAllowedRuntimeContextPath(rel: string): boolean {
+  if (!rel || rel.startsWith("/") || /^[a-zA-Z]:/u.test(rel) || rel.includes("\\") || rel.includes("\0")) return false;
+  if (rel.split("/").includes("..")) return false;
+  return BALLOT_RUNTIME_CONTEXT_PREFIXES.some((prefix) => rel.startsWith(prefix) && rel.length > prefix.length);
+}
+
+function readRuntimeContextText(repo: string, rel: string): string | null {
+  if (!isAllowedRuntimeContextPath(rel)) return null;
+  try {
+    if (firstLinkComponent(repo, rel) !== null) return null;
+  } catch {
+    return null;
+  }
+  const fullPath = join(repo, rel);
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(fullPath);
+  } catch {
+    return null;
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size > BALLOT_RUNTIME_CONTEXT_MAX_BYTES) return null;
+  try {
+    const repoReal = realpathSync(repo);
+    const fileReal = realpathSync(fullPath);
+    const repoNorm = process.platform === "win32" ? repoReal.toLowerCase() : repoReal;
+    const fileNorm = process.platform === "win32" ? fileReal.toLowerCase() : fileReal;
+    const sep = process.platform === "win32" ? "\\" : "/";
+    if (!fileNorm.startsWith(repoNorm.endsWith(sep) ? repoNorm : `${repoNorm}${sep}`)) return null;
+    return readFileSync(fullPath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 export function verifyBallotContext(
   repo: string,
   baseHead: string | null,
   context: readonly BallotVerifiedContext[],
 ): { verified: VerifiedContext[] | null; reason: string | null } {
-  if (baseHead === null || !gitCommitExists(repo, baseHead)) {
+  const needsGit = context.length === 0 || context.some((c) => !isAllowedRuntimeContextPath(normalizeRelPosix(c.file_path)));
+  if (needsGit && (baseHead === null || !gitCommitExists(repo, baseHead))) {
     return { verified: null, reason: "缺少可解析的 base_head，无法反查 verified_context" };
   }
   const verified: VerifiedContext[] = [];
   for (let i = 0; i < context.length; i++) {
     const c = context[i]!;
-    const text = readGitBlobText(repo, baseHead, c.file_path);
-    if (text === null) return { verified: null, reason: `verified_context[${i}].file_path 在提交树中找不到: ${c.file_path}` };
+    const rel = normalizeRelPosix(c.file_path);
+    const isRuntime = isAllowedRuntimeContextPath(rel);
+    const text = isRuntime
+      ? (readRuntimeContextText(repo, rel) ?? (baseHead !== null && gitCommitExists(repo, baseHead) ? readGitBlobText(repo, baseHead, c.file_path) : null))
+      : (baseHead !== null ? readGitBlobText(repo, baseHead, c.file_path) : null);
+    if (text === null) {
+      return {
+        verified: null,
+        reason: isRuntime
+          ? `verified_context[${i}].file_path 运行态报告读不到: ${c.file_path}`
+          : `verified_context[${i}].file_path 在提交树中找不到: ${c.file_path}`,
+      };
+    }
     const loc = locateNormalizedSubstring(text, c.verbatim_quote, 8);
     if (!loc.matched || loc.startLine === null || loc.endLine === null) {
       return { verified: null, reason: `verified_context[${i}].verbatim_quote 在 ${c.file_path} 中定位不到` };

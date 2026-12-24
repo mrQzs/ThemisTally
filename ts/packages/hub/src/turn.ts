@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BrokerKernel, type BrokerWorkerTelemetry } from "@themis/broker";
 import type { V2Phase, V2Role, V2RunnerProfileSpec, V2ThinkingLevel, V2WriteRule } from "@themis/contracts/quizs/v2-launch-manifest";
@@ -26,13 +26,13 @@ import {
   resolveSubscriptionRouteProvider,
 } from "@themis/dispatcher/quizs";
 import { DispatchError, Repo } from "@themis/dispatcher/repo";
-import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS } from "@themis/quizs-base/permits";
+import { DEFAULT_SUBSCRIPTION_QUEUE_TIMEOUT_MS, ProviderPermitStore } from "@themis/quizs-base/permits";
 import { SUBSCRIPTION_ROUTES, type SubscriptionProviderId } from "@themis/quizs-providers/subscription-routes";
 import { sessionCutShort, turnCostUsd } from "./audit.ts";
 import { hubBindings } from "./bindings.ts";
 import {
-  EXIT_BLOCKED, INPUTS_INDEX, MAX_INLINE_PROMPT, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_CANCELLED,
-  QUIZS_OUTPUT_STOP, QUIZS_OVERLOADED, QUIZS_PERMIT_HELD, QUIZS_TURN_PLAN, QUIZS_UPSTREAM,
+  EXIT_BLOCKED, INPUTS_INDEX, MAX_INLINE_PROMPT, OVERLOAD_HOLD_REASON, OVERLOAD_MAX_HOLDS, QUIZS_BEHAVIOR_ERRORS,
+  QUIZS_CANCELLED, QUIZS_OUTPUT_STOP, QUIZS_OVERLOADED, QUIZS_PERMIT_HELD, QUIZS_TURN_PLAN, QUIZS_UPSTREAM,
   QUIZS_UPSTREAM_CONNECTION, ROSTER, type RosterSpec, THROTTLE_BACKOFF_MAX, THROTTLE_BACKOFF_SECONDS,
   THROTTLE_MAX_HOLDS, THROTTLE_RESET_HORIZON, THROTTLE_RESET_MARGIN, THROTTLE_RESET_OFFSET,
   TRANSIENT_HOLD_REASON, TRANSIENT_MAX_HOLDS,
@@ -558,6 +558,163 @@ export function maybePromoteGatePreTmpPatchForTurn(
   return promoteGatePreTmpPatch(tmpDir, workspaceDir, draftDir, { srcPatchWrittenInTurn });
 }
 
+/**
+ * 安全递归删除临时目录：遇到符号链接或 Windows 目录联接（junction）仅移除链接本身，绝不沿链接下降到目标目录；
+ * 遇到 Windows 只读普通文件（如 git pack 文件）先清只读属性再删。
+ */
+export function removeDirJunctionSafe(targetDir: string): void {
+  if (!targetDir || targetDir.length < 4) return;
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(targetDir);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink()) {
+    if (process.platform === "win32") {
+      try {
+        rmdirSync(targetDir);
+        return;
+      } catch {
+        // file symlink falls through to unlinkSync
+      }
+    }
+    try {
+      unlinkSync(targetDir);
+    } catch {
+      // best effort
+    }
+    return;
+  }
+  if (!st.isDirectory()) {
+    try {
+      unlinkSync(targetDir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "EPERM" || code === "EACCES") {
+        try {
+          chmodSync(targetDir, 0o666);
+          unlinkSync(targetDir);
+        } catch {
+          // best effort
+        }
+      }
+    }
+    return;
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(targetDir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    removeDirJunctionSafe(join(targetDir, entry));
+  }
+  try {
+    rmdirSync(targetDir);
+  } catch {
+    // best effort (e.g. locked file on Windows)
+  }
+}
+
+/** 回收同一角色历史已结束回合（存在 result.json）遗留的 per-turn tmp/ 目录，避免多轮累计触发 ENOSPC。 */
+export function reclaimExpiredTurnTmpDirs(agentTurnsDir: string, currentTurnId: string): number {
+  let entries: string[];
+  try {
+    entries = readdirSync(agentTurnsDir);
+  } catch {
+    return 0;
+  }
+  let reclaimed = 0;
+  for (const entry of entries) {
+    if (entry === currentTurnId) continue;
+    const siblingDir = join(agentTurnsDir, entry);
+    const siblingTmp = join(siblingDir, "tmp");
+    if (!existsSync(join(siblingDir, "result.json"))) continue;
+    try {
+      lstatSync(siblingTmp);
+    } catch {
+      continue;
+    }
+    removeDirJunctionSafe(siblingTmp);
+    reclaimed += 1;
+  }
+  return reclaimed;
+}
+
+function reclaimDeadPermitsForStateDir(stateDir: string | undefined): number {
+  if (!stateDir || !existsSync(join(stateDir, "provider-permits.sqlite"))) return 0;
+  let store: ProviderPermitStore | null = null;
+  try {
+    store = new ProviderPermitStore(stateDir);
+    return store.reclaimDeadUnknownRemote().length;
+  } catch {
+    return 0;
+  } finally {
+    try {
+      store?.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+export interface WorkerOutcomeClassification {
+  readonly timedOut: boolean;
+  readonly apiErr: string | null;
+  readonly behaviorError: string | null;
+}
+
+/** 根据 Broker 终局退出码、遥测与日志分类失败原因：工具/推理配额耗尽归为可重试行为错而非 api_error。 */
+export function classifyWorkerOutcomeFailure(
+  normalizedCode: number,
+  brokerTel: Pick<BrokerWorkerTelemetry, "error_class"> | null,
+  stdoutText: string,
+  stderrText: string,
+): WorkerOutcomeClassification {
+  const combinedLogs = redactSecrets(`${stderrText}${LF}${stdoutText}`);
+  const isBudgetExhausted = normalizedCode === 15 && (
+    brokerTel !== null
+      ? brokerTel.error_class === "BUDGET_EXHAUSTED"
+      : /"error_class"\s*:\s*"BUDGET_EXHAUSTED"|worker run stopped:\s*BUDGET_EXHAUSTED/u.test(combinedLogs)
+  );
+  if (normalizedCode === 14) {
+    if (THROTTLE.search(combinedLogs) !== null) {
+      return { timedOut: false, apiErr: `rate limit（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游限流"}`, behaviorError: null };
+    }
+    if (OVERLOAD.search(combinedLogs) !== null) {
+      return { timedOut: false, apiErr: `${QUIZS_OVERLOADED}（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游过载"}`, behaviorError: null };
+    }
+    return { timedOut: false, apiErr: `${QUIZS_UPSTREAM}（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游请求失败"}`, behaviorError: null };
+  }
+  if (normalizedCode === 15) {
+    if (isBudgetExhausted) {
+      return {
+        timedOut: false,
+        apiErr: null,
+        behaviorError: QUIZS_BEHAVIOR_ERRORS["BUDGET_EXHAUSTED"]
+          ?? "这一回合用完了请求或工具调用的预算还没交差。重交时少翻目录，只读要用的文件，尽早写入 draft/ 并调用 mail_send 交差",
+      };
+    }
+    return {
+      timedOut: true,
+      apiErr: combinedLogs.includes("raw_bytes") || combinedLogs.includes(QUIZS_OUTPUT_STOP)
+        ? QUIZS_OUTPUT_STOP
+        : QUIZS_CANCELLED,
+      behaviorError: null,
+    };
+  }
+  const errSnippet = redactSecrets(stderrText).trim().split(/\r?\n/u).filter(Boolean).slice(-3).join(" | ").slice(0, 240);
+  return {
+    timedOut: false,
+    apiErr: errSnippet
+      ? `quizs worker run 退出码 ${normalizedCode}：${errSnippet}`
+      : `quizs worker run 退出码 ${normalizedCode}`,
+    behaviorError: null,
+  };
+}
+
 export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: string | null, workspaceDir: string): PyValue {
   let mail: Record<string, unknown> = {};
   if (outboxBodyJson) {
@@ -743,7 +900,29 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       letter.set("下游须知", downstreamNotes);
     }
   } else if (v2Role === "gate-post") {
-    const meta = readJsonDictOrNull(join(draftDir, "gate-post.json"));
+    const gatePostRaw = readDraft("gate-post.json");
+    let meta: PyDict | null = null;
+    if (gatePostRaw !== null) {
+      if (gatePostRaw.trim().length === 0) return null;
+      let parsed: PyValue;
+      try {
+        parsed = loads(gatePostRaw);
+      } catch {
+        return null;
+      }
+      if (!(parsed instanceof Map)) return null;
+      meta = parsed;
+    }
+    if (meta !== null) {
+      if (meta.has("mutation_spec_file") && meta.get("mutation_spec_file") !== null && typeof meta.get("mutation_spec_file") !== "string") {
+        return null;
+      }
+      for (const arrayKey of ["unmutated", "candidate_defects", "mutation_meta"] as const) {
+        if (meta.has(arrayKey) && meta.get(arrayKey) !== null && !Array.isArray(meta.get(arrayKey))) {
+          return null;
+        }
+      }
+    }
     const mutSpec = meta?.get("mutation_spec_file");
     if (typeof mutSpec === "string" && mutSpec.trim().length > 0) {
       out.set("mutation_spec_file", mutSpec.trim());
@@ -758,6 +937,10 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       ? (meta.get("candidate_defects") as PyValue[])
       : readJsonArrayOrNull(join(draftDir, "candidate-defects.json"));
     if (defects !== null) out.set("candidate_defects", defects);
+    const mutationMeta = meta && Array.isArray(meta.get("mutation_meta"))
+      ? (meta.get("mutation_meta") as PyValue[])
+      : null;
+    if (mutationMeta !== null) out.set("mutation_meta", mutationMeta);
     if (downstreamNotes === "无" && meta !== null) {
       downstreamNotes = nonEmptyText(meta.get("downstream_notes"), "无");
       letter.set("下游须知", downstreamNotes);
@@ -782,6 +965,12 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       }
       letter.set("退回", nonEmptyText(reviewObj.get("return_to"), "无"));
       letter.set("阻塞项", nonEmptyText(reviewObj.get("blockers"), "无"));
+      if (reviewObj.has("defect_rulings")) {
+        const rawRulings = reviewObj.get("defect_rulings");
+        if (rawRulings !== null && rawRulings !== undefined) {
+          out.set("defect_rulings", rawRulings as PyValue);
+        }
+      }
       if (downstreamNotes === "无") {
         downstreamNotes = nonEmptyText(reviewObj.get("downstream_notes"), "无");
         letter.set("下游须知", downstreamNotes);
@@ -954,6 +1143,7 @@ export class TurnRunner {
     let audit!: PyDict;
     let brokerAttemptId: string | null = null;
     let brokerDisposition: string | null = null;
+    let behaviorError: string | null = null;
 
     const failBlocked = (reason: string): void => {
       result = new Map<string, PyValue>([["exit_code", null], ["timed_out", false], ["wall_seconds", 0]]);
@@ -1074,6 +1264,10 @@ export class TurnRunner {
           const violations: string[] = [];
           let stdoutText = "";
           let stderrText = "";
+          const reclaimedBefore = reclaimDeadPermitsForStateDir(providerBundle.provider_state_dir);
+          if (reclaimedBefore > 0) {
+            notes.push(`已自动回收 ${reclaimedBefore} 条已退出进程遗留的 unknown_remote 许可`);
+          }
           try {
             kernel.ensureTask({ taskId: sessionKey, phase: mapped.phase });
             kernel.reopenTaskIfWaitingOrBlocked(sessionKey, "hub-turn-runner");
@@ -1157,11 +1351,17 @@ export class TurnRunner {
             launchErr = redactSecrets((error as Error).message);
           } finally {
             await kernel.close();
+            reclaimDeadPermitsForStateDir(providerBundle.provider_state_dir);
+            removeDirJunctionSafe(tmpDir);
+            reclaimExpiredTurnTmpDirs(join(this.hub.root, "turns", agent), turnId);
           }
           const wall = Number(((Date.now() - startMs) / 1000).toFixed(3));
           const rawCode = outcome?.rawExitCode ?? (launchErr ? null : 1);
-          const timedOut = outcome?.normalizedCode === 15;
           const brokerTel = outcome?.telemetry ?? null;
+          const failureClass = launchErr === null && outcome && !outcome.finalized
+            ? classifyWorkerOutcomeFailure(outcome.normalizedCode, brokerTel, stdoutText, stderrText)
+            : null;
+          const timedOut = failureClass !== null ? failureClass.timedOut : false;
           const logScan = parseBrokerTelemetry(stdoutText, stderrText);
           const { usage: telUsage, costUsd: telCostUsd } = buildUsageFromTelemetry(brokerTel);
           const models = brokerTel
@@ -1188,24 +1388,10 @@ export class TurnRunner {
             }
           }
 
-          const combinedLogs = redactSecrets(`${stderrText}${LF}${stdoutText}`);
           let apiErr: string | null = launchErr;
-          if (apiErr === null && outcome && !outcome.finalized) {
-            if (outcome.normalizedCode === 14) {
-              if (THROTTLE.search(combinedLogs) !== null) {
-                apiErr = `rate limit（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游限流"}`;
-              } else if (OVERLOAD.search(combinedLogs) !== null) {
-                apiErr = `${QUIZS_OVERLOADED}（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游过载"}`;
-              } else {
-                apiErr = `${QUIZS_UPSTREAM}（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游请求失败"}`;
-              }
-            } else if (outcome.normalizedCode === 15) {
-              apiErr = combinedLogs.includes("raw_bytes") || combinedLogs.includes(QUIZS_OUTPUT_STOP)
-                ? QUIZS_OUTPUT_STOP
-                : QUIZS_CANCELLED;
-            } else {
-              apiErr = `quizs worker run 退出码 ${outcome.normalizedCode}`;
-            }
+          if (failureClass !== null) {
+            apiErr = failureClass.apiErr;
+            behaviorError = failureClass.behaviorError;
           }
           const isTerminalOk = (outcome?.finalized ?? false) && violations.length === 0;
           result = new Map<string, PyValue>([
@@ -1274,7 +1460,10 @@ export class TurnRunner {
       ? quizsBudgetStop(turnDir, error, pyGet(result, "wall_seconds"), pyGet(audit, "usage"), pyItem(audit, "tool_calls") as PyDict, spec.timeout ?? 1800)
       : null;
 
-    if (!pyTruthy(pyGet(audit, "violations")) && !pyTruthy(pyGet(audit, "api_error"))) {
+    if (behaviorError !== null) {
+      output = null;
+      outputError = behaviorError;
+    } else if (!pyTruthy(pyGet(audit, "violations")) && !pyTruthy(pyGet(audit, "api_error"))) {
       [output, outputError] = deliveredOutput(spec.role, pyGet(audit, "delivered"), spec.adapter, audit);
     }
 

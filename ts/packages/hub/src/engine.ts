@@ -31,7 +31,7 @@ import {
 } from "./constants.ts";
 
 const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "fs_search", "read", "grep", "find", "ls"];
-import { dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
+import { contractPaths, dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
 import { type GatePostDeps, REAL_GATE_POST_DEPS, acceptGatePost, applyCandidate, ensureWorktree, seedWhitebox } from "./gatepost.ts";
@@ -47,9 +47,11 @@ import { isolationAsk, repairIsolation } from "./quizs.ts";
 import { runnerElsewhere } from "./requeue.ts";
 import { validateTombstone } from "./tombstone.ts";
 import { validateSignatureGaps } from "./surface.ts";
+import { defectRulingProblems } from "./mutation-quota.ts";
+import { extractNormativeContract } from "./normative.ts";
 import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
-import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
+import { gatePostModeOf, guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
 import { gateClaimFingerprint, type TriageDecision, validateTriageVerdict } from "./triage.ts";
 import { REDELIVER_CLOCK, REDELIVER_TIMEOUT_LETTER, lastPlan, redeliveryLimit } from "./redeliver.ts";
 import { TurnRunner } from "./turn.ts";
@@ -1346,8 +1348,67 @@ export class Engine implements Landing {
       if (!(VERDICTS as readonly PyValue[]).some((item) => pyEq(item, verdict))) return ["审核结论缺失"];
       if (suffix === "4-audit-pre") return dodCoverageProblems(this.hub, ts, pyStrValue(or(pyGet(output, "report"), "")));
       const defects = (): PyValue => pyGet(pyItem(ts, "gate_post"), "defects"); // 照 Python 短路：结论不是“通过”就不读
-      if (pyEq(verdict, "通过") && pyTruthy(defects())) {
-        return [`战后门禁举证了 ${pyLenValue(defects())} 处候选缺陷，不能判通过：成立的退回执行端，不成立（白盒测试误读合同）的退回战后门禁`];
+      if (gatePostModeOf(ts) === "contract_checks") {
+        if (pyEq(verdict, "通过") && pyTruthy(defects())) {
+          return [`战后门禁举证了 ${pyLenValue(defects())} 处候选缺陷，不能判通过：成立的退回执行端，不成立（白盒测试误读合同）的退回战后门禁`];
+        }
+        return [];
+      }
+      const gpObj = pyGet(ts, "gate_post");
+      const postDefects = gpObj instanceof Map ? pyGet(gpObj, "defects") : null;
+      if (Array.isArray(postDefects) && postDefects.length > 0) {
+        return this.verifyAuditPostDefectRulings(ts, verdict, fields, output, postDefects);
+      }
+      const strayRulings = output instanceof Map ? pyGet(output, "defect_rulings") : null;
+      if (strayRulings !== null && strayRulings !== undefined && !(Array.isArray(strayRulings) && strayRulings.length === 0)) {
+        return defectRulingProblems("", [], strayRulings);
+      }
+    }
+    return [];
+  }
+
+  private verifyAuditPostDefectRulings(
+    ts: PyDict,
+    verdict: PyValue,
+    fields: PyDict,
+    output: PyValue,
+    postDefects: readonly PyValue[],
+  ): string[] {
+    const contractObj = pyGet(ts, "contract");
+    const contractKey = contractObj instanceof Map ? pyGet(contractObj, "key") : null;
+    if (typeof contractKey !== "string" || !contractKey.trim()) {
+      return ["读不到生效合同（无键）：defect_rulings 必须反查规范合同原文"];
+    }
+    const [mdPath] = contractPaths(this.hub, ts);
+    if (!existsSync(mdPath)) {
+      return [`读不到生效合同（${mdPath}）：defect_rulings 必须反查规范合同原文`];
+    }
+    let mdText: string;
+    try {
+      mdText = readText(mdPath);
+    } catch {
+      return [`读不到生效合同（${mdPath}）：defect_rulings 必须反查规范合同原文`];
+    }
+    if (!mdText.trim()) {
+      return [`读不到生效合同（${mdPath}）：defect_rulings 必须反查规范合同原文`];
+    }
+    const normativeBody = extractNormativeContract(mdText);
+    const defectMaps = postDefects.filter((item): item is PyDict => item instanceof Map);
+    const rulings = output instanceof Map ? pyGet(output, "defect_rulings") : null;
+    const rulingProblems = defectRulingProblems(normativeBody, defectMaps, rulings);
+    if (rulingProblems.length > 0) return rulingProblems;
+    if (pyEq(verdict, "通过")) {
+      const rulingItems = (rulings as PyValue[]).filter((item): item is PyDict => item instanceof Map);
+      const confirmed = rulingItems.filter((item) => pyStrValue(pyGet(item, "ruling", "")) === "CONFIRMED_CONTRACT_BUG");
+      if (confirmed.length > 0) {
+        return [`defect_rulings 中确认了 ${confirmed.length} 处真实合同缺陷（CONFIRMED_CONTRACT_BUG），结论不能判通过，必须判返工并退回执行端`];
+      }
+      if (pyGet(pyItem(ts, "gate_post"), "deselected_mutations_ok") !== true) {
+        return ["战后门禁未完成 --deselect 变异杀死矩阵核验（gate_post.deselected_mutations_ok 不为 true）：确认缺陷就判返工，或退回战后门禁补跑变异"];
+      }
+      const blockersText = pyStrip(pyStrValue(pyGet(fields, "阻塞项", "")));
+      if (blockersText && blockersText !== "无") {
+        return ["结论为通过时 阻塞项 必须是“无”"];
       }
     }
     return [];
@@ -1380,14 +1441,57 @@ export class Engine implements Landing {
         + `基准测试没有锁定，一审开不了工：先照站主的信发 ${deferred} 的返工`);
     }
     if (suffix === "6-gate-post" && pyTruthy(pyGet(pyItem(ts, "gate_post"), "defects"))) {
-      fields.set("内核核验", `通过：门禁端举证了 ${pyLenValue(pyItem(pyItem(ts, "gate_post"), "defects"))} 处候选缺陷，白盒测试正好红在这几条上；`
-        + "变异检查没跑（候选是红的）。下一步照常开工终审，由终审裁定并一次列全阻塞项");
+      const gp = pyItem(ts, "gate_post");
+      const defectCount = pyLenValue(pyItem(gp, "defects"));
+      if (pyGet(gp, "deselected_mutations_ok") === true) {
+        const execSpec = pyStrValue(pyGet(gp, "mutate_exec_spec", ""));
+        fields.set(
+          "内核核验",
+          `通过：门禁端举证了 ${defectCount} 处候选缺陷；内核已在 --deselect 排除争议红灯用例后完成真实变异杀死矩阵核验（剩余全绿测试集杀死全部非等价变异，派生清单：${execSpec}）；下一步照常开工终审，由终审按 defect_rulings 逐条裁定`,
+        );
+      } else {
+        fields.set("内核核验", `通过：门禁端举证了 ${defectCount} 处候选缺陷，白盒测试正好红在这几条上；`
+          + "变异检查没跑（候选是红的）。下一步照常开工终审，由终审裁定并一次列全阻塞项");
+      }
+    }
+    const postRulingItems: PyDict[] = (
+      suffix === "7-audit-post"
+      && gatePostModeOf(ts) !== "contract_checks"
+      && output instanceof Map
+      && Array.isArray(pyGet(output, "defect_rulings"))
+    )
+      ? (pyGet(output, "defect_rulings") as PyValue[]).filter((item): item is PyDict => item instanceof Map)
+      : [];
+    let filteredPostBlockers: string | null = null;
+    if (postRulingItems.length > 0 && pyEq(pyGet(fields, "结论"), "返工")) {
+      const origBlockers = pyStrip(pyStrValue(pyGet(fields, "阻塞项", "")));
+      const nextLines: string[] = origBlockers && origBlockers !== "无" ? [origBlockers] : [];
+      const dismissedNames: string[] = [];
+      for (const item of postRulingItems) {
+        const testName = pyStrip(pyStrValue(pyGet(item, "test", "")));
+        const ruling = pyStrip(pyStrValue(pyGet(item, "ruling", "")));
+        const note = pyStrip(pyStrValue(pyGet(item, "note", "")));
+        if (!testName) continue;
+        if (ruling === "CONFIRMED_CONTRACT_BUG") {
+          if (!origBlockers.includes(testName)) {
+            nextLines.push(`[CONFIRMED_CONTRACT_BUG] ${testName}：${note}`);
+          }
+        } else {
+          dismissedNames.push(testName);
+        }
+      }
+      if (dismissedNames.length > 0) {
+        nextLines.push(`终审已驳回、免改的越界白盒用例（返工时不要照它们改）：${dismissedNames.join("、")}`);
+      }
+      if (nextLines.length > 0) filteredPostBlockers = nextLines.join(LF);
     }
     if (suffix === "4-audit-pre" || suffix === "7-audit-post") {
       // 不随 invalidate_after 清掉：返工之后的下一轮审核要拿上一轮的阻塞项来复核（复审封板）
       if (!ts.has("audit_history")) ts.set("audit_history", []);
-      appendTo(ts.get("audit_history") as PyValue, new Map<string, PyValue>([["stage", suffix], ["verdict", pyGet(fields, "结论")],
-        ["target", pyGet(fields, "退回")], ["blockers", pyGet(fields, "阻塞项", "")], ["at", utcNow()]]));
+      const histEntry = new Map<string, PyValue>([["stage", suffix], ["verdict", pyGet(fields, "结论")],
+        ["target", pyGet(fields, "退回")], ["blockers", pyGet(fields, "阻塞项", "")], ["at", utcNow()]]);
+      if (filteredPostBlockers !== null) histEntry.set("blockers", filteredPostBlockers);
+      appendTo(ts.get("audit_history") as PyValue, histEntry);
     }
     if (suffix === "4-audit-pre") {
       const auditPre = dict(pyItem(ts, "audit_pre"), "update");
@@ -1396,6 +1500,43 @@ export class Engine implements Landing {
       if (pyEq(pyGet(fields, "结论"), "返工")) auditPre.set("fails", pyIntOf(pyGet(auditPre, "fails", 0n)) + 1n);
     }
     if (suffix === "7-audit-post") dict(pyItem(ts, "audit_post"), "update").set("verdict", pyGet(fields, "结论")).set("target", pyGet(fields, "退回"));
+    if (suffix === "7-audit-post" && postRulingItems.length > 0) {
+      const dismissedItems = postRulingItems.filter((item) => pyStrip(pyStrValue(pyGet(item, "ruling", ""))) !== "CONFIRMED_CONTRACT_BUG");
+      if (dismissedItems.length > 0) {
+        const dismissedTests: string[] = [];
+        const dismissedLines: string[] = [];
+        const existingTests = pyIter(or(pyGet(ts, "dismissed_whitebox_tests"), [])).map(pyStrValue);
+        const existingNotes = pyIter(or(pyGet(ts, "advisory_boundary_notes"), [])).map(pyStrValue);
+        const testSet = new Set(existingTests);
+        const noteSet = new Set(existingNotes);
+        for (const item of dismissedItems) {
+          const testName = pyStrip(pyStrValue(pyGet(item, "test", "")));
+          const ruling = pyStrip(pyStrValue(pyGet(item, "ruling", "")));
+          const note = pyStrip(pyStrValue(pyGet(item, "note", "")));
+          if (!testName) continue;
+          const line = `[${ruling}] ${testName}：${note}`;
+          dismissedTests.push(testName);
+          dismissedLines.push(line);
+          if (!testSet.has(testName)) {
+            testSet.add(testName);
+            existingTests.push(testName);
+          }
+          if (!noteSet.has(line)) {
+            noteSet.add(line);
+            existingNotes.push(line);
+          }
+        }
+        ts.set("dismissed_whitebox_tests", existingTests);
+        ts.set("advisory_boundary_notes", existingNotes);
+        if (pyEq(pyGet(fields, "结论"), "通过")) {
+          const gp = dict(pyItem(ts, "gate_post"), "update");
+          gp.delete("defects");
+          gp.set("ok", true);
+          gp.set("dismissed_defects", dismissedLines);
+          await this.hub.appendEvent("audit_post.defects_dismissed", [["task", pyItem(ts, "task")], ["tests", dismissedTests]]);
+        }
+      }
+    }
   }
 
   async finishKernelStage(state: StateLike, ts: PyDict, agent: string, suffix: string, fields: PyDict, ok: PyValue): Promise<void> {
@@ -1533,7 +1674,15 @@ export class Engine implements Landing {
       : [];
     await this.hub.saveState(state);
     const voided = ok ? await voidBudgetQueue(this.hub, main as string, "主任务已结项") : null; // 第 242 轮（候选 #130）
-    const notes = [...(leftover.length > 0 ? [`结项收尾没做完：${leftover.join("；")}`] : []), ...(voided !== null ? [voided] : [])];
+    const advisoryRaw = pyGet(ts, "advisory_boundary_notes");
+    const advisoryNotes = ok && Array.isArray(advisoryRaw)
+      ? advisoryRaw.map(pyStrValue).filter((item) => item.trim().length > 0)
+      : [];
+    const notes = [
+      ...(leftover.length > 0 ? [`结项收尾没做完：${leftover.join("；")}`] : []),
+      ...(voided !== null ? [voided] : []),
+      ...(advisoryNotes.length > 0 ? [`终审已驳回越界白盒苛求并记为非阻塞备注：${advisoryNotes.join("；")}`] : []),
+    ];
     const lines = detail ? pySplitlines(detail) : [];
     await this.hub.deliver(letterMeta(KERNEL, OWNER, main, ok ? "核验" : "阻塞"), new Map<string, PyValue>([
       ["摘要", `${main} 结项${ok ? "：verdict PASS，已 integrate" : "失败"}`],

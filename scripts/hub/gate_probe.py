@@ -514,6 +514,24 @@ _BUN_PRELOAD_CODE = (
     "globalThis.__THEMIS_PROBE_ENTERED__ = false;\n"
     "globalThis.__THEMIS_MARK_ENTERED__ = () => { globalThis.__THEMIS_PROBE_ENTERED__ = true; };\n"
     "let emitted = false;\n"
+    "function formatErr(err) {\n"
+    '  if (!err || typeof err !== "object") return String(err ?? "");\n'
+    '  const base = err.message !== undefined ? String(err.message) : "";\n'
+    "  if (Array.isArray(err.errors) && err.errors.length > 0) {\n"
+    "    const items = err.errors.slice(0, 6).map((sub) => {\n"
+    '      if (!sub || typeof sub !== "object") return String(sub ?? "");\n'
+    '      const pos = sub.position && typeof sub.position === "object" && sub.position.file\n'
+    '        ? `${sub.position.file}:${sub.position.line ?? 0}:${sub.position.column ?? 0}: `\n'
+    '        : (sub.file ? `${sub.file}:${sub.line ?? 0}:${sub.column ?? 0}: ` : "");\n'
+    '      const subName = sub.name && sub.name !== "Error" ? `${sub.name}: ` : "";\n'
+    '      const subMsg = sub.message !== undefined && String(sub.message) !== "" ? String(sub.message) : String(sub);\n'
+    "      return `${pos}${subName}${subMsg}`;\n"
+    "    });\n"
+    '    const detail = items.join(" | ");\n'
+    '    return base ? `${base} [${detail}]` : detail;\n'
+    "  }\n"
+    "  return base || String(err);\n"
+    "}\n"
     "function writeEnvelope(kind, errName, errCode, errMsg) {\n"
     "  if (emitted) return;\n"
     "  emitted = true;\n"
@@ -523,20 +541,20 @@ _BUN_PRELOAD_CODE = (
     "    kind,\n"
     '    errName: errName || "",\n'
     '    errCode: errCode || "",\n'
-    '    msg: String(errMsg || "").slice(0, 500),\n'
+    '    msg: String(errMsg || "").slice(0, 1200),\n'
     "  };\n"
     '  try { writeSync(2, "\\n__THEMIS_ENVELOPE__" + JSON.stringify(payload) + "\\n"); } catch {}\n'
     "}\n"
     'process.on("uncaughtException", (err) => {\n'
     '  const name = err && err.name ? String(err.name) : "Error";\n'
     '  const code = err && err.code ? String(err.code) : "";\n'
-    '  writeEnvelope("uncaught", name, code, err && err.message !== undefined ? err.message : err);\n'
+    '  writeEnvelope("uncaught", name, code, formatErr(err));\n'
     "  process.exit(1);\n"
     "});\n"
     'process.on("unhandledRejection", (err) => {\n'
     '  const name = err && err.name ? String(err.name) : "Error";\n'
     '  const code = err && err.code ? String(err.code) : "";\n'
-    '  writeEnvelope("unhandled", name, code, err && err.message !== undefined ? err.message : err);\n'
+    '  writeEnvelope("unhandled", name, code, formatErr(err));\n'
     "  process.exit(1);\n"
     "});\n"
     'process.on("beforeExit", (code) => {\n'

@@ -521,9 +521,9 @@ export function turnPrompt(
           : role === "gate"
             ? gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/gate-post.json`（`contract_checks` 模式无需 `tests/test_gate_<t>_whitebox.py` 或 `mutation-spec.json`）"
-              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`，可选 `gate_pre_status`、`bound_surface_ids`、`signature_gaps`）与工作目录根 `src/positive.patch`（Low IL 沙箱下亦可写 `tmp/positive.patch` 由内核免转录同步）；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
+              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`，可选 `gate_pre_status`、`bound_surface_ids`、`signature_gaps`）与工作目录根 `src/positive.patch`（Low IL 沙箱下亦可写 `tmp/positive.patch` 由内核免转录同步）；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`mutation_meta`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
             : role === "audit"
-              ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes`）"
+              ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes` 与终审 `defect_rulings`）"
               : "  - `draft/report.md`、`draft/state.md`",
     role === "coordinator"
       ? "- 然后调用 `mail_send`（`to` 填有效目标工人如 `\"exec-step\"` / `\"contract-glm\"` / `\"gate-sonnet\"` / `\"audit-sonnet\"` / `\"planner-opus\"`，禁止自发给 `\"womovie-c8\"`；`kind=\"HANDOFF\"`、`disposition=\"HANDOFF\"` 或 `\"DELIVERED\"`）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。"
@@ -781,10 +781,29 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
     parts.push("", "## 门禁端交的正例（内核在基线上打过补丁：静态用例全绿、动态哨兵必达真实业务断言）", "", ...lines);
   }
   if (post && pyTruthy(pyGet(gatePost(), "defects"))) {
-    parts.push("", "## 门禁端举证的候选缺陷（逐条裁定：成立的写进阻塞项、退回执行端；不成立的——白盒测试误读了合同——退回战后门禁；有缺陷时不能判通过）", "",
+    const deselectedOk = pyGet(gatePost(), "deselected_mutations_ok") === true;
+    const execSpec = pyGet(gatePost(), "mutate_exec_spec");
+    parts.push("", "## 门禁端举证的候选缺陷（逐条按 defect_rulings 裁定）", "",
       `- 白盒测试的输出：${inRepo(or(pyGet(gatePost(), "whitebox_log"), ""))}`,
+      `- 内核 --deselect 变异杀死矩阵核验（\`deselected_mutations_ok\`）：${deselectedOk ? "true（剩余全绿测试集已杀死全部非等价变异）" : "false（未完成）"}${pyTruthy(execSpec) ? `，派生清单 \`mutate_exec_spec\`：${inRepo(execSpec)}` : ""}`,
+      "- 必须在 `draft/review.json` 填写与下面条目按 `test` 精确 1:1 对应的 `defect_rulings` 数组（四字段：`test`、`ruling`、`normative_evidence_quote`、`note`）：",
+      "  - `CONFIRMED_CONTRACT_BUG`：确属违反规范合同的真实缺陷，`normative_evidence_quote` 必须给规范合同正文精确原文子串，结论必须判 `返工` 退回执行端。",
+      "  - `DISMISSED_UNDEFINED_BOUNDARY` / `DISMISSED_GATE_TEST_DEFECT`：属于合同未定义边界或门禁测试写错的越界苛求；合同确实未定义该边界时 `normative_evidence_quote` 固定写 `ABSENT_IN_NORMATIVE_CONTRACT`；若全部候选缺陷均被驳回、`deselected_mutations_ok` 为真且无其他阻塞项，可直接判 `结论: \"通过\"` 零返工结项。",
       ...pyIter(pyItem(gatePost(), "defects")).map((item) =>
         "- " + BT + pyStrValue(pyItem(item, "test")) + BT + `：${pyStrValue(pyItem(item, "where"))} —— 合同：${pyStrValue(pyItem(item, "contract"))}`));
+  }
+  if (post) {
+    const dismissedHistory = pyIter(or(pyGet(ts, "dismissed_whitebox_tests"), [])).map(pyStrValue).filter(Boolean);
+    const advisoryNotes = pyIter(or(pyGet(ts, "advisory_boundary_notes"), [])).map(pyStrValue).filter(Boolean);
+    if (dismissedHistory.length > 0 || advisoryNotes.length > 0) {
+      parts.push("", "## 历史终审已驳回越界白盒记录（内核）", "");
+      if (dismissedHistory.length > 0) {
+        parts.push(`- \`dismissed_whitebox_tests\`：${dismissedHistory.join("、")}`);
+      }
+      if (advisoryNotes.length > 0) {
+        parts.push("- `advisory_boundary_notes`：", ...advisoryNotes.map((note) => `  - ${note}`));
+      }
+    }
   }
   if (stage === "4-audit-pre") {
     parts.push("", "## 公开契约面复核（一审必查）", "",
@@ -883,6 +902,13 @@ function gateParts(ts: PyDict, taskId: string, parts: PyValue[], shown: (path: P
     : null;
   if (pyTruthy(seeded)) {
     parts.push(`- 这是新的 attempt：内核已把上一轮的白盒测试（${pyStrValue(seeded)}）放进工作目录的 ` + BT + target + BT + "。在它上面改，对照这一轮的候选核对每条断言，不必整份重写。");
+  }
+  if (stage === "6-gate-post") {
+    parts.push("", "## 战后变异动态配额与 --deselect 协议（G3，内核会核对）", "",
+      "- 动态总配额：`[M, max(M+4, min(24, M+4+ceil(L/25)))]`（`M` 为可变异改动非测试文件数，`L` 为 `candidate.patch` 净改动可执行行数）；单文件上限 `max(5, min(12, 3+ceil(fileChangedLines/20)))`。",
+      "- `draft/gate-post.json` 可选填写 `mutation_meta`（与 `mutation-spec.json` 的 `mutations[].name` 精确 1:1，含 `name`、`category`：`WIRING_OR_REGISTRATION`/`BRANCH_OR_BOUNDARY`/`STATE_OR_DATAFLOW`/`LITERAL_OR_CONST`、`equivalent_kind`：`NONE`/`EXHAUSTIVE_NEVER_BRANCH`/`IDEMPOTENT_FAST_PATH`/`DEFENSIVE_UPSTREAM_GUARD`、`equivalent_guard_file`、`equivalent_guard_quote`）。",
+      "- 非接线变异必须落在 `candidate.patch` 修改 Hunk（上下 3 行）内，严禁纯 `console`/`logger`/`log` 噪音变异，新建源码文件或跨模块 `import`/`export`/`require` 接线变更必含至少 1 条 `WIRING_OR_REGISTRATION`；已有非等价变异的文件严禁再塞 `equivalent`，全清单 `equivalent` 硬上限 2 条。",
+      "- `candidate_defects` 每条除 `test`/`contract`/`where` 外应填写 `dod_id`、`normative_quote`（规范合同精确子串）与 `candidate_quote`（候选源码精确子串）；即使存在红灯缺陷用例，白盒文件也必须保留至少 1 条覆盖正常契约路径的正向绿灯用例，供内核派生 `--deselect` 清单跑完真实变异杀死矩阵。");
   }
   if (pre) {
     parts.push("", "## 公开契约面与签名缺口协议（G2，内核会核对）", "",

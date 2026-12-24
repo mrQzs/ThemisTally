@@ -4358,6 +4358,9 @@ export class BrokerAdjudicator {
               letter['结论'] = reviewObj['conclusion'];
               letter['退回'] = typeof reviewObj['return_to'] === 'string' && reviewObj['return_to'].trim().length > 0 ? reviewObj['return_to'].trim() : '无';
               letter['阻塞项'] = typeof reviewObj['blockers'] === 'string' && reviewObj['blockers'].trim().length > 0 ? reviewObj['blockers'].trim() : '无';
+              if ('defect_rulings' in reviewObj && reviewObj['defect_rulings'] !== undefined) {
+                extra['defect_rulings'] = reviewObj['defect_rulings'];
+              }
             } else if (ctx.manifest.role === 'gate-pre') {
               // T109 B5 + T110 G2: gate-pre 角色从 draft/gate-pre.json 提取字段并当场过角色 schema
               const gatePreRaw = readDraft('gate-pre.json');
@@ -4403,6 +4406,52 @@ export class BrokerAdjudicator {
                   }
                 }
               }
+            } else if (ctx.manifest.role === 'gate-post') {
+              // T111 G3: gate-post 角色从 draft/gate-post.json 提取字段并当场过角色 schema
+              const gatePostRaw = readDraft('gate-post.json');
+              if (gatePostRaw !== null) {
+                if (gatePostRaw.trim().length === 0) return 'draft/gate-post.json is empty';
+                let parsedGatePost: unknown;
+                try {
+                  parsedGatePost = parseJson(gatePostRaw);
+                } catch {
+                  return 'draft/gate-post.json is not valid JSON';
+                }
+                if (parsedGatePost === null || typeof parsedGatePost !== 'object' || Array.isArray(parsedGatePost)) {
+                  return 'draft/gate-post.json must be a JSON object';
+                }
+                const gatePostObj = parsedGatePost as Record<string, unknown>;
+                const allowedPostKeys = new Set([
+                  'mutation_spec_file',
+                  'unmutated',
+                  'candidate_defects',
+                  'mutation_meta',
+                  'downstream_notes',
+                ]);
+                for (const key of Object.keys(gatePostObj)) {
+                  if (!allowedPostKeys.has(key)) {
+                    return `draft/gate-post.json: unexpected property "${key}"`;
+                  }
+                }
+                if ('downstream_notes' in gatePostObj) {
+                  if (typeof gatePostObj['downstream_notes'] !== 'string') {
+                    return 'draft/gate-post.json: /downstream_notes must be string';
+                  }
+                  if (gatePostObj['downstream_notes'].trim().length > 0) {
+                    letter['下游须知'] = gatePostObj['downstream_notes'].trim();
+                  }
+                }
+                for (const key of [
+                  'mutation_spec_file',
+                  'unmutated',
+                  'candidate_defects',
+                  'mutation_meta',
+                ] as const) {
+                  if (key in gatePostObj) {
+                    extra[key] = gatePostObj[key];
+                  }
+                }
+              }
             }
             const payload = {
               letter,
@@ -4438,6 +4487,26 @@ export class BrokerAdjudicator {
                 )
               ) {
                 return `draft/gate-pre.json: ${err}`;
+              }
+              if (
+                ctx.manifest.role === 'gate-post'
+                && readDraft('gate-post.json') !== null
+                && (
+                  err.includes('/mutation_spec_file')
+                  || err.includes('/unmutated')
+                  || err.includes('/candidate_defects')
+                  || err.includes('/mutation_meta')
+                  || err.includes('/downstream_notes')
+                )
+              ) {
+                return `draft/gate-post.json: ${err}`;
+              }
+              if (
+                ctx.manifest.role === 'auditor'
+                && readDraft('review.json') !== null
+                && err.includes('/defect_rulings')
+              ) {
+                return `draft/review.json: ${err}`;
               }
               return err;
             }

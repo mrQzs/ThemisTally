@@ -34,6 +34,28 @@
     },
     "positive_patch_file": {"type": "string", "const": "positive.patch", "description": "战前：正例与动态哨兵补丁写在工作目录根下的这个文件里（git diff 格式，打在基线上，静态片段写实、动态函数返回固定哨兵假值）；static_tests 非空或基线动态短路时必给"},
     "mutation_spec_file": {"type": "string", "const": "mutation-spec.json", "description": "战后：变异清单写在工作目录根下的这个文件里"},
+    "mutation_meta": {
+      "type": "array",
+      "description": "战后：按 name 与工作目录根 mutation-spec.json 中 mutations[].name 一一对应的变异分类与等价守卫定位元数据",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "category", "equivalent_kind", "equivalent_guard_file", "equivalent_guard_quote"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 160},
+          "category": {
+            "type": "string",
+            "enum": ["WIRING_OR_REGISTRATION", "BRANCH_OR_BOUNDARY", "STATE_OR_DATAFLOW", "LITERAL_OR_CONST"]
+          },
+          "equivalent_kind": {
+            "type": "string",
+            "enum": ["NONE", "EXHAUSTIVE_NEVER_BRANCH", "IDEMPOTENT_FAST_PATH", "DEFENSIVE_UPSTREAM_GUARD"]
+          },
+          "equivalent_guard_file": {"type": "string", "maxLength": 240},
+          "equivalent_guard_quote": {"type": "string", "maxLength": 300}
+        }
+      }
+    },
     "unmutated": {
       "type": "array",
       "description": "战后：执行端改动、确实没法变异的文件（例如二进制文件），终审会复核",
@@ -57,7 +79,10 @@
         "properties": {
           "test": {"type": "string", "minLength": 1, "description": "红的用例 node id 或函数名"},
           "contract": {"type": "string", "minLength": 1, "description": "合同原文"},
-          "where": {"type": "string", "minLength": 1, "description": "候选文件:行"}
+          "where": {"type": "string", "minLength": 1, "description": "候选文件:行"},
+          "dod_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "违反的合同 DoD 编号，如 D01"},
+          "normative_quote": {"type": "string", "minLength": 8, "maxLength": 300, "description": "规范合同正文中的精确连续原文子串（内核反查）"},
+          "candidate_quote": {"type": "string", "minLength": 6, "maxLength": 300, "description": "候选代码对应文件（where 指向的文件）中的精确连续代码子串（内核反查）"}
         }
       }
     },

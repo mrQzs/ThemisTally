@@ -42,6 +42,7 @@ function waitForChange(signal:AbortSignal):Promise<void>{
   });
 }
 function dead(pid:number):boolean{
+  if(!Number.isSafeInteger(pid)||pid<=0)return true;
   try{process.kill(pid,0);return false;}catch(error){return (error as NodeJS.ErrnoException).code==='ESRCH';}
 }
 const sleepBuffer=new Int32Array(new SharedArrayBuffer(4));
@@ -174,6 +175,43 @@ export class ProviderPermitStore {
       this.db.prepare("UPDATE provider_permits SET state='complete' WHERE seq=? AND state='unknown_remote'").run(row.seq);
       return receipt;
     }).immediate();
+  }
+  /**
+   * Reclaim unknown_remote permits left behind by worker processes that have already exited (owner_alive === false).
+   * Runs recover(scope) first so abandoned dispatched permits from dead processes are swept in the same pass, while
+   * leaving all permits owned by live processes untouched.
+   */
+  reclaimDeadUnknownRemote(scope?:string,releasedAt=new Date()):PermitReconciliation[]{
+    this.open();
+    this.recover(scope);
+    const rows=this.db.prepare("SELECT * FROM provider_permits WHERE state='unknown_remote'"+(scope===undefined?'':' AND scope=?')+' ORDER BY seq')
+      .all(...(scope===undefined?[]:[scope])) as PermitRow[];
+    const pids=new Map<number,boolean>();
+    const stale=rows.filter(row=>{if(!pids.has(row.owner_pid))pids.set(row.owner_pid,dead(row.owner_pid));return pids.get(row.owner_pid);});
+    if(stale.length===0)return [];
+    const receiptsDir=join(this.directory,'permit-reconciliations');
+    return withBusyRetry(()=>this.db.transaction(()=>{
+      const released:PermitReconciliation[]=[];
+      for(const row of stale){
+        const updated=this.db.prepare("UPDATE provider_permits SET state='complete' WHERE seq=? AND state='unknown_remote'").run(row.seq);
+        if(updated.changes===0)continue;
+        const receipt:PermitReconciliation={schema_version:'quizs.permit-reconciliation.v1',attempt_id:row.attempt_id,scope:row.scope,
+          from:'unknown_remote',to:'complete',released_at:releasedAt.toISOString(),operator_confirmed:true};
+        try{
+          mkdirSync(receiptsDir,{recursive:true});
+          const safeName=row.attempt_id.replace(/[^A-Za-z0-9_-]/g,'_')||`seq-${row.seq}`;
+          try{
+            writeFileSync(join(receiptsDir,`${safeName}.json`),JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
+          }catch{
+            writeFileSync(join(receiptsDir,`${safeName}-${row.seq}.json`),JSON.stringify(receipt,null,2)+'\n');
+          }
+        }catch{
+          // best-effort receipt write; do not re-deadlock slot reclamation on receipt I/O
+        }
+        released.push(receipt);
+      }
+      return released;
+    }).immediate(),3000);
   }
   private enqueue(input:AcquirePermit):void{
     this.open();

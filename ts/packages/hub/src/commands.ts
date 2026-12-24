@@ -469,8 +469,8 @@ function markPid(hub: Hub, task: string): PyValue {
 /** 第 157 轮：kit_hub.BUDGET_LINE：合同 Budget 的一行，只匹配到数字，行尾的说明照留。 */
 const budgetLine = (key: string): ReturnType<typeof compilePy> => compilePy(`(?m)^- ${key}: *[0-9]+`);
 
-export async function raiseBudget(hub: Hub, ts: PyDict, attempts: bigint, deps: EngineDeps = REAL_ENGINE_DEPS): Promise<[PyDict, string[]]> {
-  const [plan, planned] = budgetPlan(hub, ts, attempts);
+export async function raiseBudget(hub: Hub, ts: PyDict, attempts: bigint, deps: EngineDeps = REAL_ENGINE_DEPS, minRemaining: number = MIN_ATTEMPTS_LEFT): Promise<[PyDict, string[]]> {
+  const [plan, planned] = budgetPlan(hub, ts, attempts, minRemaining);
   if (planned.length > 0) return [new Map(), planned];
   if (pyTruthy(getOf(pyItem(ts, "contract"), "dispatched"))) {
     const problems = await bumpContractVersion(hub, ts);
@@ -493,17 +493,18 @@ export async function raiseBudget(hub: Hub, ts: PyDict, attempts: bigint, deps: 
  * kit_hub.budget_plan（第 234 轮拆出，config hub budget 的预览也用）：raiseBudget 动手之前的核对与计算，不写文件。计划的 attempts、wall_total 是合同
  * Budget 的（现在，追加之后），version 是合同版本的（现在，追加之后：派遣过的出下一版），used 是各版本已领取的 attempt 数。
  */
-export function budgetPlan(hub: Hub, ts: PyDict, attempts: bigint): [PyDict, string[]] {
+export function budgetPlan(hub: Hub, ts: PyDict, attempts: bigint, minRemaining: number = MIN_ATTEMPTS_LEFT): [PyDict, string[]] {
   const budget = orMap(getOf(loads(readText(contractPaths(hub, ts)[1]) || "{}"), "budget"));
   const used = budgetUsage(hub, ts);
-  const need = BigInt(used.attempts_started + MIN_ATTEMPTS_LEFT);
+  const effectiveMin = Math.max(1, Math.floor(minRemaining));
+  const need = BigInt(used.attempts_started + effectiveMin);
   const total = pyGet(budget, "max_attempts_total");
   if (attempts < need || attempts <= pyIntOf(pyTruthy(total) ? total : 0n) || attempts > 20n) {
     return [new Map(), [`--attempts 要大于现在的 ${pyStrValue(total)}、不超过 20，而且至少 ${need}（已用掉 ${used.attempts_started} 次，返工之后还要留一次）`]];
   }
   const perAttempt = pyGet(budget, "max_wall_seconds_per_attempt");
   const wallTotal = pyGet(budget, "max_wall_seconds_total");
-  const wanted = pyIntOf(used.wall_seconds_used + MIN_ATTEMPTS_LEFT * pyFloatOf(pyTruthy(perAttempt) ? perAttempt : 0n));
+  const wanted = pyIntOf(used.wall_seconds_used + effectiveMin * pyFloatOf(pyTruthy(perAttempt) ? perAttempt : 0n));
   const current = pyIntOf(pyTruthy(wallTotal) ? wallTotal : 0n);
   const wall = current > wanted ? current : wanted;
   // 第 157 轮：两行都找得到才出新版本（原来先复制出新版本才发现找不到，留下一份没人认的 md 与一条 contract.bumped）
@@ -612,7 +613,8 @@ export async function applyBudgetRaise(
     if (options.notes === undefined) throw new HubError(`${task} 的执行端正在办：等它交付再追加`, EXIT_BLOCKED);
     options.notes.push(budgetExecQueueNote(task)); // 第 242 轮（候选 #130）：带令牌确认的不再拒绝，排队等 runner 在下一步开始前取走
   }
-  const [raised, problems] = options.dryRun ? budgetPlan(hub, ts, attempts) : await raiseBudget(hub, ts, attempts, deps);
+  const minRemaining = options.extraAttempts !== undefined ? Math.min(MIN_ATTEMPTS_LEFT, Math.max(1, Number(options.extraAttempts))) : MIN_ATTEMPTS_LEFT;
+  const [raised, problems] = options.dryRun ? budgetPlan(hub, ts, attempts, minRemaining) : await raiseBudget(hub, ts, attempts, deps, minRemaining);
   if (raised.size > 0 && options.dryRun !== true) {
     (pyItem(ts, "exec") as PyDict).set("attempts_left", attemptsLeft(hub, ts));
     if (options.saveState !== false) await hub.saveState(state); // 新版本合同已经写下：问题也要记在状态里，不然下一次升版撞上同名文件

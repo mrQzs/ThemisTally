@@ -503,6 +503,10 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
           exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
           stopReasonStr = stopReasonForNormalizedCode(exitCode);
           errorClass = 'BUDGET_EXHAUSTED';
+          writeSafeStderr(
+            `worker run stopped: BUDGET_EXHAUSTED (inference_calls=${inferenceCalls}/${manifest.limits.max_inference_calls}, tool_calls=${totalToolCalls}/${manifest.limits.max_tool_calls})`,
+            secrets,
+          );
           break turnLoop;
         }
 
@@ -902,6 +906,10 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
             exitCode = V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT;
             stopReasonStr = stopReasonForNormalizedCode(exitCode);
             errorClass = 'BUDGET_EXHAUSTED';
+            writeSafeStderr(
+              `worker run stopped: BUDGET_EXHAUSTED (tool_calls=${totalToolCalls}/${manifest.limits.max_tool_calls}, inference_calls=${inferenceCalls}/${manifest.limits.max_inference_calls})`,
+              secrets,
+            );
             break turnLoop;
           }
           totalToolCalls++;
@@ -992,6 +1000,19 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
       errorClass = extractErrorClass(err);
     }
     stopReasonStr = stopReasonForNormalizedCode(exitCode);
+    const rawErr = leaseState.error ?? err;
+    const errSummary = rawErr instanceof Error
+      ? `${rawErr.name || 'Error'}: ${rawErr.message || '(no message)'}`
+      : String(rawErr);
+    const errWithStack = rawErr instanceof Error && rawErr.stack ? rawErr.stack : errSummary;
+    const errPrefix = `worker run failed (exit_code=${exitCode}, error_class=${errorClass ?? 'INTERNAL'}): `;
+    try {
+      const fullLine = `${errPrefix}${errWithStack}`;
+      secrets.assertSafe(fullLine);
+      process.stderr.write(`${fullLine}\n`);
+    } catch {
+      writeSafeStderr(`${errPrefix}${errSummary}`, secrets);
+    }
   } finally {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     clearTimeout(deadlineTimer);
@@ -1021,6 +1042,10 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
       try {
         usageSummary = ledger.snapshot();
       } catch (snapErr) {
+        writeSafeStderr(
+          `worker run usage snapshot failed: ${snapErr instanceof Error ? snapErr.message : String(snapErr)}`,
+          secrets,
+        );
         if (exitCode === V2_NORMALIZED_EXIT_CODES.TURN_FINALIZED) {
           exitCode = mapErrorToNormalizedExitCode(snapErr);
           stopReasonStr = stopReasonForNormalizedCode(exitCode);
@@ -1100,6 +1125,11 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
           error_class: errorClass,
         };
         await writeTelemetryLine(sanitizedResult as unknown as Record<string, unknown>, secrets).catch(() => {});
+      } else {
+        writeSafeStderr(
+          `worker run telemetry write failed: ${telemetryErr instanceof Error ? telemetryErr.message : String(telemetryErr)}`,
+          secrets,
+        );
       }
     }
   }

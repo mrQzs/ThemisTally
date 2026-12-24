@@ -41,7 +41,8 @@
     "./triage": "./src/triage.ts",
     "./tombstone": "./src/tombstone.ts",
     "./positive-mounts": "./src/positive-mounts.ts",
-    "./surface": "./src/surface.ts"
+    "./surface": "./src/surface.ts",
+    "./mutation-quota": "./src/mutation-quota.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

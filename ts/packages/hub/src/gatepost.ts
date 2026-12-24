@@ -35,6 +35,7 @@ import { worktreeRoot } from "./inputs.ts";
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { kernelPytest, kernelPytestEnv, runPd } from "./runpd.ts";
+import { deriveDeselectedSpec, mutationQuotaProblems, validateCandidateDefectsGrounding } from "./mutation-quota.ts";
 import { gateFile, gatePostModeOf, relativeTo as relative } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
@@ -343,8 +344,10 @@ export async function acceptGatePost(hub: Hub, ts: PyDict, workspace: string, ou
     if (defects.length) problems.push(`candidate_defects 列了 ${defects.length} 条，可白盒测试在候选上全部通过：每处缺陷要有一条红的测试证明`);
     problems.push(...(await runMutations(hub, ts, workspace, stageDir, output, deps)));
   } else if (result.exit_code === 1 && !result.timed_out && failed.length && !errored.length && defects.length) {
-    // 门禁端举证候选有缺陷（第 9 轮）：红的正好是它列的那几条才算数；变异检查不跑，mutate 要求测试在候选上是绿的
+    // 门禁端举证候选有缺陷（第 9 轮 + G3）：先核对红用例匹配与双原文反查，再以 --deselect 跑真实变异杀死矩阵
     problems.push(...defectMatchProblems(defects, failed));
+    if (!problems.length) problems.push(...validateCandidateDefectsGrounding(hub, ts, workspace, defects));
+    if (!problems.length) problems.push(...(await runMutations(hub, ts, workspace, stageDir, output, deps, failed)));
     if (!problems.length) gatePost.set("defects", defects);
   } else {
     problems.push(`白盒测试在候选上没有全部通过${result.timed_out ? "（超时）" : ""}（候选不满足合同写明的行为时，在 candidate_defects 里逐条写明`
@@ -459,7 +462,10 @@ function pyTimes(runs: bigint, value: PyValue): PyValue {
 const ANCHOR_FAILED_RE = pyRegex(`${LINE_START}(?:MISMATCH|MISSING)${S}+M(${D}+)${S}`, true);
 
 export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stageDir: string, output: PyValue,
-  deps: GatePostDeps = REAL_GATE_POST_DEPS): Promise<string[]> {
+  deps: GatePostDeps = REAL_GATE_POST_DEPS, deselectNodes: readonly string[] = []): Promise<string[]> {
+  if (deselectNodes.length > 0 && isDict(pyGet(ts, "gate_post"))) {
+    dict(pyItem(ts, "gate_post")).delete("deselected_mutations_ok");
+  }
   let [given, problem] = gateSpec(workspace, output);
   if (problem !== null) return [problem];
   const neither = pyGet(output, "mutation_spec_file") === null && given === null;
@@ -478,15 +484,35 @@ export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stag
   const perMutant = mutantTimeout(given, pyGet(gatePost, "whitebox_seconds"));
   const spec: PyDict = perMutant ? new Map([...given, ["timeout_seconds", perMutant]]) : given;
   const runs = BigInt(pyLenValue(or(pyGet(spec, "commands"), [null]))) * BigInt(pyLenValue(pyItem(spec, "mutations")) + 1); // 每条命令先在候选上跑一遍基线
-  const specPath = purePathStr(stageDir, `mutation-spec-${utcCompact()}.json`);
+  const specStamp = utcCompact();
+  const specPath = purePathStr(stageDir, `mutation-spec-${specStamp}.json`);
   writeText(specPath, `${dumps(spec, { ensureAscii: false, indent: 2 })}${LF}`, false);
   gatePost.set("mutate_spec", specPath);
   problems = unmutatedProblems(ts, spec, output);
   if (problems.length) return problems;
+  if (gatePostModeOf(ts) !== "contract_checks") {
+    problems = checkWhiteboxMutationQuota(ts, spec, output, workspace);
+    if (problems.length) return problems;
+  }
   // 先只核对锚点（不跑命令）：T003 的 M29 把全角括号写成了半角，跑完整个 mutate 才发现也白等了几分钟（第 12 轮）
   let [code, out] = await deps.runPd(hub, ["mutate", "--tree", purePathStr(workspace), "--spec", specPath, "--check-anchors"]);
   if (code !== 0) return [anchorProblem(hub, ts, spec, specPath, out)];
   gatePost.delete("anchor_mismatch");
+  let execSpecPath = specPath;
+  if (deselectNodes.length > 0) {
+    const wbCounts = pyGet(gatePost, "whitebox_counts");
+    const passedRaw = isDict(wbCounts) ? pyGet(wbCounts, "passed") : null;
+    const whiteboxPassedCount = typeof passedRaw === "bigint"
+      ? Number(passedRaw > 0n ? passedRaw : 0n)
+      : typeof passedRaw === "number" && Number.isFinite(passedRaw) && passedRaw > 0
+        ? Math.floor(passedRaw)
+        : 0;
+    const deselectedSpec = deriveDeselectedSpec(spec, gateFile(ts, "whitebox"), deselectNodes, whiteboxPassedCount, gateFile(ts, "baseline"));
+    execSpecPath = purePathStr(stageDir, `mutation-spec-${specStamp}-deselected.json`);
+    writeText(execSpecPath, `${dumps(deselectedSpec, { ensureAscii: false, indent: 2 })}${LF}`, false);
+    gatePost.set("mutate_exec_spec", relative(execSpecPath, hub.repo));
+    gatePost.set("deselect_nodes", [...deselectNodes]);
+  }
   // 变异记录放在信箱的证据目录：终审能读主工作区（--add-dir），放系统临时目录它就读不到（T001 终审的意见）
   const outDir = purePathStr(stageDir, "evidence", `mutate-${utcCompact()}`);
   // 整份的时限按条数放宽：此前固定 3600 秒，几条变异卡到各自的时限，整份就判“没有跑完”
@@ -494,7 +520,7 @@ export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stag
   const budget = pyLess(3600n, total) ? total : 3600n;
   try {
     [code, out] = await withHeavyLane(hub, "变异检查", pyItem(ts, "task"),
-      () => deps.runPd(hub, ["mutate", "--tree", purePathStr(workspace), "--spec", specPath, "--out", outDir], Number(budget)), deps);
+      () => deps.runPd(hub, ["mutate", "--tree", purePathStr(workspace), "--spec", execSpecPath, "--out", outDir], Number(budget)), deps);
   } catch (error) {
     if (!(error instanceof LaneBusy)) throw error;
     [code, out] = [EXIT_BLOCKED, error.message];
@@ -515,7 +541,54 @@ export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stag
       .map((m) => `${pyStrValue(pyGet(m, "name"))}：${(pyItem(m, "expect_missed") as PyValue[]).map(pyStrValue).join("、")}`)],
   ];
   for (const [name, value] of update) gatePost.set(name, value);
-  return mutationProblems(code, record, out);
+  const mutProblems = mutationProblems(code, record, out);
+  if (deselectNodes.length > 0 && mutProblems.length === 0) {
+    gatePost.set("deselected_mutations_ok", true);
+  }
+  return mutProblems;
+}
+
+function checkWhiteboxMutationQuota(ts: PyDict, spec: PyDict, output: PyValue, workspace: string): string[] {
+  const runDir = runDirOf(ts);
+  let scope: PyValue = new Map();
+  try {
+    scope = loads(readText(purePathStr(runDir, "scope.json")) || "{}");
+  } catch {
+    scope = new Map();
+  }
+  const changedNonTestFiles = pySorted(
+    pyIter(or(pyGet(scope, "files"), []))
+      .filter((item) => {
+        if (!isDict(item) || !pyTruthy(pyGet(item, "path"))) return false;
+        if (pyStrValue(pyGet(item, "status") ?? "") === "D") return false;
+        return !isTestFile(pyItem(item, "path"));
+      })
+      .map((item) => pyItem(item, "path")),
+  ) as string[];
+  const changedSet = new Set(changedNonTestFiles);
+  const validUnmutatedFiles = new Set<string>();
+  for (const item of pyIter(or(pyGet(output, "unmutated"), []))) {
+    if (!isDict(item)) continue;
+    const file = pyGet(item, "file");
+    const reason = pyStrip(pyStrValue(or(pyGet(item, "reason"), "")));
+    if (typeof file === "string" && changedSet.has(file) && reason.length > 0) {
+      validUnmutatedFiles.add(file);
+    }
+  }
+  let patchText = "";
+  try {
+    patchText = readText(purePathStr(runDir, "candidate.patch"));
+  } catch {
+    patchText = "";
+  }
+  return mutationQuotaProblems({
+    spec,
+    output,
+    workspace: purePathStr(workspace),
+    changedNonTestFiles,
+    patchText,
+    unmutatedCount: validUnmutatedFiles.size,
+  });
 }
 
 /** 锚点核对没过：记下对不上的条目（下一版一字没改就点名），把 --check-anchors 的结果交给门禁端。 */
@@ -549,6 +622,7 @@ export function expectedMissedEverywhere(spec: PyValue): string[] {
 }
 
 const DEFECT_KEYS = ["test", "contract", "where"] as const;
+const DEFECT_OPTIONAL_KEYS = ["dod_id", "normative_quote", "candidate_quote"] as const;
 
 /** 门禁端举证的候选缺陷：每条写红的用例、合同原文与候选的位置。交回（缺陷, 问题）。 */
 export function candidateDefects(output: PyValue): [PyDict[], string[]] {
@@ -560,8 +634,21 @@ export function candidateDefects(output: PyValue): [PyDict[], string[]] {
   items.forEach((item, index) => {
     const entry: PyDict = isDict(item) ? new Map(DEFECT_KEYS.map((key) => [key, pyStrip(pyStrValue(or(pyGet(item, key), "")))])) : new Map();
     const missing = DEFECT_KEYS.filter((key) => !pyTruthy(entry.get(key) ?? null));
-    if (missing.length) problems.push(`candidate_defects 第 ${index + 1} 条缺 ${missing.join("、")}`);
-    else defects.push(entry);
+    if (missing.length) {
+      problems.push(`candidate_defects 第 ${index + 1} 条缺 ${missing.join("、")}`);
+    } else {
+      if (isDict(item)) {
+        for (const optKey of DEFECT_OPTIONAL_KEYS) {
+          if (item.has(optKey)) {
+            const rawOpt = item.get(optKey);
+            if (rawOpt !== null && rawOpt !== undefined) {
+              entry.set(optKey, pyStrip(pyStrValue(rawOpt)));
+            }
+          }
+        }
+      }
+      defects.push(entry);
+    }
   });
   return [defects, problems];
 }
