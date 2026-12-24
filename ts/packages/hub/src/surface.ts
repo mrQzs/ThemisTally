@@ -52,8 +52,10 @@ const IMPL_ASSIGN_RE = /(?:^|[^=!<>])=(?![=>])/u;
 const TS_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/iu;
 const PY_EXT_RE = /\.py$/iu;
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|py)$/iu;
-const TS_EXPORT_DECL_RE = /^\s*export\s+(?:async\s+)?(?:function|const|let|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/u;
-const TS_EXPORT_LIST_RE = /^\s*export(?:\s+type)?\s*\{\s*([^}]+)\}/u;
+const TS_EXPORT_DECL_RE = /^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:const\s+enum|function\s*\*?|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/u;
+const TS_EXPORT_NS_RE = /^\s*export\s+(?:type\s+)?\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/u;
+const TS_EXPORT_LIST_START_RE = /^\s*export(?:\s+type)?\s*\{(.*)$/u;
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/u;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 const PY_TOP_DECL_RE = /^(?:async\s+)?(?:def|class)\s+([A-Za-z][A-Za-z0-9_]*)/u;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
@@ -78,10 +80,34 @@ function normalizeEol(text: string): string {
 }
 
 function isSafeRepoRelativePosixPath(value: string): boolean {
-  if (!value || value.startsWith("/") || DRIVE_PREFIX_RE.test(value)) return false;
+  if (!value || pyStrip(value) !== value || value.startsWith("/") || value.endsWith("/") || DRIVE_PREFIX_RE.test(value)) {
+    return false;
+  }
   if (value.includes(BS) || hasControlChars(value)) return false;
-  if (value.split("/").includes("..")) return false;
+  const segments = value.split("/");
+  if (segments.includes("..") || segments.some((seg) => seg.length === 0)) return false;
   return true;
+}
+
+interface MarkdownFenceState {
+  readonly char: string;
+  readonly len: number;
+}
+
+function nextMarkdownFenceState(line: string, current: MarkdownFenceState | null): MarkdownFenceState | null {
+  if (current === null) {
+    const open = FENCE_OPEN_RE.exec(line);
+    if (!open?.[1]) return null;
+    const marker = open[1];
+    const info = open[2] ?? "";
+    if (marker[0] === BT && info.includes(BT)) return null;
+    return { char: marker[0]!, len: marker.length };
+  }
+  const closeMatch = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
+  if (closeMatch?.[1] && closeMatch[1][0] === current.char && closeMatch[1].length >= current.len) {
+    return null;
+  }
+  return current;
 }
 
 function isTestPath(posixPath: string): boolean {
@@ -124,22 +150,33 @@ function parseDiffGitNewPath(line: string): string | null {
   return parts.length >= 2 ? normalizePatchPath(parts[parts.length - 1] ?? "") : null;
 }
 
-function parsePatchAddedLinesByFile(patchText: string): Map<string, string[]> {
-  const result = new Map<string, string[]>();
+interface PatchHunkLine {
+  readonly added: boolean;
+  readonly code: string;
+}
+
+function parsePatchHunksByFile(patchText: string): Map<string, PatchHunkLine[][]> {
+  const result = new Map<string, PatchHunkLine[][]>();
   const lines = normalizeEol(patchText).split(LF);
   let currentFile: string | null = null;
   let skipFile = false;
   let inHunk = false;
   let oldRemaining = 0;
   let newRemaining = 0;
+  let currentHunk: PatchHunkLine[] | null = null;
 
-  const ensureList = (file: string): string[] => {
-    let list = result.get(file);
-    if (!list) {
-      list = [];
-      result.set(file, list);
+  const startHunk = (): PatchHunkLine[] | null => {
+    if (currentFile === null || skipFile) {
+      return null;
     }
-    return list;
+    let hunks = result.get(currentFile);
+    if (!hunks) {
+      hunks = [];
+      result.set(currentFile, hunks);
+    }
+    const nextHunk: PatchHunkLine[] = [];
+    hunks.push(nextHunk);
+    return nextHunk;
   };
 
   for (const line of lines) {
@@ -149,28 +186,42 @@ function parsePatchAddedLinesByFile(patchText: string): Map<string, string[]> {
       }
       if (line.startsWith("+") && !line.startsWith("+++ ")) {
         newRemaining = Math.max(0, newRemaining - 1);
-        if (currentFile !== null && !skipFile) {
-          ensureList(currentFile).push(line);
+        if (currentHunk !== null) {
+          currentHunk.push({ added: true, code: line.slice(1) });
         }
-        if (oldRemaining === 0 && newRemaining === 0) inHunk = false;
+        if (oldRemaining === 0 && newRemaining === 0) {
+          inHunk = false;
+          currentHunk = null;
+        }
         continue;
       }
       if (line.startsWith("-") && !line.startsWith("--- ")) {
         oldRemaining = Math.max(0, oldRemaining - 1);
-        if (oldRemaining === 0 && newRemaining === 0) inHunk = false;
+        if (oldRemaining === 0 && newRemaining === 0) {
+          inHunk = false;
+          currentHunk = null;
+        }
         continue;
       }
       if (line.startsWith(" ") || line === "") {
         oldRemaining = Math.max(0, oldRemaining - 1);
         newRemaining = Math.max(0, newRemaining - 1);
-        if (oldRemaining === 0 && newRemaining === 0) inHunk = false;
+        if (currentHunk !== null) {
+          currentHunk.push({ added: false, code: line.startsWith(" ") ? line.slice(1) : "" });
+        }
+        if (oldRemaining === 0 && newRemaining === 0) {
+          inHunk = false;
+          currentHunk = null;
+        }
         continue;
       }
       inHunk = false;
+      currentHunk = null;
     }
 
     if (line.startsWith("diff --git ")) {
       inHunk = false;
+      currentHunk = null;
       oldRemaining = 0;
       newRemaining = 0;
       skipFile = false;
@@ -179,6 +230,7 @@ function parsePatchAddedLinesByFile(patchText: string): Map<string, string[]> {
     }
     if (line.startsWith("+++ ")) {
       inHunk = false;
+      currentHunk = null;
       const rawTarget = line.slice(4).split(String.fromCharCode(9))[0] ?? "";
       const parsed = normalizePatchPath(rawTarget);
       if (parsed === null) {
@@ -195,32 +247,74 @@ function parsePatchAddedLinesByFile(patchText: string): Map<string, string[]> {
       oldRemaining = hunk[2] === undefined ? 1 : Number(hunk[2]);
       newRemaining = hunk[4] === undefined ? 1 : Number(hunk[4]);
       inHunk = oldRemaining > 0 || newRemaining > 0;
+      currentHunk = inHunk ? startHunk() : null;
     }
   }
 
   return result;
 }
 
-function extractTsExportNamesFromCodeLine(codeLine: string): string[] {
+function stripInlineJsComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/\/\/.*$/u, "");
+}
+
+function parseExportListSpecifiers(specText: string): string[] {
   const out: string[] = [];
-  const decl = TS_EXPORT_DECL_RE.exec(codeLine);
-  if (decl?.[1]) {
-    out.push(decl[1]);
-    return out;
-  }
-  const list = TS_EXPORT_LIST_RE.exec(codeLine);
-  if (list?.[1]) {
-    for (const rawPart of list[1].split(",")) {
-      let part = rawPart.trim();
-      if (!part || part.startsWith("*")) continue;
-      if (part.startsWith("type ")) part = part.slice(5).trim();
-      const asParts = part.split(/\s+as\s+/u);
-      const publicName = (asParts[asParts.length - 1] ?? "").trim();
-      if (publicName && !publicName.startsWith("*") && IDENT_RE.test(publicName)) {
-        out.push(publicName);
-      }
+  const cleaned = stripInlineJsComments(specText);
+  for (const rawPart of cleaned.split(",")) {
+    let part = rawPart.trim();
+    if (!part || part.startsWith("*")) continue;
+    if (part.startsWith("type ")) part = part.slice(5).trim();
+    const asParts = part.split(/\s+as\s+/u);
+    const publicName = (asParts[asParts.length - 1] ?? "").trim();
+    if (publicName && !publicName.startsWith("*") && IDENT_RE.test(publicName)) {
+      out.push(publicName);
     }
   }
+  return out;
+}
+
+function extractTsExportsFromHunk(lines: readonly PatchHunkLine[]): string[] {
+  const out: string[] = [];
+  let inExportList = false;
+
+  for (const entry of lines) {
+    const code = entry.code;
+    if (inExportList) {
+      const closeIdx = code.indexOf("}");
+      const chunk = closeIdx >= 0 ? code.slice(0, closeIdx) : code;
+      if (entry.added) {
+        out.push(...parseExportListSpecifiers(chunk));
+      }
+      if (closeIdx >= 0) inExportList = false;
+      continue;
+    }
+
+    const listStart = TS_EXPORT_LIST_START_RE.exec(code);
+    if (listStart) {
+      const afterBrace = listStart[1] ?? "";
+      const closeIdx = afterBrace.indexOf("}");
+      const chunk = closeIdx >= 0 ? afterBrace.slice(0, closeIdx) : afterBrace;
+      if (entry.added) {
+        out.push(...parseExportListSpecifiers(chunk));
+      }
+      if (closeIdx < 0) inExportList = true;
+      continue;
+    }
+
+    if (!entry.added) continue;
+
+    const decl = TS_EXPORT_DECL_RE.exec(code);
+    if (decl?.[1]) {
+      out.push(decl[1]);
+      continue;
+    }
+    const ns = TS_EXPORT_NS_RE.exec(code);
+    if (ns?.[1]) {
+      out.push(ns[1]);
+    }
+  }
+
   return out;
 }
 
@@ -233,9 +327,14 @@ function extractPyExportNamesFromCodeLine(codeLine: string): string[] {
 
 function extractBaselineExports(content: string, isTs: boolean): Set<string> {
   const names = new Set<string>();
-  for (const line of normalizeEol(content).split(LF)) {
-    const extracted = isTs ? extractTsExportNamesFromCodeLine(line) : extractPyExportNamesFromCodeLine(line);
-    for (const sym of extracted) names.add(sym);
+  const lines = normalizeEol(content).split(LF);
+  if (isTs) {
+    const hunkLines: PatchHunkLine[] = lines.map((code) => ({ added: true, code }));
+    for (const sym of extractTsExportsFromHunk(hunkLines)) names.add(sym);
+  } else {
+    for (const line of lines) {
+      for (const sym of extractPyExportNamesFromCodeLine(line)) names.add(sym);
+    }
   }
   return names;
 }
@@ -251,15 +350,31 @@ function extractMarkdownSections(mdText: string, headings: readonly string[]): s
   const lines = normalizeEol(mdText).split(LF);
   const collected: string[] = [];
   let capturing = false;
+  let fence: MarkdownFenceState | null = null;
   for (const line of lines) {
-    if (line.startsWith("## ") || line.startsWith(`##${String.fromCharCode(9)}`)) {
+    if (fence === null && (line.startsWith("## ") || line.startsWith(`##${String.fromCharCode(9)}`))) {
       const normalizedHeading = line.replace(/[ \t]+$/u, "");
       capturing = headingSet.has(normalizedHeading);
       continue;
     }
+    fence = nextMarkdownFenceState(line, fence);
     if (capturing) collected.push(line);
   }
   return collected.join(LF);
+}
+
+function hasAnyMarkdownSection(mdText: string, headings: readonly string[]): boolean {
+  const headingSet = new Set(headings);
+  const lines = normalizeEol(mdText).split(LF);
+  let fence: MarkdownFenceState | null = null;
+  for (const line of lines) {
+    if (fence === null && (line.startsWith("## ") || line.startsWith(`##${String.fromCharCode(9)}`))) {
+      const normalizedHeading = line.replace(/[ \t]+$/u, "");
+      if (headingSet.has(normalizedHeading)) return true;
+    }
+    fence = nextMarkdownFenceState(line, fence);
+  }
+  return false;
 }
 
 function readContractMdSafe(hub: Hub, ts: PyDict): string {
@@ -441,13 +556,14 @@ export function renderPublicSurfaceSection(policy: string, items: readonly PyDic
   return `${lines.join(LF)}${LF}`;
 }
 
-/** PS-3: 幂等移除旧 ## Public surface 节并在正文末尾追加规范节。 */
+/** PS-3: 幂等移除旧 ## Public surface 节并在正文末尾追加规范节（忽略围栏代码块内的示例标题）。 */
 export function upsertPublicSurfaceSection(md: string, section: string): string {
   const lines = normalizeEol(md).split(LF);
   const kept: string[] = [];
   let skipping = false;
+  let fence: MarkdownFenceState | null = null;
   for (const line of lines) {
-    if (line.startsWith("## ") || line.startsWith(`##${String.fromCharCode(9)}`)) {
+    if (fence === null && (line.startsWith("## ") || line.startsWith(`##${String.fromCharCode(9)}`))) {
       const trimmedHeading = line.replace(/[ \t]+$/u, "");
       if (trimmedHeading === "## Public surface") {
         skipping = true;
@@ -455,6 +571,7 @@ export function upsertPublicSurfaceSection(md: string, section: string): string 
       }
       skipping = false;
     }
+    fence = nextMarkdownFenceState(line, fence);
     if (!skipping) kept.push(line);
   }
   const body = pyRstrip(kept.join(LF));
@@ -480,10 +597,13 @@ export function checkStubPatchInventedExports(hub: Hub, ts: PyDict, patchText: s
   const baseHead = typeof baseHeadRaw === "string" ? baseHeadRaw : "";
 
   const contractMd = readContractMdSafe(hub, ts);
-  const normativeMd = contractMd ? extractNormativeContract(contractMd) : "";
-  const contractAllowedBody = normativeMd
-    ? extractMarkdownSections(normativeMd, ["## Behavior contract", "## Public surface", "## Definition of done"])
-    : "";
+  let contractAllowedBody = "";
+  if (contractMd) {
+    const hasPrimary = hasAnyMarkdownSection(contractMd, ["## Behavior contract", "## Public surface"]);
+    contractAllowedBody = hasPrimary
+      ? extractMarkdownSections(contractMd, ["## Behavior contract", "## Public surface"])
+      : extractMarkdownSections(contractMd, ["## Definition of done"]);
+  }
 
   const baselineCache = new Map<string, Set<string>>();
   const getBaselineExports = (filePath: string, isTs: boolean): Set<string> => {
@@ -495,19 +615,20 @@ export function checkStubPatchInventedExports(hub: Hub, ts: PyDict, patchText: s
     return exportsSet;
   };
 
-  const addedByFile = parsePatchAddedLinesByFile(patchText);
+  const hunksByFile = parsePatchHunksByFile(patchText);
   const seenPairs = new Set<string>();
   const violations: string[] = [];
 
-  for (const [filePath, addedLines] of addedByFile) {
+  for (const [filePath, hunks] of hunksByFile) {
     if (isTestPath(filePath)) continue;
     const isTs = TS_EXT_RE.test(filePath);
     const isPy = !isTs && PY_EXT_RE.test(filePath);
     if (!isTs && !isPy) continue;
 
-    for (const rawLine of addedLines) {
-      const codeLine = rawLine.slice(1);
-      const symbols = isTs ? extractTsExportNamesFromCodeLine(codeLine) : extractPyExportNamesFromCodeLine(codeLine);
+    for (const hunk of hunks) {
+      const symbols: string[] = isTs
+        ? extractTsExportsFromHunk(hunk)
+        : hunk.flatMap((entry) => (entry.added ? extractPyExportNamesFromCodeLine(entry.code) : []));
       for (const symbolName of symbols) {
         const pairKey = `${filePath}${String.fromCharCode(0)}${symbolName}`;
         if (seenPairs.has(pairKey)) continue;
@@ -554,11 +675,13 @@ export function validateSignatureGaps(hub: Hub, ts: PyDict, output: PyValue): [P
   }
 
   let contractMd = "";
+  let contractMdLoaded = false;
   if (!existsSync(mdPath)) {
     problems.push("signature_gaps 校验失败：找不到当前合同 .md");
   } else {
     try {
       contractMd = readText(mdPath);
+      contractMdLoaded = true;
     } catch {
       problems.push("signature_gaps 校验失败：找不到当前合同 .md");
     }
@@ -646,7 +769,7 @@ export function validateSignatureGaps(hub: Hub, ts: PyDict, output: PyValue): [P
         }
         const leakErr = assertNoCodeLeak(`signature_gaps[${i}].normative_quote`, val, 300, 3);
         if (leakErr !== null) problems.push(leakErr);
-        if (normativeBody) {
+        if (contractMdLoaded) {
           const loc = locateNormalizedSubstring(normativeBody, val, 8);
           if (!loc.matched) {
             problems.push(`signature_gaps[${i}].normative_quote 不是规范合同正文的原文子串`);

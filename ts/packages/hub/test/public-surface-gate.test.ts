@@ -27,7 +27,7 @@ import {
 } from "@themis/hub/surface";
 import { guard, invalidateAfter, renderRoutineBrief, routineMoves } from "@themis/hub/taskstate";
 import { analyzeExecConvergence } from "@themis/hub/tombstone";
-import { promoteGatePreTmpPatch, readDraftDeliverable } from "@themis/hub/turn";
+import { maybePromoteGatePreTmpPatchForTurn, promoteGatePreTmpPatch, readDraftDeliverable } from "@themis/hub/turn";
 
 await initFileAttributes();
 
@@ -970,5 +970,280 @@ describe("运行时修复验证：tmp/positive.patch 安全同步与 P2 断链�
     okEngine.verifyDelivery = async () => [];
     await okEngine.workerJob(hub.loadState(), "gate-sonnet", [in2]);
     expect((hub.loadState().tasks().get("T998") as PyDict).has("signature_gaps")).toBe(false);
+  });
+
+  test("对抗自审回归 #2：围栏代码块隔离、多行/现代 TS 导出扫描、严格 B3.3 非 DoD 泄露、空规范正文 fail-closed 与提问不误触缺口分支", async () => {
+    const { root, base, hub } = initBaseRepo("themis-g2-adv2-");
+    mkdirSync(join(root, ".agent", "plans"), { recursive: true });
+
+    // 1. 围栏代码块内的 ## Public surface 绝不能被 upsertPublicSurfaceSection 破坏，也不得骗过 gatePreSurfaceProblems
+    const mdWithFence = [
+      "# TASK: t997",
+      "",
+      "## Behavior contract",
+      "示例格式如下：",
+      "```markdown",
+      "## Public surface",
+      "- PS-99 [EXPORT_SYMBOL] `pkg/fake.ts`：`export function fake(): void`",
+      "```",
+      "- 真实行为条款：必须保留这一行，且导出 `parseConfig`。",
+      "",
+      "## Definition of done",
+      "- D01：此处顺口提到 proseOnlySymbol 也不得放行未冻结导出",
+      "",
+      "## Rework",
+      "```markdown",
+      "## Public surface",
+      "- PS-88 [EXPORT_SYMBOL] `pkg/rework.ts`：`export function reworkFake(): void`",
+      "```",
+      "- PS-88 [EXPORT_SYMBOL] `pkg/rework.ts`：`export function reworkFake(): void`",
+      "",
+    ].join("\n");
+    const realSection = renderPublicSurfaceSection("FROZEN_PUBLIC_SURFACE", [makeSurfaceItem()]);
+    const upserted = upsertPublicSurfaceSection(mdWithFence, realSection);
+    expect(upserted).toContain("- 真实行为条款：必须保留这一行，且导出 `parseConfig`。");
+    expect(upserted).toContain("```markdown\n## Public surface");
+    expect(upsertPublicSurfaceSection(upserted, realSection)).toBe(upserted);
+
+    writeFileSync(join(root, ".agent", "plans", "t997.v1.md"), mdWithFence, "utf8");
+    const ts: PyDict = new Map<string, PyValue>([
+      ["task", "T997"],
+      ["contract_task", "t997"],
+      ["base_head", base],
+      ["contract", new Map<string, PyValue>([
+        ["version", 1n],
+        ["key", "t997.v1"],
+        ["md", ".agent/plans/t997.v1.md"],
+        ["public_surface", new Map<string, PyValue>([["policy", "FROZEN_PUBLIC_SURFACE"], ["items", [makeSurfaceItem()]]])],
+      ])],
+    ]);
+    // 围栏里的 PS-99 与动态尾节 ## Rework 里的 PS-88 均不能通过 bound_surface_ids 校验
+    expect(gatePreSurfaceProblems(hub, ts, new Map<string, PyValue>([["bound_surface_ids", ["PS-99"]]])).join("\n")).toContain("PS-99");
+    expect(gatePreSurfaceProblems(hub, ts, new Map<string, PyValue>([["bound_surface_ids", ["PS-88"]]])).join("\n")).toContain("PS-88");
+
+    // 2. 有 ## Behavior contract 时，严格遵守 B3.3：仅出现在 ## Definition of done 的词不得放行未冻结导出
+    const dodLeakPatch = [
+      "diff --git a/pkg/new.ts b/pkg/new.ts",
+      "--- /dev/null",
+      "+++ b/pkg/new.ts",
+      "@@ -0,0 +1,2 @@",
+      "+export function parseConfig(value: string): string { return value; }",
+      "+export function proseOnlySymbol(): void {}",
+      "",
+    ].join("\n");
+    const dodViolations = checkStubPatchInventedExports(hub, ts, dodLeakPatch);
+    expect(dodViolations.length).toBe(1);
+    expect(dodViolations[0]).toContain("proseOnlySymbol");
+
+    // 3. 多行 export { ... }、上下文追加 export { ... }、export default function/class、function*、const enum、abstract class、declare、export * as ns
+    // 先在基线提交一个含多行 export { baseMultiline } 的文件，验证基线多行导出不误报
+    writeFileSync(join(root, "pkg", "multi.ts"), "const baseMultiline = 1;\nexport {\n  baseMultiline,\n};\n", "utf8");
+    git(root, "add", "pkg/multi.ts");
+    git(root, "commit", "-q", "-m", "add multi.ts");
+    const base2 = git(root, "rev-parse", "HEAD");
+    ts.set("base_head", base2);
+
+    const modernPatch = [
+      "diff --git a/pkg/multi.ts b/pkg/multi.ts",
+      "--- a/pkg/multi.ts",
+      "+++ b/pkg/multi.ts",
+      "@@ -1,4 +1,6 @@",
+      " const baseMultiline = 1;",
+      "+const extra = 2;",
+      " export {",
+      "   baseMultiline,",
+      "+  extra as inventedInExistingList,",
+      " };",
+      "diff --git a/pkg/new.ts b/pkg/new.ts",
+      "--- /dev/null",
+      "+++ b/pkg/new.ts",
+      "@@ -0,0 +1,12 @@",
+      "+export {",
+      "+  localA as inventedMultiA, // inline comment",
+      "+  type InventedMultiType,",
+      "+};",
+      "+export default function inventedDefaultFn(): void {}",
+      "+export default class InventedDefaultClass {}",
+      "+export function* inventedGen(): Generator<number> { yield 1; }",
+      "+export const enum InventedConstEnum { A = 1 }",
+      "+export abstract class InventedAbstract {}",
+      "+export declare function inventedDeclare(): void;",
+      "+export * as inventedNs from './base';",
+      "",
+    ].join("\n");
+    const modernViolations = checkStubPatchInventedExports(hub, ts, modernPatch);
+    const joinedModern = modernViolations.join("\n");
+    for (const sym of [
+      "inventedInExistingList",
+      "inventedMultiA",
+      "InventedMultiType",
+      "inventedDefaultFn",
+      "InventedDefaultClass",
+      "inventedGen",
+      "InventedConstEnum",
+      "InventedAbstract",
+      "inventedDeclare",
+      "inventedNs",
+    ]) {
+      expect(joinedModern).toContain(sym);
+    }
+    expect(joinedModern).not.toContain("baseMultiline");
+
+    // 4. 合同 .md 存在但规范正文为空（全为动态尾节）时 validateSignatureGaps 必须 fail-closed，且拒绝空白/尾斜杠 target_path_hint
+    writeFileSync(join(root, ".agent", "plans", "t996.v1.md"), "## Rework\n只有动态尾节的内容文本\n", "utf8");
+    writeFileSync(join(root, ".agent", "plans", "t996.v1.json"), JSON.stringify({ definition_of_done: [{ id: "D01", text: "ok" }] }), "utf8");
+    const tsEmptyNorm: PyDict = new Map<string, PyValue>([
+      ["task", "T996"],
+      ["contract_task", "t996"],
+      ["base_head", base2],
+      ["contract", new Map<string, PyValue>([["version", 1n], ["key", "t996.v1"], ["md", ".agent/plans/t996.v1.md"], ["json", ".agent/plans/t996.v1.json"]])],
+    ]);
+    const [emptyRes, emptyErrs] = validateSignatureGaps(
+      hub,
+      tsEmptyNorm,
+      new Map<string, PyValue>([
+        ["gate_pre_status", "BLOCKED_SIGNATURE_GAP"],
+        ["signature_gaps", [new Map<string, PyValue>([
+          ["dod_id", "D01"],
+          ["normative_quote", "只有动态尾节的内容文本"],
+          ["missing_aspect", "EXPORT_NAME"],
+          ["target_path_hint", "   "],
+          ["gap_detail", "合同缺少可测导出函数的公开签名"],
+        ])]],
+      ]),
+    );
+    expect(emptyRes).toBeNull();
+    expect(emptyErrs.some((e) => e.includes("normative_quote 不是规范合同正文的原文子串"))).toBe(true);
+    expect(emptyErrs.some((e) => e.includes("target_path_hint"))).toBe(true);
+
+    // 5. workerJob 收到 3-gate-pre 的「提问」信时即使带 BLOCKED_SIGNATURE_GAP 也不得误清 oracle 或写 signature_gaps
+    const gateWs = join(root, "gate-ws-q");
+    git(root, "worktree", "add", "-q", "--detach", gateWs, base2);
+    mkdirSync(hub.taskDir("T997-3-gate-pre"), { recursive: true });
+    writeFileSync(join(hub.taskDir("T997-3-gate-pre"), "brief.md"), "brief", "utf8");
+    const tsQ: PyDict = new Map<string, PyValue>([
+      ["task", "T997"],
+      ["status", "active"],
+      ["tier", "L2"],
+      ["contract_task", "t997"],
+      ["title", "T997"],
+      ["base_head", base2],
+      ["contract", new Map<string, PyValue>([["version", 1n], ["key", "t997.v1"], ["md", ".agent/plans/t997.v1.md"]])],
+      ["workspaces", new Map<string, PyValue>([["gate", new Map<string, PyValue>([["path", gateWs]])]])],
+      ["stages", new Map<string, PyValue>(STAGE_ORDER.map((s) => [s, new Map<string, PyValue>([["status", s === "3-gate-pre" ? "assigned" : "idle"]])]))],
+      ["reworks", new Map<string, PyValue>()],
+      ["notes", []],
+      ["oracle", new Map<string, PyValue>([["locked", true]])],
+    ]);
+    const stateQ: PyDict = new Map<string, PyValue>([["tasks", new Map<string, PyValue>([["T997", tsQ]])]]);
+    await hub.saveState(stateQ);
+    const qOut = new Map<string, PyValue>([
+      ["gate_pre_status", "BLOCKED_SIGNATURE_GAP"],
+      ["signature_gaps", [new Map<string, PyValue>([
+        ["dod_id", "D01"],
+        ["normative_quote", "必须保留这一行，且导出"],
+        ["missing_aspect", "EXPORT_NAME"],
+        ["target_path_hint", "pkg/base.ts"],
+        ["gap_detail", "需要站主拍板该行为细节"],
+      ])]],
+      ["letter", new Map<string, PyValue>([
+        ["type", "提问"], ["in_reply_to", "m-q"], ["摘要", "请站主拍板"], ["提交", "无"], ["验证", "无"],
+        ["偏离", "无"], ["需协调人决定", "需要站主拍板"], ["下游须知", "无"], ["证据", "无"],
+      ])],
+      ["report", "question"],
+      ["state", "question"],
+    ]);
+    const qIn = join(hub.inbox("gate-sonnet"), "m-q.md");
+    writeFileSync(
+      qIn,
+      renderLetter(
+        new Map([["msg-id", "m-q"], ["from", "womovie-c8"], ["to", "gate-sonnet"], ["task-id", "T997-3-gate-pre"], ["in-reply-to", "none"], ["type", "开工"]]),
+        new Map<string, PyValue>([["摘要", "开工"]]),
+      ),
+      "utf8",
+    );
+    const qEngine = new Engine(hub, {
+      turnLimit: null,
+      async run() {
+        return new Map<string, PyValue>([["turn_id", "q-1"], ["turn_dir", join(root, "q-1")], ["violations", []], ["output", qOut]]);
+      },
+    } as never, "T997", { ...REAL_ENGINE_DEPS, rolePrompt: () => "role" });
+    await qEngine.workerJob(stateQ, "gate-sonnet", [qIn]);
+    const savedQ = hub.loadState().tasks().get("T997") as PyDict;
+    expect(savedQ.has("signature_gaps")).toBe(false);
+    expect((savedQ.get("oracle") as PyDict).get("locked")).toBe(true);
+    expect(((savedQ.get("stages") as PyDict).get("3-gate-pre") as PyDict).get("last_letter")).toBe("提问");
+
+    // 6. promoteGatePreTmpPatch 与 maybePromoteGatePreTmpPatchForTurn 拒绝显式非 positive.patch 与非 DELIVERED disposition
+    const pRoot = makeTempDir("themis-g2-promo-guard-");
+    const pTmp = join(pRoot, "tmp");
+    const pWs = join(pRoot, "src");
+    const pDraft = join(pRoot, "draft");
+    mkdirSync(pTmp, { recursive: true });
+    mkdirSync(pWs, { recursive: true });
+    mkdirSync(pDraft, { recursive: true });
+    writeFileSync(join(pTmp, "positive.patch"), "diff --git a/x b/x\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+x\n", "utf8");
+    writeFileSync(join(pDraft, "gate-pre.json"), JSON.stringify({ positive_patch_file: null }), "utf8");
+    expect(promoteGatePreTmpPatch(pTmp, pWs, pDraft).reason).toBe("different_patch_file");
+    rmSync(join(pDraft, "gate-pre.json"));
+    expect(
+      maybePromoteGatePreTmpPatchForTurn(
+        pTmp,
+        pWs,
+        pDraft,
+        { disposition: "BLOCKED", body_json: JSON.stringify({ kind: "DELIVERY", disposition: "BLOCKED" }) },
+        [],
+      ).reason,
+    ).toBe("non_delivery_disposition");
+    expect(existsSync(join(pWs, "positive.patch"))).toBe(false);
+
+    // 7. startTombstoneReset 在 runsDir 存在高于 exec.run_dir 的旧 attempt 时按更高序号截断收敛窗口
+    const { root: rRoot, base: rBase, hub: rHub } = initBaseRepo("themis-p2-higher-");
+    mkdirSync(join(rRoot, ".agent", "plans"), { recursive: true });
+    const rPlanMd = validContractMarkdown(rBase, "t110");
+    writeFileSync(join(rRoot, ".agent", "plans", "t110.v1.md"), rPlanMd, "utf8");
+    writeFileSync(join(rRoot, ".agent", "plans", "t110.v2.md"), rPlanMd.replace("- plan_version: 1", "- plan_version: 2"), "utf8");
+    const rRuns = join(rRoot, ".agent", "runs", "t110");
+    const mkAtt = (name: string, ver: number, status: string) => {
+      const d = join(rRuns, name);
+      mkdirSync(join(d, "checks", "01"), { recursive: true });
+      writeFileSync(join(d, "meta.json"), JSON.stringify({ plan_version: ver }), "utf8");
+      writeFileSync(join(d, "state.json"), JSON.stringify({ state: "REVISE" }), "utf8");
+      writeFileSync(join(d, "checks", "01", "checks.json"), JSON.stringify({ results: [{ id: "G01", status }] }), "utf8");
+      writeFileSync(join(d, "scope.json"), JSON.stringify({ violations: [] }), "utf8");
+      writeFileSync(join(d, "candidate.patch"), `+${name}\n`, "utf8");
+      return d;
+    };
+    const a1 = mkAtt("attempt-001", 1, "failed");
+    mkAtt("attempt-002", 2, "failed");
+    const rTs: PyDict = new Map<string, PyValue>([
+      ["task", "T110"],
+      ["contract_task", "t110"],
+      ["base_head", rBase],
+      ["contract", new Map<string, PyValue>([
+        ["version", 2], // 数值而非 bigint，验证兼容
+        ["written_version", 1n],
+        ["key", "t110.v2"],
+        ["md", ".agent/plans/t110.v2.md"],
+        ["json", ".agent/plans/t110.v2.json"],
+        ["dispatched", false],
+      ])],
+      ["oracle", new Map<string, PyValue>([["sha", rBase], ["files", ["tests/test_gate_t110_baseline.py"]]])],
+      ["exec", new Map<string, PyValue>([["run_dir", a1], ["check_ok", false]])],
+      ["pending_tombstone", new Map<string, PyValue>([
+        ["schema_version", "themis.tombstone.v1"],
+        ["task_id", "T110"],
+        ["strategy", "ORACLE_RESET_WITH_TOMBSTONE"],
+        ["falsified_approaches", []],
+        ["overlooked_repo_anchors", []],
+      ])],
+    ]);
+    const rErr = await startTombstoneReset(rHub, rTs, { ...REAL_EXEC_DEPS, revalidateContract: async () => [], runPd: async () => [0, ""] });
+    expect(rErr).toBeNull();
+    const resetRec = rTs.get("tombstone_reset") as PyDict;
+    expect(resetRec.get("after_attempt")).toBe("attempt-002");
+    expect(resetRec.get("version")).toBe(2n);
+    // 重置前 attempt-002 即使 plan_version=2 也被排除，新窗口为 0
+    expect(analyzeExecConvergence(rHub, rTs).failedCheckAttempts).toBe(0);
   });
 });

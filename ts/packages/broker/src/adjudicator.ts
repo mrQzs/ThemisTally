@@ -1104,14 +1104,22 @@ export class BrokerAdjudicator {
     }
 
     let toolKeepalive: ReturnType<typeof setInterval> | null = null;
+    let keepaliveStopped = false;
     const stopToolKeepalive = (): void => {
+      keepaliveStopped = true;
       if (toolKeepalive !== null) {
         clearInterval(toolKeepalive);
         toolKeepalive = null;
       }
     };
     const renewToolLease = (): void => {
-      if (ctx.abortController.signal.aborted || this.#abortedAttempts.has(attempt.attempt_id) || !this.#controlDb.db.open) {
+      if (
+        keepaliveStopped
+        || ctx.abortController.signal.aborted
+        || this.#abortedAttempts.has(attempt.attempt_id)
+        || !this.#attempts.has(attempt.attempt_id)
+        || !this.#controlDb.db.open
+      ) {
         stopToolKeepalive();
         return;
       }
@@ -1130,8 +1138,10 @@ export class BrokerAdjudicator {
       }
     };
     renewToolLease();
-    toolKeepalive = setInterval(renewToolLease, Math.max(1000, Math.floor(V2_LEASE_TTL_MS / 3)));
-    toolKeepalive.unref?.();
+    if (!keepaliveStopped) {
+      toolKeepalive = setInterval(renewToolLease, Math.max(1000, Math.floor(V2_LEASE_TTL_MS / 3)));
+      toolKeepalive.unref?.();
+    }
 
     let envelope!: V2ToolResultEnvelope;
     try {
@@ -4144,7 +4154,9 @@ export class BrokerAdjudicator {
 
     const requiresDispatcherSchema =
       ctx.manifest.role === 'dispatcher' && (args.disposition === 'DELIVERED' || args.disposition === 'HANDOFF');
-    if (args.disposition === 'DELIVERED' || requiresDispatcherSchema) {
+    const requiresGatePreBlockedSchema =
+      ctx.manifest.role === 'gate-pre' && args.disposition === 'BLOCKED' && readDraft('gate-pre.json') !== null;
+    if (args.disposition === 'DELIVERED' || requiresDispatcherSchema || requiresGatePreBlockedSchema) {
       if (ctx.manifest.role === 'executor' && args.candidate_manifest_sha256 === null) {
         return 'executor DELIVERED mail_send requires candidate_manifest_sha256';
       }

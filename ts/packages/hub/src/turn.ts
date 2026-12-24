@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BrokerKernel, type BrokerWorkerTelemetry } from "@themis/broker";
 import type { V2Phase, V2Role, V2RunnerProfileSpec, V2ThinkingLevel, V2WriteRule } from "@themis/contracts/quizs/v2-launch-manifest";
@@ -9,7 +9,6 @@ import { jsonlLines } from "@themis/base/jsonl";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyLenValue, pyRepr, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
 import { firstLinkComponent, purePathName, purePathStr } from "@themis/base/pypath";
-import { pyReplace } from "@themis/base/pyos";
 import { pyLen } from "@themis/base/pyre";
 import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
 import { redactSecrets } from "@themis/base/secrets";
@@ -426,8 +425,13 @@ export function promoteGatePreTmpPatch(
   if (existsSync(gatePrePath)) {
     try {
       const parsed = loads(readFileSync(gatePrePath, "utf8"));
-      if (parsed instanceof Map && parsed.get("gate_pre_status") === "BLOCKED_SIGNATURE_GAP") {
-        return { promoted: false, reason: "blocked_signature_gap" };
+      if (parsed instanceof Map) {
+        if (parsed.get("gate_pre_status") === "BLOCKED_SIGNATURE_GAP") {
+          return { promoted: false, reason: "blocked_signature_gap" };
+        }
+        if (parsed.has("positive_patch_file") && parsed.get("positive_patch_file") !== POSITIVE_PATCH_FILE) {
+          return { promoted: false, reason: "different_patch_file" };
+        }
       }
     } catch {
       // ignore; readDraftDeliverable / adjudicator handles malformed JSON
@@ -486,8 +490,8 @@ export function promoteGatePreTmpPatch(
   }
   const staging = join(workspaceDir, `.${POSITIVE_PATCH_FILE}.${randomUUID()}.tmp`);
   try {
-    writeFileSync(staging, raw);
-    pyReplace(staging, dstPatch);
+    writeFileSync(staging, raw, { flag: "wx" });
+    renameSync(staging, dstPatch);
   } catch {
     try {
       rmSync(staging, { force: true });
@@ -497,6 +501,61 @@ export function promoteGatePreTmpPatch(
     return { promoted: false, reason: "write_failed" };
   }
   return { promoted: true, bytes: raw.byteLength };
+}
+
+export interface GatePreTurnOutboxLike {
+  readonly disposition?: string | null | undefined;
+  readonly body_json?: string | null | undefined;
+}
+
+export interface GatePreTurnToolRowLike {
+  readonly status: string;
+  readonly tool_name: string;
+  readonly result_json?: string | null | undefined;
+}
+
+/**
+ * 供 TurnRunner.run() 在 gate-pre 终局交差后调用：检查终局信确为交付类（kind & disposition）
+ * 并基于本回合真实 tool_calls 记录判断是否已有 fs_write/fs_patch 写过 src/positive.patch，再安全同步 tmp/positive.patch。
+ */
+export function maybePromoteGatePreTmpPatchForTurn(
+  tmpDir: string,
+  workspaceDir: string,
+  draftDir: string,
+  outboxRow: GatePreTurnOutboxLike | null | undefined,
+  toolRows: readonly GatePreTurnToolRowLike[],
+): TmpPatchPromotionResult {
+  if (outboxRow?.disposition && outboxRow.disposition !== "DELIVERED") {
+    return { promoted: false, reason: "non_delivery_disposition" };
+  }
+  let isDeliveryMail = true;
+  if (outboxRow?.body_json) {
+    try {
+      const m = JSON.parse(outboxRow.body_json) as Record<string, unknown>;
+      const disp = m["disposition"];
+      if (disp !== undefined && disp !== null && String(disp) !== "DELIVERED") {
+        return { promoted: false, reason: "non_delivery_disposition" };
+      }
+      const k = String(m["kind"] ?? "DELIVERED");
+      isDeliveryMail = k === "DELIVERED" || k === "REWORK_DONE" || k === "DELIVERY";
+    } catch {
+      isDeliveryMail = true;
+    }
+  }
+  if (!isDeliveryMail) return { promoted: false, reason: "non_delivery_kind" };
+
+  const srcPatchWrittenInTurn = toolRows.some((row) => {
+    if (row.status !== "SUCCEEDED" || (row.tool_name !== "fs_write" && row.tool_name !== "fs_patch") || !row.result_json) {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(row.result_json) as { data?: { path?: unknown } };
+      return parsed?.data?.path === `src/${POSITIVE_PATCH_FILE}`;
+    } catch {
+      return false;
+    }
+  });
+  return promoteGatePreTmpPatch(tmpDir, workspaceDir, draftDir, { srcPatchWrittenInTurn });
 }
 
 export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: string | null, workspaceDir: string): PyValue {
@@ -1072,32 +1131,9 @@ export class TurnRunner {
             if (outcome.finalized) {
               const outboxRow = kernel.controlDb.getTerminalOutboxMessage(outcome.attemptId);
               if (mapped.v2Role === "gate-pre") {
-                let isDeliveryMail = true;
-                if (outboxRow?.body_json) {
-                  try {
-                    const m = JSON.parse(outboxRow.body_json) as Record<string, unknown>;
-                    const k = String(m["kind"] ?? "DELIVERED");
-                    isDeliveryMail = k === "DELIVERED" || k === "REWORK_DONE" || k === "DELIVERY";
-                  } catch {
-                    isDeliveryMail = true;
-                  }
-                }
-                if (isDeliveryMail) {
-                  const srcPatchWrittenInTurn = toolRows.some((row) => {
-                    if (row.status !== "SUCCEEDED" || (row.tool_name !== "fs_write" && row.tool_name !== "fs_patch") || !row.result_json) {
-                      return false;
-                    }
-                    try {
-                      const parsed = JSON.parse(row.result_json) as { data?: { path?: unknown } };
-                      return parsed?.data?.path === `src/${POSITIVE_PATCH_FILE}`;
-                    } catch {
-                      return false;
-                    }
-                  });
-                  const promo = promoteGatePreTmpPatch(tmpDir, where, draftDir, { srcPatchWrittenInTurn });
-                  if (promo.promoted) {
-                    notes.push(`已将 tmp/${POSITIVE_PATCH_FILE}（${promo.bytes} 字节）免转录同步到工作目录根 ${POSITIVE_PATCH_FILE}`);
-                  }
+                const promo = maybePromoteGatePreTmpPatchForTurn(tmpDir, where, draftDir, outboxRow, toolRows);
+                if (promo.promoted) {
+                  notes.push(`已将 tmp/${POSITIVE_PATCH_FILE}（${promo.bytes} 字节）免转录同步到工作目录根 ${POSITIVE_PATCH_FILE}`);
                 }
               }
               deliveredPayload = readDraftDeliverable(mapped.v2Role, draftDir, outboxRow?.body_json ?? null, where);

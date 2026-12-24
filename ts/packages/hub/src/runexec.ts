@@ -730,10 +730,22 @@ export async function startTombstoneReset(hub: Hub, ts: PyDict, deps: ExecDeps =
     liveContract.set("base_sha", cleanBaseSha);
     const v = pyGet(liveContract, "version");
     if (typeof v === "bigint") resetVersion = v;
+    else if (typeof v === "number" && Number.isSafeInteger(v)) resetVersion = BigInt(v);
   }
+  const latestOnDisk = existsSync(runsDir) ? (attemptsOf(runsDir).at(-1) ?? null) : null;
+  const prevName = previous !== null ? purePathName(previous) : null;
+  const diskName = latestOnDisk !== null ? purePathName(latestOnDisk) : null;
+  const pickLaterAttempt = (a: string | null, b: string | null): string | null => {
+    if (a === null) return b;
+    if (b === null) return a;
+    const ma = /^attempt-([0-9]+)$/u.exec(a);
+    const mb = /^attempt-([0-9]+)$/u.exec(b);
+    if (ma?.[1] && mb?.[1]) return Number(ma[1]) >= Number(mb[1]) ? a : b;
+    return a >= b ? a : b;
+  };
   ts.set("tombstone_reset", new Map<string, PyValue>([
     ["version", resetVersion],
-    ["after_attempt", previous !== null ? purePathName(previous) : null],
+    ["after_attempt", pickLaterAttempt(prevName, diskName)],
   ]));
   const supersededCount = hasOldChain ? oldChain.length : 0;
   if (hasOldChain) {

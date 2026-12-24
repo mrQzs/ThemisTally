@@ -1080,7 +1080,7 @@ export class Engine implements Landing {
       }
       if (typeof pyGet(output, "state") === "string") writeTextAtomic(purePathStr(directory, "state.md"), pyGet(output, "state") as string);
       [meta, fields] = letterFromOutput(agent, taskId, output);
-      isSignatureGap = suffix === "3-gate-pre" && pyGet(output, "gate_pre_status") === "BLOCKED_SIGNATURE_GAP";
+      isSignatureGap = isSignatureGapOutput(suffix, output, meta.get("type"));
       validatedGaps = null;
       problems = [];
       if (isSignatureGap) {
@@ -1295,7 +1295,7 @@ export class Engine implements Landing {
     const output = pyItem(turn, "output");
     const [meta, fields] = letterFromOutput(agent, taskId, output);
     const [, suffix] = stageOf(taskId);
-    if (suffix === "3-gate-pre" && pyGet(output, "gate_pre_status") === "BLOCKED_SIGNATURE_GAP") {
+    if (isSignatureGapOutput(suffix, output, meta.get("type"))) {
       normalizeSignatureGapLetter(meta, fields);
     }
     const errors = letterErrors(meta, fields, pySplitlines(renderLetter(new Map([...meta, ["msg-id", "x"]]), fields)).length - 8);
@@ -1692,6 +1692,12 @@ const indexError = (): never => {
 const firstLine = (text: string): string => pySplitlines(text)[0] ?? indexError();
 
 const isDelivery = (kind: string | undefined): boolean => kind === "交付" || kind === "返工完成";
+
+function isSignatureGapOutput(suffix: string | null, output: PyValue, letterType: string | undefined): boolean {
+  if (suffix !== "3-gate-pre" || pyGet(output, "gate_pre_status") !== "BLOCKED_SIGNATURE_GAP") return false;
+  const kind = letterType ?? "";
+  return kind === "" || kind === "阻塞" || isDelivery(kind);
+}
 
 function normalizeSignatureGapLetter(meta: Map<string, string>, fields: PyDict): void {
   if (!meta.get("type")) meta.set("type", "阻塞");
