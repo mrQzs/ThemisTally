@@ -28,6 +28,15 @@ import { Repo } from "@themis/dispatcher/repo";
 import { bumpContractVersion } from "./accept.ts";
 import { budgetQueuePath, readBudgetQueue, voidBudgetQueue } from "./budgetqueue.ts";
 import {
+  type BallotOption,
+  buildOracleResetTombstone,
+  computeBallotBudgetTarget,
+  parseOwnerBallotChoice,
+  prevalidateBallotOption,
+  serializePyValue,
+  validateBallotShape,
+} from "./ballot.ts";
+import {
   COORDINATOR, EXIT_BLOCKED, EXIT_FAIL, EXIT_OK, EXIT_USAGE, FIELDS, type JevMode, KERNEL, MAX_OWNER_CHARS, MIN_ATTEMPTS_LEFT, OWNER, QUIZS_STATE_DIR, ROSTER, STAGE_ORDER, STAGE_WORKER, type TaskTier,
 } from "./constants.ts";
 import { answersQuestion, contractPaths } from "./contract.ts";
@@ -46,7 +55,7 @@ import { setKernelPython } from "./runpd.ts";
 import { checkSpendCap, describeSpendCap, turnMetrics } from "./spend.ts";
 import { execMarks, jevStuck } from "./runexec.ts";
 import { markOwnerSweep, readOwnerSweep } from "./sweep.ts";
-import { GATE_POST_MODES, type GatePostMode, type TaskState, moveBase, newTaskState, stageBusy, stageStatusTable } from "./taskstate.ts";
+import { GATE_POST_MODES, type GatePostMode, type TaskState, moveBase, newTaskState, renderRoutineBrief, stageBusy, stageStatusTable } from "./taskstate.ts";
 export type { GatePostMode, TaskState };
 
 const BS = String.fromCharCode(92);
@@ -581,32 +590,49 @@ export interface OwnerBudgetOptions {
   readonly notes?: string[];
 }
 
+/** B7：不重入状态锁的预算追加核心（ownerBudget 在锁内调用；ownerSend 单跳恢复在已持锁内直接调用）。 */
+export async function applyBudgetRaise(
+  hub: Hub,
+  state: HubState,
+  ts: PyDict | null,
+  task: string,
+  attempts: bigint,
+  reason: string,
+  options: OwnerBudgetOptions & { readonly saveState?: boolean; readonly extraAttempts?: bigint } = {},
+  deps: EngineDeps = REAL_ENGINE_DEPS,
+): Promise<PyDict> {
+  options.check?.(state, ts);
+  if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
+  const status = getOf(ts, "status");
+  const key = getOf(pyItem(ts, "contract"), "key");
+  if (pyEq(status, "done") || pyEq(status, "stopped") || !pyTruthy(key)) {
+    throw new HubError(`${task} 是 ${pyStrValue(status)}、合同 ${pyTruthy(key) ? pyStrValue(key) : "还没写"}：没有可追加预算的执行阶段`, EXIT_USAGE);
+  }
+  if (execRunning(hub, task, ts, deps)) {
+    if (options.notes === undefined) throw new HubError(`${task} 的执行端正在办：等它交付再追加`, EXIT_BLOCKED);
+    options.notes.push(budgetExecQueueNote(task)); // 第 242 轮（候选 #130）：带令牌确认的不再拒绝，排队等 runner 在下一步开始前取走
+  }
+  const [raised, problems] = options.dryRun ? budgetPlan(hub, ts, attempts) : await raiseBudget(hub, ts, attempts, deps);
+  if (raised.size > 0 && options.dryRun !== true) {
+    (pyItem(ts, "exec") as PyDict).set("attempts_left", attemptsLeft(hub, ts));
+    if (options.saveState !== false) await hub.saveState(state); // 新版本合同已经写下：问题也要记在状态里，不然下一次升版撞上同名文件
+    const extraPairs: Array<readonly [string, PyValue]> = options.extraAttempts !== undefined ? [["extra_attempts", options.extraAttempts]] : [];
+    await hub.appendEvent("budget.raised", [
+      ["task", task], ["reason", reason], ...extraPairs, ...[...raised].map(([name, value]) => [String(name), value] as const),
+    ]);
+    options.after?.(raised, problems);
+  }
+  if (problems.length > 0) throw new HubError(`预算没有追加成：${problems.join("；")}`, EXIT_BLOCKED);
+  return raised;
+}
+
 /** kit_hub.owner_budget（第 234 轮从 cmdTaskBudget 抽出；调用方先拿 withTaskQuiet）：拿着信箱的状态锁核对主任务、追加预算（raiseBudget）、记事件。 */
 export async function ownerBudget(hub: Hub, task: string, attempts: bigint, reason: string, options: OwnerBudgetOptions = {},
   deps: EngineDeps = REAL_ENGINE_DEPS): Promise<PyDict> {
   const body = async (): Promise<PyDict> => {
     const state = hub.loadState();
     const ts = pyGet(state.tasks(), task) as PyDict | null;
-    options.check?.(state, ts);
-    if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
-    const status = getOf(ts, "status");
-    const key = getOf(pyItem(ts, "contract"), "key");
-    if (pyEq(status, "done") || pyEq(status, "stopped") || !pyTruthy(key)) {
-      throw new HubError(`${task} 是 ${pyStrValue(status)}、合同 ${pyTruthy(key) ? pyStrValue(key) : "还没写"}：没有可追加预算的执行阶段`, EXIT_USAGE);
-    }
-    if (execRunning(hub, task, ts, deps)) {
-      if (options.notes === undefined) throw new HubError(`${task} 的执行端正在办：等它交付再追加`, EXIT_BLOCKED);
-      options.notes.push(budgetExecQueueNote(task)); // 第 242 轮（候选 #130）：带令牌确认的不再拒绝，排队等 runner 在下一步开始前取走
-    }
-    const [raised, problems] = options.dryRun ? budgetPlan(hub, ts, attempts) : await raiseBudget(hub, ts, attempts, deps);
-    if (raised.size > 0 && options.dryRun !== true) {
-      (pyItem(ts, "exec") as PyDict).set("attempts_left", attemptsLeft(hub, ts));
-      await hub.saveState(state); // 新版本合同已经写下：问题也要记在状态里，不然下一次升版撞上同名文件
-      await hub.appendEvent("budget.raised", [["task", task], ["reason", reason], ...[...raised].map(([name, value]) => [String(name), value] as const)]);
-      options.after?.(raised, problems);
-    }
-    if (problems.length > 0) throw new HubError(`预算没有追加成：${problems.join("；")}`, EXIT_BLOCKED);
-    return raised;
+    return applyBudgetRaise(hub, state, ts, task, attempts, reason, options, deps);
   };
   return options.dryRun ? body() : withStateLock(hub, body);
 }
@@ -645,12 +671,21 @@ export function taskFacts(ts: PyValue): PyDict | null {
   if (!(ts instanceof Map)) return null;
   const objectOf = (value: PyValue | undefined): PyDict => (value instanceof Map ? (value as PyDict) : new Map());
   const stages = objectOf(ts.get("stages"));
-  return new Map<string, PyValue>([
+  const facts = new Map<string, PyValue>([
     ["status", ts.get("status") ?? null],
     ["stages", new Map<string, PyValue>(STAGE_ORDER.map((suffix) => [suffix, objectOf(stages.get(suffix)).get("status") ?? null]))],
     ["owner_rework", ts.get("owner_rework") ?? null], ["owner_carry", ts.get("owner_carry") ?? null],
     ["contract_version", objectOf(ts.get("contract")).get("version") ?? null],
   ]);
+  // T108 P3: pending_ballot 纳入令牌
+  const pendingBallot = ts.get("pending_ballot");
+  if (pendingBallot instanceof Map) {
+    facts.set("pending_ballot", new Map<string, PyValue>([
+      ["ballot_id", pendingBallot.get("ballot_id") ?? null],
+      ["question_msg_id", pendingBallot.get("question_msg_id") ?? null],
+    ]));
+  }
+  return facts;
 }
 
 /**
@@ -806,11 +841,38 @@ export async function cmdTaskCleanup(args: CommandArgs, out: CommandOut = new Py
 /** 站主给协调人发信（回复、停止）。stdin 是 --file - 时读的文字（缺省读本进程的标准输入）。 */
 export async function cmdSend(args: CommandArgs, out: CommandOut = new PyOut(), stdin: () => string = readStdin): Promise<number> {
   const hub = new Hub(findRepo(optional(args, "repo")));
-  const body = text(args, "file") !== "-" ? pyReadText(text(args, "file")) : stdin();
-  const owner = ownerLetter(args, body);
+  const choice = optional(args, "choice");
+  const fileArg = optional(args, "file");
+  const kind = text(args, "type");
+  const task = text(args, "task");
+
+  // B5: 未给 --choice 时 --file 仍必填；给了 --choice 且未给 --file 时由 pending_ballot 自动生成正文
+  let body: string;
+  if (choice !== null && fileArg === null) {
+    if (kind !== "回复") throw new HubError("--choice 只能随“回复”发", EXIT_USAGE);
+    const state = hub.loadState();
+    const ts = pyGet(state.tasks(), task) as PyDict | null;
+    if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);
+    const pending = ts.get("pending_ballot");
+    if (!(pending instanceof Map)) throw new HubError(`主任务 ${task} 没有待处理的选票`, EXIT_USAGE);
+    const ballotId = pyStrValue(pending.get("ballot_id") ?? "");
+    const ballot = pending.get("ballot") as PyDict;
+    const options = (ballot.get("options") ?? []) as Array<PyDict>;
+    const validKeys = options.map((o) => pyStrValue(o.get("key") ?? ""));
+    const normalizedChoice = parseOwnerBallotChoice(choice, "", validKeys, ballotId);
+    const option = options.find((o) => pyStrValue(o.get("key") ?? "") === normalizedChoice);
+    if (!option || normalizedChoice === null) throw new HubError(`选票 ${ballotId} 没有选项 ${choice}`, EXIT_USAGE);
+    body = `选 ${normalizedChoice}（${ballotId}：${pyStrValue(option.get("label") ?? "")}）`;
+  } else if (choice === null && fileArg === null) {
+    throw new HubError("必须提供 --file（或对存在待处理选票的回复提供 --choice）", EXIT_USAGE);
+  } else {
+    body = fileArg !== "-" ? pyReadText(fileArg as string) : stdin();
+  }
+
+  const owner = ownerLetter(args, body, choice);
   const voided: string[] = [];
   const sent = await ownerSend(hub, owner, { check: (_state, ts) => refuseStop(owner, ts), voided });
-  printOwnerSent(out, sent.msg as string, sent.decision, sent.carry, sent.deferred);
+  printOwnerSent(out, sent.msg, sent.decision, sent.carry, sent.deferred, sent.ballot);
   for (const line of voided) out.print(line); // 第 242 轮（候选 #130）
   return EXIT_OK;
 }
@@ -836,6 +898,7 @@ export interface OwnerLetter {
   readonly factsChecked: boolean;
   readonly decision: boolean;
   readonly noDecision: boolean;
+  readonly choice: string | null;
   readonly meta: Map<string, string>;
   readonly fields: Map<string, PyValue>;
 }
@@ -844,7 +907,7 @@ export interface OwnerLetter {
  * kit_hub.owner_letter（第 231 轮从 cmdSend 抽出，config hub reply 也用）：站主的信落信之前、不看状态的那几条校验（字数、--rework、--carry、
  * --facts-checked、--decision 的规矩与 letterErrors）。args 的键同 send 的 Namespace（config hub reply 照它搭一份）。
  */
-export function ownerLetter(args: CommandArgs, body: string): OwnerLetter {
+export function ownerLetter(args: CommandArgs, body: string, choice?: string | null): OwnerLetter {
   const task = text(args, "task");
   const kind = text(args, "type");
   const rework = optional(args, "rework");
@@ -874,17 +937,30 @@ export function ownerLetter(args: CommandArgs, body: string): OwnerLetter {
   const decision = pyTruthy(args["decision"] ?? false);
   const noDecision = pyTruthy(args["no_decision"] ?? false);
   if ((decision || noDecision) && kind !== "回复") throw new HubError("--decision、--no-decision 只能随“回复”发", EXIT_USAGE);
+  const explicitChoice = choice !== undefined ? choice : optional(args, "choice");
+  if (explicitChoice !== null) {
+    if (kind !== "回复") throw new HubError("--choice 只能随“回复”发", EXIT_USAGE);
+    if (rework !== null || carry !== null || factsChecked) {
+      throw new HubError("--choice 不能与 --rework、--carry、--facts-checked 同时使用", EXIT_USAGE);
+    }
+  }
   const errors = letterErrors(letter, fields, pySplitlines(fields.get("摘要") as string).length + 5);
   if (errors.length > 0) throw new HubError(errors.join("；"), EXIT_USAGE);
-  return { task, kind, replyTo, rework, carry, factsChecked, decision, noDecision, meta: letter, fields };
+  return { task, kind, replyTo, rework, carry, factsChecked, decision, noDecision, choice: explicitChoice, meta: letter, fields };
 }
 
-/** ownerSend 交回的：落下的 msg-id（预览时 null）、记没记为站主决定、指名的 attempt 与它只差 Scope 的越界。 */
+/** ownerSend 交回的：落下的 msg-id（预览或单跳恢复时 null）、记没记为站主决定、指名的 attempt 与它只差 Scope 的越界。 */
 export interface OwnerSent {
   readonly msg: string | null;
   readonly decision: boolean;
   readonly carry: string | null;
   readonly deferred: string[];
+  readonly ballot?: {
+    readonly ballot_id: string;
+    readonly choice: string;
+    readonly action_kind: string;
+    readonly delivered_msg?: string | null;
+  } | null;
 }
 
 /**
@@ -897,13 +973,41 @@ export interface OwnerSendOptions {
   readonly after?: (msg: string, decision: boolean) => void;
   /** 第 242 轮（候选 #130）：停止信落下时站主排队的预算追加作废，说的那一句加进来（给了的话）。 */
   readonly voided?: string[];
+  readonly deps?: EngineDeps;
+}
+
+function toPlainBallotOption(opt: PyDict): BallotOption {
+  return {
+    key: pyStrValue(opt.get("key") ?? "") as BallotOption["key"],
+    label: pyStrValue(opt.get("label") ?? ""),
+    impact: pyStrValue(opt.get("impact") ?? ""),
+    action_kind: pyStrValue(opt.get("action_kind") ?? "") as BallotOption["action_kind"],
+    target_stage: pyStrValue(opt.get("target_stage") ?? "") as BallotOption["target_stage"],
+    mark_facts_checked: opt.get("mark_facts_checked") === true,
+    extra_attempts: pyStrValue(opt.get("extra_attempts") ?? "0") as BallotOption["extra_attempts"],
+    exec_mode: pyStrValue(opt.get("exec_mode") ?? "NONE") as BallotOption["exec_mode"],
+    action_note: pyStrValue(opt.get("action_note") ?? ""),
+  };
+}
+
+function rollbackCreatedFiles(files: readonly string[]): void {
+  for (const file of files) {
+    try {
+      if (existsSync(file)) unlinkSync(file);
+    } catch {
+      // ignore rollback error
+    }
+  }
 }
 
 /** kit_hub.owner_send（第 231 轮从 cmdSend 抽出）：拿着信箱的状态锁核对主任务、落信、改状态。 */
 export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSendOptions = {}): Promise<OwnerSent> {
   const { task, kind, replyTo, rework, carry, factsChecked, noDecision, meta: letter, fields } = owner;
+  const ownerChoice = owner.choice;
+  const deps = options.deps ?? REAL_ENGINE_DEPS;
   let decision = owner.decision;
   let deferred: string[] = [];
+  let ballotResult: OwnerSent["ballot"] = null;
   const body = async (): Promise<string | null> => {
     const state = hub.loadState();
     const ts = pyGet(state.tasks(), task) as PyDict | null;
@@ -926,7 +1030,262 @@ export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSend
       throw new HubError(`${task} 没有待核实的仓库外事实${early
         ? "：规划端还没交付，事实在交付时才登记。这次先不带 --facts-checked 回复（核实结果写进正文），交付后内核会再来信" : ""}`, EXIT_USAGE);
     }
+    if (ownerChoice !== null && (ts === null || !ts.has("pending_ballot"))) {
+      throw new HubError(`主任务 ${task} 没有待处理的选票`, EXIT_USAGE);
+    }
+
+    // T108 P3: 选票消费三层优先级
+    let pendingSupersededEvent: { event: string; ballotId: string } | null = null;
+    if (ts !== null && ts.has("pending_ballot")) {
+      const pendingBallot = ts.get("pending_ballot") as PyDict;
+      const ballotId = pyStrValue(pendingBallot.get("ballot_id") ?? "");
+      const questionMsgId = pyStrValue(pendingBallot.get("question_msg_id") ?? "");
+      const ballotData = pendingBallot.get("ballot") as PyDict;
+      const ballotOptions = (ballotData instanceof Map && Array.isArray(ballotData.get("options"))
+        ? ballotData.get("options")
+        : []) as Array<PyDict>;
+      const validKeys = ballotOptions.map((o) => pyStrValue(o.get("key") ?? ""));
+
+      // 优先级 1: 手工指令（--rework / 停止）优先清票
+      if (rework || kind === "停止") {
+        pendingSupersededEvent = { event: "ballot.superseded_by_manual", ballotId };
+      } else if (kind === "回复") {
+        const replyText = pyStrValue(fields.get("摘要") ?? "");
+        const replyToMatches = !replyTo || replyTo === questionMsgId || replyTo === "none";
+        if (replyToMatches) {
+          // 优先级 2: 解析选项（非法选项抛 HubError(EXIT_USAGE)，保票零写入）
+          const parsedChoice = parseOwnerBallotChoice(ownerChoice, replyText, validKeys, ballotId);
+          if (parsedChoice !== null) {
+            const optionMap = ballotOptions.find((o) => pyStrValue(o.get("key") ?? "") === parsedChoice);
+            if (!optionMap) throw new HubError(`选票 ${ballotId} 只有 ${validKeys.join("/")}，没有 ${parsedChoice}`, EXIT_USAGE);
+
+            // B6 只读复核：校验选票形状与选中动作在当前活状态下的合法性
+            const shapeErr = validateBallotShape(ballotData, { allowResolvedLines: true });
+            if (shapeErr !== null) throw new HubError(`选票 ${ballotId} 结构失效：${shapeErr}`, EXIT_BLOCKED);
+            const opt = toPlainBallotOption(optionMap);
+            const preErr = prevalidateBallotOption({ repo: hub.repo }, ts, opt, ballotId);
+            if (preErr !== null) throw new HubError(`选票 ${ballotId} 选项 ${parsedChoice} 当前无法执行：${preErr}`, EXIT_BLOCKED);
+
+            const actionKind = opt.action_kind;
+            const targetStage = opt.target_stage;
+
+            let budgetCalc: ReturnType<typeof computeBallotBudgetTarget> | null = null;
+            let resetTombstone: PyDict | null = null;
+            if (actionKind === "GRANT_BUDGET_AND_EXEC") {
+              if (execRunning(hub, task, ts, deps)) {
+                throw new HubError(`${task} 的执行端正在办：等它交付再通过选票追加预算`, EXIT_BLOCKED);
+              }
+              budgetCalc = computeBallotBudgetTarget({ repo: hub.repo }, ts, opt.extra_attempts as "1" | "2");
+              if (budgetCalc.error !== null) throw new HubError(`选票 ${ballotId} 预算校验失败：${budgetCalc.error}`, EXIT_BLOCKED);
+              if (opt.exec_mode === "ORACLE_RESET") {
+                const [tomb, tombErr] = buildOracleResetTombstone({ repo: hub.repo }, ts, ballotId);
+                if (tombErr !== null || tomb === null) {
+                  throw new HubError(`选票 ${ballotId} ORACLE_RESET 构造墓志铭失败：${tombErr ?? "未知错误"}`, EXIT_BLOCKED);
+                }
+                resetTombstone = tomb;
+              }
+            }
+
+            ballotResult = { ballot_id: ballotId, choice: parsedChoice, action_kind: actionKind, delivered_msg: null };
+
+            // B6 dryRun：完成全部只读复核后立即返回，零写入、零事件、不改 pending_ballot
+            if (options.dryRun) return null;
+
+            // --- 副作用区（原子顺序：内存准备 → 预算/文件/信件 → saveState 最后；失败回滚新建文件） ---
+            const resolutionId = `ballot-${ballotId}-${parsedChoice}`;
+            const archiveRel = `.agent/mailbox/tasks/${task}/evidence/ballot-${ballotId}-resolved.json`;
+            const archivePath = purePathStr(hub.repo, archiveRel);
+            const createdFiles: string[] = [];
+            const engine = new Engine(hub, null, null, deps);
+            const noteText = replyText && replyText !== "无" ? `${opt.action_note}${LF}${replyText}` : opt.action_note;
+            const decisionText = `站主选票 ${ballotId} 选 ${parsedChoice}：${noteText}`;
+            const briefPrefix = `> 站主闭卷选票 ${ballotId} 选 ${parsedChoice}（${opt.label}，${actionKind}）：${opt.action_note}`
+              + (replyText && replyText !== "无" ? `${LF}> 站主补充：${replyText.replaceAll(LF, " ")}` : "");
+
+            // 先在预算型动作执行锁内不重入预算追加（若升版/校验失败，在清票与发信前中止）
+            if (actionKind === "GRANT_BUDGET_AND_EXEC" && budgetCalc !== null) {
+              await applyBudgetRaise(
+                hub,
+                state,
+                ts,
+                task,
+                budgetCalc.targetAttempts,
+                `站主选票 ${ballotId} 选 ${parsedChoice}（追加 ${opt.extra_attempts} 次）`,
+                { saveState: false, extraAttempts: budgetCalc.extraAttempts },
+                deps,
+              );
+            }
+
+            const prevStatus = ts.get("status");
+            const prevRejections = ts.get("coordinator_rejections");
+            const execMap = ts.get("exec");
+            const prevGateClaim = execMap instanceof Map ? execMap.get("gate_claim") : undefined;
+
+            try {
+              // 准备公共状态变更（仅内存）
+              ts.delete("pending_ballot");
+              if (pyEq(getOf(ts, "status"), "blocked")) {
+                ts.set("status", "active").set("coordinator_rejections", 0n);
+              }
+              if (execMap instanceof Map && pyTruthy(pyGet(execMap, "gate_claim"))) {
+                execMap.set("gate_claim", false);
+              }
+
+              let deliveredWorkerMsg: string | null = null;
+              let recordedDecision = false;
+
+              if (actionKind === "STOP_TASK") {
+                ts.set("status", "stopped");
+                const dropped = await voidBudgetQueue(hub, task, "站主选票裁决停止");
+                if (dropped !== null && options.voided !== undefined) options.voided.push(dropped);
+              } else {
+                const worker = STAGE_WORKER[targetStage] as string;
+                const stageTaskId = `${task}-${targetStage}`;
+                const letterType = actionKind === "CHECK_FACTS_AND_START" ? "开工" : "返工";
+
+                if (actionKind === "CHECK_FACTS_AND_START") {
+                  if (opt.mark_facts_checked) {
+                    const record = pyItem(ts, "external_facts") as PyDict;
+                    const pending = popItem(record, "pending");
+                    record.set("checked", pending);
+                    record.set("pending", []);
+                    record.set("checked_at", utcNow());
+                    record.set("checked_msg", resolutionId);
+                    await hub.appendEvent("external_facts.checked", [
+                      ["task", task], ["count", BigInt(lenOf(pyItem(record, "checked")))], ["msg", resolutionId],
+                    ]);
+                  } else {
+                    listOf(ts, "decisions").push(new Map<string, PyValue>([["msg", resolutionId], ["text", decisionText], ["at", utcNow()]]));
+                    await hub.appendEvent("owner.decision_recorded", [["task", task], ["msg", resolutionId]]);
+                    recordedDecision = true;
+                    decision = true;
+                  }
+                } else if (actionKind === "OWNER_REWORK_STAGE" || actionKind === "GRANT_BUDGET_AND_EXEC") {
+                  ts.set("owner_rework", new Map<string, PyValue>([
+                    ["suffix", targetStage], ["msg", resolutionId], ["requested_at", utcNow()], ["text", decisionText],
+                  ]));
+                  await hub.appendEvent("owner_rework.requested", [["task", task], ["suffix", targetStage], ["msg", resolutionId]]);
+                }
+
+                // 构造与例行流转同形的任务书与信件，走 Engine 共享两段（不得复制弱化版 guard）
+                const briefTs: PyDict = ts.has("jev") ? ts : new Map<PyKey, PyValue>([...ts, ["jev", new Map<PyKey, PyValue>()]]);
+                const syntheticMove = new Map<string, PyValue>([
+                  ["suffix", targetStage],
+                  ["type", letterType],
+                  ["from_task", task],
+                  ["reply_to", questionMsgId || "none"],
+                  ["fields", new Map<string, PyValue>([["阻塞项", decisionText]])],
+                ]);
+                const routineBrief = renderRoutineBrief(hub.repo, briefTs, syntheticMove);
+                const workerItem = new Map<string, PyValue>([
+                  ["to", worker],
+                  ["type", letterType],
+                  ["task_id", stageTaskId],
+                  ["in_reply_to", questionMsgId || "none"],
+                  ["摘要", `站主选票 ${ballotId} 选 ${parsedChoice}（${actionKind}）：${opt.label}`],
+                  ["提交", "无"],
+                  ["验证", `内核按站主闭卷选票 ${ballotId} 单跳恢复`],
+                  ["偏离", "无"],
+                  ["需协调人决定", "无"],
+                  ["证据", archiveRel],
+                  ["brief", routineBrief],
+                ]);
+                if (resetTombstone !== null) {
+                  workerItem.set("tombstone", resetTombstone);
+                }
+
+                const validated = engine.validateCoordinatorLetter(state, workerItem, KERNEL);
+                if (!validated.ok) {
+                  throw new HubError(`选票 ${ballotId} 单跳投递被状态机拒绝：${validated.reason}`, EXIT_BLOCKED);
+                }
+
+                // 先落盘归档，再投递目标信件，最后 saveState
+                mkdirSync(dirname(archivePath), { recursive: true });
+                const archiveObj = {
+                  schema_version: "themis.ballot-resolution.v1",
+                  ballot_id: ballotId,
+                  task_id: task,
+                  question_msg_id: questionMsgId,
+                  choice: parsedChoice,
+                  action_kind: actionKind,
+                  target_stage: targetStage,
+                  reply_text: replyText,
+                  option: serializePyValue(optionMap),
+                  resolved_at: utcNow(),
+                };
+                writeTextAtomic(archivePath, `${JSON.stringify(archiveObj, null, 2)}${LF}`);
+                createdFiles.push(archivePath);
+
+                deliveredWorkerMsg = await engine.applyValidatedCoordinatorLetter(state, validated.plan, {
+                  saveState: false,
+                  briefPrefix,
+                  preserveCleanTombstone: resetTombstone !== null,
+                  tombstoneEvidencePath: archiveRel,
+                  createdFiles,
+                });
+              }
+
+              if (actionKind === "STOP_TASK") {
+                mkdirSync(dirname(archivePath), { recursive: true });
+                const archiveObj = {
+                  schema_version: "themis.ballot-resolution.v1",
+                  ballot_id: ballotId,
+                  task_id: task,
+                  question_msg_id: questionMsgId,
+                  choice: parsedChoice,
+                  action_kind: actionKind,
+                  target_stage: targetStage,
+                  reply_text: replyText,
+                  option: serializePyValue(optionMap),
+                  resolved_at: utcNow(),
+                };
+                writeTextAtomic(archivePath, `${JSON.stringify(archiveObj, null, 2)}${LF}`);
+                createdFiles.push(archivePath);
+              }
+
+              ballotResult = {
+                ballot_id: ballotId,
+                choice: parsedChoice,
+                action_kind: actionKind,
+                delivered_msg: deliveredWorkerMsg,
+              };
+
+              await hub.appendEvent("ballot.resolved", [
+                ["task", task],
+                ["ballot_id", ballotId],
+                ["choice", parsedChoice],
+                ["action_kind", actionKind],
+                ["target_stage", targetStage],
+                ["delivered_msg", deliveredWorkerMsg],
+                ["reply_chars", BigInt(codePoints(replyText).length)],
+                ["reply_sha256", sha256Hex(encodeUtf8(replyText))],
+                ["evidence_path", archiveRel],
+              ]);
+
+              await hub.saveState(state);
+              options.after?.(deliveredWorkerMsg ?? resolutionId, recordedDecision || decision);
+              return null; // 单跳不向 womovie-c8 产生未读信
+            } catch (error) {
+              rollbackCreatedFiles(createdFiles);
+              ts.set("pending_ballot", pendingBallot);
+              if (prevStatus !== undefined) ts.set("status", prevStatus);
+              if (prevRejections !== undefined) ts.set("coordinator_rejections", prevRejections);
+              if (execMap instanceof Map && prevGateClaim !== undefined) execMap.set("gate_claim", prevGateClaim);
+              throw error;
+            }
+          }
+          // 优先级 3: replyTo 匹配但自由文本未命中选项 → 清票并回退普通回复交协调人
+          pendingSupersededEvent = { event: "ballot.superseded_by_free_reply", ballotId };
+        }
+        // replyTo 明确指向其他信 → 保留 pending_ballot，走普通回复交协调人
+      }
+    }
+
     if (options.dryRun) return null;
+    if (pendingSupersededEvent !== null && ts !== null) {
+      ts.delete("pending_ballot");
+      await hub.appendEvent(pendingSupersededEvent.event, [["task", task], ["ballot_id", pendingSupersededEvent.ballotId]]);
+    }
     const delivered = await hub.deliver(letter, fields);
     if (ts !== null && kind === "停止") {
       ts.set("status", "stopped");
@@ -934,14 +1293,14 @@ export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSend
       if (dropped !== null && options.voided !== undefined) options.voided.push(dropped);
     } else if (ts !== null && pyEq(getOf(ts, "status"), "blocked")) ts.set("status", "active").set("coordinator_rejections", 0n);
     if (rework) {
-      (ts as PyDict).set("owner_rework", new Map<string, PyValue>([
+      (ts as PyDict).set("owner_rework", new Map<string, string>([
         ["suffix", rework], ["msg", delivered], ["requested_at", utcNow()], ["text", fields.get("摘要") as string],
       ]));
       await hub.appendEvent("owner_rework.requested", [["task", task], ["suffix", rework], ["msg", delivered]]);
     }
     if (carry !== null) {
       // 第 190 轮（候选 #62）：合同重写之后接着这个 attempt 的候选改，下一次派遣时用掉（carryBack）
-      (ts as PyDict).set("owner_carry", new Map<string, PyValue>([["attempt", carry], ["msg", delivered], ["at", utcNow()]]));
+      (ts as PyDict).set("owner_carry", new Map<string, string>([["attempt", carry], ["msg", delivered], ["at", utcNow()]]));
       await hub.appendEvent("owner_carry.requested", [["task", task], ["attempt", carry], ["msg", delivered]]);
     }
     if (factsChecked) {
@@ -951,7 +1310,7 @@ export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSend
       await hub.appendEvent("external_facts.checked", [["task", task], ["count", BigInt(lenOf(pyItem(record, "checked")))], ["msg", delivered]]);
     }
     if (decision) {
-      listOf(ts as PyDict, "decisions").push(new Map<string, PyValue>([["msg", delivered], ["text", fields.get("摘要") as string], ["at", utcNow()]]));
+      listOf(ts as PyDict, "decisions").push(new Map<string, string>([["msg", delivered], ["text", fields.get("摘要") as string], ["at", utcNow()]]));
       await hub.appendEvent("owner.decision_recorded", [["task", task], ["msg", delivered]]);
     }
     if (ts !== null && kind === "回复" && pyTruthy(getOf(orMap(getOf(ts, "exec")), "gate_claim"))) {
@@ -963,12 +1322,17 @@ export async function ownerSend(hub: Hub, owner: OwnerLetter, options: OwnerSend
     return delivered;
   };
   const msg = await (options.dryRun ? body() : withStateLock(hub, body));
-  return { msg, decision, carry, deferred };
+  return { msg, decision, carry, deferred, ballot: ballotResult };
 }
 
 /** kit_hub.owner_sent：落信之后告诉站主的几行（cmdSend 与 config hub reply 不带 --json 时）。 */
-export function printOwnerSent(out: CommandOut, msg: string, decision: boolean, carry: string | null, deferred: readonly string[]): void {
-  out.print(`已投递 ${msg}`);
+export function printOwnerSent(out: CommandOut, msg: string | null, decision: boolean, carry: string | null, deferred: readonly string[], ballot?: OwnerSent["ballot"]): void {
+  if (ballot) {
+    const suffix = ballot.action_kind === "STOP_TASK" ? "已停止" : (ballot.delivered_msg ?? "已完成");
+    out.print(`选票 ${ballot.ballot_id} 选 ${ballot.choice}（${ballot.action_kind}：${suffix}）`);
+  } else if (msg !== null) {
+    out.print(`已投递 ${msg}`);
+  }
   if (decision) out.print("已记为站主决定：之后合同端交的合同末尾会附上这封信的原文（不想附就带 --no-decision）");
   if (carry !== null) out.print(`合同重写之后，执行端接着 ${carry} 的候选改（下一次派遣时用掉）`);
   if (deferred.length > 0) {
@@ -1043,9 +1407,17 @@ export async function hubReply(env: RolesEnv): Promise<number> {
       ["dry_run", true], ["action", HUB_REPLY_ACTION], ["preview", replyPreview(owner, sent.decision)], ["needs_yes", false], ["notes", notes], ["state", seen.state ?? null],
     ]));
   } else if (args.json === true) {
-    printJson(out, new Map<string, PyValue>([["delivered", sent.msg], ["decision", sent.decision], ["audit", seen.audit ?? null], ["notes", notes]]));
+    const outObj = new Map<string, PyValue>([["delivered", sent.msg], ["decision", sent.decision], ["audit", seen.audit ?? null], ["notes", notes]]);
+    if (sent.ballot) {
+      outObj.set("ballot", new Map<string, PyValue>([
+        ["ballot_id", sent.ballot.ballot_id],
+        ["choice", sent.ballot.choice],
+        ["action_kind", sent.ballot.action_kind],
+      ]));
+    }
+    printJson(out, outObj);
   } else {
-    printOwnerSent(out, sent.msg as string, sent.decision, sent.carry, sent.deferred);
+    printOwnerSent(out, sent.msg, sent.decision, sent.carry, sent.deferred, sent.ballot);
   }
   return EXIT_OK;
 }

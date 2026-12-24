@@ -28,8 +28,8 @@
     {
       "name": "U03 TS 预览的 notes 照旧说稍后再试",
       "file": "ts/packages/hub/src/commands.ts",
-      "old": "      options.notes.push(budgetExecQueueNote(task));",
-      "new": "      options.notes.push(`${task} 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）`);"
+      "old": "    options.notes.push(budgetExecQueueNote(task));",
+      "new": "    options.notes.push(`${task} 的执行端正在办：等它交付再追加（这时确认会被拒绝，稍后再试）`);"
     },
     {
       "name": "U04 TS 排队时不核上限",

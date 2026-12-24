@@ -681,6 +681,18 @@ function coordinatorParts(
       "",
       "KEEP_REWORK_CHAIN 的严格收敛门槛：strictlyDecreasingFailures === true 且 hasRegression === false。轨道 A 只许 ORACLE_RESET_WITH_TOMBSTONE。");
   }
+
+  // T108 P3: 待处理选票状态与仓库自证/闭卷选票旁路提示
+  const pendingBallot = pyGet(ts, "pending_ballot");
+  if (pendingBallot instanceof Map) {
+    parts.push("", "## 待站主拍板的闭卷选票（内核）", "",
+      `- ballot_id: ${pyStrValue(pyGet(pendingBallot, "ballot_id", ""))}`,
+      `- question_msg_id: ${pyStrValue(pyGet(pendingBallot, "question_msg_id", ""))}`,
+      "- 站主可用 `--choice <key>` 或在回信首行写 `选 <key>` 单跳生效；自由文本回复将自动清票并唤醒你处理。");
+  }
+  parts.push("", "## 仓库自证拦截与站主闭卷选票（可选旁路，内核）", "",
+    "- 工人发来 `提问`/`阻塞` 且答案已在仓库源码、规范合同或规划报告中存在时，先用 `fs_search`/`fs_read` 查实原文并写 `draft/repo-bounce.json`（`themis.repo-bounce.v1`）随开工/返工直接打回，严禁未经检索转抛站主或无原文脑补。",
+    "- 确需站主拍板且可收敛为 2–3 个确定动作时，可随给站主的 `提问` 另写 `draft/ballot.json`（`themis.ballot.v1`），动作仅限 `CHECK_FACTS_AND_START`、`OWNER_REWORK_STAGE`、`GRANT_BUDGET_AND_EXEC`（`extra_attempts` 为追加次数 `\"1\"`/`\"2\"`）、`STOP_TASK`；开放式问题照旧发普通 `提问`。");
 }
 
 function workerParts(hub: Hub, ts: PyDict, agent: string, taskId: string, workspace: string, parts: PyValue[], shown: (path: PyValue) => string): void {

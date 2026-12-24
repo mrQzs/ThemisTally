@@ -744,6 +744,7 @@ async function routeHub(rest: readonly string[], globalRepo: string | null, out:
         task: { type: "string" },
         type: { type: "string" },
         file: { type: "string" },
+        choice: { type: "string" },
         "reply-to": { type: "string" },
         rework: { type: "string" },
         carry: { type: "string" },
@@ -752,11 +753,14 @@ async function routeHub(rest: readonly string[], globalRepo: string | null, out:
         "no-decision": { type: "boolean" },
       });
       noExtraPos(p.positionals, 0);
+      const choice = strOpt(p, "choice");
+      const file = choice !== null ? strOpt(p, "file") : reqOpt(p, "file");
       return await runHub(["send"], {
         repo: strOpt(p, "repo", globalRepo),
         task: reqOpt(p, "task"),
         type: reqOpt(p, "type"),
-        file: reqOpt(p, "file"),
+        file,
+        choice,
         reply_to: strOpt(p, "reply-to"),
         rework: strOpt(p, "rework"),
         carry: strOpt(p, "carry"),

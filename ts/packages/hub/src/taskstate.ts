@@ -204,13 +204,16 @@ export function hotfixReason(ts: PyDict): string | null {
   return null;
 }
 
-function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?: string | undefined; tombstone?: PyValue | undefined; repo?: string | undefined }): string | null {
+function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?: string | undefined; tombstone?: PyValue | undefined; repo?: string | undefined; repoBounce?: boolean | undefined }): string | null {
   if (tierOf(ts) === "L1" && !L1_STAGE_ORDER.includes(suffix)) return `L1 轻量模式跳过阶段 ${suffix}（流程：${L1_STAGE_ORDER.join(" → ")}）`;
   const stage = stageAt(ts, suffix);
   const status = pyItem(stage, "status");
   if (stageBusy(stage)) return `阶段 ${suffix} 正在进行，不能返工`;
   if (pyEq(pyGet(orDict(pyGet(ts, "owner_rework")), "suffix"), suffix)) return null;
-  const execution = pyItem(ts, "exec");
+  if (options?.repoBounce === true && pyEq(status, "paused") && (pyEq(pyGet(stage, "last_letter"), "提问") || pyEq(pyGet(stage, "last_letter"), "阻塞"))) {
+    return null;
+  }
+  const execution = orDict(pyGet(ts, "exec"));
   // T105: 裁决放行时立即返回，跳过后续所有检查
   if (suffix === "5-exec" && pyTruthy(pyGet(execution, "gate_claim"))) {
     if (options?.gateClaimDecision === "REJECT_GATE_CLAIM") {
@@ -302,7 +305,7 @@ function atLeast(value: PyValue, limit: number): boolean {
 }
 
 /** 协调人这封信能不能投递：交回拒收原因，能投递时交回 null。前置条件只看内核写下的状态。 */
-export function guard(ts: PyDict | null, meta: Meta, options?: { gateClaimDecision?: string | undefined; tombstone?: PyValue | undefined; repo?: string | undefined }): string | null {
+export function guard(ts: PyDict | null, meta: Meta, options?: { gateClaimDecision?: string | undefined; tombstone?: PyValue | undefined; repo?: string | undefined; repoBounce?: boolean | undefined }): string | null {
   const kind = meta.get("type") ?? "";
   const receiver = meta.get("to") ?? "";
   const taskId = meta.get("task-id") ?? "";

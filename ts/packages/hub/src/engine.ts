@@ -4,8 +4,8 @@
 // deps 只给契约用（⑤i 设计稿第 2、3 节）：用例当时换掉的内层函数照记录注入，各片的 deps 原样往下传；生产调用方不传。
 // 一步之内严格串行 await，次序与 Python 的同步调用一致。ts、state、回合的结果与工人的输出里，容器的取键与报错照 Python；标量照内核与
 // 回合实际写出的类型（violations 是文字的列表、rate_limited_until 是整数之类），别的类型不照 Python 处理。
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { nowMicros, utcCompact, utcNow } from "@themis/base/clock";
+import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { newMsgId, nowMicros, utcCompact, utcNow } from "@themis/base/clock";
 import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyCaught, pyExceptionName } from "@themis/base/pyexc";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyIter, pyLenValue, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
@@ -17,6 +17,13 @@ import { pyEq } from "@themis/base/pyvalue";
 import { pathArg } from "@themis/dispatcher/evidence";
 import { DispatchError } from "@themis/dispatcher/repo";
 import { acceptContract, acceptGatePre } from "./accept.ts";
+import {
+  formatRepoBounceBriefHeader,
+  issueBallotForSend,
+  serializePyValue,
+  validateBallotBeforeSend,
+  validateRepoBounceBeforeSend,
+} from "./ballot.ts";
 import { voidBudgetQueue } from "./budgetqueue.ts";
 import {
   AUTO_JEV, BUSY_GUARD, CLEAN_REBOOT_REWORK_THRESHOLD, COORDINATOR, EXIT_BLOCKED, EXIT_USAGE, FIELDS, INFO_TYPES, INPUT_FILE_LIMIT, KERNEL, MAX_STAGE_REWORKS, OWNER, PAUSE_TYPES, QUIZS_ISOLATION_UNRESTORED,
@@ -136,6 +143,44 @@ export interface RecheckHooks {
   readonly after?: (exec: PyValue) => void;
 }
 
+export interface DeliverLetterOptions {
+  readonly triageVerdict?: PyValue | undefined;
+  readonly tombstone?: PyValue | undefined;
+  readonly repoBounce?: PyValue | undefined;
+  readonly ballot?: PyValue | undefined;
+  readonly batchLetters?: readonly PyValue[] | undefined;
+}
+
+export interface ValidatedCoordinatorDelivery {
+  readonly item: PyDict;
+  readonly sender: string;
+  readonly meta: Map<string, string>;
+  readonly fields: PyDict;
+  readonly main: string | null;
+  readonly suffix: string | null;
+  readonly ts: PyDict | null;
+  readonly kind: string;
+  readonly to: string;
+  readonly needsTriage: boolean;
+  readonly expectedDecision: TriageDecision | null;
+  readonly triageRecord: PyDict | null;
+  readonly carry: Awaited<ReturnType<typeof reworkCarry>>[0];
+  readonly rawTombstone: PyValue;
+  readonly tombstoneRecord: PyDict | null;
+  readonly repoBounceRecord: PyDict | null;
+  readonly rawBallot: PyValue;
+  readonly batchLetters: PyValue[];
+}
+
+export interface ApplyCoordinatorDeliveryOptions {
+  readonly saveState?: boolean;
+  readonly briefPrefix?: string | null;
+  readonly preserveCleanTombstone?: boolean;
+  readonly tombstoneEvidencePath?: string | null;
+  readonly createdFiles?: string[];
+}
+
+/** 调度循环的 Engine（迁移第 ⑤i 片） */
 export class Engine implements Landing {
   readonly hub: Hub;
   runner: EngineRunner;
@@ -334,8 +379,51 @@ export class Engine implements Landing {
     if (typeof pyGet(output, "state") === "string") writeTextAtomic(purePathStr(this.hub.taskDir(main), "state.md"), pyGet(output, "state") as string);
     const rejected: string[] = [];
     let delivered = 0;
-    for (const item of pyIter(or(pyGet(output, "letters"), []))) {
-      const reason = await this.deliverCoordinatorLetter(current, item, COORDINATOR, pyGet(output, "triage_verdict"));
+    const allLetters = pyIter(or(pyGet(output, "letters"), []));
+    const turnTriage = pyGet(output, "triage_verdict");
+    const turnTombstone = pyGet(output, "tombstone");
+    const turnRepoBounce = pyGet(output, "repo_bounce");
+    const turnBallot = pyGet(output, "ballot");
+
+    // B2/B3 批次级旁路匹配：repo_bounce 须恰命中一封工人开工/返工信，ballot 须恰命中一封站主提问信
+    let repoBounceTargetIndex = -1;
+    let ballotTargetIndex = -1;
+    if (turnRepoBounce !== null && turnRepoBounce !== undefined) {
+      const targetTaskId = turnRepoBounce instanceof Map ? pyStrValue(turnRepoBounce.get("task_id") ?? "") : "";
+      const matchedIndexes = allLetters
+        .map((l, idx) => (l instanceof Map && pyStrValue(pyGet(l, "to", "")) !== OWNER
+          && (pyStrValue(pyGet(l, "type", "")) === "开工" || pyStrValue(pyGet(l, "type", "")) === "返工")
+          && pyStrValue(pyGet(l, "task_id", "")) === targetTaskId ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (matchedIndexes.length !== 1) {
+        rejected.push(`repo_bounce（${targetTaskId || "未填 task_id"}）：必须恰有一封给工人的开工或返工信且 task_id 匹配（实际 ${matchedIndexes.length} 封）`);
+      } else {
+        repoBounceTargetIndex = matchedIndexes[0]!;
+      }
+    }
+    if (turnBallot !== null && turnBallot !== undefined) {
+      const matchedIndexes = allLetters
+        .map((l, idx) => (l instanceof Map
+          && (pyStrValue(pyGet(l, "to", "")) === OWNER || pyStrValue(pyGet(l, "to", "")) === SENDER_ALIAS[OWNER])
+          && pyStrValue(pyGet(l, "type", "")) === "提问" ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (matchedIndexes.length !== 1) {
+        rejected.push(`ballot：必须恰有一封给站主的提问信（实际 ${matchedIndexes.length} 封）`);
+      } else {
+        ballotTargetIndex = matchedIndexes[0]!;
+      }
+    }
+
+    for (let i = 0; i < allLetters.length; i++) {
+      const item = allLetters[i]!;
+      const deliverOpts: DeliverLetterOptions = {
+        triageVerdict: turnTriage,
+        tombstone: turnTombstone,
+        repoBounce: i === repoBounceTargetIndex ? turnRepoBounce : null,
+        ballot: i === ballotTargetIndex ? turnBallot : null,
+        batchLetters: allLetters,
+      };
+      const reason = await this.deliverCoordinatorLetter(current, item, COORDINATOR, deliverOpts);
       if (reason && pyTruthy(resume) && (pyTruthy(pyGet(resume, "turn")) || pyTruthy(pyGet(resume, "routing"))) && reason.includes(BUSY_GUARD)) {
         // 第 94 轮：上一回合跑完了、投递做到一半，续接的回合照原样重发了已经投递的开工、返工：不算协调人出错、不发核验信
         await this.hub.appendEvent("coordinator.resent", [["task", main], ["to", pyGet(item, "to")], ["task_id", pyGet(item, "task_id")]]);
@@ -427,83 +515,175 @@ export class Engine implements Landing {
   }
 
   /**
-   * 协调人一封信的投递：形状、guard、brief 落盘、返工计数、热修补、站主指定的返工。第 112 轮起内核代办例行流转也走这里（sender 是内核）。
-   * 交回拒收的原因，投递了交回 null。
+   * B7 共享只读校验段：形状、guard、T105 裁决、reworkCarry、brief、T106 墓志铭、T108 repo_bounce 与 ballot 预校验。
+   * 绝不修改任务状态、不写文件、不记账本事件（由调用方决定是否记录 letter.rejected）。
    */
-  async deliverCoordinatorLetter(state: StateLike, item: PyValue, sender: string = COORDINATOR, triageVerdict?: PyValue): Promise<string | null> {
-    if (!(item instanceof Map)) return "信不是对象";
+  validateCoordinatorLetter(
+    state: StateLike,
+    item: PyValue,
+    sender: string = COORDINATOR,
+    extra?: PyValue | DeliverLetterOptions,
+  ): { ok: true; plan: ValidatedCoordinatorDelivery } | { ok: false; reason: string; logMeta?: { to: string; kind: string; taskId: string } } {
+    if (!(item instanceof Map)) return { ok: false, reason: "信不是对象" };
+    const isOpts = extra !== null && extra !== undefined && typeof extra === "object" && !(extra instanceof Map) && !Array.isArray(extra);
+    const opts: DeliverLetterOptions = isOpts ? (extra as DeliverLetterOptions) : { triageVerdict: extra };
+
     const text = (key: string, fallback: string): string => pyStrValue(or(pyGet(item, key), fallback));
-    // 第 153 轮：msg-id 里站主的 ASCII 别名是 owner，协调人常照着把收信人也写成 owner（pi 时期内核发的 15 封拒收通知里 4 封、
-    // Quizs 重放的 58 个交差里 9 个都是它）：别名就是站主，照站主投递，不拒收
+    // 第 153 轮：msg-id 里站主的 ASCII 别名是 owner，别名就是站主，照站主投递，不拒收
     const receiver = text("to", "") === SENDER_ALIAS[OWNER] ? OWNER : text("to", "");
-    const meta = new Map<string, string>([["from", sender], ["to", receiver], ["task-id", text("task_id", "")],
-      ["in-reply-to", text("in_reply_to", "none")], ["type", text("type", "")]]);
+    const meta = new Map<string, string>([
+      ["from", sender], ["to", receiver], ["task-id", text("task_id", "")],
+      ["in-reply-to", text("in_reply_to", "none")], ["type", text("type", "")],
+    ]);
     const fields = new Map<string, PyValue>(FIELDS.map((key) => [key, pyStrip(pyStrValue(pyGet(item, key, ""))) || "无"]));
     const bodyLines = pySplitlines(renderLetter(new Map([...meta, ["msg-id", "x"]]), fields)).length - 8;
     const errors = letterErrors(meta, fields, bodyLines);
-    if (errors.length > 0) return errors.join("；");
+    if (errors.length > 0) return { ok: false, reason: errors.join("；") };
+
     const [main, suffix] = stageOf(meta.get("task-id"));
     const ts = pyGet(tasksOf(state), main || "") as PyDict | null;
     const kind = meta.get("type") as string;
     const to = meta.get("to") as string;
+    const logMeta = { to, kind, taskId: meta.get("task-id") as string };
+    const batchLetters: PyValue[] = opts.batchLetters ? [...opts.batchLetters] : [item];
+
+    // T108 P3: repo_bounce 只读反查（须在 guard 前完成，因合法的 repo_bounce 允许向 paused 阶段发返工）
+    const rawRepoBounce = opts.repoBounce !== undefined && opts.repoBounce !== null
+      ? opts.repoBounce
+      : (item.get("repo_bounce") ?? null);
+    let repoBounceRecord: PyDict | null = null;
+    if (rawRepoBounce !== null && rawRepoBounce !== undefined) {
+      if (to === OWNER || (kind !== "开工" && kind !== "返工")) {
+        return { ok: false, reason: "repo_bounce 仅适用于发给工人的开工或返工信", logMeta };
+      }
+      const [rbRec, rbReason] = validateRepoBounceBeforeSend({ repo: this.hub.repo }, ts, batchLetters, rawRepoBounce);
+      if (rbReason !== null || rbRec === null) {
+        return { ok: false, reason: `仓库自证拦截核验失败：${rbReason ?? "未知错误"}`, logMeta };
+      }
+      repoBounceRecord = rbRec;
+    }
+
+    // T108 P3: ballot 只读预校验
+    const rawBallot = opts.ballot !== undefined && opts.ballot !== null
+      ? opts.ballot
+      : (item.get("ballot") ?? null);
+    if (rawBallot !== null && rawBallot !== undefined) {
+      if (to !== OWNER || kind !== "提问") {
+        return { ok: false, reason: "ballot 仅适用于发给站主的提问信", logMeta };
+      }
+      const [, ballotReason] = validateBallotBeforeSend({ repo: this.hub.repo }, ts, batchLetters, rawBallot);
+      if (ballotReason !== null) {
+        return { ok: false, reason: `选票预校验失败：${ballotReason}`, logMeta };
+      }
+      if (ts instanceof Map) {
+        const existingPending = ts.get("pending_ballot");
+        const nextId = rawBallot instanceof Map
+          ? pyStrValue(rawBallot.get("ballot_id") ?? "")
+          : String((rawBallot as unknown as Record<string, unknown>)["ballot_id"] ?? "");
+        if (existingPending instanceof Map && pyStrValue(existingPending.get("ballot_id") ?? "") === nextId) {
+          return { ok: false, reason: `选票 ${nextId} 已存在（幂等拒绝）`, logMeta };
+        }
+      }
+    }
+
     // T105: 裁决旁路——exec.gate_claim 为真且返工到 5-exec/3-gate-pre/2-contract 时，需要 triage-verdict.json
-    const triage = triageVerdict ?? (item instanceof Map ? item.get("triage_verdict") : null);
-    const needsTriage = sender === COORDINATOR && ts instanceof Map && pyTruthy(pyGet(pyItem(ts, "exec"), "gate_claim"))
+    const triage = opts.triageVerdict !== undefined && opts.triageVerdict !== null
+      ? opts.triageVerdict
+      : (item.get("triage_verdict") ?? null);
+    const execRec = ts instanceof Map ? pyGet(ts, "exec") : null;
+    const needsTriage = sender === COORDINATOR && ts instanceof Map && execRec instanceof Map && pyTruthy(pyGet(execRec, "gate_claim"))
       && kind === "返工" && (suffix === "5-exec" || suffix === "3-gate-pre" || suffix === "2-contract")
       && !pyEq(pyGet(or(pyGet(ts, "owner_rework"), new Map()), "suffix"), suffix);
-    // B3: 先做所有可能拒收的检查，再做任何副作用
+
+    const rawTombstone = opts.tombstone !== undefined && opts.tombstone !== null
+      ? opts.tombstone
+      : (item.get("tombstone") ?? null);
+
     let expectedDecision: TriageDecision | null = null;
     let triageRecord: PyDict | null = null;
     if (needsTriage) {
       expectedDecision = suffix === "5-exec" ? "REJECT_GATE_CLAIM" : suffix === "3-gate-pre" ? "APPROVE_GATE_HOTFIX" : "REWIND_CONTRACT";
       const [record, reason] = validateTriageVerdict(this.hub, ts as PyDict, triage ?? null, expectedDecision);
       if (reason) {
-        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", to], ["type", kind],
-          ["task_id", meta.get("task-id") as string], ["reason", reason]]);
-        return `裁决核验失败：${reason}（请先写 draft/triage-verdict.json，decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract），或给站主发提问`;
+        return {
+          ok: false,
+          reason: `裁决核验失败：${reason}（请先写 draft/triage-verdict.json，decision 三选一：REJECT_GATE_CLAIM 驳回并返工 5-exec、APPROVE_GATE_HOTFIX 放行 3-gate-pre 热修补、REWIND_CONTRACT 退回 2-contract），或给站主发提问`,
+          logMeta,
+        };
       }
       triageRecord = record;
       const guardReason = guard(ts, meta, { gateClaimDecision: expectedDecision });
-      if (guardReason) {
-        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", to], ["type", kind],
-          ["task_id", meta.get("task-id") as string], ["reason", guardReason]]);
-        return guardReason;
-      }
+      if (guardReason) return { ok: false, reason: guardReason, logMeta };
     } else {
-      // T106 P2: 传递 tombstone 和 repo 给 guard
-      const tombstone = item.get("tombstone");
-      const guardOpts: { tombstone?: PyValue; repo: string } = { repo: this.hub.repo };
-      if (tombstone !== undefined) guardOpts.tombstone = tombstone;
+      // T106 P2 + T108 P3: 传递 tombstone、repo 与 repoBounce 给 guard
+      const guardOpts: { tombstone?: PyValue; repo: string; repoBounce?: boolean } = { repo: this.hub.repo };
+      if (rawTombstone !== null && rawTombstone !== undefined) guardOpts.tombstone = rawTombstone;
+      if (repoBounceRecord !== null) guardOpts.repoBounce = true;
       const reason = guard(ts, meta, guardOpts);
-      if (reason) {
-        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", meta.get("to") as string], ["type", meta.get("type") as string],
-          ["task_id", meta.get("task-id") as string], ["reason", reason]]);
-        return reason;
-      }
+      if (reason) return { ok: false, reason, logMeta };
     }
+
     // 前置检查：reworkCarry 和 brief 校验
     const [carry, problem] = reworkCarry(this.hub, ts as PyDict, kind, suffix, item); // 第 235 轮（候选 #111③）
-    if (problem !== null) return problem;
+    if (problem !== null) return { ok: false, reason: problem };
     if (carry !== null) fields.set("接手候选", carry.line);
     if ((kind === "开工" || kind === "返工") && WORKERS.includes(to)) {
       const brief = pyGet(item, "brief");
       if (rosterSpec(to).adapter === "quizs") {
-        if (typeof brief !== "string" || !pyStrip(brief)) return "开工、返工要附 brief（下一阶段任务书的 Markdown 全文）";
+        if (typeof brief !== "string" || !pyStrip(brief)) return { ok: false, reason: "开工、返工要附 brief（下一阶段任务书的 Markdown 全文）" };
       }
     }
+
     // T106 P2: 墓志铭反查校验（全部只读校验的最后一步，严格早于任何副作用）
-    const rawTombstone = item.get("tombstone");
     let tombstoneRecord: PyDict | null = null;
     if (kind === "返工" && suffix && WORKERS.includes(to) && rawTombstone !== undefined && rawTombstone !== null) {
       const [record, reason] = validateTombstone({ repo: this.hub.repo }, ts as PyDict, suffix, rawTombstone);
       if (reason) {
-        await this.hub.appendEvent("letter.rejected", [["sender", sender], ["to", to], ["type", kind],
-          ["task_id", meta.get("task-id") as string], ["reason", `墓志铭核验失败：${reason}`]]);
-        return `墓志铭核验失败：${reason}`;
+        return { ok: false, reason: `墓志铭核验失败：${reason}`, logMeta };
       }
       tombstoneRecord = record;
     }
-    // 所有检查通过，现在做副作用
+
+    return {
+      ok: true,
+      plan: {
+        item,
+        sender,
+        meta,
+        fields,
+        main,
+        suffix,
+        ts,
+        kind,
+        to,
+        needsTriage,
+        expectedDecision,
+        triageRecord,
+        carry,
+        rawTombstone,
+        tombstoneRecord,
+        repoBounceRecord,
+        rawBallot,
+        batchLetters,
+      },
+    };
+  }
+
+  /**
+   * B7 共享副作用段：写 brief、消费 owner_rework/reworks、落盘裁决/墓志铭/选票/自证归档、阶段置 assigned、投递信件。
+   * 缺省不调用 saveState（由调用方统一在事务末尾 saveState）；deliverCoordinatorLetter 传 saveState: true。
+   */
+  async applyValidatedCoordinatorLetter(
+    state: StateLike,
+    plan: ValidatedCoordinatorDelivery,
+    options: ApplyCoordinatorDeliveryOptions = {},
+  ): Promise<string> {
+    const {
+      item, sender, meta, fields, suffix, ts, kind, to,
+      needsTriage, expectedDecision, triageRecord, carry, rawTombstone, tombstoneRecord,
+      repoBounceRecord, rawBallot, batchLetters,
+    } = plan;
+
     if (needsTriage && triageRecord && expectedDecision) {
       const live = ts as PyDict;
       const evidencePath = await this.archiveTriageEvidence(live, triageRecord as PyDict);
@@ -535,14 +715,35 @@ export class Engine implements Landing {
           ["evidence_path", evidencePath]]);
       }
     }
+
+    if (rawBallot !== null && rawBallot !== undefined && to === OWNER && kind === "提问") {
+      const questionMsgId = meta.get("msg-id") || newMsgId(sender);
+      meta.set("msg-id", questionMsgId);
+      const rawState: PyValue = state instanceof HubState ? state.data : state;
+      const [augmented, issueErr] = await issueBallotForSend(this.hub, rawState, batchLetters, rawBallot, {
+        questionMsgId,
+        ...(options.createdFiles ? { createdFiles: options.createdFiles } : {}),
+      });
+      if (issueErr !== null || augmented === null) {
+        throw new HubError(issueErr ?? "选票签发失败", EXIT_BLOCKED);
+      }
+      for (const fieldKey of ["摘要", "需协调人决定", "证据"]) {
+        fields.set(fieldKey, pyStrip(pyStrValue(augmented.get(fieldKey) ?? "")) || "无");
+      }
+    }
+
     if ((kind === "开工" || kind === "返工") && WORKERS.includes(to)) {
       const live = ts as PyDict;
       const stage = suffix as string;
       const brief = pyGet(item, "brief");
+      const briefExtras = {
+        repoBounce: repoBounceRecord,
+        briefPrefix: options.briefPrefix ?? null,
+      };
       if (rosterSpec(to).adapter === "quizs") {
-        this.writeBrief(meta.get("task-id") as string, brief as string);
+        this.writeBrief(meta.get("task-id") as string, brief as string, briefExtras);
       } else if (typeof brief === "string" && pyStrip(brief)) {
-        this.writeBrief(meta.get("task-id") as string, brief);
+        this.writeBrief(meta.get("task-id") as string, brief, briefExtras);
       }
       if (kind === "返工" && stage === "3-gate-pre" && hotfixReason(live)) {
         // 第 108 轮（themistally-15 指出）：热修补交付提交了、却没锁定（baseline 没过）时 ts.oracle.sha 是那个失败的提交；再发返工要沿用
@@ -574,17 +775,24 @@ export class Engine implements Landing {
       }
       // T106 P2: 墓志铭归档与暂存（副作用区）
       if (tombstoneRecord && kind === "返工") {
-        const live = ts as PyDict;
-        const evidencePath = await this.archiveTombstoneEvidence(live, tombstoneRecord);
-        tombstoneRecord.set("evidence_path", evidencePath);
-        if (suffix === "5-exec") {
-          live.set("pending_tombstone", tombstoneRecord);
+        let evidencePath: string;
+        if (options.preserveCleanTombstone === true) {
+          evidencePath = options.tombstoneEvidencePath ?? "";
+          if (suffix === "5-exec" && rawTombstone instanceof Map) {
+            live.set("pending_tombstone", rawTombstone);
+          }
         } else {
-          const stages = pyGet(live, "stages");
-          if (stages instanceof Map) {
-            const stageRecord = stages.get(suffix);
-            if (stageRecord instanceof Map) {
-              stageRecord.set("tombstone", tombstoneRecord);
+          evidencePath = await this.archiveTombstoneEvidence(live, tombstoneRecord);
+          tombstoneRecord.set("evidence_path", evidencePath);
+          if (suffix === "5-exec") {
+            live.set("pending_tombstone", tombstoneRecord);
+          } else {
+            const stages = pyGet(live, "stages");
+            if (stages instanceof Map) {
+              const stageRecord = stages.get(suffix);
+              if (stageRecord instanceof Map) {
+                stageRecord.set("tombstone", tombstoneRecord);
+              }
             }
           }
         }
@@ -597,9 +805,51 @@ export class Engine implements Landing {
       target.set("kind", kind);
       target.delete("last_letter"); // stage_busy 靠它认旧状态里停下的阶段
     }
-    const msg = await this.hub.deliver(meta, fields);
+
+    const deliveryFields = new Map<string, PyValue>([...fields.entries()].map(([k, v]) => [String(k), v]));
+    const msg = await this.hub.deliver(meta, deliveryFields);
+    if (options.createdFiles) {
+      options.createdFiles.push(purePathStr(this.hub.inbox(to), `${msg}.md`));
+    }
+    if (repoBounceRecord !== null && ts instanceof Map) {
+      const evidencePath = await this.archiveRepoBounceEvidence(ts, repoBounceRecord, msg);
+      if (options.createdFiles) options.createdFiles.push(purePathStr(this.hub.repo, evidencePath));
+      await this.hub.appendEvent("repo_bounce.applied", [
+        ["task", pyItem(ts, "task")],
+        ["task_id", meta.get("task-id") as string],
+        ["msg_id", msg],
+        ["evidence_path", evidencePath],
+      ]);
+    }
     if (carry !== null) await noteCarry(this.hub, ts as PyDict, carry, msg);
-    await this.hub.saveState(state);
+    if (options.saveState === true) await this.hub.saveState(state);
+    return msg;
+  }
+
+  /**
+   * 协调人一封信的投递：形状、guard、brief 落盘、返工计数、热修补、站主指定的返工。第 112 轮起内核代办例行流转也走这里（sender 是内核）。
+   * 交回拒收的原因，投递了交回 null。
+   */
+  async deliverCoordinatorLetter(
+    state: StateLike,
+    item: PyValue,
+    sender: string = COORDINATOR,
+    triageVerdict?: PyValue | DeliverLetterOptions,
+  ): Promise<string | null> {
+    const validated = this.validateCoordinatorLetter(state, item, sender, triageVerdict);
+    if (!validated.ok) {
+      if (validated.logMeta) {
+        await this.hub.appendEvent("letter.rejected", [
+          ["sender", sender],
+          ["to", validated.logMeta.to],
+          ["type", validated.logMeta.kind],
+          ["task_id", validated.logMeta.taskId],
+          ["reason", validated.reason],
+        ]);
+      }
+      return validated.reason;
+    }
+    await this.applyValidatedCoordinatorLetter(state, validated.plan, { saveState: true });
     return null;
   }
 
@@ -658,12 +908,41 @@ export class Engine implements Landing {
     return relPath;
   }
 
-  writeBrief(taskId: string, brief: string): void {
+  /** T108 P3: 归档仓库自证拦截取证到 .agent/mailbox/tasks/<主任务>/evidence/repo-bounce-<utcCompact>.json，同秒不覆盖。 */
+  async archiveRepoBounceEvidence(ts: PyDict, record: PyDict, msgId: string): Promise<string> {
+    const task = pyStrValue(pyItem(ts, "task"));
+    const mainTask = task.split("-")[0] || task;
+    const evidenceDir = purePathStr(this.hub.taskDir(mainTask), "evidence");
+    mkdirSync(evidenceDir, { recursive: true });
+    const base = `repo-bounce-${utcCompact()}`;
+    let attempt = 0;
+    let fileName = `${base}.json`;
+    while (existsSync(purePathStr(evidenceDir, fileName))) {
+      attempt++;
+      fileName = `${base}-${attempt}.json`;
+    }
+    const relPath = `.agent/mailbox/tasks/${mainTask}/evidence/${fileName}`;
+    const archived = new Map(record);
+    archived.set("msg_id", msgId);
+    archived.set("evidence_path", relPath);
+    writeTextAtomic(purePathStr(evidenceDir, fileName), `${JSON.stringify(serializePyValue(archived), null, 2)}${LF}`);
+    return relPath;
+  }
+
+  writeBrief(taskId: string, brief: string, extras?: { readonly repoBounce?: PyDict | null; readonly briefPrefix?: string | null }): void {
     const directory = this.hub.taskDir(taskId);
     mkdirSync(directory, { recursive: true });
     const current = purePathStr(directory, "brief.md");
     keepPrevious(current);
-    writeTextAtomic(current, `${pyRstrip(brief)}${LF}`);
+    const sections: string[] = [];
+    if (extras?.repoBounce) {
+      sections.push(formatRepoBounceBriefHeader(extras.repoBounce));
+    }
+    if (extras?.briefPrefix && pyStrip(extras.briefPrefix)) {
+      sections.push(pyStrip(extras.briefPrefix));
+    }
+    sections.push(pyRstrip(brief));
+    writeTextAtomic(current, `${sections.join(`${LF}${LF}`)}${LF}`);
   }
 
   /**

@@ -46,6 +46,7 @@ import {
   effectiveSpec, quizsBudgetStop, quizsCacheRoot, quizsGatePrepare, quizsLiveFiles, quizsLivePlan,
   resolveQuizsCommand,
 } from "./quizs.ts";
+import { schemaErrors } from "./schema.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -369,6 +370,39 @@ function readJsonArrayOrNull(filePath: string): PyValue[] | null {
   }
 }
 
+let cachedCoordinatorProps: PyDict | null | undefined;
+
+function coordinatorSchemaProp(propName: string): PyValue | null {
+  if (cachedCoordinatorProps === undefined) {
+    try {
+      const parsed = loads(readFileSync(join(SCHEMA_DIR, "coordinator.json"), "utf8"));
+      const props = parsed instanceof Map ? parsed.get("properties") : null;
+      cachedCoordinatorProps = props instanceof Map ? (props as PyDict) : null;
+    } catch {
+      cachedCoordinatorProps = null;
+    }
+  }
+  return cachedCoordinatorProps !== null ? (cachedCoordinatorProps.get(propName) ?? null) : null;
+}
+
+function readOptionalValidatedDraft(readDraft: (rel: string) => string | null, fileName: string, propName: string): { present: boolean; value: PyDict | null } {
+  const raw = readDraft(fileName);
+  if (raw === null) return { present: false, value: null };
+  if (raw.trim().length === 0) return { present: true, value: null };
+  let parsed: PyValue;
+  try {
+    parsed = loads(raw);
+  } catch {
+    return { present: true, value: null };
+  }
+  if (!(parsed instanceof Map)) return { present: true, value: null };
+  const propSchema = coordinatorSchemaProp(propName);
+  if (propSchema instanceof Map && schemaErrors(propSchema, parsed, `$.${propName}`).length > 0) {
+    return { present: true, value: null };
+  }
+  return { present: true, value: parsed };
+}
+
 export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: string | null, workspaceDir: string): PyValue {
   let mail: Record<string, unknown> = {};
   if (outboxBodyJson) {
@@ -422,6 +456,18 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       } catch {
         return null;
       }
+    }
+    // T108 P3: 可选旁路 draft/repo-bounce.json
+    const repoBounceDraft = readOptionalValidatedDraft(readDraft, "repo-bounce.json", "repo_bounce");
+    if (repoBounceDraft.present) {
+      if (repoBounceDraft.value === null) return null;
+      result.set("repo_bounce", repoBounceDraft.value);
+    }
+    // T108 P3: 可选旁路 draft/ballot.json
+    const ballotDraft = readOptionalValidatedDraft(readDraft, "ballot.json", "ballot");
+    if (ballotDraft.present) {
+      if (ballotDraft.value === null) return null;
+      result.set("ballot", ballotDraft.value);
     }
     return result;
   }

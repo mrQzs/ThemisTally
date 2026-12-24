@@ -356,20 +356,20 @@
   {
    "name": "J57 没追加成报 USAGE",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_BLOCKED);\n    return raised;",
-   "new": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_USAGE);\n    return raised;"
+   "old": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_BLOCKED);\n  return raised;",
+   "new": "throw new HubError(`预算没有追加成：${problems.join(\"；\")}`, EXIT_USAGE);\n  return raised;"
   },
   {
    "name": "J58 停止的主任务也能追加",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "    options.check?.(state, ts);\n    if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);\n    const status = getOf(ts, \"status\");\n    const key = getOf(pyItem(ts, \"contract\"), \"key\");\n    if (pyEq(status, \"done\") || pyEq(status, \"stopped\") || !pyTruthy(key)) {",
-   "new": "    options.check?.(state, ts);\n    if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);\n    const status = getOf(ts, \"status\");\n    const key = getOf(pyItem(ts, \"contract\"), \"key\");\n    if (pyEq(status, \"done\") || !pyTruthy(key)) {"
+   "old": "  options.check?.(state, ts);\n  if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);\n  const status = getOf(ts, \"status\");\n  const key = getOf(pyItem(ts, \"contract\"), \"key\");\n  if (pyEq(status, \"done\") || pyEq(status, \"stopped\") || !pyTruthy(key)) {",
+   "new": "  options.check?.(state, ts);\n  if (ts === null) throw new HubError(`没有登记主任务 ${task}`, EXIT_USAGE);\n  const status = getOf(ts, \"status\");\n  const key = getOf(pyItem(ts, \"contract\"), \"key\");\n  if (pyEq(status, \"done\") || !pyTruthy(key)) {"
   },
   {
    "name": "J59 budget.raised 不带改动",
    "file": "ts/packages/hub/src/commands.ts",
-   "old": "...[...raised].map(([name, value]) => [String(name), value] as const)]",
-   "new": "]"
+   "old": "...[...raised].map(([name, value]) => [String(name), value] as const),\n    ]",
+   "new": "\n    ]"
   },
   {
    "name": "J60 cleanup 进行中的也收尾",

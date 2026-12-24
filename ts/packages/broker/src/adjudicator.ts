@@ -4205,10 +4205,46 @@ export class BrokerAdjudicator {
               }
               payload['tombstone'] = parsedTombstone;
             }
+            // T108 P3: 可选旁路 draft/repo-bounce.json
+            const repoBounceRaw = readDraft('repo-bounce.json');
+            if (repoBounceRaw !== null) {
+              if (repoBounceRaw.trim().length === 0) return 'draft/repo-bounce.json is empty';
+              let parsedRepoBounce: unknown;
+              try {
+                parsedRepoBounce = parseJson(repoBounceRaw);
+              } catch {
+                return 'draft/repo-bounce.json is not valid JSON';
+              }
+              if (parsedRepoBounce === null || typeof parsedRepoBounce !== 'object' || Array.isArray(parsedRepoBounce)) {
+                return 'draft/repo-bounce.json must be a JSON object';
+              }
+              payload['repo_bounce'] = parsedRepoBounce;
+            }
+            // T108 P3: 可选旁路 draft/ballot.json
+            const ballotRaw = readDraft('ballot.json');
+            if (ballotRaw !== null) {
+              if (ballotRaw.trim().length === 0) return 'draft/ballot.json is empty';
+              let parsedBallot: unknown;
+              try {
+                parsedBallot = parseJson(ballotRaw);
+              } catch {
+                return 'draft/ballot.json is not valid JSON';
+              }
+              if (parsedBallot === null || typeof parsedBallot !== 'object' || Array.isArray(parsedBallot)) {
+                return 'draft/ballot.json must be a JSON object';
+              }
+              payload['ballot'] = parsedBallot;
+            }
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
             if (err !== null) {
               if (tombstoneRaw !== null && err.includes('/tombstone')) {
                 return `draft/tombstone.json: ${err}`;
+              }
+              if (repoBounceRaw !== null && err.includes('/repo_bounce')) {
+                return `draft/repo-bounce.json: ${err}`;
+              }
+              if (ballotRaw !== null && err.includes('/ballot')) {
+                return `draft/ballot.json: ${err}`;
               }
               return err;
             }

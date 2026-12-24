@@ -183,3 +183,68 @@
 - 证据必须来自真实失败日志（`5-exec`）、轨道 A 报告/`problems`/`audit_history`（轨道 A）、SCOPE 的 `scope.json` 或 AUDIT 的 `audit_history`。
 - 锚点必须来自干净基线提交树（`oracle.sha` 或 `base_head`），内核自动定位行号并写入 `start_line`/`end_line`。
 - 畸形或伪造会被拒收且零副作用（不改状态、不写证据、不投信）。
+
+## T108 仓库原文自证拦截与站主闭卷选票（可选旁路）
+
+### 1. 仓库原文自证打回（`draft/repo-bounce.json`）
+
+当工人发来 `提问` 或 `阻塞`（阶段处于 `paused`）且答案已明确存在于仓库源码、规范合同或规划报告中时，**优先**用 `fs_search` / `fs_read` 核实原文并写入 `draft/repo-bounce.json`，随发给该工人的 `开工` 或 `返工` 信直接打回。严禁未经检索把仓库内可自证的问题转抛给站主，也严禁脱离原文引用自行脑补需求。
+
+```json
+{
+  "schema_version": "themis.repo-bounce.v1",
+  "task_id": "<阶段任务号，如 T108-2-contract>",
+  "citations": [
+    {
+      "source_kind": "CODEBASE | NORMATIVE_CONTRACT | PLAN_REPORT",
+      "locator": "<相对路径：代码文件 / 当前合同 .md / .agent/mailbox/tasks/<主任务>-1-plan/report.md>",
+      "verbatim_quote": "<精确原文连续子串，归一化后至少 8 字符>"
+    }
+  ],
+  "grounding_note": "<说明上述原文已直接回答所提问题，限 160 码点、≤2 行、禁代码块与 diff>"
+}
+```
+
+- `citations` 数量 1..4；不得用于非暂停阶段的普通派遣，也不得附给站主。
+- 内核反查原文并自动补齐真实 `[startLine, endLine]`，将 `## 内核已核实的仓库事实引用` 注入目标工人 `brief.md` 顶部并归档至 `evidence/repo-bounce-<utcCompact>.json`。
+
+### 2. 可选式站主闭卷选票（`draft/ballot.json`）
+
+开放式问题照旧发普通 `提问` 信（不强制选票）。当问题确需站主拍板且可收敛为 2–3 个确定性选项时，推荐随给站主的 `提问` 另写 `draft/ballot.json`：
+
+```json
+{
+  "schema_version": "themis.ballot.v1",
+  "ballot_id": "<选票编号，如 T108-B01>",
+  "task_id": "<主任务号，如 T108>",
+  "question_summary": "<单一拍板问题，≤120 码点、≤2 行>",
+  "verified_context": [
+    {
+      "file_path": "<base_head 下真实文件路径>",
+      "verbatim_quote": "<精确原文连续子串，≥8 归一化码点>",
+      "fact_note": "<一句话现状，≤100 码点、1 行>"
+    }
+  ],
+  "options": [
+    {
+      "key": "A",
+      "label": "<选项简明含义，≤80 码点、1 行>",
+      "impact": "<影响范围，≤120 码点、≤2 行>",
+      "action_kind": "CHECK_FACTS_AND_START | OWNER_REWORK_STAGE | GRANT_BUDGET_AND_EXEC | STOP_TASK",
+      "target_stage": "1-plan | 2-contract | 3-gate-pre | 5-exec | 6-gate-post | none",
+      "mark_facts_checked": false,
+      "extra_attempts": "0",
+      "exec_mode": "NONE",
+      "action_note": "<选中后注入的说明，≤300 码点、≤4 行>"
+    }
+  ],
+  "recommended_key": "A"
+}
+```
+
+- **四动作矩阵（仅限既有原语，严禁绕过合同私改 Scope）**：
+  - `CHECK_FACTS_AND_START`：`target_stage` 为合法阶段（L1 去掉 `1-plan`/`3-gate-pre`），`extra_attempts="0"`，`exec_mode="NONE"`；`mark_facts_checked=true` 要求存在 `external_facts.pending`。
+  - `OWNER_REWORK_STAGE`：`target_stage` 为合法阶段，`mark_facts_checked=false`，`extra_attempts="0"`，`exec_mode="NONE"`；`action_note` 禁含受保护路径。
+  - `GRANT_BUDGET_AND_EXEC`：`target_stage="5-exec"`，`mark_facts_checked=false`，`extra_attempts` 为**追加次数** `"1"` 或 `"2"`（非绝对上限，内核按 `min(20, 当前 + extra_attempts)` 换算并用 `budgetPlan` 预演），`exec_mode` 为 `"CARRY"` 或 `"ORACLE_RESET"`。
+  - `STOP_TASK`：`target_stage="none"`，`mark_facts_checked=false`，`extra_attempts="0"`，`exec_mode="NONE"`。
+- **站主单跳恢复与自由文本回退**：站主可通过 `themis hub send <主任务> --type 回复 --choice <key>`，或在回信框/正文首行写 `选 <key>`（或单字母 `<key>`）让内核在锁内直接完成状态跃迁与目标阶段投递（零协调端未读）；若站主写自由长文回复，内核自动清票并按常规回复交给你处理；显式 `--rework` 或 `停止` 优先清票并按手工指令执行。

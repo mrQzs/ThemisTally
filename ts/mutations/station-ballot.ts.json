@@ -1,0 +1,71 @@
+{
+  "command": [
+    "bun",
+    "test",
+    "packages/hub/test/station-ballot.test.ts"
+  ],
+  "cwd": "ts",
+  "timeout_seconds": 300,
+  "mutations": [
+    {
+      "name": "B01 显式空 choice 回退到正文解析",
+      "file": "ts/packages/hub/src/ballot.ts",
+      "old": "  if (explicitChoice !== null) {",
+      "new": "  if (explicitChoice !== null && explicitChoice.trim().length > 0) {"
+    },
+    {
+      "name": "B02 受保护路径检查跳过 KERNEL_TS_PROTECTED",
+      "file": "ts/packages/hub/src/ballot.ts",
+      "old": "const COMPILED_PROTECTED = compilePatterns([...PROTECTED_PATTERNS, ...KERNEL_TS_PROTECTED], true);",
+      "new": "const COMPILED_PROTECTED = compilePatterns([...PROTECTED_PATTERNS], true);"
+    },
+    {
+      "name": "B03 extra_attempts 预算换算不封顶 20",
+      "file": "ts/packages/hub/src/ballot.ts",
+      "old": "  const targetAttempts = rawTarget > 20n ? 20n : rawTarget;",
+      "new": "  const targetAttempts = rawTarget;"
+    },
+    {
+      "name": "B04 ORACLE_RESET 构造跳过 validateTombstone 校验",
+      "file": "ts/packages/hub/src/ballot.ts",
+      "old": "  const [, reason] = validateTombstone(ctx, ts, \"5-exec\", candidate);",
+      "new": "  const reason: string | null = null;"
+    },
+    {
+      "name": "B05 repo_bounce 不拦截非暂停阶段的普通派遣",
+      "file": "ts/packages/hub/src/ballot.ts",
+      "old": "  if (stageStatus !== \"paused\" || (lastLetter !== \"提问\" && lastLetter !== \"阻塞\")) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "B06 readOptionalValidatedDraft 跳过 schemaErrors 封闭校验",
+      "file": "ts/packages/hub/src/turn.ts",
+      "old": "  if (propSchema instanceof Map && schemaErrors(propSchema, parsed, `$.${propName}`).length > 0) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "B07 coordinatorTurn 丢弃顶层 output.tombstone",
+      "file": "ts/packages/hub/src/engine.ts",
+      "old": "    const turnTombstone = pyGet(output, \"tombstone\");",
+      "new": "    const turnTombstone = null;"
+    },
+    {
+      "name": "B08 ownerSend 预览模式跳过 dryRun 直接落地",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "            // B6 dryRun：完成全部只读复核后立即返回，零写入、零事件、不改 pending_ballot\n            if (options.dryRun) return null;",
+      "new": "            if (false) return null;"
+    },
+    {
+      "name": "B09 ownerSend 单跳失败不回滚已创建文件",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "              rollbackCreatedFiles(createdFiles);\n              ts.set(\"pending_ballot\", pendingBallot);",
+      "new": "              ts.set(\"pending_ballot\", pendingBallot);"
+    },
+    {
+      "name": "B10 taskFacts 不把 pending_ballot 纳入令牌",
+      "file": "ts/packages/hub/src/commands.ts",
+      "old": "  const pendingBallot = ts.get(\"pending_ballot\");\n  if (pendingBallot instanceof Map) {",
+      "new": "  const pendingBallot = ts.get(\"pending_ballot\");\n  if (false) {"
+    }
+  ]
+}

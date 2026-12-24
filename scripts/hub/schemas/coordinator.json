@@ -80,6 +80,75 @@
           }
         }
       }
+    },
+    "repo_bounce": {
+      "type": "object",
+      "description": "仓库原文自证打回暂停中的工人（可选旁路）",
+      "additionalProperties": false,
+      "required": ["schema_version", "task_id", "citations", "grounding_note"],
+      "properties": {
+        "schema_version": {"type": "string", "const": "themis.repo-bounce.v1"},
+        "task_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "citations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_kind", "locator", "verbatim_quote"],
+            "properties": {
+              "source_kind": {"type": "string", "enum": ["CODEBASE", "NORMATIVE_CONTRACT", "PLAN_REPORT"]},
+              "locator": {"type": "string", "minLength": 1, "maxLength": 512},
+              "verbatim_quote": {"type": "string", "minLength": 1, "maxLength": 2000}
+            }
+          }
+        },
+        "grounding_note": {"type": "string", "minLength": 1, "maxLength": 600}
+      }
+    },
+    "ballot": {
+      "type": "object",
+      "description": "站主闭卷选票（可选旁路）",
+      "additionalProperties": false,
+      "required": ["schema_version", "ballot_id", "task_id", "question_summary", "verified_context", "options", "recommended_key"],
+      "properties": {
+        "schema_version": {"type": "string", "const": "themis.ballot.v1"},
+        "ballot_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "task_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "question_summary": {"type": "string", "minLength": 1, "maxLength": 120},
+        "verified_context": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file_path", "verbatim_quote", "fact_note"],
+            "properties": {
+              "file_path": {"type": "string", "minLength": 1, "maxLength": 512},
+              "verbatim_quote": {"type": "string", "minLength": 1, "maxLength": 2000},
+              "fact_note": {"type": "string", "minLength": 1, "maxLength": 100}
+            }
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label", "impact", "action_kind", "target_stage", "mark_facts_checked", "extra_attempts", "exec_mode", "action_note"],
+            "properties": {
+              "key": {"type": "string", "enum": ["A", "B", "C"]},
+              "label": {"type": "string", "minLength": 1, "maxLength": 80},
+              "impact": {"type": "string", "minLength": 1, "maxLength": 120},
+              "action_kind": {"type": "string", "enum": ["CHECK_FACTS_AND_START", "OWNER_REWORK_STAGE", "GRANT_BUDGET_AND_EXEC", "STOP_TASK"]},
+              "target_stage": {"type": "string", "enum": ["1-plan", "2-contract", "3-gate-pre", "5-exec", "6-gate-post", "none"]},
+              "mark_facts_checked": {"type": "boolean"},
+              "extra_attempts": {"type": "string", "enum": ["0", "1", "2"]},
+              "exec_mode": {"type": "string", "enum": ["NONE", "CARRY", "ORACLE_RESET"]},
+              "action_note": {"type": "string", "minLength": 1, "maxLength": 300}
+            }
+          }
+        },
+        "recommended_key": {"type": "string", "enum": ["A", "B", "C"]}
+      }
     }
   }
 }
