@@ -202,14 +202,17 @@ describe("BrokerAdjudicator gate-pre draft/gate-pre.json schema validation", () 
     expect(attemptStatus).toBe("FINALIZED");
   });
 
-  test("rejects malformed JSON, non-object, wrong field types, invalid positive_patch_file, and unknown keys recoverably", async () => {
+  test("rejects malformed JSON, empty file, non-object, wrong field types, invalid positive_patch_file, reserved keys, and unknown keys recoverably", async () => {
     const badPayloads = [
+      "   \n",
       "{not-json",
       "[]",
       JSON.stringify({ static_tests: "not-an-array" }),
       JSON.stringify({ static_tests: [], dynamic_tests: [123] }),
       JSON.stringify({ static_tests: [], dynamic_tests: ["tests/test_gate_t109_baseline.py::test_d"], positive_patch_file: "other.patch" }),
       JSON.stringify({ static_tests: [], unexpected_field: true }),
+      JSON.stringify({ static_tests: [], report: "attempt-overwrite" }),
+      JSON.stringify({ static_tests: [], downstream_notes: 123 }),
     ];
     for (const raw of badPayloads) {
       const { mailRes, attemptStatus } = await runGatePreMailSend(raw);

@@ -17,10 +17,12 @@ import {
   type PositiveDeps,
   detectBaselineShortCircuits,
   detectBaselineUsageError,
+  dynamicPositiveProblems,
   parseCollectedNodes,
   parsePatchPaths,
   positiveCheck,
   positiveExempt,
+  validateGatePreFields,
 } from "../src/positive.ts";
 import { mountReadonlyNodeModules } from "../src/positive-mounts.ts";
 import { turnPrompt } from "../src/prompt.ts";
@@ -188,6 +190,17 @@ describe("B6 kernelPytestEnv and B5 readDraftDeliverable", () => {
     expect(outMap.get("static_tests")).toEqual([]);
     expect(outMap.get("dynamic_tests")).toEqual(["tests/test_gate_t109_baseline.py::test_dyn"]);
     expect(outMap.get("positive_patch_file")).toBe("positive.patch");
+
+    // Empty / invalid draft/gate-pre.json must fail closed (return null)
+    writeFileSync(join(draft, "gate-pre.json"), "   \n", "utf8");
+    expect(readDraftDeliverable("gate-pre", draft, JSON.stringify({ summary: "ok", kind: "DELIVERY" }), ws)).toBeNull();
+    writeFileSync(join(draft, "gate-pre.json"), "{bad", "utf8");
+    expect(readDraftDeliverable("gate-pre", draft, JSON.stringify({ summary: "ok", kind: "DELIVERY" }), ws)).toBeNull();
+
+    // Malformed field types are preserved so Hub validation rejects them rather than silently falling back
+    writeFileSync(join(draft, "gate-pre.json"), JSON.stringify({ static_tests: [], dynamic_tests: "not-array" }), "utf8");
+    const badTypes = readDraftDeliverable("gate-pre", draft, JSON.stringify({ summary: "ok", kind: "DELIVERY" }), ws) as PyDict;
+    expect(badTypes.get("dynamic_tests")).toBe("not-array");
   });
 });
 
@@ -581,8 +594,50 @@ describe("B7 acceptGatePre sentinel double-verification and rollback", () => {
     expect(parsePatchPaths("diff --git a/../evil.ts b/../evil.ts\n").error).not.toBeNull();
     expect(parsePatchPaths("diff --git a/ts/packages/hub/src/a.ts b/ts/packages/hub/src/a.ts\n").paths).toEqual(["ts/packages/hub/src/a.ts"]);
 
+    // Hunk body lines starting with `--- ` / `+++ ` must NOT be parsed as file paths
+    const diffWithHunkDashes = [
+      "diff --git a/pkg/foo.ts b/pkg/foo.ts",
+      "--- a/pkg/foo.ts",
+      "+++ b/pkg/foo.ts",
+      "@@ -1,3 +1,3 @@",
+      " const a = 1;",
+      "--- old divider line",
+      "+++ new divider line",
+      " const b = 2;",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(diffWithHunkDashes)).toEqual({ paths: ["pkg/foo.ts"], error: null });
+
+    // Symlink creation mode 120000 must be rejected
+    const symlinkPatch = [
+      "diff --git a/pkg/link b/pkg/link",
+      "new file mode 120000",
+      "--- /dev/null",
+      "+++ b/pkg/link",
+      "@@ -0,0 +1 @@",
+      "+/etc/passwd",
+      "",
+    ].join("\n");
+    expect(parsePatchPaths(symlinkPatch).error).toContain("120000");
+
+    // Usage error detection: real GateProbeUsageError caught, static AssertionError quoting the name NOT false-flagged
     const usage = detectBaselineUsageError("FAILED x - GateProbeUsageError: [THEMIS:PROBE_" + "USAGE_ERROR] bad bun:test");
     expect(usage).not.toBeNull();
+    const staticUsageAssert = [
+      "=========================== short test summary info ===========================",
+      "FAILED tests/test_gate_t109_baseline.py::test_static_sentinel_protocol_surface - AssertionError: GateProbeUsageError",
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+    expect(detectBaselineUsageError(staticUsageAssert)).toBeNull();
+
+    // Static test AssertionError quoting [THEMIS:SHORT_CIRCUIT] must NOT trigger dynamic short-circuit
+    const staticShortTag = [
+      "=========================== short test summary info ===========================",
+      "FAILED tests/test_gate_t109_baseline.py::test_static - AssertionError: [THEMIS:SHORT_CIRCUIT]",
+      "FAILED tests/test_gate_t109_baseline.py::test_dyn - AssertionError: [THEMIS:BEHAVIORAL_ASSERT_FAIL] __THEMIS_PROBE_RAN__ 1 != 2",
+      "============================== 2 failed in 0.05s ==============================",
+    ].join("\n");
+    expect(detectBaselineShortCircuits(staticShortTag, ["tests/test_gate_t109_baseline.py::test_dyn"]).shortCircuited).toBe(false);
 
     const staticOnlyFail = [
       "=========================== short test summary info ===========================",
@@ -590,6 +645,117 @@ describe("B7 acceptGatePre sentinel double-verification and rollback", () => {
       "FAILED tests/test_gate_t999_baseline.py::test_dyn - AssertionError: assert 1 == 2",
     ].join("\n");
     expect(detectBaselineShortCircuits(staticOnlyFail, ["tests/test_gate_t999_baseline.py::test_dyn"]).shortCircuited).toBe(false);
+
+    // Behavioral AssertionError containing "not found" in message must NOT be misclassified as file-existence short-circuit
+    const behavioralNotFound = [
+      "=========================== short test summary info ===========================",
+      "FAILED tests/test_gate_t999_baseline.py::test_api - AssertionError: [THEMIS:BEHAVIORAL_ASSERT_FAIL] __THEMIS_PROBE_RAN__ expected ok, got user not found",
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+    expect(detectBaselineShortCircuits(behavioralNotFound, ["tests/test_gate_t999_baseline.py::test_api"]).shortCircuited).toBe(false);
+
+    // Bare `assert path.is_file()` in pytest -q output and class-based `TestGrp.test_cls_import` must be detected
+    const bareIsFile = [
+      "F",
+      "================================== FAILURES ===================================",
+      "_______________________________ test_bare_isfile ______________________________",
+      "    def test_bare_isfile():",
+      ">       assert Path('missing.txt').is_file()",
+      "E       AssertionError: assert False",
+      "E        +  where False = is_file()",
+      "1 failed in 0.05s",
+    ].join("\n");
+    expect(detectBaselineShortCircuits(bareIsFile, ["tests/test_gate_t999_baseline.py::test_bare_isfile"]).shortCircuited).toBe(true);
+
+    const clsImport = [
+      "F",
+      "================================== FAILURES ===================================",
+      "___________________________ TestGrp.test_cls_import ___________________________",
+      "    def test_cls_import(self):",
+      ">       import nonexistent_mod",
+      "E       ModuleNotFoundError: No module named 'nonexistent_mod'",
+      "1 failed in 0.05s",
+    ].join("\n");
+    expect(detectBaselineShortCircuits(clsImport, ["tests/test_gate_t999_baseline.py::TestGrp::test_cls_import"]).shortCircuited).toBe(true);
+
+    // dynamicPositiveProblems: behavioral AssertionError mentioning TypeError passes; file-existence short-circuit rejected
+    const dynTmp = makeTempDir("t109-dyn-cls-");
+    const okBehavioralLog = join(dynTmp, "ok.log");
+    writeFileSync(
+      okBehavioralLog,
+      [
+        "=========================== short test summary info ===========================",
+        "FAILED tests/test_gate_t999_baseline.py::test_err - AssertionError: [THEMIS:BEHAVIORAL_ASSERT_FAIL] __THEMIS_PROBE_RAN__ expected TypeError message, got '__STUB__'",
+        "============================== 1 failed in 0.05s ==============================",
+      ].join("\n"),
+      "utf8",
+    );
+    expect(dynamicPositiveProblems({ exit_code: 1, timed_out: false }, okBehavioralLog, dynTmp)).toEqual([]);
+
+    const fileMissLog = join(dynTmp, "filemiss.log");
+    writeFileSync(
+      fileMissLog,
+      [
+        "=========================== short test summary info ===========================",
+        "FAILED tests/test_gate_t999_baseline.py::test_missing - AssertionError: pkg/new_mod.py 不存在",
+        "============================== 1 failed in 0.05s ==============================",
+      ].join("\n"),
+      "utf8",
+    );
+    const fileMissProblems = dynamicPositiveProblems({ exit_code: 1, timed_out: false }, fileMissLog, dynTmp);
+    expect(fileMissProblems.length).toBe(1);
+    expect(fileMissProblems[0]).toContain("文件存在性前置断言");
+  });
+
+  test("hotfix rollback cleans up bumped contract v(N+1) files and restores ts.contract to vN on post-baseline failure", async () => {
+    const fx = setupFixture(["pkg/existing.py"], ["pkg/new_mod.py"]);
+    (fx.ts.get("contract") as PyDict).set("dispatched", true);
+    mkdirSync(join(fx.gateWs, "tests"), { recursive: true });
+    writeFileSync(
+      join(fx.gateWs, fx.expected),
+      "def test_dyn():\n    import pkg.new_mod\n    assert pkg.new_mod.compute() == 42\n",
+      "utf8",
+    );
+    const shortLog = [
+      "=========================== short test summary info ===========================",
+      `FAILED ${fx.expected}::test_dyn - ModuleNotFoundError: No module named 'pkg.new_mod'`,
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+    const output: PyDict = new Map<string, PyValue>([
+      ["static_tests", []],
+      ["dynamic_tests", [`${fx.expected}::test_dyn`]],
+    ]);
+
+    const problems = await acceptGatePre(fx.hub, fx.ts, fx.gateWs, fakeBaselineDeps(fx, shortLog), output, realPositiveDeps(fx.wtRoot));
+    expect(problems.length).toBe(1);
+    expect(problems[0]).toContain("positive.patch");
+    expect((fx.ts.get("contract") as PyDict).get("version")).toBe(1n);
+    expect((fx.ts.get("contract") as PyDict).get("key")).toBe("t999-demo.v1");
+    expect(existsSync(join(fx.repo, ".agent", "plans", "t999-demo.v2.md"))).toBe(false);
+    expect(existsSync(join(fx.repo, ".agent", "plans", "t999-demo.v2.json"))).toBe(false);
+    expect(gitRun(["rev-parse", "HEAD"], fx.gateWs)).toBe(fx.baseHead);
+  });
+
+  test("validateGatePreFields supports parameterized function-name prefixes and catches prefix/instance overlap", () => {
+    const fx = setupFixture(["pkg/existing.py"], ["pkg/new_mod.py"]);
+    const collected = [`${fx.expected}::test_p[a]`, `${fx.expected}::test_p[b]`];
+    const okOut: PyDict = new Map<string, PyValue>([
+      ["static_tests", []],
+      ["dynamic_tests", [`${fx.expected}::test_p`]],
+    ]);
+    const ok = validateGatePreFields(fx.hub, fx.ts, fx.gateWs, fx.expected, okOut, collected);
+    expect(ok.problems).toEqual([]);
+
+    const overlapOut: PyDict = new Map<string, PyValue>([
+      ["static_tests", [`${fx.expected}::test_p[a]`]],
+      ["dynamic_tests", [`${fx.expected}::test_p`]],
+    ]);
+    // Write a dummy positive.patch because static_tests is non-empty
+    writeFileSync(join(fx.gateWs, POSITIVE_PATCH_FILE), "diff --git a/pkg/existing.py b/pkg/existing.py\n", "utf8");
+    overlapOut.set("positive_patch_file", POSITIVE_PATCH_FILE);
+    const bad = validateGatePreFields(fx.hub, fx.ts, fx.gateWs, fx.expected, overlapOut, collected);
+    expect(bad.problems.length).toBe(1);
+    expect(bad.problems[0]).toContain("互斥");
   });
 });
 

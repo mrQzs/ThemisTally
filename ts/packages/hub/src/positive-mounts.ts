@@ -2,7 +2,7 @@
 // 顶层 node_modules 与 desktop/web/node_modules 单层联接；ts/node_modules 建真实外壳目录，
 // 第三方包/scope/.bin 逐项联接主仓，@themis/* 强制重绑到临时副本自身的 ts/packages/*，严防串回主仓旧源码。
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export interface MountedDepsHandle {
   detachAll(): void;
@@ -77,6 +77,8 @@ function safeRemoveLink(linkPath: string): void {
 }
 
 export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRoot: string): MountedDepsHandle {
+  const mainRoot = resolve(mainRepoRoot);
+  const scratchRoot = resolve(scratchWorktreeRoot);
   const linkType = process.platform === "win32" ? "junction" : "dir";
   const createdLinks: string[] = [];
   const createdRealDirs: string[] = [];
@@ -111,8 +113,10 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
 
   try {
     const topLevels: readonly [string, string][] = [
-      [join(mainRepoRoot, "node_modules"), join(scratchWorktreeRoot, "node_modules")],
-      [join(mainRepoRoot, "desktop", "web", "node_modules"), join(scratchWorktreeRoot, "desktop", "web", "node_modules")],
+      [join(mainRoot, "node_modules"), join(scratchRoot, "node_modules")],
+      [join(mainRoot, "desktop", "web", "node_modules"), join(scratchRoot, "desktop", "web", "node_modules")],
+      [join(mainRoot, "desktop", "shell", "node_modules"), join(scratchRoot, "desktop", "shell", "node_modules")],
+      [join(mainRoot, "desktop", "installer", "node_modules"), join(scratchRoot, "desktop", "installer", "node_modules")],
     ];
     for (const [mainDir, scratchDir] of topLevels) {
       if (!isDirFollow(mainDir)) continue;
@@ -122,8 +126,8 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
       mountedMainDirs.push(mainDir);
     }
 
-    const mainTsNodeModules = join(mainRepoRoot, "ts", "node_modules");
-    const scratchTs = join(scratchWorktreeRoot, "ts");
+    const mainTsNodeModules = join(mainRoot, "ts", "node_modules");
+    const scratchTs = join(scratchRoot, "ts");
     const scratchTsNodeModules = join(scratchTs, "node_modules");
     if (isDirFollow(mainTsNodeModules) && isDirFollow(scratchTs) && !pathPresent(scratchTsNodeModules)) {
       mkdirSync(scratchTsNodeModules, { recursive: true });
@@ -132,32 +136,35 @@ export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRo
 
       const entries = readdirSync(mainTsNodeModules).sort();
       for (const entry of entries) {
+        if (entry === "@themis") continue;
         const mainEntry = join(mainTsNodeModules, entry);
         const scratchEntry = join(scratchTsNodeModules, entry);
         if (isPlainFile(mainEntry)) continue;
-
-        if (entry === "@themis") {
-          const scratchThemis = join(scratchTsNodeModules, "@themis");
-          mkdirSync(scratchThemis, { recursive: true });
-          createdRealDirs.push(scratchThemis);
-          const scratchPackages = join(scratchTs, "packages");
-          if (isDirFollow(scratchPackages)) {
-            const pkgDirs = readdirSync(scratchPackages).sort();
-            for (const pkgDir of pkgDirs) {
-              const fullPkg = join(scratchPackages, pkgDir);
-              if (!isDirFollow(fullPkg)) continue;
-              const pkgName = readPackageName(fullPkg);
-              if (!pkgName || !pkgName.startsWith("@themis/")) continue;
-              const shortName = pkgName.slice("@themis/".length);
-              if (!shortName || shortName.includes("/") || shortName.includes("\\")) continue;
-              createLink(fullPkg, join(scratchThemis, shortName));
-            }
-          }
-          continue;
-        }
-
         if (!isDirFollow(mainEntry)) continue;
         createLink(mainEntry, scratchEntry);
+      }
+
+      const scratchPackages = join(scratchTs, "packages");
+      const workspaceLinks: [string, string][] = [];
+      if (isDirFollow(scratchPackages)) {
+        const pkgDirs = readdirSync(scratchPackages).sort();
+        for (const pkgDir of pkgDirs) {
+          const fullPkg = join(scratchPackages, pkgDir);
+          if (!isDirFollow(fullPkg)) continue;
+          const pkgName = readPackageName(fullPkg);
+          if (!pkgName || !pkgName.startsWith("@themis/")) continue;
+          const shortName = pkgName.slice("@themis/".length);
+          if (!shortName || shortName.includes("/") || shortName.includes("\\")) continue;
+          workspaceLinks.push([fullPkg, shortName]);
+        }
+      }
+      if (workspaceLinks.length > 0 || isDirFollow(join(mainTsNodeModules, "@themis"))) {
+        const scratchThemis = join(scratchTsNodeModules, "@themis");
+        mkdirSync(scratchThemis, { recursive: true });
+        createdRealDirs.push(scratchThemis);
+        for (const [fullPkg, shortName] of workspaceLinks) {
+          createLink(fullPkg, join(scratchThemis, shortName));
+        }
       }
     }
   } catch (error) {

@@ -302,11 +302,14 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
   const hadGateCommit = gateWs !== null && gateWs.has("commit");
   const prevGateCommit = hadGateCommit ? gateWs.get("commit") : undefined;
 
+  const prevContract = ts.get("contract");
+  let bumpedContractFiles: [string, string] | null = null;
   const hotfix = pyGet(ts, "hotfix");
   const previous = pyGet(pyTruthy(hotfix) ? hotfix : new Map(), "previous_oracle");
   if (pyTruthy(pyGet(pyItem(ts, "contract"), "dispatched"))) {
     const problems = await bumpContractVersion(hub, ts);
     if (problems.length) return problems;
+    bumpedContractFiles = contractPaths(hub, ts);
   }
   const ref = `refs/themis/oracle/${pyStrValue(pyItem(ts, "contract_task"))}/v${pyPercentD(pyItem(pyItem(ts, "contract"), "version"))}`;
   const prevRefSha = pyStrip(git(["rev-parse", "--verify", "--quiet", ref], hub.repo, false));
@@ -357,7 +360,12 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
     }
     if (prevRefSha) git(["update-ref", ref, prevRefSha], hub.repo, false);
     else git(["update-ref", "-d", ref], hub.repo, false);
-    await setContractBase(hub, ts, baseHead, deps);
+    if (bumpedContractFiles !== null && prevContract !== undefined) {
+      for (const filePath of bumpedContractFiles) rmSync(filePath, { force: true });
+      ts.set("contract", prevContract);
+    } else {
+      await setContractBase(hub, ts, baseHead, deps);
+    }
     git(["reset", "-q", "--mixed", baseHead], workspace, false);
   };
 

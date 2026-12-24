@@ -321,7 +321,7 @@ export async function acceptGatePost(hub: Hub, ts: PyDict, workspace: string, ou
   // Job Object 监督：超时连同子进程一起清掉；输出进文件（独占新建，标准错误同一个句柄），不整份读进内存
   const pytestRoot = mkdtempSync(join(tmpdir(), "themis-whitebox-pytest-"));
   const result = await deps.runSupervised([...kernelPytest(), expected, "-q", "-rfE"], {
-    cwd: purePathStr(workspace), env: [...kernelPytestEnv(pytestRoot)], stdout: { path: whiteboxLog, how: "create-new" }, stderr: "stdout", timeout: 1800, grace: 15,
+    cwd: purePathStr(workspace), env: [...kernelPytestEnv(pytestRoot, purePathStr(workspace))], stdout: { path: whiteboxLog, how: "create-new" }, stderr: "stdout", timeout: 1800, grace: 15,
     handleSignals: true,
   }).finally(() => rmSync(pytestRoot, { recursive: true, force: true }));
   const whiteboxTail = tailFile(whiteboxLog, 15n);

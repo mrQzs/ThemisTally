@@ -4296,7 +4296,8 @@ export class BrokerAdjudicator {
             } else if (ctx.manifest.role === 'gate-pre') {
               // T109 B5: gate-pre 角色从 draft/gate-pre.json 提取 static_tests/dynamic_tests/positive_patch_file 并当场过角色 schema
               const gatePreRaw = readDraft('gate-pre.json');
-              if (gatePreRaw !== null && gatePreRaw.trim().length > 0) {
+              if (gatePreRaw !== null) {
+                if (gatePreRaw.trim().length === 0) return 'draft/gate-pre.json is empty';
                 let parsedGatePre: unknown;
                 try {
                   parsedGatePre = parseJson(gatePreRaw);
@@ -4310,8 +4311,11 @@ export class BrokerAdjudicator {
                 const allowedMetaKeys = new Set(['static_tests', 'dynamic_tests', 'positive_patch_file', 'downstream_notes']);
                 for (const key of Object.keys(gatePreObj)) {
                   if (!allowedMetaKeys.has(key)) {
-                    extra[key] = gatePreObj[key];
+                    return `draft/gate-pre.json: unexpected property "${key}"`;
                   }
+                }
+                if ('downstream_notes' in gatePreObj && typeof gatePreObj['downstream_notes'] !== 'string') {
+                  return 'draft/gate-pre.json: /downstream_notes must be string';
                 }
                 if ('static_tests' in gatePreObj) {
                   extra['static_tests'] = gatePreObj['static_tests'];

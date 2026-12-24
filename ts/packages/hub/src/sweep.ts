@@ -165,7 +165,7 @@ export async function sweepGates(path: string, seconds = SWEEP_SECONDS): Promise
     const pytestRoot = join(dir, "pytest-root");
     mkdirSync(pytestRoot, { recursive: true });
     const result = await runSupervised([...kernelPytest(), "-q", "-rfE", ...tests], {
-      cwd: path, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: limit, grace: 0, handleSignals: false,
+      cwd: path, env: [...kernelPytestEnv(pytestRoot, path)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: limit, grace: 0, handleSignals: false,
     });
     if (result.timed_out) return [-1, `超过 ${pyPercentD(limit)} 秒没有跑完`, tests];
     if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);
@@ -199,7 +199,7 @@ export async function rerunFailedGates(path: string, ids: readonly string[], sec
     const pytestRoot = join(dir, "pytest-root");
     mkdirSync(pytestRoot, { recursive: true });
     const result = await runSupervised([...kernelPytest(), "-q", "-rfE", ...ids], {
-      cwd: path, env: [...kernelPytestEnv(pytestRoot)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: seconds, grace: 0, handleSignals: false,
+      cwd: path, env: [...kernelPytestEnv(pytestRoot, path)], stdout: { path: out, how: "create-new" }, stderr: "stdout", timeout: seconds, grace: 0, handleSignals: false,
     });
     if (result.timed_out) return [-1, `超过 ${pyPercentD(seconds)} 秒没有跑完`];
     if (result.spawn_error !== null) throw new PyCrash("OSError", result.spawn_error);

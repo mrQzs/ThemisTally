@@ -157,6 +157,44 @@ def test_bun_probe_usage_short_circuit_behavioral_and_pass():
     )
     assert isinstance(ok_out, str) and "bun-probe-ok" in ok_out and gate_probe.PROBE_ENVELOPE_RAN in ok_out
 
+    # Multi-line unused imports must NOT be elided by Bun 1.4.2
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_ml_missing:
+        gate_probe.run_bun_probe(
+            'import {\n  missingA,\n  missingB,\n} from "./__themis_multiline_missing__.ts";\n'
+            'import assert from "node:assert/strict";\n'
+            "assert.equal(1, 2);\n",
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_ml_missing.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_ml_export:
+        gate_probe.run_bun_probe(
+            'import {\n  definitelyMissingMultilineExport\n} from "node:path";\n'
+            'import assert from "node:assert/strict";\n'
+            "assert.equal(1, 2);\n",
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_ml_export.value)
+
+    # Dynamic import("bun:test") must be rejected as usage error
+    with pytest.raises(gate_probe.GateProbeUsageError) as exc_dyn_bun_test:
+        gate_probe.run_bun_probe('await import("bun:test");', cwd=str(TS_DIR), timeout=15)
+    assert gate_probe.TAG_USAGE_ERROR in str(exc_dyn_bun_test.value)
+
+    # Import-like text inside template literals, block comments, and strings must NOT break valid probes
+    tricky_ok = gate_probe.run_bun_probe(
+        'import assert from "node:assert/strict";\n'
+        '/*\nimport { commentedOutMissing } from "./never.ts";\n*/\n'
+        'const tpl = `\nimport { fakeInTemplate } from "./never.ts";\n`;\n'
+        'const mention = \'import { test } from "bun:test"\';\n'
+        'assert.ok(tpl.includes("fakeInTemplate") && mention.includes("bun:test"));\n',
+        cwd=str(TS_DIR),
+        timeout=15,
+    )
+    assert gate_probe.PROBE_ENVELOPE_RAN in tricky_ok
+
 
 def test_node_test_probe_usage_short_circuit_behavioral_and_pass():
     """B2：Node test 探针全分类（空源码、0 子用例、process.exit(1)、语法错、缺模块、断言失败、通过）。"""
@@ -202,6 +240,40 @@ def test_node_test_probe_usage_short_circuit_behavioral_and_pass():
     )
     assert isinstance(ok_out, str) and gate_probe.PROBE_ENVELOPE_RAN in ok_out
 
+    # Relative require("./...") resolves against cwd, not %TEMP%
+    rel_out = gate_probe.run_node_test_probe(
+        'const test = require("node:test"); const assert = require("node:assert/strict");\n'
+        'test("rel", () => { const pkg = require("./desktop/web/package.json"); assert.equal(pkg.name, "themistally-desktop-web"); });',
+        cwd=str(REPO_ROOT),
+        timeout=15,
+    )
+    assert gate_probe.PROBE_ENVELOPE_RAN in rel_out
+
+    # Subdirectory cwd still injects worktree root as THEMIS_REPO_ROOT
+    sub_out = gate_probe.run_node_test_probe(
+        'const test = require("node:test"); const assert = require("node:assert/strict");\n'
+        'const path = require("node:path");\n'
+        'test("subdir", () => {\n'
+        '  const pkg = require("./package.json");\n'
+        '  assert.ok(pkg.name);\n'
+        '  assert.equal(path.resolve(process.env.THEMIS_REPO_ROOT), path.resolve("..", ".."));\n'
+        "});",
+        cwd=str(REPO_ROOT / "desktop" / "shell"),
+        timeout=15,
+    )
+    assert gate_probe.PROBE_ENVELOPE_RAN in sub_out
+
+    # Nested describe/it behavioral assertion failure must classify as AssertionError, not ShortCircuit
+    with pytest.raises(AssertionError) as exc_nested:
+        gate_probe.run_node_test_probe(
+            'const { describe, it } = require("node:test"); const assert = require("node:assert/strict");\n'
+            'describe("suite", () => { it("inner", () => assert.strictEqual(1, 2)); });',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_BEHAVIORAL_FAIL in str(exc_nested.value)
+    assert gate_probe.PROBE_ENVELOPE_RAN in str(exc_nested.value)
+
 
 def test_vitest_pipeline_report_classification_matrix():
     """B3：VitestPipelineReport.assert_case 覆盖全部错误、套件崩溃、0/多匹配、通过、失败、跳过分类。"""
@@ -219,7 +291,7 @@ def test_vitest_pipeline_report_classification_matrix():
     assert "Failed to resolve import" in str(e_crash.value)
 
     normal = {
-        "numTotalTests": 4,
+        "numTotalTests": 6,
         "testResults": [
             {
                 "status": "failed",
@@ -228,6 +300,9 @@ def test_vitest_pipeline_report_classification_matrix():
                     {"fullName": "suite alpha passes", "status": "passed", "failureMessages": []},
                     {"fullName": "suite alpha fails", "status": "failed", "failureMessages": ["AssertionError: expected 1 to be 2"]},
                     {"fullName": "suite skipped item", "status": "skipped", "failureMessages": []},
+                    {"fullName": "suite ref bug", "status": "failed", "failureMessages": ["ReferenceError: badVar is not defined\n  at test.tsx:3:1"]},
+                    {"fullName": "suite url bug", "status": "failed", "failureMessages": ["TypeError: The URL must be of scheme file\n  at readFileSync"]},
+                    {"fullName": "suite rtl miss", "status": "failed", "failureMessages": ["TestingLibraryElementError: Unable to find an element with the text: Hello"]},
                 ],
             }
         ],
@@ -239,6 +314,22 @@ def test_vitest_pipeline_report_classification_matrix():
         report.assert_case("alpha fails")
     assert gate_probe.TAG_BEHAVIORAL_FAIL in str(e_fail.value)
     assert gate_probe.PROBE_ENVELOPE_RAN in str(e_fail.value)
+
+    with pytest.raises(AssertionError) as e_rtl:
+        report.assert_case("rtl miss")
+    assert gate_probe.TAG_BEHAVIORAL_FAIL in str(e_rtl.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as e_ref:
+        report.assert_case("ref bug")
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(e_ref.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as e_url:
+        report.assert_case("url bug")
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(e_url.value)
+
+    with pytest.raises(gate_probe.GateProbeUsageError) as e_empty_sel:
+        report.assert_case("")
+    assert gate_probe.TAG_USAGE_ERROR in str(e_empty_sel.value)
 
     with pytest.raises(gate_probe.GateProbeUsageError) as e_zero:
         report.assert_case("nonexistent case")
@@ -294,6 +385,65 @@ def test_make_vitest_pipeline_fixture_uses_caller_run_capture_and_cleans_up(tmp_
     assert report.assert_case("spy case ok") is None
     assert not stale_root.exists()
     assert not (web_dir / "gate-probe").exists()
+
+    # run_build=True must invoke npm run build BEFORE writing the temp probe file
+    build_saw_probe = []
+
+    def spy_build_then_test(argv, cwd, timeout, env=None):
+        if len(argv) >= 3 and argv[1:3] == ["run", "build"]:
+            probe_dir = Path(cwd) / "gate-probe"
+            present = list(probe_dir.glob("__themis_gate_probe_*")) if probe_dir.is_dir() else []
+            build_saw_probe.append(len(present))
+            return (0, False, "build-ok", 0.02)
+        return spy_run_capture(argv, cwd, timeout, env)
+
+    monkeypatch.setitem(globals(), "run_capture", spy_build_then_test)
+    fix_build = gate_probe.make_vitest_pipeline('it("spy case ok", () => {});', run_build=True)
+    raw_build = fix_build.__wrapped__ if hasattr(fix_build, "__wrapped__") else fix_build._get_wrapped_function()
+    rep_build = raw_build()
+    assert build_saw_probe == [0]
+    assert rep_build.assert_case("spy case ok") is None
+
+    # Empty probe_source must classify as usage error on assert_case without failing fixture setup
+    fix_empty = gate_probe.make_vitest_pipeline("   \n")
+    raw_empty = fix_empty.__wrapped__ if hasattr(fix_empty, "__wrapped__") else fix_empty._get_wrapped_function()
+    rep_empty = raw_empty()
+    with pytest.raises(gate_probe.GateProbeUsageError) as exc_empty_src:
+        rep_empty.assert_case("anything")
+    assert gate_probe.TAG_USAGE_ERROR in str(exc_empty_src.value)
+
+
+def test_make_vitest_pipeline_resolves_worktree_from_caller_file_when_cwd_differs(tmp_path, monkeypatch):
+    """B3：未设 THEMIS_WORKTREE_ROOT 且从仓外 cwd 运行 pytest 时，pipeline 仍按定义文件定位被测 worktree。"""
+    monkeypatch.delenv("THEMIS_WORKTREE_ROOT", raising=False)
+    fake_wt = tmp_path / "wt"
+    (fake_wt / "desktop" / "web").mkdir(parents=True)
+    (fake_wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+    other_cwd = tmp_path / "other"
+    other_cwd.mkdir()
+
+    seen_cwds = []
+
+    def spy_run(argv, cwd, timeout, env=None):
+        seen_cwds.append(Path(cwd).resolve())
+        out_arg = [a for a in argv if str(a).startswith("--outputFile=")][0]
+        Path(out_arg.split("=", 1)[1]).write_text(
+            json.dumps({
+                "numTotalTests": 1,
+                "testResults": [{"status": "passed", "message": "", "assertionResults": [{"fullName": "located ok", "status": "passed", "failureMessages": []}]}],
+            }),
+            encoding="utf-8",
+        )
+        return (0, False, "ok", 0.01)
+
+    ns = {"__file__": str(fake_wt / "tests" / "test_gate_t999_baseline.py"), "gp": gate_probe, "run_capture": spy_run}
+    exec("pipeline = gp.make_vitest_pipeline('it(\"located ok\", () => {});')", ns)
+    fix = ns["pipeline"]
+    raw_fn = fix.__wrapped__ if hasattr(fix, "__wrapped__") else fix._get_wrapped_function()
+    monkeypatch.chdir(other_cwd)
+    report = raw_fn()
+    assert report.assert_case("located ok") is None
+    assert seen_cwds == [(fake_wt / "desktop" / "web").resolve()]
 
 
 def test_make_vitest_pipeline_real_vitest_smoke(monkeypatch):

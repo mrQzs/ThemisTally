@@ -43,6 +43,8 @@ const SUMMARY_INFO_RE = pyRegex("^=+ short test summary info =+$");
 const MARKER_PRESENT_RE = /\bmarker_present\b/u;
 const USAGE_ERROR_TAG = "[THEMIS:PROBE_" + "USAGE_ERROR]";
 const SHORT_CIRCUIT_TAG = "[THEMIS:SHORT_CIRCUIT]";
+const BEHAVIORAL_FAIL_TAG = "[THEMIS:BEHAVIORAL_ASSERT_FAIL]";
+const PROBE_RAN_TAG = "__THEMIS_PROBE_RAN__";
 const NON_ASSERT_EXC_NAMES = [
   "ModuleNotFoundError",
   "ImportError",
@@ -53,8 +55,17 @@ const NON_ASSERT_EXC_NAMES = [
   "TypeError",
   "JSONDecodeError",
 ] as const;
-const NON_ASSERT_EXC_RE = new RegExp(`\\b(?:${NON_ASSERT_EXC_NAMES.join("|")})\\b`, "u");
+const ASSERTION_EXC_PREFIX_RE = /^(?:[\w.]+\.)?AssertionError(?:\b|:|$)/u;
+const USAGE_EXC_PREFIX_RE = /^(?:[\w.]+\.)?GateProbeUsageError(?:\b|:|$)/u;
+const SHORT_CIRCUIT_EXC_PREFIX_RE = /^(?:[\w.]+\.)?GateProbeShortCircuitError(?:\b|:|$)/u;
+const NON_ASSERT_EXC_PREFIX_RE = new RegExp(`^(?:[\\w.]+\\.)?(?:${NON_ASSERT_EXC_NAMES.join("|")})(?:\\b|:|$)`, "u");
 const FILE_EXISTENCE_ASSERT_RE = /(?:不存在|is_file\s*\(\s*\)|exists\s*\(\s*\)|not found)/iu;
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
+const SYMLINK_MODE_RE = /^(?:new file mode|new mode)\s+120000\b/u;
+
+function hasBehavioralEnvelope(text: string): boolean {
+  return text.includes(BEHAVIORAL_FAIL_TAG) || text.includes(PROBE_RAN_TAG);
+}
 
 function isFile(path: string): boolean {
   try {
@@ -131,6 +142,29 @@ export interface GatePreFieldsValidation {
   readonly hasPatch: boolean;
 }
 
+function expandDeclaredNodes(
+  declared: readonly string[],
+  collectedNodes: readonly string[],
+  collectedSet: ReadonlySet<string>,
+): { readonly expanded: Set<string>; readonly unknown: string[] } {
+  const expanded = new Set<string>();
+  const unknown: string[] = [];
+  for (const entry of declared) {
+    if (collectedSet.has(entry)) {
+      expanded.add(entry);
+      continue;
+    }
+    const prefix = `${entry}[`;
+    const matched = collectedNodes.filter((node) => node.startsWith(prefix));
+    if (matched.length > 0) {
+      for (const node of matched) expanded.add(node);
+    } else {
+      unknown.push(entry);
+    }
+  }
+  return { expanded, unknown };
+}
+
 /** 校验战前门禁的 static_tests、dynamic_tests、positive_patch_file 以及与 --collect-only 节点的互斥精确覆盖。 */
 export function validateGatePreFields(
   hub: Hub,
@@ -189,10 +223,10 @@ export function validateGatePreFields(
       };
     }
     dynamicTests = [...(dynRaw as string[])];
-    const overlap = dynamicTests.filter((node) => staticSet.has(node)).sort(cmpCodePoints);
-    if (overlap.length) {
+    const directOverlap = dynamicTests.filter((node) => staticSet.has(node)).sort(cmpCodePoints);
+    if (directOverlap.length) {
       return {
-        problems: [`static_tests 与 dynamic_tests 必须互斥，存在重叠用例：${overlap.slice(0, 8).join("、")}`],
+        problems: [`static_tests 与 dynamic_tests 必须互斥，存在重叠用例：${directOverlap.slice(0, 8).join("、")}`],
         exempt: false,
         staticTests,
         dynamicTests,
@@ -202,9 +236,22 @@ export function validateGatePreFields(
     }
     if (collectedNodes !== null) {
       const collectedSet = new Set(collectedNodes);
-      const unionSet = new Set([...staticTests, ...dynamicTests]);
+      const staticExp = expandDeclaredNodes(staticTests, collectedNodes, collectedSet);
+      const dynamicExp = expandDeclaredNodes(dynamicTests, collectedNodes, collectedSet);
+      const expandedOverlap = [...dynamicExp.expanded].filter((node) => staticExp.expanded.has(node)).sort(cmpCodePoints);
+      if (expandedOverlap.length) {
+        return {
+          problems: [`static_tests 与 dynamic_tests 必须互斥，存在重叠用例：${expandedOverlap.slice(0, 8).join("、")}`],
+          exempt: false,
+          staticTests,
+          dynamicTests,
+          explicitDynamic: true,
+          hasPatch,
+        };
+      }
+      const unionSet = new Set([...staticExp.expanded, ...dynamicExp.expanded]);
       const missing = collectedNodes.filter((node) => !unionSet.has(node)).sort(cmpCodePoints);
-      const extra = [...unionSet].filter((node) => !collectedSet.has(node)).sort(cmpCodePoints);
+      const extra = [...new Set([...staticExp.unknown, ...dynamicExp.unknown])].sort(cmpCodePoints);
       if (missing.length || extra.length) {
         const parts: string[] = [];
         if (missing.length) parts.push(`漏列 ${missing.length} 条：${missing.slice(0, 8).join("、")}`);
@@ -221,7 +268,9 @@ export function validateGatePreFields(
     }
   } else if (collectedNodes !== null) {
     // 旧测试夹具仅传 static_tests 时向后兼容：未列进 static_tests 的收集用例视为隐式动态用例
-    dynamicTests = collectedNodes.filter((node) => !staticSet.has(node));
+    const collectedSet = new Set(collectedNodes);
+    const staticExp = expandDeclaredNodes(staticTests, collectedNodes, collectedSet);
+    dynamicTests = collectedNodes.filter((node) => !staticExp.expanded.has(node));
   }
 
   return { problems: [], exempt: false, staticTests, dynamicTests, explicitDynamic, hasPatch };
@@ -261,11 +310,38 @@ export function readBaselineGateLog(hub: Hub, baselineOut: string, expected: str
   return logs.join(LF);
 }
 
-/** 扫描日志中的探针用法错误标记（零容忍）。 */
+/** 扫描日志中的探针用法错误标记（零容忍；避免误伤断言源码包含 GateProbeUsageError 字样的普通 AssertionError）。 */
 export function detectBaselineUsageError(logText: string): string | null {
+  if (!pyStrip(logText)) return null;
+  for (const entry of parseSummaryReports(logText)) {
+    if (USAGE_EXC_PREFIX_RE.test(entry.rest)) {
+      return codePoints(pyStrip(entry.raw)).slice(0, POSITIVE_LINE_CHARS).join("");
+    }
+    if (!ASSERTION_EXC_PREFIX_RE.test(entry.rest) && entry.rest.includes(USAGE_ERROR_TAG)) {
+      return codePoints(pyStrip(entry.raw)).slice(0, POSITIVE_LINE_CHARS).join("");
+    }
+  }
   for (const rawLine of pySplitlines(logText)) {
-    if (rawLine.includes(USAGE_ERROR_TAG) || rawLine.includes("GateProbeUsageError")) {
-      return codePoints(pyStrip(rawLine)).slice(0, POSITIVE_LINE_CHARS).join("");
+    const trimmed = pyStrip(rawLine);
+    if (trimmed.startsWith("E ") || trimmed.startsWith("E\t")) {
+      const body = pyStrip(trimmed.slice(1));
+      if (USAGE_EXC_PREFIX_RE.test(body)) {
+        return codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("");
+      }
+      if (!ASSERTION_EXC_PREFIX_RE.test(body) && body.includes(USAGE_ERROR_TAG)) {
+        return codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("");
+      }
+      continue;
+    }
+    const report = PYTEST_REPORT_RE.exec(trimmed);
+    if (report) {
+      const status = report[1] as string;
+      const node = report[2] as string;
+      const restRaw = codePoints(trimmed).slice(codePoints(status).length + 1 + codePoints(node).length).join("");
+      const rest = restRaw.startsWith(" - ") ? restRaw.slice(3) : pyStrip(restRaw);
+      if (USAGE_EXC_PREFIX_RE.test(rest) || (!ASSERTION_EXC_PREFIX_RE.test(rest) && rest.includes(USAGE_ERROR_TAG))) {
+        return codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("");
+      }
     }
   }
   return null;
@@ -301,13 +377,103 @@ function parseSummaryReports(text: string): SummaryReportEntry[] {
 
 function nodeMatchesDynamic(node: string, dynamicTests: readonly string[]): boolean {
   if (!dynamicTests.length) return false;
+  const nodeShort = node.includes("::") ? node.slice(node.indexOf("::") + 2) : node;
   for (const target of dynamicTests) {
-    if (node === target) return true;
+    if (node === target || node.startsWith(`${target}[`)) return true;
     const targetShort = target.includes("::") ? target.slice(target.indexOf("::") + 2) : target;
-    const nodeShort = node.includes("::") ? node.slice(node.indexOf("::") + 2) : node;
-    if (nodeShort === targetShort) return true;
+    if (nodeShort === targetShort || nodeShort.startsWith(`${targetShort}[`)) return true;
   }
   return false;
+}
+
+function headingMatchesDynamic(headingName: string, dynamicTests: readonly string[]): boolean {
+  if (!dynamicTests.length) return false;
+  for (const target of dynamicTests) {
+    const targetShort = target.includes("::") ? target.slice(target.indexOf("::") + 2) : target;
+    const targetDot = targetShort.split("::").join(".");
+    if (
+      headingName === targetShort
+      || headingName === targetDot
+      || headingName.startsWith(`${targetShort}[`)
+      || headingName.startsWith(`${targetDot}[`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanFailureBlocksForShortCircuit(
+  logText: string,
+  filterDynamic: readonly string[] | null,
+): { readonly shortCircuited: boolean; readonly excerpt: string; readonly sawHeading: boolean } {
+  let currentName: string | null = null;
+  let sawHeading = false;
+  let sawAssertionError = false;
+  let sawBehavioral = false;
+  let fileExistLine: string | null = null;
+
+  const flushSection = (): { readonly shortCircuited: boolean; readonly excerpt: string } | null => {
+    if (currentName !== null && sawAssertionError && !sawBehavioral && fileExistLine !== null) {
+      return {
+        shortCircuited: true,
+        excerpt: `${currentName}: ${codePoints(fileExistLine).slice(0, POSITIVE_LINE_CHARS).join("")}`,
+      };
+    }
+    return null;
+  };
+
+  for (const rawLine of pySplitlines(logText)) {
+    const trimmed = pyStrip(rawLine);
+    const heading = /^_+\s+(.+?)\s+_+$/u.exec(trimmed);
+    if (heading) {
+      const hit = flushSection();
+      if (hit !== null) return { ...hit, sawHeading };
+      sawHeading = true;
+      const name = pyStrip(heading[1] as string);
+      currentName = filterDynamic === null || headingMatchesDynamic(name, filterDynamic) ? name : null;
+      sawAssertionError = false;
+      sawBehavioral = false;
+      fileExistLine = null;
+      continue;
+    }
+    if (SUMMARY_INFO_RE.test(rawLine) || PYTEST_SUMMARY_RE.test(rawLine)) {
+      const hit = flushSection();
+      if (hit !== null) return { ...hit, sawHeading };
+      currentName = null;
+      sawAssertionError = false;
+      sawBehavioral = false;
+      fileExistLine = null;
+      continue;
+    }
+    if (currentName === null) continue;
+    if (trimmed.startsWith("> ")) {
+      if (fileExistLine === null && FILE_EXISTENCE_ASSERT_RE.test(trimmed)) {
+        fileExistLine = trimmed;
+      }
+      continue;
+    }
+    if (!trimmed.startsWith("E ") && !trimmed.startsWith("E\t")) continue;
+    const body = pyStrip(trimmed.slice(1));
+    if (SHORT_CIRCUIT_EXC_PREFIX_RE.test(body) || NON_ASSERT_EXC_PREFIX_RE.test(body)) {
+      return { shortCircuited: true, excerpt: `${currentName}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}`, sawHeading };
+    }
+    if (!ASSERTION_EXC_PREFIX_RE.test(body) && body.includes(SHORT_CIRCUIT_TAG)) {
+      return { shortCircuited: true, excerpt: `${currentName}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}`, sawHeading };
+    }
+    if (ASSERTION_EXC_PREFIX_RE.test(body)) {
+      sawAssertionError = true;
+    }
+    if (hasBehavioralEnvelope(body)) {
+      sawBehavioral = true;
+    }
+    if (fileExistLine === null && FILE_EXISTENCE_ASSERT_RE.test(body)) {
+      fileExistLine = trimmed;
+    }
+  }
+  const lastHit = flushSection();
+  if (lastHit !== null) return { ...lastHit, sawHeading };
+  return { shortCircuited: false, excerpt: "", sawHeading };
 }
 
 /** 识别基线裸跑中动态用例是否发生模块缺失/探针早夭/文件存在性前置断言短路。 */
@@ -316,43 +482,29 @@ export function detectBaselineShortCircuits(
   dynamicTests: readonly string[],
 ): { readonly shortCircuited: boolean; readonly excerpt: string } {
   if (!dynamicTests.length || !pyStrip(logText)) return { shortCircuited: false, excerpt: "" };
-  for (const rawLine of pySplitlines(logText)) {
-    if (rawLine.includes(SHORT_CIRCUIT_TAG) || rawLine.includes("GateProbeShortCircuitError")) {
-      return { shortCircuited: true, excerpt: codePoints(pyStrip(rawLine)).slice(0, POSITIVE_LINE_CHARS).join("") };
-    }
-  }
   const summaryEntries = parseSummaryReports(logText);
   for (const entry of summaryEntries) {
     if (!nodeMatchesDynamic(entry.node, dynamicTests)) continue;
-    if (NON_ASSERT_EXC_RE.test(entry.rest)) {
+    if (SHORT_CIRCUIT_EXC_PREFIX_RE.test(entry.rest) || NON_ASSERT_EXC_PREFIX_RE.test(entry.rest)) {
       return { shortCircuited: true, excerpt: codePoints(pyStrip(entry.raw)).slice(0, POSITIVE_LINE_CHARS).join("") };
     }
-    if (entry.rest.startsWith("AssertionError") && FILE_EXISTENCE_ASSERT_RE.test(entry.rest)) {
+    if (!ASSERTION_EXC_PREFIX_RE.test(entry.rest) && entry.rest.includes(SHORT_CIRCUIT_TAG)) {
+      return { shortCircuited: true, excerpt: codePoints(pyStrip(entry.raw)).slice(0, POSITIVE_LINE_CHARS).join("") };
+    }
+    if (ASSERTION_EXC_PREFIX_RE.test(entry.rest) && !hasBehavioralEnvelope(entry.rest) && FILE_EXISTENCE_ASSERT_RE.test(entry.rest)) {
       return { shortCircuited: true, excerpt: codePoints(pyStrip(entry.raw)).slice(0, POSITIVE_LINE_CHARS).join("") };
     }
   }
-  // 扫描 FAILURES 详细段落（仅检查归属于 dynamicTests 的测试段，避免误判静态用例）
-  const dynamicShortNames = new Set(dynamicTests.map((n) => (n.includes("::") ? n.slice(n.indexOf("::") + 2) : n)));
-  let currentDynamic: string | null = null;
-  for (const rawLine of pySplitlines(logText)) {
-    const heading = /^_+\s+(.+?)\s+_+$/u.exec(pyStrip(rawLine));
-    if (heading) {
-      const name = pyStrip(heading[1] as string);
-      currentDynamic = dynamicShortNames.has(name) ? name : null;
-      continue;
-    }
-    if (SUMMARY_INFO_RE.test(rawLine)) {
-      currentDynamic = null;
-      continue;
-    }
-    if (currentDynamic === null) continue;
-    const trimmed = pyStrip(rawLine);
-    if (!trimmed.startsWith("E ")) continue;
-    if (NON_ASSERT_EXC_RE.test(trimmed)) {
-      return { shortCircuited: true, excerpt: `${currentDynamic}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}` };
-    }
-    if (trimmed.includes("AssertionError") && FILE_EXISTENCE_ASSERT_RE.test(trimmed)) {
-      return { shortCircuited: true, excerpt: `${currentDynamic}: ${codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("")}` };
+  const blockResult = scanFailureBlocksForShortCircuit(logText, dynamicTests);
+  if (blockResult.shortCircuited) {
+    return { shortCircuited: true, excerpt: blockResult.excerpt };
+  }
+  if (summaryEntries.length === 0 && !blockResult.sawHeading) {
+    for (const rawLine of pySplitlines(logText)) {
+      const trimmed = pyStrip(rawLine);
+      if (SHORT_CIRCUIT_EXC_PREFIX_RE.test(trimmed) || (!ASSERTION_EXC_PREFIX_RE.test(trimmed) && trimmed.includes(SHORT_CIRCUIT_TAG))) {
+        return { shortCircuited: true, excerpt: codePoints(trimmed).slice(0, POSITIVE_LINE_CHARS).join("") };
+      }
     }
   }
   return { shortCircuited: false, excerpt: "" };
@@ -360,18 +512,37 @@ export function detectBaselineShortCircuits(
 
 function unquoteDiffPath(raw: string): string {
   const trimmed = pyStrip(raw);
-  if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1);
+  if (!(trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2)) {
+    return trimmed;
   }
-  return trimmed;
+  const inner = trimmed.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i] as string;
+    if (ch !== BS || i + 1 >= inner.length) {
+      for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+      continue;
+    }
+    const nxt = inner[i + 1] as string;
+    if (nxt >= "0" && nxt <= "7" && i + 3 < inner.length && /^[0-7]{3}$/u.test(inner.slice(i + 1, i + 4))) {
+      bytes.push(Number.parseInt(inner.slice(i + 1, i + 4), 8));
+      i += 3;
+      continue;
+    }
+    i += 1;
+    const mapped = nxt === "t" ? "\t" : nxt === "n" ? "\n" : nxt === "r" ? "\r" : nxt;
+    for (const b of Buffer.from(mapped, "utf8")) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString("utf8");
 }
 
 function normalizeDiffPath(raw: string): string | null {
-  let cleaned = unquoteDiffPath(raw);
-  if (cleaned === "/dev/null") return null;
-  if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) cleaned = cleaned.slice(2);
+  let cleaned = pyStrip(raw);
   const tabIdx = cleaned.indexOf("\t");
   if (tabIdx >= 0) cleaned = cleaned.slice(0, tabIdx);
+  cleaned = unquoteDiffPath(cleaned);
+  if (cleaned === "/dev/null") return null;
+  if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) cleaned = cleaned.slice(2);
   cleaned = pyStrip(cleaned);
   if (!cleaned) return "";
   if (cleaned.includes(BS) || cleaned.startsWith("/") || /^[A-Za-z]:/u.test(cleaned)) return "";
@@ -380,14 +551,45 @@ function normalizeDiffPath(raw: string): string | null {
   return cleaned;
 }
 
-/** 解析 git unified diff 中全部新增/修改/删除的目标仓库相对 POSIX 路径。 */
+/** 解析 git unified diff 中全部新增/修改/删除的目标仓库相对 POSIX 路径（按 hunk 行计数跳过正文，防止正文中 `--- ` / `+++ ` 被误判为文件头）。 */
 export function parsePatchPaths(patchText: string): { readonly paths: string[]; readonly error: string | null } {
   const paths = new Set<string>();
   let sawHeader = false;
+  let oldRem = 0;
+  let newRem = 0;
   for (const rawLine of pySplitlines(patchText)) {
+    if (oldRem > 0 || newRem > 0) {
+      if (rawLine === "" || rawLine.startsWith(" ")) {
+        oldRem = Math.max(0, oldRem - 1);
+        newRem = Math.max(0, newRem - 1);
+        continue;
+      }
+      if (rawLine.startsWith("-")) {
+        oldRem = Math.max(0, oldRem - 1);
+        continue;
+      }
+      if (rawLine.startsWith("+")) {
+        newRem = Math.max(0, newRem - 1);
+        continue;
+      }
+      if (rawLine.startsWith(BS)) {
+        continue;
+      }
+      oldRem = 0;
+      newRem = 0;
+    }
+    const hunk = HUNK_HEADER_RE.exec(rawLine);
+    if (hunk) {
+      oldRem = hunk[2] !== undefined ? Number(hunk[2]) : 1;
+      newRem = hunk[4] !== undefined ? Number(hunk[4]) : 1;
+      continue;
+    }
+    if (SYMLINK_MODE_RE.test(rawLine)) {
+      return { paths: [], error: `positive.patch 禁止创建符号链接（mode 120000）：${rawLine.slice(0, 120)}` };
+    }
     if (rawLine.startsWith("diff --git ")) {
       sawHeader = true;
-      const m = /^diff --git ("[^"]+"|\S+) ("[^"]+"|\S+)$/u.exec(rawLine);
+      const m = /^diff --git ("(?:\\.|[^"\\])+"|\S+) ("(?:\\.|[^"\\])+"|\S+)$/u.exec(rawLine);
       if (!m) return { paths: [], error: `positive.patch 含无法解析的 diff 头：${rawLine.slice(0, 120)}` };
       for (const side of [m[1] as string, m[2] as string]) {
         const norm = normalizeDiffPath(side);
@@ -400,11 +602,20 @@ export function parsePatchPaths(patchText: string): { readonly paths: string[]; 
       const norm = normalizeDiffPath(side);
       if (norm === "") return { paths: [], error: `positive.patch 含非法路径头：${rawLine.slice(0, 120)}` };
       if (norm !== null) paths.add(norm);
-    } else if (rawLine.startsWith("rename from ") || rawLine.startsWith("rename to ")) {
+    } else if (
+      rawLine.startsWith("rename from ")
+      || rawLine.startsWith("rename to ")
+      || rawLine.startsWith("copy from ")
+      || rawLine.startsWith("copy to ")
+    ) {
       sawHeader = true;
-      const side = rawLine.startsWith("rename from ") ? rawLine.slice(12) : rawLine.slice(10);
+      const side = rawLine.startsWith("rename from ")
+        ? rawLine.slice(12)
+        : rawLine.startsWith("rename to ") || rawLine.startsWith("copy from ")
+          ? rawLine.slice(10)
+          : rawLine.slice(8);
       const norm = normalizeDiffPath(side);
-      if (norm === "") return { paths: [], error: `positive.patch 含非法重命名路径：${rawLine.slice(0, 120)}` };
+      if (norm === "") return { paths: [], error: `positive.patch 含非法重命名/复制路径：${rawLine.slice(0, 120)}` };
       if (norm !== null) paths.add(norm);
     }
   }
@@ -574,16 +785,21 @@ export function dynamicPositiveProblems(
   if (usageErr !== null) {
     return [`打上 positive.patch 哨兵桩后 dynamic_tests 出现探针用法错误（零容忍）：${usageErr}`];
   }
-  for (const rawLine of pySplitlines(text)) {
-    if (rawLine.includes(SHORT_CIRCUIT_TAG) || rawLine.includes("GateProbeShortCircuitError")) {
-      return [`打上 positive.patch 哨兵桩后 dynamic_tests 依然发生探针短路：${LF}${positiveScrub(pyStrip(rawLine), scratch)}`];
-    }
-  }
   const summaryEntries = parseSummaryReports(text);
   for (const entry of summaryEntries) {
-    if (NON_ASSERT_EXC_RE.test(entry.rest)) {
+    if (
+      SHORT_CIRCUIT_EXC_PREFIX_RE.test(entry.rest)
+      || (!ASSERTION_EXC_PREFIX_RE.test(entry.rest) && entry.rest.includes(SHORT_CIRCUIT_TAG))
+    ) {
+      return [`打上 positive.patch 哨兵桩后 dynamic_tests 依然发生探针短路：${LF}${positiveScrub(entry.raw, scratch)}`];
+    }
+    if (NON_ASSERT_EXC_PREFIX_RE.test(entry.rest)) {
       return [`打上 positive.patch 哨兵桩后 dynamic_tests 依然崩溃在非业务断言异常：${LF}${positiveScrub(entry.raw, scratch)}`];
     }
+  }
+  const blockShort = scanFailureBlocksForShortCircuit(text, null);
+  if (blockShort.shortCircuited) {
+    return [`打上 positive.patch 哨兵桩后 dynamic_tests 依然发生探针短路：${LF}${positiveScrub(blockShort.excerpt, scratch)}`];
   }
   if (result.exit_code === 0) {
     return [POSITIVE_DYNAMIC_ALL_PASSED];
@@ -607,8 +823,11 @@ export function dynamicPositiveProblems(
     if (entry.status !== "FAILED") {
       return [`打上 positive.patch 哨兵桩后 dynamic_tests 存在非 FAILED 条目：${positiveScrub(entry.raw, scratch)}`];
     }
-    if (!/^AssertionError(?:\b|:)/u.test(entry.rest)) {
+    if (!ASSERTION_EXC_PREFIX_RE.test(entry.rest)) {
       return [`打上 positive.patch 哨兵桩后 dynamic_tests 失败不是真实业务 AssertionError：${positiveScrub(entry.raw, scratch)}`];
+    }
+    if (!hasBehavioralEnvelope(entry.rest) && FILE_EXISTENCE_ASSERT_RE.test(entry.rest)) {
+      return [`打上 positive.patch 哨兵桩后 dynamic_tests 仍在文件存在性前置断言处短路，未到达真实业务值断言：${LF}${positiveScrub(entry.raw, scratch)}`];
     }
   }
   return [];
@@ -671,7 +890,7 @@ export async function positiveRun(hub: Hub, ts: PyDict, workspace: string, expec
       const pytestRoot2 = mkdtempSync(join(tmpdir(), "themis-positive-dyn-pytest-"));
       let dynResult;
       try {
-        dynResult = await deps.runSupervised([...kernelPytest(), ...dynamicNodes, "-rfE", "-vv", "--tb=no"], {
+        dynResult = await deps.runSupervised([...kernelPytest(), ...dynamicNodes, "-rfE", "-vv", "--tb=short"], {
           cwd: scratch, env: [...kernelPytestEnv(pytestRoot2, scratch)], stdout: { path: dynamicLogPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
           handleSignals: true,
         });

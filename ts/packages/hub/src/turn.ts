@@ -529,18 +529,36 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       }
     }
   } else if (v2Role === "gate-pre") {
-    const meta = readJsonDictOrNull(join(draftDir, "gate-pre.json"));
-    const staticTests = meta && Array.isArray(meta.get("static_tests"))
-      ? (meta.get("static_tests") as PyValue[])
-      : readJsonArrayOrNull(join(draftDir, "static-tests.json"));
-    if (staticTests !== null) out.set("static_tests", staticTests);
-    const dynamicTests = meta && Array.isArray(meta.get("dynamic_tests"))
-      ? (meta.get("dynamic_tests") as PyValue[])
-      : null;
-    if (dynamicTests !== null) out.set("dynamic_tests", dynamicTests);
-    const patchFile = meta?.get("positive_patch_file");
+    const gatePreRaw = readDraft("gate-pre.json");
+    let meta: PyDict | null = null;
+    if (gatePreRaw !== null) {
+      if (gatePreRaw.trim().length === 0) return null;
+      let parsed: PyValue;
+      try {
+        parsed = loads(gatePreRaw);
+      } catch {
+        return null;
+      }
+      if (!(parsed instanceof Map)) return null;
+      meta = parsed;
+    }
+    const rawStatic = meta !== null && meta.has("static_tests") ? meta.get("static_tests") : undefined;
+    if (rawStatic !== undefined && rawStatic !== null) {
+      out.set("static_tests", rawStatic);
+    } else {
+      const legacyStatic = readJsonArrayOrNull(join(draftDir, "static-tests.json"));
+      if (legacyStatic !== null) out.set("static_tests", legacyStatic);
+    }
+    const rawDynamic = meta !== null && meta.has("dynamic_tests") ? meta.get("dynamic_tests") : undefined;
+    if (rawDynamic !== undefined && rawDynamic !== null) {
+      out.set("dynamic_tests", rawDynamic);
+    }
+    const hasPatchKey = meta !== null && meta.has("positive_patch_file");
+    const patchFile = hasPatchKey ? meta!.get("positive_patch_file") : undefined;
     if (typeof patchFile === "string" && patchFile.trim().length > 0) {
       out.set("positive_patch_file", patchFile.trim());
+    } else if (hasPatchKey && patchFile !== null && patchFile !== undefined) {
+      out.set("positive_patch_file", patchFile);
     } else if (existsSync(join(workspaceDir, "positive.patch"))) {
       out.set("positive_patch_file", "positive.patch");
     }
