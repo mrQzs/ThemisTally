@@ -1,0 +1,306 @@
+{
+  "schema_version": 1,
+  "task_id": "t110-public-surface-gate-g2",
+  "plan_version": 1,
+  "title": "G2：合同公开契约面（public_surface）签名冻结、哨兵补丁防脑补校验与签名缺口自动直退",
+  "repository": "ThemisTally",
+  "base_sha": "60b8ef9b9500b671d1d503aa7d08e433e22aafd5",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/contract.json",
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/worker.md",
+      "scripts/hub/coordinator.md",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/accept.ts",
+      "ts/packages/hub/src/positive.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/test/gate-pre-sentinel.test.ts",
+      "ts/tests/broker/gate-pre-schema.test.ts",
+      "ts/mutations/*.ts.json",
+      "ts/mutations/*.py.json"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/surface.ts",
+      "ts/packages/hub/test/public-surface-gate.test.ts",
+      "ts/tests/broker/contract-surface-schema.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t110_*.py",
+      "tests/test_gate_t*.py",
+      "desktop/**",
+      "dist/**",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/packages/quizs-base/src/build-identity.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/contract.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/gatepost.ts",
+      "ts/packages/dispatcher/src/contract.ts"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t110_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "红线 1：`contract.json` 只新增可选 `surface_policy`/`public_surface`，`gate.json` 只新增可选 `gate_pre_status`/`bound_surface_ids`/`signature_gaps`；两份 schema 仍只用 11 关键字、顶层 `required` 与 `additionalProperties: false` 不变、无 `oneOf`/`anyOf`/`minItems`/`maxItems`/`minimum`/`maximum`、无新增 schema 文件",
+      "evidence": [
+        "G01",
+        "V03",
+        "V04"
+      ],
+      "intent": "旧快照与跨阶段复用零破坏，内核能复核新节点"
+    },
+    {
+      "id": "D02",
+      "text": "红线 2：Broker `adjudicator.ts` 在 contractor 与 gate-pre 两角色上扩展 `draft/contract-meta.json` / `draft/gate-pre.json` 的纯静态解析与 Schema 校验（空/坏/非对象/未知键/错类型当场可恢复拒收且错误含对应文件名），不含 Git/合同正文/状态机逻辑；Hub `turn.ts` 对同一草稿提取一致字段，`contract-meta.json` 畸形即返回 `null`、不退回旧文件名",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "两条交差路径不漂移且在交差瞬间暴露字段错误"
+    },
+    {
+      "id": "D03",
+      "text": "红线 3+4：`validateContractPublicSurface` 按 B3.1 校验声明（历史缺省兼容、只给一个字段 fail-closed、FROZEN 非空、编号唯一、路径在基线或 Scope、签名长度/行数与代码泄漏检查）；`acceptContract` 把 `## Public surface` 幂等注入 `.agent/plans/<key>.v<N>.md`（同一 section 重复 upsert 逐字节相同、全篇恰一个该标题）并排在 `## Gate Compat`/`## 站主决定` 之前，存入 `ts.contract.public_surface = {policy, items}`；真实 `derive-json` 与 `validate` 退出 0；`normativeContractSha256` 随 `exact_signature` 变化、不随追加 `## Rework` 变化；`signature_gaps` 仅在合同核验与预算全过时清空、失败保留且不动 `auto_signature_rewinds`",
+      "evidence": [
+        "G01",
+        "V02",
+        "V03"
+      ],
+      "intent": "执行端与门禁端只读同一份冻结签名，且不破坏机器合同"
+    },
+    {
+      "id": "D04",
+      "text": "`checkStubPatchInventedExports` 按 B3.3 逐文件/逐 hunk 只扫新增行，识别 TS/JS 声明与 export list 公开别名、Python 顶层公开符号，排除测试文件与 `_` 私有名，按整词匹配基线导出/合同 `public_surface`/合同 `## Behavior contract`/`## Public surface` 正文；`positiveCheck` 与 `acceptGatePre` 两条路径都接入；`acceptGatePre` 拒收时经 `rollbackAfterCommit` 恢复 `oracle`、oracle ref、`workspaces.gate.commit`、合同版本/base_sha 与门禁 worktree HEAD；`CLI_OR_HTTP_SURFACE` 与历史无声明合同不扫描",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "门禁端不能私自脑补 API 命名并锁入禁改测试，失败不污染状态"
+    },
+    {
+      "id": "D05",
+      "text": "`validateSignatureGaps` 按 B3.4 校验 1..6 条、五字段形状与越界、真实 `definition_of_done` id、`locateNormalizedSubstring` 规范正文原文反查（动态节不算）、`gap_detail` 代码泄漏与 `target_path_hint` 路径形态；`gatePreSurfaceProblems` 按 B3.5 校验 `bound_surface_ids` 格式与合同对应、`READY` 下 `signature_gaps` 必须为空、`BLOCKED_SIGNATURE_GAP` 不得走 `acceptGatePre`；`acceptGatePre` 在提交 oracle 前拒收这些错误",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "门禁端不能编造需求退单，也不能引用不存在的公开条目"
+    },
+    {
+      "id": "D06",
+      "text": "`Engine.workerJob` 对 `suffix === \"3-gate-pre\"` 且 `gate_pre_status === \"BLOCKED_SIGNATURE_GAP\"` 的信件（`阻塞` 与 `交付`/`返工完成` 均适用）走专用分支：先 `validateSignatureGaps`；未过时同一会话重交一次、仍不过则阶段 `failed`/`内核核验` 含未通过、不设 `signature_gaps`、不产生 oracle；通过时不调用 `acceptGatePre`、不提交 oracle/ref、不改合同 base_sha，写 `evidence/signature-gaps-<utcCompact>.json`、`ts.signature_gaps = gaps`、阶段 `paused` 且 `last_letter: \"阻塞\"`、`fields[\"内核核验\"]` 含 `已核实 N 处公开契约面签名缺口（signature_gaps）`、记 `gate_pre.signature_gap_reported` 并把信投递协调人",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "有效缺口不被当失败，也不伪造门禁通过"
+    },
+    {
+      "id": "D07",
+      "text": "`guardRework` 对带 `signature_gaps` 的 `2-contract` 放行；`invalidateAfter(ts, \"1-plan\")` 清空 `signature_gaps` 与 `auto_signature_rewinds`；`routineMoves` 保持纯函数：同版第 1 次对 `gate-sonnet` 的 `3-gate-pre` 信生成带 `signature_gap_auto: true` 的 `返工 → 2-contract`，第 2 次（`auto_signature_rewinds >= 1n`）返回逐字原因 `战前门禁在同一版规划下第 2 次上报合同签名缺口，交协调人分诊（防 2-contract ↔ 3-gate-pre 乒乓循环）`；`Engine.route` 仅在返工信成功投递后把 `auto_signature_rewinds` 加一并记 `route.signature_gap_rewind`，且仅对 `signature_gap_auto` 动作跳过 `MAX_STAGE_REWORKS` 上限；`renderRoutineBrief` 为 `2-contract` 生成标题逐字 `## 返工的原因：战前门禁核实发现公开契约面签名缺口` 的专节，逐条列出 `dod_id`/`missing_aspect`/`target_path_hint`/`gap_detail`/`normative_quote` 并指示在 `draft/contract-meta.json` 与 `contract.md` 钉死签名后重交",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "首次零协调端回合补签名，第二次防乒乓并唤醒协调端"
+    },
+    {
+      "id": "D08",
+      "text": "`scripts/hub/worker.md`、`scripts/hub/coordinator.md`、`constants.ts`（`ROLE_EXTRA_OUTPUT` 与 `OUTPUT_SPECS.coordinator` 追加且保留旧 token）、`prompt.ts`（contract/gate-pre/audit/coordinator 运行时提示词）同步 G2 协议；运行时 `turnPrompt` 对 `contract-glm`、`gate-sonnet`（`3-gate-pre`）、`audit-sonnet`（`4-audit-pre`）、`womovie-c8` 分别包含 B7 列出的必需令牌，且 T106/T108/T109 门禁与 `turn-policy.test.ts` 的既有断言零回归",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "后续各角色实际按新协议交差，运行时不与模板矛盾"
+    },
+    {
+      "id": "D09",
+      "text": "红线 5 与兼容：`ts/packages/hub/package.json` 只新增 `./surface` 导出（无依赖/锁文件变化）；`ts/packages/hub/src/surface.ts` 存在且不在 `src/index.ts` 桶文件；源码卫生与 `mutation-specs.test.ts` 通过（失配锚点只同步真实新原文，不删减或弱化变异）",
+      "evidence": [
+        "G01",
+        "V03",
+        "scope"
+      ],
+      "intent": "候选可集成且不破坏变异追踪"
+    },
+    {
+      "id": "D10",
+      "text": "验收证据覆盖真实路径：新测试真实跑通 `acceptContract → derive-json → validate`、`positiveCheck` 拒收私造导出、`acceptGatePre` 拒收并完整回滚、`workerJob` 阻塞分支、`routineMoves`/`Engine.route` 自动直退、真实 Broker（`ControlDb`+`BrokerAdjudicator`+`mail_send`）terminal mail 与 Hub 双路径；`G01`、`V01`、`V02`、`V03`、`V04` 退出码全部为 0",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04"
+      ],
+      "intent": "闭环由真实调用与自然后果证明，不由纯函数或影子实现冒充"
+    },
+    {
+      "id": "D11",
+      "text": "不删除、跳过、放宽或弱化任何既有测试（`tests/test_gate_t*_baseline.py`、`ts/packages/hub/test` 与 `ts/tests/broker` 既有用例断言）；不修改 `desktop/**`、旧门禁、`schema.ts`、`contract.ts`、`normative.ts`、`dispatcher/src/contract.ts`、`embedded-assets.ts`、`build-identity.ts`、`dist/**`、锁文件",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "scope",
+        "review"
+      ],
+      "intent": "扩展类任务零回归且不越界"
+    },
+    {
+      "id": "D12",
+      "text": "所有修改与新增严格落在 Scope 允许集合内，无未跟踪临时文件或不可见字符残留，`ts.contract.public_surface` 仅在声明有效时存在；执行报告逐项给出 D01–D12 证据、四条全量命令与 G01 的命令/退出码/输出摘要，没有内容的字段写空数组或“无”",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "候选可安全集成且验收可追溯"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
