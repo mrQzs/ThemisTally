@@ -1,0 +1,332 @@
+{
+  "schema_version": 1,
+  "task_id": "t109-gate-probe-sentinel-g1",
+  "plan_version": 3,
+  "title": "G1：只读门禁探针库（gate_probe.py）、工作区依赖安全挂载与战前哨兵桩双验",
+  "repository": "ThemisTally",
+  "base_sha": "7e734300ca131fb23bbaa8db5d7c490e49dc063f",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "tests/conftest.py",
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/worker.md",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/accept.ts",
+      "ts/packages/hub/src/positive.ts",
+      "ts/packages/hub/src/runpd.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/mutations/hub-*.ts.json",
+      "ts/mutations/gate-memo.py.json",
+      "ts/mutations/gate-regex-literals.py.json",
+      "ts/mutations/hub-gate-steps.py.json",
+      "ts/mutations/hub-r241.py.json"
+    ],
+    "allowed_new_files": [
+      "scripts/hub/gate_probe.py",
+      "ts/packages/hub/src/positive-mounts.ts",
+      "tests/test_gate_probe_helper.py",
+      "ts/packages/hub/test/gate-pre-sentinel.test.ts",
+      "ts/tests/broker/gate-pre-schema.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t109_*.py",
+      "tests/test_gate_t*.py",
+      "desktop/**",
+      "dist/**",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/contract.ts",
+      "ts/packages/hub/src/gatepost.ts"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "npm",
+        "ci",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "desktop/web",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t109_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_probe_helper.py",
+        "tests/test_gate_memo.py",
+        "tests/test_frontend_skip.py",
+        "tests/test_gate_t105_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t106_baseline.py",
+        "tests/test_gate_t108_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`scripts/hub/gate_probe.py` 的 `run_capture` 参数名严格为 `argv, cwd, timeout, env=None` 且返回 4 元组，磁盘文件接收输出、Windows 超时杀进程树、临时文件清理；被 `conftest.memo_gate_runs()` 包装后仍返回可下标访问的 4 元组",
+      "evidence": [
+        "G01",
+        "V05"
+      ],
+      "intent": "旧门禁缓存协议不崩，Windows 管道不再截断输出"
+    },
+    {
+      "id": "D02",
+      "text": "Bun、Node test、Vitest 三类探针都能把缺模块/缺导出/语法错/0 子用例/套件转换崩溃归为 `GateProbeShortCircuitError`（`[THEMIS:SHORT_CIRCUIT]`），把进入主体后的真实断言失败归为 `AssertionError`（`[THEMIS:BEHAVIORAL_ASSERT_FAIL]` 与 `__THEMIS_PROBE_RAN__`），把空源码/`bun:test` 误引/选择器 0 或多匹配归为 `GateProbeUsageError`（`[THEMIS:PROBE_USAGE_ERROR]`），全过才返回；Vitest fixture 装配不抛错、`finally` 清理 `__themis_gate_probe_*` 与新建空目录",
+      "evidence": [
+        "G01",
+        "V05"
+      ],
+      "intent": "探针未执行或写错不再冒充业务断言失败"
+    },
+    {
+      "id": "D03",
+      "text": "`tests/conftest.py` 仅在当前 worktree 存在 `scripts/hub` 时把该目录插到 `sys.path[0]`，旧 memo/frontend skip/regex 检查与复制 conftest 的临时仓库场景零回归",
+      "evidence": [
+        "V05"
+      ],
+      "intent": "`check --fresh`、`baseline`、`integrate` 不依赖 `kernelPytestEnv` 也能导入探针库"
+    },
+    {
+      "id": "D04",
+      "text": "`mountReadonlyNodeModules` 让 scratch 的 `@themis/*` 解析到 scratch 自己的 `ts/packages/*`、第三方依赖经 Junction 复用，`detachAll()` 先逆序零穿透摘链接再清空壳目录并校验主仓依赖目录完好，拆卸失败阻止 worktree 删除，主仓源码与依赖 SHA-256 不变",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "正例副本不串回主仓旧源码、拆卸不删主仓文件"
+    },
+    {
+      "id": "D05",
+      "text": "`acceptGatePre` 按固定次序完成收集节点精确划分、baseline 与 `hollowBaselineProblems`、usage 零容忍、动态基线短路识别、强制 `positive.patch` 与提交后回退、补丁 Scope 预探路、静态全绿与动态“0 error/0 skip/0 短路/失败均为真实业务 AssertionError/至少 1 条/全绿拒收”双验，并保留 `positiveExempt`、`acceptGatePre(output=null)` 与直接 `positiveCheck` 旧入口",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "T042/T063 类假阳性被内核当场拦住且旧任务热修补不被误伤"
+    },
+    {
+      "id": "D06",
+      "text": "`gate.json` 只加 `dynamic_tests` 且仍只用 11 关键字、`required` 仍是 `letter/report/state`；`turn.ts` 提取 `dynamic_tests` 并在 `static_tests` 为空时也自动补 `positive_patch_file`；Broker 在 `mail_send` 当场按 gate schema 拒收 `draft/gate-pre.json` 的错类型字段",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04",
+        "V03"
+      ],
+      "intent": "门禁交差的字段错误在交差瞬间暴露"
+    },
+    {
+      "id": "D07",
+      "text": "`kernelPytestEnv(tempRoot?, worktreeRoot?)` 注入 `PYTHONPATH`（`SCRIPTS_DIR/hub` 前置且保留旧值）、`THEMIS_WORKTREE_ROOT` 与 `TT_FRONTEND_TESTS=1`，旧无参/单参调用兼容；修改 `ts/packages/hub/package.json` 后只新增 exports 并刷新安装戳，依赖与锁文件不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "scope"
+      ],
+      "intent": "前端门禁在核验中不被静默 skip，新鲜检查树可安装"
+    },
+    {
+      "id": "D08",
+      "text": "`worker.md`、`ROLE_EXTRA_OUTPUT.gate`、`QUIZS_WORKTREE_NOTE` 与运行时 gate 提示词都含三类探针标准写法、禁令、`dynamic_tests`/哨兵假值/补丁范围规则；受影响变异锚点同步后 `mutation-specs.test.ts` 通过、源码卫生通过",
+      "evidence": [
+        "G01",
+        "V02",
+        "V03",
+        "V05"
+      ],
+      "intent": "后续门禁端实际按新协议交差"
+    },
+    {
+      "id": "D09",
+      "text": "T105/T106/T108 门禁、`test_gate_memo.py`、`test_frontend_skip.py`、hub/broker/contracts 测试与 G01 全部退出 0；没有删除、跳过或弱化既有测试；不修改 `desktop/**`、旧门禁、`schema.ts`、`embedded-assets.ts`、`dist/`",
+      "evidence": [
+        "G01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "V06",
+        "review"
+      ],
+      "intent": "门禁底座升级零回归且不越界"
+    },
+    {
+      "id": "D10",
+      "text": "所有修改与新增严格落在 Scope 允许集合内，无依赖/锁文件变化、无临时探针文件残留、oracle 仍只有门禁单文件",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "候选可安全集成且不污染工作区"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
