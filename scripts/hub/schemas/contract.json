@@ -38,6 +38,45 @@
           "new": {"type": "string", "description": "改成的这一行；删掉一行写空串"}
         }
       }
+    },
+    "surface_policy": {
+      "type": "string",
+      "enum": ["FROZEN_PUBLIC_SURFACE", "EXISTING_ENTRYPOINTS_ONLY", "CLI_OR_HTTP_SURFACE"],
+      "description": "公开契约面策略：FROZEN_PUBLIC_SURFACE（冻结新增/变更导出符号签名）、EXISTING_ENTRYPOINTS_ONLY（仅通过基线已有公开入口测试）、CLI_OR_HTTP_SURFACE（仅通过命令行或 HTTP/IPC 契约测试）"
+    },
+    "public_surface": {
+      "type": "array",
+      "description": "冻结的公开入口清单：战前门禁只允许导入或调用基线既有公开入口与本表列出的精确签名，其余内部函数属执行端自由实现区",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["surface_id", "kind", "entry_path", "exact_signature"],
+        "properties": {
+          "surface_id": {
+            "type": "string",
+            "pattern": "^PS-[1-9][0-9]*$",
+            "description": "公开契约面编号，如 PS-1"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["EXPORT_SYMBOL", "TYPE_SHAPE", "CLI_COMMAND", "CONFIG_KEY", "HTTP_OR_IPC", "DOM_SELECTOR"],
+            "description": "契约面类别"
+          },
+          "entry_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^[A-Za-z0-9_./-]+$",
+            "description": "仓库相对路径"
+          },
+          "exact_signature": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 400,
+            "description": "精确导出符号名、参数类型/次序与返回/错误形状"
+          }
+        }
+      }
     }
   }
 }

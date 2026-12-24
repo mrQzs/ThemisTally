@@ -40,7 +40,8 @@
     "./normative": "./src/normative.ts",
     "./triage": "./src/triage.ts",
     "./tombstone": "./src/tombstone.ts",
-    "./positive-mounts": "./src/positive-mounts.ts"
+    "./positive-mounts": "./src/positive-mounts.ts",
+    "./surface": "./src/surface.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

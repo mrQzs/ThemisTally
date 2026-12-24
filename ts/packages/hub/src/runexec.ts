@@ -723,11 +723,18 @@ export async function startTombstoneReset(hub: Hub, ts: PyDict, deps: ExecDeps =
     return `断链重置合同没有通过校验：${problems.join("；")}`;
   }
 
-  // 9. 仅在校验成功后：记录 base_sha、迁出 rework_chain、消费 pending、记账本
+  // 9. 仅在校验成功后：记录 base_sha、迁出 rework_chain、消费 pending、重置收敛窗口起点、记账本
   const liveContract = pyItem(ts, "contract");
+  let resetVersion = 0n;
   if (liveContract instanceof Map) {
     liveContract.set("base_sha", cleanBaseSha);
+    const v = pyGet(liveContract, "version");
+    if (typeof v === "bigint") resetVersion = v;
   }
+  ts.set("tombstone_reset", new Map<string, PyValue>([
+    ["version", resetVersion],
+    ["after_attempt", previous !== null ? purePathName(previous) : null],
+  ]));
   const supersededCount = hasOldChain ? oldChain.length : 0;
   if (hasOldChain) {
     const superseded = pyListOf(setDefault(ts, "rework_chain_superseded"), "extend");

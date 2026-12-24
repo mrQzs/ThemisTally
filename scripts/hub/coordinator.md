@@ -37,6 +37,7 @@
    - 合同端发来 阻塞，指出规划本身有缺陷、合同写不下去：给 planner-opus 发 返工，brief 照抄合同端指出的问题与证据。只是被权限挡住的阻塞，不要退回规划端。
    - 工人发来 提问 或 阻塞 之后，它的阶段停下（状态 paused）。问题解决了（站主答复、权限修好）就给它再发 开工，brief 写清答复或变化；它会续接原来的会话。
 3. **战前门禁**：合同交付、内核核验通过后，开工 gate-sonnet（-3-gate-pre）。brief 写明合同的路径（在 `.agent/plans/` 下，见内核核验）和要证明的 DoD。
+   - **公开契约面签名缺口自动直退（G2）**：当门禁端因合同漏定可测公开签名而提交 `gate_pre_status: "BLOCKED_SIGNATURE_GAP"` 与 `signature_gaps` 时，同版规划下第 1 次已核实的 `signature_gaps` 由内核自动直退 `2-contract`（不占协调人回合）；第 2 次上报合同签名缺口时，内核会停止自动代办并以“第 2 次上报合同签名缺口”唤醒你分诊——核查是合同端漏补 `surface_policy`/`public_surface` 签名，还是门禁端过度索要内部私有细节，据此给 `2-contract` 或 `3-gate-pre` 发返工。`auto_signature_rewinds` 与 `signature_gaps` 只在 `1-plan` 重新交付后重置。
 4. **合同 JEV**（启用时）：合同交付、内核核验通过后，内核自动跑 JEV，判断和合同端的交付信一起送到，你不用开工 jev-judge。
 5. **一审**：基准测试已锁定、JEV 也有了判断，开工 audit-sonnet（-4-audit-pre）。brief 列出这几样的路径：合同、基准测试文件、合同概述、JEV 判断。
    - 一审“返工”：按“退回”给 contract-glm 或 gate-sonnet 发 返工，brief 写清审核意见。

@@ -934,8 +934,20 @@ export class BrokerKernel {
       req.signal?.addEventListener('abort', onReqAbort, { once: true });
     }
 
+    let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+    const stopWatchdog = (): void => {
+      if (watchdogTimer !== null) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
     const checkLease = () => {
       if (watchdogChecking || leaseExpired || leaseWatchdogController.signal.aborted || req.signal?.aborted) {
+        return;
+      }
+      if (!this.controlDb.db.open) {
+        stopWatchdog();
         return;
       }
       watchdogChecking = true;
@@ -964,13 +976,19 @@ export class BrokerKernel {
           (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'lease_expired');
           leaseWatchdogController.abort('lease_expired');
         }
+      } catch (err) {
+        if (!this.controlDb.db.open || (err instanceof Error && /closed database/i.test(err.message))) {
+          stopWatchdog();
+          return;
+        }
+        throw err;
       } finally {
         watchdogChecking = false;
       }
     };
 
     const watchdogIntervalMs = Math.max(25, Math.min(250, Math.floor(leaseTtlMs / 4)));
-    const watchdogTimer = setInterval(checkLease, watchdogIntervalMs);
+    watchdogTimer = setInterval(checkLease, watchdogIntervalMs);
     watchdogTimer.unref?.();
 
     const secrets = collectKnownSecrets(req.knownSecrets);
@@ -1036,7 +1054,7 @@ export class BrokerKernel {
         terminatedBy: 'PROCESS_ERROR',
       };
     } finally {
-      clearInterval(watchdogTimer);
+      stopWatchdog();
       req.signal?.removeEventListener('abort', onReqAbort);
       if ((req.signal?.aborted || spawnResult.terminatedBy === 'CANCELLED') && !leaseExpired) {
         (this.adjudicator as AbortableAdjudicator).abortAttempt?.(attemptId, 'cancelled');

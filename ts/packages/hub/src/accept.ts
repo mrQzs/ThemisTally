@@ -13,6 +13,7 @@ import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { firstLinkComponent, purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
 import { D, S, pyLstrip, pyRegex, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { runSupervised } from "@themis/base/supervise";
+import { deriveContractJson } from "@themis/dispatcher/contract";
 import { executorLine, hubBindings } from "./bindings.ts";
 import { STAGE_ORDER } from "./constants.ts";
 import {
@@ -29,6 +30,10 @@ import {
 import { REAL_GATE_POST_DEPS } from "./gatepost.ts";
 import { nextContractVersion } from "./prompt.ts";
 import { kernelPytest, kernelPytestEnv, runPd } from "./runpd.ts";
+import {
+  checkStubPatchInventedExports, gatePreSurfaceProblems, renderPublicSurfaceSection, upsertPublicSurfaceSection,
+  validateContractPublicSurface,
+} from "./surface.ts";
 import { gateFile, relativeTo as relative } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
@@ -181,9 +186,23 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
   const key = `${pyStrValue(pyItem(ts, "contract_task"))}.v${pyPercentD(version)}`;
   const path = purePathStr(hub.repo, ".agent", "plans", `${key}.md`);
   const json = purePathStr(hub.repo, ".agent", "plans", `${key}.json`);
-  mkdirSync(purePathParent(path), { recursive: true });
   if (existsSync(path)) {
     if (!redraft) return [`${purePathName(path)} 已存在，合同版本只增不改`];
+  }
+  const [identity, changed] = normalizeIdentity(given, new Map<string, PyValue>([["plan_version", String(version)], ["base_sha", pyItem(ts, "base_head")]]));
+  const [markup, bold] = normalizeMarkup(identity);
+  const baseMarkup = pyRstrip(stripGateCompat(stripDecisions(markup)));
+  let derived: PyDict = new Map();
+  try {
+    const [d] = deriveContractJson(`${baseMarkup}${LF}`);
+    if (d instanceof Map) derived = d;
+  } catch {
+    // 留空 Map，后续 revalidate 报合同错误
+  }
+  const [surface, surfaceProblems] = validateContractPublicSurface(hub, ts, baseMarkup, derived, output);
+  if (surfaceProblems.length) return surfaceProblems;
+  mkdirSync(purePathParent(path), { recursive: true });
+  if (existsSync(path)) {
     const evidence = purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-2-contract`), "evidence"); // 没过核验的旧稿留档
     mkdirSync(evidence, { recursive: true });
     const stamp = utcCompact();
@@ -192,19 +211,23 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
     }
     await hub.appendEvent("contract.redrafted", [["task", pyItem(ts, "task")], ["key", key]]);
   }
-  const [identity, changed] = normalizeIdentity(given, new Map<string, PyValue>([["plan_version", String(version)], ["base_sha", pyItem(ts, "base_head")]]));
   if (changed.size) await hub.appendEvent("contract.identity_normalized", [["task", pyItem(ts, "task")], ["key", key], ["written", changed]]);
-  const [markup, bold] = normalizeMarkup(identity);
   if (bold) await hub.appendEvent("contract.markup_normalized", [["task", pyItem(ts, "task")], ["key", key], ["lines", bold]]);
   let text = `${pyRstrip(stripGateCompat(stripDecisions(markup)))}${LF}`;
+  if (surface !== null) {
+    const section = renderPublicSurfaceSection(pyStrValue(pyGet(surface, "policy")), pyGet(surface, "items") as readonly PyDict[]);
+    text = upsertPublicSurfaceSection(text, section);
+  }
   if (pyTruthy(compat)) text += LF + gateCompatSection(compat);
   if (pyTruthy(pyGet(ts, "decisions"))) text += LF + decisionsSection(pyItem(ts, "decisions"));
   writeText(path, `${pyRstrip(text)}${LF}`, false);
   // written_version：合同端写的这一版。之后热修补、重派、返工只复制升版，内容不变（carry_source 据此判断旧 attempt 的候选是不是按同一份合同做的）
-  ts.set("contract", new Map<string, PyValue>([
+  const contractEntry = new Map<string, PyValue>([
     ["version", version], ["key", key], ["md", relative(path, hub.repo)], ["json", relative(json, hub.repo)],
     ["written_version", version],
-  ]));
+  ]);
+  if (surface !== null) contractEntry.set("public_surface", surface);
+  ts.set("contract", contractEntry);
   await hub.appendEvent("contract.written", [["task", pyItem(ts, "task")], ["key", key]]);
   let problems = await deps.revalidateContract(hub, ts, deps);
   if (!problems.length) {
@@ -212,6 +235,7 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
     problems = await deps.budgetProblems(hub, ts);
     dict(pyItem(ts, "contract")).set("validated", !problems.length);
   }
+  if (!problems.length) ts.delete("signature_gaps");
   return problems;
 }
 
@@ -226,10 +250,13 @@ export async function bumpContractVersion(hub: Hub, ts: PyDict): Promise<string[
   if (count !== 1) return ["合同 Identity 里找不到唯一的“- plan_version:”行"];
   writeText(newMd, text, false);
   const newJson = purePathStr(purePathParent(newMd), `${key}.json`);
-  ts.set("contract", new Map<string, PyValue>([
+  const prevPublicSurface = pyGet(pyItem(ts, "contract"), "public_surface");
+  const bumpedContract = new Map<string, PyValue>([
     ["version", version], ["key", key], ["md", relative(newMd, hub.repo)], ["json", relative(newJson, hub.repo)], ["bumped_from", version - 1n],
     ["written_version", pyGet(pyItem(ts, "contract"), "written_version")],
-  ]));
+  ]);
+  if (prevPublicSurface instanceof Map) bumpedContract.set("public_surface", prevPublicSurface);
+  ts.set("contract", bumpedContract);
   await hub.appendEvent("contract.bumped", [["task", pyItem(ts, "task")], ["key", key]]);
   return [];
 }
@@ -278,6 +305,10 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
   const bad = changes.filter(([status, path]) => status !== "??" || (path !== expected && path !== POSITIVE_PATCH_FILE)).map(([, path]) => path);
   if (bad.length) return [`只能新增 ${expected}，不能改动别的文件：${bad.slice(0, 8).join(", ")}`];
   if (!isFileAt(purePathStr(workspace, expected))) return [`门禁草稿 worktree 里没有新增文件：要新增 ${expected}`];
+  if (output !== null) {
+    const surfaceProblems = gatePreSurfaceProblems(hub, ts, output);
+    if (surfaceProblems.length) return surfaceProblems;
+  }
   // 基准测试要“收集得到、在断言上失败”：语法错误或模块级导入失败的测试在基线上也是失败，不先挡下就会被当成合格的基准锁进禁改路径
   const [collected, collectOut] = await collectOnly(workspace, expected);
   if (collected !== 0) {
@@ -392,10 +423,17 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
       let scopeProblems: string[];
       let positiveProblems: string[];
       try {
-        scopeProblems = patchScopeProblems(hub, ts, purePathStr(workspace, POSITIVE_PATCH_FILE));
+        const patchPath = purePathStr(workspace, POSITIVE_PATCH_FILE);
+        scopeProblems = patchScopeProblems(hub, ts, patchPath);
         if (scopeProblems.length) {
           await rollbackAfterCommit();
           return scopeProblems;
+        }
+        const patchText = isFileAt(patchPath) ? pyDecodeUtf8Replace(readFileSync(patchPath)) : "";
+        const inventedProblems = checkStubPatchInventedExports(hub, ts, patchText);
+        if (inventedProblems.length) {
+          await rollbackAfterCommit();
+          return inventedProblems;
         }
         positiveProblems = await positiveRun(
           hub, ts, workspace, expected, gateFields.staticTests, record, positiveDeps, gateFields.dynamicTests,

@@ -517,11 +517,11 @@ export function turnPrompt(
       : role === "planner"
         ? "  - `draft/report.md`、`draft/state.md`、`draft/external-facts.json`（如有下游须知另写 `draft/downstream-notes.txt`）"
         : role === "contract"
-          ? "  - `draft/report.md`、`draft/state.md`、`draft/contract.md`（若需声明 `gate_compat` 或 `downstream_notes` 另写 `draft/contract-meta.json`）"
+          ? "  - `draft/report.md`、`draft/state.md`、`draft/contract.md`（若需声明 `surface_policy`、`public_surface`、`gate_compat` 或 `downstream_notes` 另写 `draft/contract-meta.json`）"
           : role === "gate"
             ? gatePostModeOf(ts) === "contract_checks" && suffix === "6-gate-post"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/gate-post.json`（`contract_checks` 模式无需 `tests/test_gate_<t>_whitebox.py` 或 `mutation-spec.json`）"
-              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`）与工作目录根 `src/positive.patch`；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
+              : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`，可选 `gate_pre_status`、`bound_surface_ids`、`signature_gaps`）与工作目录根 `src/positive.patch`（Low IL 沙箱下亦可写 `tmp/positive.patch` 由内核免转录同步）；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
             : role === "audit"
               ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes`）"
               : "  - `draft/report.md`、`draft/state.md`",
@@ -706,6 +706,19 @@ function coordinatorParts(
   parts.push("", "## 仓库自证拦截与站主闭卷选票（可选旁路，内核）", "",
     "- 工人发来 `提问`/`阻塞` 且答案已在仓库源码、规范合同或规划报告中存在时，先用 `fs_search`/`fs_read` 查实原文并写 `draft/repo-bounce.json`（`themis.repo-bounce.v1`）随开工/返工直接打回，严禁未经检索转抛站主或无原文脑补。",
     "- 确需站主拍板且可收敛为 2–3 个确定动作时，可随给站主的 `提问` 另写 `draft/ballot.json`（`themis.ballot.v1`），动作仅限 `CHECK_FACTS_AND_START`、`OWNER_REWORK_STAGE`、`GRANT_BUDGET_AND_EXEC`（`extra_attempts` 为追加次数 `\"1\"`/`\"2\"`）、`STOP_TASK`；开放式问题照旧发普通 `提问`。");
+  const sigGaps = pyGet(ts, "signature_gaps");
+  const sigRewinds = pyIntOf(pyGet(ts, "auto_signature_rewinds", 0n));
+  const sigLines: string[] = [
+    "", "## 公开契约面签名缺口（内核）", "",
+    `- 同版规划下战前门禁首次上报 \`BLOCKED_SIGNATURE_GAP\` 与 \`signature_gaps\` 时，由内核自动直退 \`2-contract\`（当前 \`auto_signature_rewinds\`: ${sigRewinds}）；第 2 次上报时停止代办并唤醒你分诊：核查是合同端漏补公开签名还是门禁端过度索要内部私有细节，据此给 \`2-contract\` 或 \`3-gate-pre\` 发返工。`,
+  ];
+  if (Array.isArray(sigGaps) && sigGaps.length > 0) {
+    sigLines.push("- 当前已核实签名缺口摘要：");
+    for (const gap of sigGaps) {
+      sigLines.push(`  - ${pyStrValue(pyGet(gap, "dod_id", ""))}（${pyStrValue(pyGet(gap, "missing_aspect", ""))}，${pyStrValue(pyGet(gap, "target_path_hint", ""))}）：${pyStrValue(pyGet(gap, "gap_detail", ""))}`);
+    }
+  }
+  parts.push(...sigLines);
 }
 
 function workerParts(hub: Hub, ts: PyDict, agent: string, taskId: string, workspace: string, parts: PyValue[], shown: (path: PyValue) => string): void {
@@ -773,6 +786,11 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
       ...pyIter(pyItem(gatePost(), "defects")).map((item) =>
         "- " + BT + pyStrValue(pyItem(item, "test")) + BT + `：${pyStrValue(pyItem(item, "where"))} —— 合同：${pyStrValue(pyItem(item, "contract"))}`));
   }
+  if (stage === "4-audit-pre") {
+    parts.push("", "## 公开契约面复核（一审必查）", "",
+      "- 核对门禁测试是否只依赖基线既有公开入口或合同 `## Public surface` 冻结的 `public_surface` 签名，是否越界依赖了未列入 `public_surface` 的私有内部实现细节。",
+      "- 核对 `bound_surface_ids` 是否与合同公开契约面条目精确对应。");
+  }
   const listed = (key: string, heading: string): void => {
     if (post && pyTruthy(pyGet(gatePost(), key))) parts.push("", heading, "", ...pyIter(pyItem(gatePost(), key)).map((item) => pyPlus("- ", item)));
   };
@@ -819,6 +837,19 @@ function contractParts(hub: Hub, ts: PyDict, parts: PyValue[]): void {
   if (tierOf(ts) === "L1") {
     parts.push("- 本任务为 L1 轻量模式（2-contract → 5-exec → 6-gate-post → 7-audit-post）：跳过规划、战前门禁、一审与 JEV，合同通过后直接进入执行端并由战后门禁与终审把关。");
   }
+  parts.push("- **公开契约面冻结（`draft/contract-meta.json`）**：凡涉及新增/变更公开入口的任务，必须在 `draft/contract-meta.json` 同时填写 `surface_policy`（`FROZEN_PUBLIC_SURFACE` / `EXISTING_ENTRYPOINTS_ONLY` / `CLI_OR_HTTP_SURFACE`）与 `public_surface`（每项含 `surface_id` 如 `PS-1`、`kind`、`entry_path`、`exact_signature`）；内核会把规范章节 `## Public surface` 写进合同正文，供执行端与门禁端共同只读，未列入的内部私有辅助函数留给执行端自由设计。");
+  const currentPs = pyGet(pyGet(ts, "contract"), "public_surface");
+  if (currentPs instanceof Map) {
+    const psPolicy = pyStrValue(pyGet(currentPs, "policy", ""));
+    const psItems = pyGet(currentPs, "items");
+    const summaryLines = ["", "## 当前合同已记录的公开契约面摘要（内核）", "", `- surface_policy: ${psPolicy}`];
+    if (Array.isArray(psItems)) {
+      for (const item of psItems) {
+        summaryLines.push(`- ${pyStrValue(pyGet(item, "surface_id", ""))} [${pyStrValue(pyGet(item, "kind", ""))}] ${BT}${pyStrValue(pyGet(item, "entry_path", ""))}${BT}：${BT}${pyStrValue(pyGet(item, "exact_signature", ""))}${BT}`);
+      }
+    }
+    parts.push(...summaryLines);
+  }
 }
 
 function gateParts(ts: PyDict, taskId: string, parts: PyValue[], shown: (path: PyValue) => string): void {
@@ -852,6 +883,12 @@ function gateParts(ts: PyDict, taskId: string, parts: PyValue[], shown: (path: P
     : null;
   if (pyTruthy(seeded)) {
     parts.push(`- 这是新的 attempt：内核已把上一轮的白盒测试（${pyStrValue(seeded)}）放进工作目录的 ` + BT + target + BT + "。在它上面改，对照这一轮的候选核对每条断言，不必整份重写。");
+  }
+  if (pre) {
+    parts.push("", "## 公开契约面与签名缺口协议（G2，内核会核对）", "",
+      "- 只允许测基线已有公开入口与合同 `## Public surface`（`public_surface`）冻结的签名；`positive.patch` 严禁新增合同未冻结的公开导出符号（否则内核拒收并点名该符号与文件）。",
+      "- `draft/gate-pre.json` 可填 `gate_pre_status`（正常写 `READY`；合同漏定可测公开签名时写 `BLOCKED_SIGNATURE_GAP`）、`bound_surface_ids`（`PS-N` 数组）与 `signature_gaps`（1..6 条，每条含 `dod_id`、`normative_quote`、`missing_aspect`：`EXPORT_NAME`/`PARAM_OR_OPTION_SHAPE`/`RETURN_PAYLOAD_SHAPE`/`ERROR_CLASS_OR_CODE`/`ENTRY_MODULE_PATH`、`target_path_hint`、`gap_detail`）。",
+      "- 严禁自己猜函数名或参数顺序；缺签名必须提交 `BLOCKED_SIGNATURE_GAP` 退回合同端，`READY` 状态下 `signature_gaps` 必须为空。");
   }
 }
 

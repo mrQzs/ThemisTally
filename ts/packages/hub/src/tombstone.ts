@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pyGet, pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue } from "@themis/base/pyjson";
-import { purePathParent, purePathStr } from "@themis/base/pypath";
+import { purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { getState } from "@themis/dispatcher/status";
 import { locateNormalizedSubstring, assertNoCodeLeak, readGitBlobText } from "./normative.ts";
@@ -126,6 +126,47 @@ function writtenVersionOf(ts: PyDict): bigint {
   return 1n;
 }
 
+/** 解析 attempt-NNN 的序号，用于比较断链重置前后。 */
+function attemptOrdinal(name: string): number | null {
+  const m = /^attempt-([0-9]+)$/u.exec(name);
+  return m?.[1] ? Number(m[1]) : null;
+}
+
+function asVersionBigInt(v: PyValue): bigint | null {
+  if (typeof v === "bigint") return v;
+  if (typeof v === "number" && Number.isSafeInteger(v)) return BigInt(v);
+  return null;
+}
+
+/** 读取最近一次 ORACLE_RESET_WITH_TOMBSTONE 记录的收敛窗口边界。 */
+function tombstoneResetBoundary(ts: PyDict): { readonly minVersion: bigint; readonly afterAttempt: string | null } {
+  let minVersion = writtenVersionOf(ts);
+  let afterAttempt: string | null = null;
+  const reset = pyGet(ts, "tombstone_reset");
+  if (reset instanceof Map) {
+    const v = asVersionBigInt(pyGet(reset, "version"));
+    if (v !== null && v > minVersion) minVersion = v;
+    const after = pyGet(reset, "after_attempt");
+    if (typeof after === "string" && after.length > 0) afterAttempt = after;
+  }
+  const topVer = asVersionBigInt(pyGet(ts, "tombstone_reset_version"));
+  if (topVer !== null && topVer > minVersion) minVersion = topVer;
+  const contract = pyGet(ts, "contract");
+  if (contract instanceof Map) {
+    const contractVer = asVersionBigInt(pyGet(contract, "tombstone_reset_version"));
+    if (contractVer !== null && contractVer > minVersion) minVersion = contractVer;
+  }
+  return { minVersion, afterAttempt };
+}
+
+function isBeforeOrAtResetAttempt(attemptName: string, afterAttempt: string | null): boolean {
+  if (afterAttempt === null) return false;
+  const curOrd = attemptOrdinal(attemptName);
+  const afterOrd = attemptOrdinal(afterAttempt);
+  if (curOrd !== null && afterOrd !== null) return curOrd <= afterOrd;
+  return attemptName <= afterAttempt;
+}
+
 function setsEqual(a: Set<string>, b: Set<string>): boolean {
   if (a.size !== b.size) return false;
   for (const item of a) if (!b.has(item)) return false;
@@ -152,7 +193,7 @@ export function analyzeExecConvergence(hub: Pick<Hub, "repo">, ts: PyDict): Exec
   const attempts = attemptsOf(runsDir);
   if (!attempts.length) return zero;
 
-  const writtenVer = writtenVersionOf(ts);
+  const { minVersion, afterAttempt } = tombstoneResetBoundary(ts);
 
   interface Snapshot {
     readonly passedIds: Set<string>;
@@ -163,6 +204,7 @@ export function analyzeExecConvergence(hub: Pick<Hub, "repo">, ts: PyDict): Exec
 
   const snapshots: Snapshot[] = [];
   for (const attemptDir of attempts) {
+    if (isBeforeOrAtResetAttempt(purePathName(attemptDir), afterAttempt)) continue;
     if (existsSync(join(attemptDir, "state.json"))) {
       try {
         const st = getState(attemptDir);
@@ -178,7 +220,7 @@ export function analyzeExecConvergence(hub: Pick<Hub, "repo">, ts: PyDict): Exec
         if (typeof pv === "number") planVersion = BigInt(pv);
       } catch { /* ignore */ }
     }
-    if (planVersion < writtenVer) continue;
+    if (planVersion < minVersion) continue;
 
     const checks = latestChecks(attemptDir);
     if (!Array.isArray(checks)) continue;

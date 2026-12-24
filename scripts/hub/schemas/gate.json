@@ -60,6 +60,39 @@
           "where": {"type": "string", "minLength": 1, "description": "候选文件:行"}
         }
       }
+    },
+    "gate_pre_status": {
+      "type": "string",
+      "enum": ["READY", "BLOCKED_SIGNATURE_GAP"],
+      "description": "战前门禁状态：正常交付写 READY（缺省）；合同漏定可测公开签名时写 BLOCKED_SIGNATURE_GAP 退回合同端补齐"
+    },
+    "bound_surface_ids": {
+      "type": "array",
+      "description": "本基准测试覆盖的合同 public_surface 编号（如 PS-1）",
+      "items": {
+        "type": "string",
+        "pattern": "^PS-[1-9][0-9]*$"
+      }
+    },
+    "signature_gaps": {
+      "type": "array",
+      "description": "仅当 gate_pre_status 为 BLOCKED_SIGNATURE_GAP 时填写：逐条举证哪条 DoD 在合同里缺少可黑盒测试的精确公开签名",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dod_id", "normative_quote", "missing_aspect", "target_path_hint", "gap_detail"],
+        "properties": {
+          "dod_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "合同 definition_of_done 编号"},
+          "normative_quote": {"type": "string", "minLength": 8, "maxLength": 300, "description": "规范合同正文的原文子串"},
+          "missing_aspect": {
+            "type": "string",
+            "enum": ["EXPORT_NAME", "PARAM_OR_OPTION_SHAPE", "RETURN_PAYLOAD_SHAPE", "ERROR_CLASS_OR_CODE", "ENTRY_MODULE_PATH"],
+            "description": "缺失的契约面要素"
+          },
+          "target_path_hint": {"type": "string", "minLength": 1, "maxLength": 240, "description": "目标模块仓库相对 POSIX 路径提示"},
+          "gap_detail": {"type": "string", "minLength": 10, "maxLength": 240, "description": "缺失公开签名的具体说明"}
+        }
+      }
     }
   }
 }

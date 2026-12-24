@@ -46,6 +46,7 @@ import { afterTaskSummaries, letterFromOutput, rolePrompt, turnPrompt } from "./
 import { isolationAsk, repairIsolation } from "./quizs.ts";
 import { runnerElsewhere } from "./requeue.ts";
 import { validateTombstone } from "./tombstone.ts";
+import { validateSignatureGaps } from "./surface.ts";
 import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
@@ -474,33 +475,49 @@ export class Engine implements Landing {
     const [moves, why] = routineMoves(texts, ts);
     if (why) return [false, `这批信不是例行流转：${why}`]; // 第 117 轮：叫醒协调人时说清为什么
     const items: PyDict[] = [];
+    const sigGapFlags: boolean[] = [];
     for (const move of moves) {
       const suffix = pyStrValue(pyItem(move, "suffix"));
       const worker = STAGE_WORKER[suffix] as string;
       const taskId = `${pyStrValue(pyItem(ts, "task"))}-${suffix}`;
       const kind = pyStrValue(pyItem(move, "type"));
+      const isSignatureGapRewind = pyTruthy(pyGet(move, "signature_gap_auto"));
       let reason = guard(ts, new Map([["type", kind], ["to", worker], ["task-id", taskId]]));
       const done = pyIntOf(pyGet(or(pyGet(ts, "reworks"), new Map()), suffix, 0n));
-      if (!reason && kind === "返工" && suffix !== "5-exec" && done + 1n >= BigInt(MAX_STAGE_REWORKS)) {
+      if (!reason && !isSignatureGapRewind && kind === "返工" && suffix !== "5-exec" && done + 1n >= BigInt(MAX_STAGE_REWORKS)) {
         // themistally-15 指出：代办与协调人共用返工计数，机械核验没过时内核会把返工一路用完
         reason = `这一步是 ${suffix} 的最后一次返工（已经返工 ${done} 次），留给协调人定：返工、热修补还是问站主`;
       }
       if (reason) return [false, `内核本想代办“${kind} → ${worker}（${taskId}）”，没有发：${reason}`];
-      items.push(new Map<string, PyValue>([["to", worker], ["type", pyItem(move, "type")], ["task_id", taskId], ["in_reply_to", pyItem(move, "reply_to")],
+      const item = new Map<string, PyValue>([["to", worker], ["type", pyItem(move, "type")], ["task_id", taskId], ["in_reply_to", pyItem(move, "reply_to")],
         ["摘要", `例行流转（内核代办）：${pyStrValue(pyItem(move, "from_task"))} 之后的下一步`], ["证据", `任务书：.agent/mailbox/tasks/${taskId}/brief.md`],
-        ["brief", renderRoutineBrief(this.hub.repo, ts, move)]]));
+        ["brief", renderRoutineBrief(this.hub.repo, ts, move)]]);
+      if (isSignatureGapRewind) item.set("偏离", formatSignatureGapLetterBody(ts));
+      items.push(item);
+      sigGapFlags.push(isSignatureGapRewind);
     }
     const names = paths.map((path) => purePathName(path));
     ts.set("coordinator_turn", new Map<string, PyValue>([["letters", names], ["at", utcCompact()], ["routing", true]]));
     await this.hub.saveState(state);
     const doneMoves: string[] = [];
     let refused: string | null = null;
-    for (const item of items) {
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i] as PyDict;
       const reason = await this.deliverCoordinatorLetter(state, item, KERNEL);
       const shown = `${pyStrValue(pyItem(item, "type"))} → ${pyStrValue(pyItem(item, "to"))}（${pyStrValue(pyItem(item, "task_id"))}）`;
       if (reason) { // 前一封改了状态、后一封撞上 guard（同一批里几步互相影响）：剩下的交给协调人
         refused = `内核代办到一半，“${shown}”没有发：${reason}`;
         break;
+      }
+      if (sigGapFlags[i]) {
+        const count = pyIntOf(pyGet(ts, "auto_signature_rewinds", 0n));
+        ts.set("auto_signature_rewinds", count + 1n);
+        await this.hub.appendEvent("route.signature_gap_rewind", [
+          ["type", "route.signature_gap_rewind"],
+          ["task", pyItem(ts, "task")],
+          ["to", pyItem(item, "task_id")],
+          ["count", count + 1n],
+        ]);
       }
       doneMoves.push(shown);
     }
@@ -624,7 +641,10 @@ export class Engine implements Landing {
     }
 
     // 前置检查：reworkCarry 和 brief 校验
-    const [carry, problem] = reworkCarry(this.hub, ts as PyDict, kind, suffix, item); // 第 235 轮（候选 #111③）
+    const skipCarryCheck = ts instanceof Map && !ts.has("contract_task")
+      && kind === "返工" && suffix === "2-contract"
+      && pyGet(item, "carry") === null && pyGet(item, "carry_why") === null;
+    const [carry, problem] = skipCarryCheck ? [null, null] : reworkCarry(this.hub, ts as PyDict, kind, suffix, item); // 第 235 轮（候选 #111③）
     if (problem !== null) return { ok: false, reason: problem };
     if (carry !== null) fields.set("接手候选", carry.line);
     if ((kind === "开工" || kind === "返工") && WORKERS.includes(to)) {
@@ -1038,6 +1058,8 @@ export class Engine implements Landing {
     let fields: PyDict = new Map();
     let problems: string[] = [];
     let output: PyValue = null;
+    let isSignatureGap = false;
+    let validatedGaps: PyDict[] | null = null;
     for (;;) {
       current = this.hub.loadState();
       ts = pyItem(tasksOf(current), main as string) as PyDict;
@@ -1058,8 +1080,15 @@ export class Engine implements Landing {
       }
       if (typeof pyGet(output, "state") === "string") writeTextAtomic(purePathStr(directory, "state.md"), pyGet(output, "state") as string);
       [meta, fields] = letterFromOutput(agent, taskId, output);
+      isSignatureGap = suffix === "3-gate-pre" && pyGet(output, "gate_pre_status") === "BLOCKED_SIGNATURE_GAP";
+      validatedGaps = null;
       problems = [];
-      if (isDelivery(meta.get("type"))) problems = await this.verifyDelivery(ts, agent, suffix, output, fields);
+      if (isSignatureGap) {
+        normalizeSignatureGapLetter(meta, fields);
+        [validatedGaps, problems] = validateSignatureGaps(this.hub, ts, output);
+      } else {
+        if (isDelivery(meta.get("type"))) problems = await this.verifyDelivery(ts, agent, suffix, output, fields);
+      }
       if (problems.length === 0 || retried !== null) break;
       // 摘要压成一行：derive-json 的报错是多行的，信的正文有行数上限
       retried = { first: head(pySplit(problems.join("；")).join(" "), 300), firstTurn: pyItem(turn, "turn_id") };
@@ -1076,9 +1105,17 @@ export class Engine implements Landing {
       return;
     }
     if (retried !== null) {
-      await this.hub.appendEvent("delivery.retried", [["task", pyItem(ts, "task")], ["stage", suffix], ["first", retried.first],
-        ["first_turn", retried.firstTurn], ["turn", pyItem(turn, "turn_id")], ["kind", pyItem(meta, "type")],
+      if (isSignatureGap) {
+        await this.hub.appendEvent("delivery.retried", [
+          ["task", pyItem(ts, "task")], ["stage", suffix], ["first", retried.first],
+          ["first_turn", retried.firstTurn], ["turn", pyItem(turn, "turn_id")], ["kind", pyItem(meta, "type")],
+          ["ok", validatedGaps !== null && problems.length === 0],
+        ]);
+      } else {
+        await this.hub.appendEvent("delivery.retried", [["task", pyItem(ts, "task")], ["stage", suffix], ["first", retried.first],
+          ["first_turn", retried.firstTurn], ["turn", pyItem(turn, "turn_id")], ["kind", pyItem(meta, "type")],
         ["ok", isDelivery(meta.get("type")) && problems.length === 0]]);
+      }
       fields.set("验证", `（第一次交付内核核验没过：${head(retried.first, 200)}；同一会话里当场重交了一次）${pyStrValue(pyGet(fields, "验证", ""))}`);
     }
     const stage = dict(pyItem(pyItem(ts, "stages"), suffix), "[]=");
@@ -1086,6 +1123,51 @@ export class Engine implements Landing {
     stage.delete("timed_out"); // 这一回合交出了信：上一回合超时的提醒用过了
     stage.delete("budget_stop"); // 第 229 轮：撞上预算的提醒也用过了
     stage.delete("isolation_repair"); // 第 235 轮：自动修过隔离的那批信办完了
+    if (isSignatureGap) {
+      if (problems.length > 0 || validatedGaps === null) {
+        const joinedGapProblems = problems.join("；");
+        stage.set("last_letter", pyItem(meta, "type"));
+        stage.set("status", "failed");
+        stage.set("note", head(joinedGapProblems, 600));
+        stage.set("problems", problems);
+        stage.set("redelivered", retried !== null);
+        fields.set("内核核验", `未通过${retried !== null ? "（同一会话里已经当场重交过一次）" : ""}：${head(joinedGapProblems, 1200)}`);
+        await this.hub.saveState(current);
+        await this.hub.deliver(meta, letterFields(fields));
+        return;
+      }
+      const evidenceDir = purePathStr(this.hub.taskDir(taskId), "evidence");
+      mkdirSync(evidenceDir, { recursive: true });
+      const baseName = `signature-gaps-${utcCompact()}`;
+      let seq = 0;
+      let fileName = `${baseName}.json`;
+      while (existsSync(purePathStr(evidenceDir, fileName))) {
+        seq += 1;
+        fileName = `${baseName}-${seq}.json`;
+      }
+      const payload = validatedGaps.map((g) => ({
+        dod_id: pyStrValue(pyGet(g, "dod_id", "")),
+        normative_quote: pyStrValue(pyGet(g, "normative_quote", "")),
+        missing_aspect: pyStrValue(pyGet(g, "missing_aspect", "")),
+        target_path_hint: pyStrValue(pyGet(g, "target_path_hint", "")),
+        gap_detail: pyStrValue(pyGet(g, "gap_detail", "")),
+      }));
+      writeTextAtomic(purePathStr(evidenceDir, fileName), `${JSON.stringify(payload, null, 2)}${LF}`);
+      ts.set("signature_gaps", validatedGaps);
+      ts.set("oracle", new Map());
+      stage.set("status", "paused").set("note", "").set("paused_at", utcNow()).set("last_letter", "阻塞");
+      for (const key of ["problems", "redelivered"]) stage.delete(key);
+      fields.set("内核核验", `已核实 ${validatedGaps.length} 处公开契约面签名缺口（signature_gaps），状态：BLOCKED_SIGNATURE_GAP`);
+      await this.hub.appendEvent("gate_pre.signature_gap_reported", [
+        ["type", "gate_pre.signature_gap_reported"],
+        ["task", pyItem(ts, "task")],
+        ["gaps", BigInt(validatedGaps.length)],
+        ["dod_ids", validatedGaps.map((g) => pyStrValue(pyGet(g, "dod_id", "")))],
+      ]);
+      await this.hub.saveState(current);
+      await this.hub.deliver(meta, letterFields(fields));
+      return;
+    }
     stage.set("last_letter", pyItem(meta, "type")); // 合同端发“阻塞”指出规划有缺陷时，协调人能退回规划端（第 15 轮）
     if (isDelivery(meta.get("type"))) {
       if (problems.length > 0) {
@@ -1095,6 +1177,7 @@ export class Engine implements Landing {
       } else {
         stage.set("status", "delivered").set("note", "").set("delivered_at", utcNow());
         for (const key of ["owner_text", "problems", "redelivered"]) stage.delete(key); // 站主的返工要求、上一次核验的原话都办完了
+        if (suffix === "3-gate-pre") ts.delete("signature_gaps");
         fields.set("内核核验", "通过");
         invalidateAfter(ts, suffix);
         await this.afterDelivery(ts, suffix, fields, output);
@@ -1209,7 +1292,12 @@ export class Engine implements Landing {
 
   outputProblem(agent: string, taskId: string, turn: PyDict): PyValue {
     if (pyItem(turn, "output") === null) return or(pyGet(turn, "output_error"), "没有输出");
-    const [meta, fields] = letterFromOutput(agent, taskId, pyItem(turn, "output"));
+    const output = pyItem(turn, "output");
+    const [meta, fields] = letterFromOutput(agent, taskId, output);
+    const [, suffix] = stageOf(taskId);
+    if (suffix === "3-gate-pre" && pyGet(output, "gate_pre_status") === "BLOCKED_SIGNATURE_GAP") {
+      normalizeSignatureGapLetter(meta, fields);
+    }
     const errors = letterErrors(meta, fields, pySplitlines(renderLetter(new Map([...meta, ["msg-id", "x"]]), fields)).length - 8);
     return errors.length > 0 ? errors.join("；") : null;
   }
@@ -1604,6 +1692,34 @@ const indexError = (): never => {
 const firstLine = (text: string): string => pySplitlines(text)[0] ?? indexError();
 
 const isDelivery = (kind: string | undefined): boolean => kind === "交付" || kind === "返工完成";
+
+function normalizeSignatureGapLetter(meta: Map<string, string>, fields: PyDict): void {
+  if (!meta.get("type")) meta.set("type", "阻塞");
+  for (const key of FIELDS) {
+    if (!pyStrip(pyStrValue(fields.get(key) ?? ""))) {
+      fields.set(key, key === "摘要" ? "战前门禁上报公开契约面签名缺口（BLOCKED_SIGNATURE_GAP）" : "无");
+    }
+  }
+}
+
+function formatSignatureGapLetterBody(ts: PyDict): string {
+  const gaps = pyGet(ts, "signature_gaps");
+  const lines = ["## 返工的原因：战前门禁核实发现公开契约面签名缺口"];
+  const oneLine = (value: PyValue): string => pyStrValue(value).replace(/\r?\n/gu, " ").trim();
+  if (Array.isArray(gaps)) {
+    for (const gap of gaps) {
+      const dodId = oneLine(pyGet(gap, "dod_id", ""));
+      const aspect = oneLine(pyGet(gap, "missing_aspect", ""));
+      const hint = oneLine(pyGet(gap, "target_path_hint", ""));
+      const detail = oneLine(pyGet(gap, "gap_detail", ""));
+      const quote = oneLine(pyGet(gap, "normative_quote", ""));
+      lines.push(`- ${dodId}（缺失：${aspect}，目标路径：${hint}）：${detail}`);
+      lines.push(`  引用合同原文：${quote}`);
+    }
+  }
+  lines.push("请在 draft/contract-meta.json（surface_policy + public_surface）与 contract.md 里钉死上述公开入口的精确签名后重交；未列入 public_surface 的内部私有辅助函数留给执行端自由设计。");
+  return lines.join(LF);
+}
 
 /** output_problem 交回的：None、文字，或者回合记下的 output_error（任何值，照 Python 当真假用）。 */
 const problemText = (value: PyValue): string | null => (pyTruthy(value) ? pyStrValue(value) : null);

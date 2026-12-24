@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BrokerKernel, type BrokerWorkerTelemetry } from "@themis/broker";
 import type { V2Phase, V2Role, V2RunnerProfileSpec, V2ThinkingLevel, V2WriteRule } from "@themis/contracts/quizs/v2-launch-manifest";
@@ -8,7 +8,8 @@ import { utcCompact, utcNow } from "@themis/base/clock";
 import { jsonlLines } from "@themis/base/jsonl";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyLenValue, pyRepr, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyJsonError, type PyDict, type PyValue, loads } from "@themis/base/pyjson";
-import { purePathName, purePathStr } from "@themis/base/pypath";
+import { firstLinkComponent, purePathName, purePathStr } from "@themis/base/pypath";
+import { pyReplace } from "@themis/base/pyos";
 import { pyLen } from "@themis/base/pyre";
 import { FLAG_IGNORECASE, compilePy } from "@themis/base/pyregex";
 import { redactSecrets } from "@themis/base/secrets";
@@ -46,6 +47,7 @@ import {
   effectiveSpec, quizsBudgetStop, quizsCacheRoot, quizsGatePrepare, quizsLiveFiles, quizsLivePlan,
   resolveQuizsCommand,
 } from "./quizs.ts";
+import { POSITIVE_PATCH_FILE, POSITIVE_PATCH_LIMIT } from "./positive.ts";
 import { schemaErrors } from "./schema.ts";
 
 const BS = String.fromCharCode(92);
@@ -403,6 +405,100 @@ function readOptionalValidatedDraft(readDraft: (rel: string) => string | null, f
   return { present: true, value: parsed };
 }
 
+export interface TmpPatchPromotionResult {
+  readonly promoted: boolean;
+  readonly bytes?: number;
+  readonly reason?: string;
+}
+
+/**
+ * Windows Low IL 沙箱下 gate-pre 的 bash_exec 只能写 tmp/，无法直写 src/positive.patch。
+ * 交差后由受信任内核将本回合 tmp/positive.patch 免转录同步到工作目录根 positive.patch：
+ * 严格校验证实其为 tmpDir 内普通非链接文件且未超上限，目标无符号链接，且不覆盖本回合较新的 fs_write。
+ */
+export function promoteGatePreTmpPatch(
+  tmpDir: string,
+  workspaceDir: string,
+  draftDir: string,
+  options?: { readonly srcPatchWrittenInTurn?: boolean },
+): TmpPatchPromotionResult {
+  const gatePrePath = join(draftDir, "gate-pre.json");
+  if (existsSync(gatePrePath)) {
+    try {
+      const parsed = loads(readFileSync(gatePrePath, "utf8"));
+      if (parsed instanceof Map && parsed.get("gate_pre_status") === "BLOCKED_SIGNATURE_GAP") {
+        return { promoted: false, reason: "blocked_signature_gap" };
+      }
+    } catch {
+      // ignore; readDraftDeliverable / adjudicator handles malformed JSON
+    }
+  }
+  const tmpPatch = join(tmpDir, POSITIVE_PATCH_FILE);
+  if (!existsSync(tmpPatch)) return { promoted: false, reason: "missing" };
+  try {
+    if (firstLinkComponent(tmpDir, POSITIVE_PATCH_FILE) !== null) return { promoted: false, reason: "source_symlink" };
+  } catch {
+    return { promoted: false, reason: "source_path_invalid" };
+  }
+  let srcStat: ReturnType<typeof lstatSync>;
+  try {
+    srcStat = lstatSync(tmpPatch);
+  } catch {
+    return { promoted: false, reason: "source_stat_failed" };
+  }
+  if (srcStat.isSymbolicLink() || !srcStat.isFile()) return { promoted: false, reason: "source_not_regular" };
+  if (srcStat.nlink > 1) return { promoted: false, reason: "source_hardlink" };
+  if (srcStat.size === 0) return { promoted: false, reason: "empty" };
+  if (srcStat.size > POSITIVE_PATCH_LIMIT) return { promoted: false, reason: "oversize" };
+  try {
+    const resolvedSrc = realpathSync(tmpPatch);
+    const expectedSrc = join(realpathSync(tmpDir), POSITIVE_PATCH_FILE);
+    const same = process.platform === "win32"
+      ? resolvedSrc.toLowerCase() === expectedSrc.toLowerCase()
+      : resolvedSrc === expectedSrc;
+    if (!same) return { promoted: false, reason: "source_escaped_tmp" };
+  } catch {
+    return { promoted: false, reason: "source_realpath_failed" };
+  }
+
+  const dstPatch = join(workspaceDir, POSITIVE_PATCH_FILE);
+  try {
+    if (firstLinkComponent(workspaceDir, POSITIVE_PATCH_FILE) !== null) return { promoted: false, reason: "dest_symlink" };
+  } catch {
+    return { promoted: false, reason: "dest_path_invalid" };
+  }
+  if (existsSync(dstPatch)) {
+    let dstStat: ReturnType<typeof lstatSync>;
+    try {
+      dstStat = lstatSync(dstPatch);
+    } catch {
+      return { promoted: false, reason: "dest_stat_failed" };
+    }
+    if (dstStat.isSymbolicLink() || !dstStat.isFile()) return { promoted: false, reason: "dest_not_regular" };
+    if (options?.srcPatchWrittenInTurn === true && dstStat.mtimeMs >= srcStat.mtimeMs) {
+      return { promoted: false, reason: "src_newer" };
+    }
+  }
+
+  const raw = readFileSync(tmpPatch);
+  if (raw.byteLength === 0 || raw.byteLength > POSITIVE_PATCH_LIMIT) {
+    return { promoted: false, reason: "size_changed" };
+  }
+  const staging = join(workspaceDir, `.${POSITIVE_PATCH_FILE}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(staging, raw);
+    pyReplace(staging, dstPatch);
+  } catch {
+    try {
+      rmSync(staging, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+    return { promoted: false, reason: "write_failed" };
+  }
+  return { promoted: true, bytes: raw.byteLength };
+}
+
 export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBodyJson: string | null, workspaceDir: string): PyValue {
   let mail: Record<string, unknown> = {};
   if (outboxBodyJson) {
@@ -513,7 +609,21 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
   } else if (v2Role === "contractor") {
     const contractMd = readDraft("contract.md");
     if (contractMd !== null && contractMd.trim().length > 0) out.set("contract_md", contractMd);
-    const meta = readJsonDictOrNull(join(draftDir, "contract-meta.json")) ?? readJsonDictOrNull(join(draftDir, "contract.json"));
+    const contractMetaRaw = readDraft("contract-meta.json");
+    let meta: PyDict | null = null;
+    if (contractMetaRaw !== null) {
+      if (contractMetaRaw.trim().length === 0) return null;
+      let parsed: PyValue;
+      try {
+        parsed = loads(contractMetaRaw);
+      } catch {
+        return null;
+      }
+      if (!(parsed instanceof Map)) return null;
+      meta = parsed;
+    } else {
+      meta = readJsonDictOrNull(join(draftDir, "contract.json"));
+    }
     if (meta !== null) {
       if (!out.has("contract_md")) {
         const inlineMd = meta.get("contract_md");
@@ -523,6 +633,8 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       }
       const gateCompat = meta.get("gate_compat");
       if (Array.isArray(gateCompat)) out.set("gate_compat", gateCompat);
+      if (meta.has("surface_policy")) out.set("surface_policy", meta.get("surface_policy") as PyValue);
+      if (meta.has("public_surface")) out.set("public_surface", meta.get("public_surface") as PyValue);
       if (downstreamNotes === "无") {
         downstreamNotes = nonEmptyText(meta.get("downstream_notes"), "无");
         letter.set("下游须知", downstreamNotes);
@@ -561,6 +673,11 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       out.set("positive_patch_file", patchFile);
     } else if (existsSync(join(workspaceDir, "positive.patch"))) {
       out.set("positive_patch_file", "positive.patch");
+    }
+    if (meta !== null) {
+      for (const g2Key of ["gate_pre_status", "bound_surface_ids", "signature_gaps"] as const) {
+        if (meta.has(g2Key)) out.set(g2Key, meta.get(g2Key) as PyValue);
+      }
     }
     if (downstreamNotes === "无" && meta !== null) {
       downstreamNotes = nonEmptyText(meta.get("downstream_notes"), "无");
@@ -954,6 +1071,35 @@ export class TurnRunner {
             }
             if (outcome.finalized) {
               const outboxRow = kernel.controlDb.getTerminalOutboxMessage(outcome.attemptId);
+              if (mapped.v2Role === "gate-pre") {
+                let isDeliveryMail = true;
+                if (outboxRow?.body_json) {
+                  try {
+                    const m = JSON.parse(outboxRow.body_json) as Record<string, unknown>;
+                    const k = String(m["kind"] ?? "DELIVERED");
+                    isDeliveryMail = k === "DELIVERED" || k === "REWORK_DONE" || k === "DELIVERY";
+                  } catch {
+                    isDeliveryMail = true;
+                  }
+                }
+                if (isDeliveryMail) {
+                  const srcPatchWrittenInTurn = toolRows.some((row) => {
+                    if (row.status !== "SUCCEEDED" || (row.tool_name !== "fs_write" && row.tool_name !== "fs_patch") || !row.result_json) {
+                      return false;
+                    }
+                    try {
+                      const parsed = JSON.parse(row.result_json) as { data?: { path?: unknown } };
+                      return parsed?.data?.path === `src/${POSITIVE_PATCH_FILE}`;
+                    } catch {
+                      return false;
+                    }
+                  });
+                  const promo = promoteGatePreTmpPatch(tmpDir, where, draftDir, { srcPatchWrittenInTurn });
+                  if (promo.promoted) {
+                    notes.push(`已将 tmp/${POSITIVE_PATCH_FILE}（${promo.bytes} 字节）免转录同步到工作目录根 ${POSITIVE_PATCH_FILE}`);
+                  }
+                }
+              }
               deliveredPayload = readDraftDeliverable(mapped.v2Role, draftDir, outboxRow?.body_json ?? null, where);
               if (mapped.v2Role === "auditor" && deliveredPayload === null) {
                 let isDeliveryMail = true;

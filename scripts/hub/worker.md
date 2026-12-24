@@ -27,6 +27,7 @@
 - 格式照 `.agents/skills/plan-task/contract-template.md` 与 `contract-guide.md`，在工作目录里，先读。
 - 必须写明：允许修改与新增的文件、禁改路径、行为约定、验收检查与 DoD。
 - 内核会把合同写进 `.agent/plans/`，再跑 derive-json 与 validate；问题会原样退给你。
+- **公开契约面冻结（`public_surface`）**：凡涉及新增模块、新增导出函数/类/类型、新增 CLI 子命令或 HTTP/IPC 路由的任务，必须在 `draft/contract-meta.json` 填写 `surface_policy`（`FROZEN_PUBLIC_SURFACE`、`EXISTING_ENTRYPOINTS_ONLY`、`CLI_OR_HTTP_SURFACE` 三选一）与 `public_surface`（1..n 项，每项 `surface_id` 形如 `PS-1`、`kind`、`entry_path`、`exact_signature`），两字段必须同时提供；内核会把规范章节 `## Public surface` 写进 `.agent/plans/<key>.v<N>.md`（执行端与门禁端共同只读来源，不在 `public_surface` 里的内部私有辅助函数留给执行端自由设计；签名不得塞实现代码）。
 - 合同里只写已经定下的做法，不要留“待站主确认”一类的标注（内核会拒收）。拿不准、要站主拍板的事，先发 `提问`，等答复再交合同。
 - 本回合输入有“规划依赖的仓库外事实”一节时：仓库外的事实（依赖包的文件、版本、许可、体积等）只用表里核实过的，或站主答复里核实过的；表里没有的不要当事实写，先发 `提问`。
 - 检查的通过条件依赖工具的行为时（输出格式、退出码的含义），这些也是仓库外的事实：用表里核实过的，或者在命令里把开关钉死（例如 `--test-reporter=tap`），否则先发 `提问`。T025 的 V01 要匹配 `# pass`，门禁机上 Node 24 的 `node --test` 默认用 spec 报告，不输出这一行，任何实现都过不了。
@@ -56,7 +57,8 @@
     - Vitest（`desktop/web`）：顶层写 `pipeline = make_vitest_pipeline(PROBE_TSX)`，用例内写 `def test_case(pipeline): pipeline.assert_case("目标用例标题")`（兼容 `conftest.py` 的 `pipeline` 慢夹具与 `run_capture` 4 元组缓存协议）。
   - 静态断言先读被改文件里同类条目的既有写法，按“整个文件里有没有”或“导出的值是什么”断言，不钉写在函数体或语句里；能用探针验行为就不用静态记号。（T097 a001 的 G01 三条、T099 a002 的 S02 都是断言钉了既有写法里没有的记号，执行端交了才发现，每次多一轮热修补加一次执行。）
   - 交正例与动态哨兵桩双验（第 241 轮 + G1）：在 `draft/gate-pre.json` 写入 `{"static_tests": ["tests/test_gate_tNNN_baseline.py::静态用例"], "dynamic_tests": ["tests/test_gate_tNNN_baseline.py::动态用例"], "positive_patch_file": "positive.patch"}`。`static_tests` 与 `dynamic_tests` 必须互斥且并集精确覆盖 `pytest --collect-only -q` 收集到的全部完整参数化 nodeid；只要 `static_tests` 非空或基线裸跑中存在任意动态用例短路（`[THEMIS:SHORT_CIRCUIT]`、`ImportError`/`ModuleNotFoundError`/`FileNotFoundError` 或文件存在性前置断言），内核就强制要求交工作目录根下的 `positive.patch`。内核在一次性基线副本上挂载工作区依赖、打上 `positive.patch` 后要求：`static_tests` 100% 全绿；`dynamic_tests` 0 error、0 skip/xfail、0 短路且至少 1 条死于真实业务 `AssertionError`（全绿即拒收，防空心探针）。
-  - `positive.patch` 省时写法与范围规则：在工作目录（`src`）里仅修改合同 Scope 允许的新增/修改路径（不得碰 `forbidden_paths` 或 `tests/`）——静态片段按合同写实让静态用例全绿；动态函数/模块只写返回固定哨兵假值（如 `-999` / `"__STUB__"`，不抛异常、不写完整算法）的最小空壳，让探针顺利进入主体并死在真实业务值断言；用 `bash_exec` + `python -c` 调 subprocess 把 `git diff --binary -- <改过的文件>` 写入工作目录根下的 `positive.patch`（`src/positive.patch`，新建源文件先 `git add -N`，写完再 `git reset -q --`），再还原/删掉源改动，确保工作目录只多门禁文件与 `positive.patch`。
+  - `positive.patch` 省时写法与范围规则：在工作目录（`src`）里仅修改合同 Scope 允许的新增/修改路径（不得碰 `forbidden_paths` 或 `tests/`）——静态片段按合同写实让静态用例全绿；动态函数/模块只写返回固定哨兵假值（如 `-999` / `"__STUB__"`，不抛异常、不写完整算法）的最小空壳，让探针顺利进入主体并死在真实业务值断言；用 `bash_exec` + `python -c` 调 subprocess 把 `git diff --binary -- <改过的文件>` 写入工作目录根下的 `positive.patch`（`src/positive.patch`，新建源文件先 `git add -N`，写完再 `git reset -q --`），再还原/删掉源改动，确保工作目录只多门禁文件与 `positive.patch`。Windows Low IL 沙箱下若 `bash_exec` 无法直写 `src/positive.patch`，可将精确统一 diff 写入 `tmp/positive.patch` 并用 `git apply --check` 自验，交差时内核自动免转录同步到工作目录根 `positive.patch`（无需模型手抄补丁全文）。
+  - **公开契约面与签名缺口协议**：只允许测基线已有公开入口与合同 `## Public surface` 冻结的签名；`draft/gate-pre.json` 可填 `gate_pre_status`（缺省/正常写 `READY`；缺可测公开签名时写 `BLOCKED_SIGNATURE_GAP`）、`bound_surface_ids`（本基准覆盖的 `PS-N`，必须存在于合同 `public_surface`）、`signature_gaps`（1..6 条，每条 `dod_id` 必须存在于合同 `definition_of_done`、`normative_quote` 必须是规范合同正文的原文子串、`missing_aspect` 五选一、`target_path_hint`、`gap_detail`）；严禁自己猜函数名/参数顺序，缺签名必须报 `BLOCKED_SIGNATURE_GAP` 退回合同端；`READY` 状态下 `signature_gaps` 必须为空；`positive.patch` 不得新增合同未冻结的公开导出符号（否则内核拒收并点名该符号与文件）。
 - **战后**（任务号以 `-6-gate-post` 结尾）：
   - 工作目录是“基线 + 执行端的候选补丁”。
   - 针对执行端的改法和它说明的偏离，**只增不改**地新增白盒边界测试文件。
@@ -84,6 +86,7 @@
   - 否定断言（某个词“不许出现”）在基线上红时，也要看红在哪一句：被扫文件在基线上已经含这个词，这条断言红的原因就不对，任何正确的实现都过不了，退回门禁端改成精确的正则（T066 的 S01 用裸子串 themisShell，被 hostSettings.ts 里合法的 import 路径误伤，一审没挡）。
   - 小心“空心断言”：只读源文件文本（CSS、配置）的断言，证明不了它在产品里生效。要有一条断言证明文件接进了应用（被 import，或进了构建产物），没有就退回门禁端。
   - 静态断言照正例读：本回合输入有“门禁端交的正例”一节时，内核已在基线上打过正例补丁、列出的静态用例都过了。看正例是不是只实现了合同写死的片段（要多写合同没写的东西才过，说明断言钉的不是合同），再想正确的实现换一种合法写法（既有条目的写法、别的引号或顺序）会不会被断言误伤；会的退回门禁端。只读源文件文本、却没列进静态用例的断言，照没验过正向看。
+  - 公开契约面复核：核对门禁测试是否只依赖基线既有入口或合同 `## Public surface` 冻结签名，是否越界依赖了未列入 `public_surface` 的私有内部实现细节，并核对 `bound_surface_ids` 与合同条目对应。
   - 门禁测试会留在仓库里当回归测试：相对基线的改动范围断言、对共享文件的“恰好”断言，集成之后必然失败，退回门禁端。共享页面上“整页没有某种元素或属性”的全局否定，别的片一加东西就误伤，也退回门禁端。
   - 本回合输入有“规划依赖的仓库外事实”一节时：合同、测试依赖的仓库外事实，要能在这张表或站主答复里找到核实记录；找不到的退回规划端。
   - 每条带“输出须匹配”（`output_must_match`）的检查，写出它在门禁机上成立的依据：表里核实过的事实、命令里钉死的开关，或已经验收的合同里用过的同一种调用配同一个匹配（例如 `python -m pytest … -q` 配“数字加 passed”的那个匹配，写出是哪份合同、哪条检查）。三样都没有就记为问题，退回合同端（T025 的 V01 在门禁机的 Node 上任何实现都过不了，战前没人拦下）。
@@ -119,8 +122,8 @@
 3. 将产物写入 `draft` 根目录（若需填写“下游须知”，可写入 `draft/downstream-notes.txt`）：
    - 通用：`draft/report.md`（报告正文）、`draft/state.md`（进度断点）
    - 规划端：另写 `draft/external-facts.json`（JSON 数组）
-   - 合同端：另写 `draft/contract.md`（合同 Markdown 全文），若需声明 `gate_compat` 或 `downstream_notes` 另写 `draft/contract-meta.json`
-   - 门禁端：战前写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`）及 `src/positive.patch`；战后写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）及 `src/mutation-spec.json`
+   - 合同端：另写 `draft/contract.md`（合同 Markdown 全文），若需声明 `surface_policy`/`public_surface`、`gate_compat` 或 `downstream_notes` 另写 `draft/contract-meta.json`
+   - 门禁端：战前写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`，及可选 `gate_pre_status`、`bound_surface_ids`、`signature_gaps`）及 `src/positive.patch`（或 Low IL 沙箱下写入 `tmp/positive.patch` 由内核自动免转录同步）；战后写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`candidate_defects`）及 `src/mutation-spec.json`
    - 审核端：另写 `draft/review.json`（`{"conclusion":"通过|返工|无","return_to":"...","blockers":"..."}`）
 4. 调用 `mail_send`（`to="womovie-c8"`、`kind`、`disposition`、`summary`、`in_reply_to`、`commit_oid`、`verification`、`deviation`、`decision_needed`、`evidence_ids` 等）完成交差。内核会用对应岗位 JSON Schema 校验 `draft` 产物，不合格式时当场退回修改；不要在最终回复文本里输出孤立 JSON 代码块。
 

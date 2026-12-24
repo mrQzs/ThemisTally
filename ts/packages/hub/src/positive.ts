@@ -20,6 +20,7 @@ import { git } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { mountReadonlyNodeModules } from "./positive-mounts.ts";
 import { kernelPytest, kernelPytestEnv } from "./runpd.ts";
+import { checkStubPatchInventedExports } from "./surface.ts";
 import { gateFile, relativeTo as relative } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
@@ -798,8 +799,12 @@ export async function positiveCheck(hub: Hub, ts: PyDict, workspace: string, out
   if (dynamicTests.length) record.set("dynamic_tests", dynamicTests);
   const hasPatch = named === POSITIVE_PATCH_FILE;
   if (tests.length || hasPatch) {
-    const scopeErrs = patchScopeProblems(hub, ts, purePathStr(workspace, POSITIVE_PATCH_FILE));
+    const patchPath = purePathStr(workspace, POSITIVE_PATCH_FILE);
+    const scopeErrs = patchScopeProblems(hub, ts, patchPath);
     if (scopeErrs.length) return [scopeErrs, null];
+    const patchText = isFile(patchPath) ? pyDecodeUtf8Replace(readFileSync(patchPath)) : "";
+    const inventedErrs = checkStubPatchInventedExports(hub, ts, patchText);
+    if (inventedErrs.length) return [inventedErrs, null];
     const problems = await positiveRun(hub, ts, workspace, expected, tests, record, deps, dynamicTests);
     if (problems.length) return [problems, null];
   }

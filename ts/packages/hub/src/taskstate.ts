@@ -1,7 +1,7 @@
 // 主任务状态与内核校验（迁移第 ⑤a 片，kit_hub.py 923–1306 行，加 stage_status_table 与 upstream_notes）：守卫、
 // “内核此刻允许的下一步”、例行流转的推导与任务书。都是纯函数：状态是 json.loads 读出的 PyDict，取值照 Python 的
 // [] 与 .get，比较照 ==，截断按码点。拒收原因的文字逐字进信与账本，影子运行逐字对照。
-import { PyCrash, pyGet, pyItem, pyJoin, pyLenValue, pyPercentD, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
+import { PyCrash, pyGet, pyIntOf, pyItem, pyJoin, pyLenValue, pyPercentD, pyRepr, pyStrValue, pyTruthy, pyTypeName } from "@themis/base/pyfmt";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { purePathIsAbsolute, purePathRelativePosix, purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints, codePoints, pyLower, pyStrip } from "@themis/base/pyre";
@@ -116,11 +116,21 @@ export function invalidateAfter(ts: PyDict, suffix: string): void {
     popKey(reworks, name);
   }
   if (later.includes("3-gate-pre")) ts.set("oracle", dict());
-  if (later.includes("3j-jev")) popKey(pyItem(ts, "jev"), "3j-jev");
-  if (later.includes("4-audit-pre")) ts.set("audit_pre", dict(["fails", pyGet(pyItem(ts, "audit_pre"), "fails", 0n)]));
-  if (later.includes("5-exec")) ts.set("exec", dict());
+  if (suffix === "1-plan") {
+    ts.delete("signature_gaps");
+    ts.delete("auto_signature_rewinds");
+  }
+  if (later.includes("3j-jev") && ts.has("jev")) popKey(pyItem(ts, "jev"), "3j-jev");
+  if (later.includes("4-audit-pre")) {
+    if (!ts.has("audit_pre")) ts.set("audit_pre", dict());
+    ts.set("audit_pre", dict(["fails", pyGet(pyItem(ts, "audit_pre"), "fails", 0n)]));
+  }
+  if (later.includes("5-exec")) {
+    ts.set("exec", dict());
+    ts.delete("tombstone_reset");
+  }
   if (later.includes("6-gate-post")) ts.set("gate_post", dict());
-  if (later.includes("6j-jev")) popKey(pyItem(ts, "jev"), "6j-jev");
+  if (later.includes("6j-jev") && ts.has("jev")) popKey(pyItem(ts, "jev"), "6j-jev");
   if (later.includes("7-audit-post")) ts.set("audit_post", dict());
 }
 
@@ -213,6 +223,7 @@ function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?:
   if (options?.repoBounce === true && pyEq(status, "paused") && (pyEq(pyGet(stage, "last_letter"), "提问") || pyEq(pyGet(stage, "last_letter"), "阻塞"))) {
     return null;
   }
+  if (suffix === "2-contract" && pyTruthy(pyGet(ts, "signature_gaps"))) return null;
   const execution = orDict(pyGet(ts, "exec"));
   // T105: 裁决放行时立即返回，跳过后续所有检查
   if (suffix === "5-exec" && pyTruthy(pyGet(execution, "gate_claim"))) {
@@ -401,6 +412,16 @@ export function routineMoves(texts: readonly string[], ts?: PyDict): [PyDict[], 
       continue;
     }
     if (sender === "jev-judge") continue;
+    if (sender === "gate-sonnet" && suffix === "3-gate-pre" && (kind === "阻塞" || kind === "交付" || kind === "返工完成") && ts !== undefined && pyTruthy(pyGet(ts, "signature_gaps"))) {
+      const count = pyIntOf(pyGet(ts, "auto_signature_rewinds", 0n));
+      if (count < 1n) {
+        const autoMove = move("返工", "2-contract");
+        autoMove.set("signature_gap_auto", true);
+        moves.push(autoMove);
+        continue;
+      }
+      return [[], "战前门禁在同一版规划下第 2 次上报合同签名缺口，交协调人分诊（防 2-contract ↔ 3-gate-pre 乒乓循环）"];
+    }
     if (!WORKERS.includes(sender) || !(kind === "交付" || kind === "返工完成") || suffix === null) return [[], `${sender} 的“${kind}”要协调人看`];
     const decision = pyStrip(fields.get("需协调人决定") || "无");
     if (decision !== "无" && decision !== "无。") return [[], `${sender} 的信里有需协调人决定的事`];
@@ -518,17 +539,18 @@ export function renderRoutineBrief(repo: string, ts: PyDict, move: PyDict): stri
   const suffix = str(pyItem(move, "suffix"));
   const kind = str(pyItem(move, "type"));
   const tasks = ".agent/mailbox/tasks";
-  const execution = pyItem(ts, "exec");
+  const execution = orDict(pyGet(ts, "exec"));
   const runDir = pyGet(execution, "run_dir");
   const run = pyTruthy(runDir) && typeof runDir === "string" && purePathIsAbsolute(runDir) ? relativeTo(runDir, repo) : runDir;
   const runText = pyTruthy(run) ? str(run) : null;
-  const jev = pyItem(ts, "jev");
-  const contract = pyItem(ts, "contract");
+  const jev = orDict(pyGet(ts, "jev"));
+  const contract = orDict(pyGet(ts, "contract"));
+  const oracle = orDict(pyGet(ts, "oracle"));
   const sources: Record<string, string[]> = {
     站主的任务书: [`${tasks}/${task}/brief.md`],
     规划报告: tierOf(ts) === "L1" ? [] : [`${tasks}/${task}-1-plan/report.md`],
     合同: pyTruthy(pyGet(contract, "md")) ? [str(pyItem(contract, "md"))] : [],
-    基准测试: listOf(orList(pyGet(pyItem(ts, "oracle"), "files"))).map(str),
+    基准测试: listOf(orList(pyGet(oracle, "files"))).map(str),
     战前门禁的报告: [`${tasks}/${task}-3-gate-pre/report.md`],
     "合同概述的 JEV 判断": contains(jev, "3j-jev") ? [`${tasks}/${task}-3j-jev/report.md`] : [],
     候选补丁: runText !== null ? [`${runText}/candidate.patch`] : [],
@@ -558,7 +580,20 @@ export function renderRoutineBrief(repo: string, ts: PyDict, move: PyDict): stri
   }
   const stage = stageAt(ts, suffix);
   const problems = pyGet(stage, "problems");
-  if (kind === "返工" && pyTruthy(problems)) {
+  const sigGaps = pyGet(ts, "signature_gaps");
+  if (suffix === "2-contract" && kind === "返工" && pyTruthy(sigGaps)) {
+    lines.push("", "## 返工的原因：战前门禁核实发现公开契约面签名缺口", "");
+    for (const gap of listOf(sigGaps)) {
+      const dodId = str(pyGet(gap, "dod_id", ""));
+      const missingAspect = str(pyGet(gap, "missing_aspect", ""));
+      const targetHint = str(pyGet(gap, "target_path_hint", ""));
+      const gapDetail = str(pyGet(gap, "gap_detail", ""));
+      const quote = str(pyGet(gap, "normative_quote", ""));
+      lines.push(`- ${dodId}（缺失：${missingAspect}，目标路径：${targetHint}）：${gapDetail}`);
+      lines.push(`  引用合同原文：${quote}`);
+    }
+    lines.push("", "请在 draft/contract-meta.json（surface_policy + public_surface）与 contract.md 里钉死上述公开入口的精确签名后重交；未列入 public_surface 的内部私有辅助函数留给执行端自由设计。");
+  } else if (kind === "返工" && pyTruthy(problems)) {
     lines.push("", "## 返工的原因：内核核验没过（原话）", "", ...listOf(problems).map((problem) => `- ${str(problem)}`));
     if (pyTruthy(pyGet(stage, "redelivered"))) {
       lines.push("", "上一个会话已经在同一会话里照这些原话当场重交过一次，还是没过：这一回合换个思路，改不了、要协调人或站主定的，交“阻塞”信说明原因。");

@@ -1103,16 +1103,34 @@ export class BrokerAdjudicator {
       };
     }
 
+    let toolKeepalive: ReturnType<typeof setInterval> | null = null;
+    const stopToolKeepalive = (): void => {
+      if (toolKeepalive !== null) {
+        clearInterval(toolKeepalive);
+        toolKeepalive = null;
+      }
+    };
     const renewToolLease = (): void => {
-      if (ctx.abortController.signal.aborted || this.#abortedAttempts.has(attempt.attempt_id)) return;
+      if (ctx.abortController.signal.aborted || this.#abortedAttempts.has(attempt.attempt_id) || !this.#controlDb.db.open) {
+        stopToolKeepalive();
+        return;
+      }
       const nowMono = Math.floor(performance.now());
       const nextLease = Math.floor(Math.min(nowMono + V2_LEASE_TTL_MS, ctx.turnDeadlineMonoMs));
-      this.#controlDb.db
-        .prepare(`UPDATE attempts SET lease_deadline_mono_ms = ? WHERE attempt_id = ? AND status = 'RUNNING'`)
-        .run(nextLease, attempt.attempt_id);
+      try {
+        this.#controlDb.db
+          .prepare(`UPDATE attempts SET lease_deadline_mono_ms = ? WHERE attempt_id = ? AND status = 'RUNNING'`)
+          .run(nextLease, attempt.attempt_id);
+      } catch (err) {
+        if (!this.#controlDb.db.open || (err instanceof Error && /closed database/i.test(err.message))) {
+          stopToolKeepalive();
+          return;
+        }
+        throw err;
+      }
     };
     renewToolLease();
-    const toolKeepalive = setInterval(renewToolLease, Math.max(1000, Math.floor(V2_LEASE_TTL_MS / 3)));
+    toolKeepalive = setInterval(renewToolLease, Math.max(1000, Math.floor(V2_LEASE_TTL_MS / 3)));
     toolKeepalive.unref?.();
 
     let envelope!: V2ToolResultEnvelope;
@@ -1164,7 +1182,7 @@ export class BrokerAdjudicator {
           break;
       }
     } finally {
-      clearInterval(toolKeepalive);
+      stopToolKeepalive();
     }
 
     // Persist tool_calls row for non-bash, non-mail tools
@@ -4288,13 +4306,48 @@ export class BrokerAdjudicator {
             } else if (ctx.manifest.role === 'contractor') {
               const contractMd = readDraft('contract.md');
               if (contractMd !== null) extra['contract_md'] = contractMd;
+              const contractMetaRaw = readDraft('contract-meta.json');
+              if (contractMetaRaw !== null) {
+                if (contractMetaRaw.trim().length === 0) return 'draft/contract-meta.json is empty';
+                let parsedContractMeta: unknown;
+                try {
+                  parsedContractMeta = parseJson(contractMetaRaw);
+                } catch {
+                  return 'draft/contract-meta.json is not valid JSON';
+                }
+                if (parsedContractMeta === null || typeof parsedContractMeta !== 'object' || Array.isArray(parsedContractMeta)) {
+                  return 'draft/contract-meta.json must be a JSON object';
+                }
+                const metaObj = parsedContractMeta as Record<string, unknown>;
+                const allowedContractMetaKeys = new Set([
+                  'contract_md',
+                  'contract_md_file',
+                  'gate_compat',
+                  'downstream_notes',
+                  'surface_policy',
+                  'public_surface',
+                ]);
+                for (const key of Object.keys(metaObj)) {
+                  if (!allowedContractMetaKeys.has(key)) {
+                    return `draft/contract-meta.json: unexpected property "${key}"`;
+                  }
+                }
+                if ('downstream_notes' in metaObj && typeof metaObj['downstream_notes'] !== 'string') {
+                  return 'draft/contract-meta.json: /downstream_notes must be string';
+                }
+                for (const key of ['contract_md', 'contract_md_file', 'gate_compat', 'surface_policy', 'public_surface'] as const) {
+                  if (key in metaObj) {
+                    extra[key] = metaObj[key];
+                  }
+                }
+              }
             } else if (ctx.manifest.role === 'auditor') {
               const reviewObj = auditorReviewObj!;
               letter['结论'] = reviewObj['conclusion'];
               letter['退回'] = typeof reviewObj['return_to'] === 'string' && reviewObj['return_to'].trim().length > 0 ? reviewObj['return_to'].trim() : '无';
               letter['阻塞项'] = typeof reviewObj['blockers'] === 'string' && reviewObj['blockers'].trim().length > 0 ? reviewObj['blockers'].trim() : '无';
             } else if (ctx.manifest.role === 'gate-pre') {
-              // T109 B5: gate-pre 角色从 draft/gate-pre.json 提取 static_tests/dynamic_tests/positive_patch_file 并当场过角色 schema
+              // T109 B5 + T110 G2: gate-pre 角色从 draft/gate-pre.json 提取字段并当场过角色 schema
               const gatePreRaw = readDraft('gate-pre.json');
               if (gatePreRaw !== null) {
                 if (gatePreRaw.trim().length === 0) return 'draft/gate-pre.json is empty';
@@ -4308,7 +4361,15 @@ export class BrokerAdjudicator {
                   return 'draft/gate-pre.json must be a JSON object';
                 }
                 const gatePreObj = parsedGatePre as Record<string, unknown>;
-                const allowedMetaKeys = new Set(['static_tests', 'dynamic_tests', 'positive_patch_file', 'downstream_notes']);
+                const allowedMetaKeys = new Set([
+                  'static_tests',
+                  'dynamic_tests',
+                  'positive_patch_file',
+                  'downstream_notes',
+                  'gate_pre_status',
+                  'bound_surface_ids',
+                  'signature_gaps',
+                ]);
                 for (const key of Object.keys(gatePreObj)) {
                   if (!allowedMetaKeys.has(key)) {
                     return `draft/gate-pre.json: unexpected property "${key}"`;
@@ -4317,14 +4378,17 @@ export class BrokerAdjudicator {
                 if ('downstream_notes' in gatePreObj && typeof gatePreObj['downstream_notes'] !== 'string') {
                   return 'draft/gate-pre.json: /downstream_notes must be string';
                 }
-                if ('static_tests' in gatePreObj) {
-                  extra['static_tests'] = gatePreObj['static_tests'];
-                }
-                if ('dynamic_tests' in gatePreObj) {
-                  extra['dynamic_tests'] = gatePreObj['dynamic_tests'];
-                }
-                if ('positive_patch_file' in gatePreObj) {
-                  extra['positive_patch_file'] = gatePreObj['positive_patch_file'];
+                for (const key of [
+                  'static_tests',
+                  'dynamic_tests',
+                  'positive_patch_file',
+                  'gate_pre_status',
+                  'bound_surface_ids',
+                  'signature_gaps',
+                ] as const) {
+                  if (key in gatePreObj) {
+                    extra[key] = gatePreObj[key];
+                  }
                 }
               }
             }
@@ -4337,9 +4401,29 @@ export class BrokerAdjudicator {
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
             if (err !== null) {
               if (
+                ctx.manifest.role === 'contractor'
+                && readDraft('contract-meta.json') !== null
+                && (
+                  err.includes('/contract_md')
+                  || err.includes('/contract_md_file')
+                  || err.includes('/gate_compat')
+                  || err.includes('/surface_policy')
+                  || err.includes('/public_surface')
+                )
+              ) {
+                return `draft/contract-meta.json: ${err}`;
+              }
+              if (
                 ctx.manifest.role === 'gate-pre'
                 && readDraft('gate-pre.json') !== null
-                && (err.includes('/static_tests') || err.includes('/dynamic_tests') || err.includes('/positive_patch_file'))
+                && (
+                  err.includes('/static_tests')
+                  || err.includes('/dynamic_tests')
+                  || err.includes('/positive_patch_file')
+                  || err.includes('/gate_pre_status')
+                  || err.includes('/bound_surface_ids')
+                  || err.includes('/signature_gaps')
+                )
               ) {
                 return `draft/gate-pre.json: ${err}`;
               }
