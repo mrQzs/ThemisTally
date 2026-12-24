@@ -59,9 +59,9 @@ const ASSERTION_EXC_PREFIX_RE = /^(?:[\w.]+\.)?AssertionError(?:\b|:|$)/u;
 const USAGE_EXC_PREFIX_RE = /^(?:[\w.]+\.)?GateProbeUsageError(?:\b|:|$)/u;
 const SHORT_CIRCUIT_EXC_PREFIX_RE = /^(?:[\w.]+\.)?GateProbeShortCircuitError(?:\b|:|$)/u;
 const NON_ASSERT_EXC_PREFIX_RE = new RegExp(`^(?:[\\w.]+\\.)?(?:${NON_ASSERT_EXC_NAMES.join("|")})(?:\\b|:|$)`, "u");
-const FILE_EXISTENCE_ASSERT_RE = /(?:不存在|is_file\s*\(\s*\)|exists\s*\(\s*\)|not found)/iu;
+const FILE_EXISTENCE_ASSERT_RE = /(?:不存在|is_file\s*\(\s*\)|exists\s*\(\s*\)|_path_(?:exists|isfile|isdir)\b|os\.path\.(?:exists|isfile|isdir)\s*\(|\.(?:exists|is_file|isfile|is_dir|isdir)\s*\(|not found)/iu;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
-const SYMLINK_MODE_RE = /^(?:(?:new file mode|new mode)\s+120000\b|index\s+[0-9a-f]+\.\.[0-9a-f]+\s+120000\b)/u;
+const SYMLINK_MODE_RE = /^(?:(?:new file mode|new mode|old mode|deleted file mode)\s+(?:120000|160000)\b|index\s+[0-9a-fA-F]+\.\.[0-9a-fA-F]+\s+(?:120000|160000)\b)/u;
 const BINARY_PATCH_DATA_RE = /^(?:(?:literal|delta)\s+\d+|[A-Za-z][0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]*)$/u;
 
 function hasBehavioralEnvelope(text: string): boolean {
@@ -666,28 +666,50 @@ export function parsePatchPaths(patchText: string): { readonly paths: string[]; 
   return { paths: [...paths].sort(cmpCodePoints), error: null };
 }
 
-/** 补丁范围预探路：核对 positive.patch 修改/新增的每条路径都在当前合同 Scope 允许范围内且不碰 forbidden_paths 或 tests/。 */
+/** 补丁范围预探路：核对 positive.patch 修改/新增的每条路径都在当前合同 Scope 允许范围内且不碰 forbidden_paths、node_modules 或 tests/。 */
 export function patchScopeProblems(hub: Hub, ts: PyDict, patchPath: string): string[] {
   if (!isFile(patchPath)) return [`找不到补丁文件：${POSITIVE_PATCH_FILE}`];
   const parsed = parsePatchPaths(pyDecodeUtf8Replace(readFileSync(patchPath)));
   if (parsed.error !== null) return [parsed.error];
+  const hardViolations: string[] = [];
+  for (const rel of parsed.paths) {
+    const lower = rel.toLowerCase();
+    const segments = lower.split("/");
+    if (lower === "tests" || lower.startsWith("tests/")) {
+      hardViolations.push(`${rel}（命中 tests/ 禁区）`);
+      continue;
+    }
+    if (segments.includes("node_modules")) {
+      hardViolations.push(`${rel}（命中 node_modules 禁区）`);
+      continue;
+    }
+    if (segments.includes(".git")) {
+      hardViolations.push(`${rel}（命中 .git 禁区）`);
+    }
+  }
   const [, jsonPath] = contractPaths(hub, ts);
-  if (!isFile(jsonPath)) return [];
+  if (!isFile(jsonPath)) {
+    return hardViolations.length
+      ? [`positive.patch 触碰了禁止修改的路径：${hardViolations.join("、")}`]
+      : [];
+  }
   const contractJson = loads(readText(jsonPath) || "{}");
   const scope = pyGet(contractJson, "scope");
-  if (!(scope instanceof Map)) return [];
+  if (!(scope instanceof Map)) {
+    return hardViolations.length
+      ? [`positive.patch 触碰了禁止修改的路径：${hardViolations.join("、")}`]
+      : [];
+  }
   const allowedMod = pyIter(pyGet(scope, "allowed_modified_files") ?? []).map(pyStrValue);
   const allowedNew = pyIter(pyGet(scope, "allowed_new_files") ?? []).map(pyStrValue);
   const forbidden = pyIter(pyGet(scope, "forbidden_paths") ?? []).map(pyStrValue);
   const allowedUnion = [...allowedMod, ...allowedNew];
   const allowedCompiled = compilePatterns(allowedUnion, true);
   const forbiddenCompiled = compilePatterns(forbidden, true);
-  const violations: string[] = [];
+  const violations: string[] = [...hardViolations];
+  const hardSet = new Set(hardViolations.map((msg) => msg.slice(0, msg.indexOf("（"))));
   for (const rel of parsed.paths) {
-    if (rel === "tests" || rel.startsWith("tests/")) {
-      violations.push(`${rel}（命中 tests/ 禁区）`);
-      continue;
-    }
+    if (hardSet.has(rel)) continue;
     if (forbiddenCompiled.length > 0 && matches(forbiddenCompiled, rel)) {
       violations.push(`${rel}（命中合同 forbidden_paths）`);
       continue;
@@ -775,7 +797,7 @@ export async function positiveCheck(hub: Hub, ts: PyDict, workspace: string, out
   const record: PyDict = new Map<string, PyValue>([["tests", tests]]);
   if (dynamicTests.length) record.set("dynamic_tests", dynamicTests);
   const hasPatch = named === POSITIVE_PATCH_FILE;
-  if (tests.length || (hasPatch && dynamicTests.length)) {
+  if (tests.length || hasPatch) {
     const scopeErrs = patchScopeProblems(hub, ts, purePathStr(workspace, POSITIVE_PATCH_FILE));
     if (scopeErrs.length) return [scopeErrs, null];
     const problems = await positiveRun(hub, ts, workspace, expected, tests, record, deps, dynamicTests);
@@ -786,14 +808,22 @@ export async function positiveCheck(hub: Hub, ts: PyDict, workspace: string, out
   return [[], record];
 }
 
-/** kit_hub.scratch_worktree 的这一处用法（accept.ts 引不了 runexec.ts）：基线上的临时 worktree，先挂载依赖、finally 零穿透摘除后再删 worktree。 */
-async function withScratch<T>(hub: Hub, commit: string, deps: PositiveDeps, fn: (path: string) => Promise<T>): Promise<T> {
+/** kit_hub.scratch_worktree 的这一处用法（accept.ts 引不了 runexec.ts）：基线上的临时 worktree，先执行准备动作再挂载依赖，finally 零穿透摘除后再删 worktree。 */
+async function withScratch<T>(
+  hub: Hub,
+  commit: string,
+  deps: PositiveDeps,
+  prepare: (path: string) => T | null,
+  fn: (path: string) => Promise<T>,
+): Promise<T> {
   const prefix = `${codePoints(purePathName(hub.repo)).slice(0, 16).join("")}-hub-positive-`;
   const path = purePathStr(await deps.mkdtemp(prefix, purePathStr(await deps.worktreeRoot(hub.repo))));
   rmdirSync(path);
   await addWorktree(hub, path, commit);
   let detachFailed = false;
   try {
+    const early = prepare(path);
+    if (early !== null) return early;
     let mounts: ReturnType<typeof mountReadonlyNodeModules>;
     try {
       mounts = mountReadonlyNodeModules(hub.repo, path);
@@ -898,58 +928,66 @@ export async function positiveRun(hub: Hub, ts: PyDict, workspace: string, expec
     record.set("dynamic_tests", [...dynamicNodes]);
     record.set("dynamic_log", relative(dynamicLogPath, hub.repo));
   }
-  return withScratch(hub, pyStrValue(pyItem(ts, "base_head")), deps, async (scratch) => {
-    const applied = spawnSync("git", ["apply", "--whitespace=nowarn", patch], { cwd: scratch, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    if (applied.status !== 0) {
-      const out = pyDecodeUtf8Replace(Buffer.concat([applied.stdout, applied.stderr]));
-      return [`正例补丁打不上基线（git apply 退出码 ${applied.status ?? -1}）：${LF}${positiveScrub(tail(out, 10n), scratch)}`];
-    }
-    const target = purePathStr(scratch, expected);
-    mkdirSync(purePathParent(target), { recursive: true });
-    copyFileSync(purePathStr(workspace, expected), target);
-
-    if (nodes.length) {
-      const pytestRoot = mkdtempSync(join(tmpdir(), "themis-positive-pytest-"));
-      let result;
-      try {
-        result = await deps.runSupervised([...kernelPytest(), ...nodes, "-rfE", "-vv", "--tb=no"], {
-          // 同一秒里又核验一次时照新的写（补丁也是照新的复制）
-          cwd: scratch, env: [...kernelPytestEnv(pytestRoot, scratch)], stdout: { path: logPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
-          handleSignals: true,
-        });
-      } finally {
-        rmSync(pytestRoot, { recursive: true, force: true });
+  return withScratch(
+    hub,
+    pyStrValue(pyItem(ts, "base_head")),
+    deps,
+    (scratch) => {
+      // 先在未挂载 node_modules 联接前打补丁，既杜绝 git apply 经联接写入主仓，又让补丁新增的 @themis/* 包能被随后挂载
+      const applied = spawnSync("git", ["apply", "--whitespace=nowarn", patch], { cwd: scratch, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      if (applied.status !== 0) {
+        const out = pyDecodeUtf8Replace(Buffer.concat([applied.stdout, applied.stderr]));
+        return [`正例补丁打不上基线（git apply 退出码 ${applied.status ?? -1}）：${LF}${positiveScrub(tail(out, 10n), scratch)}`];
       }
-      const text = pyDecodeUtf8Replace(readFileSync(logPath));
-      const [counts] = pytestOutcomes(logPath);
-      const soft = SOFT_OUTCOMES.filter((name) => pyTruthy(counts.get(name) ?? null)).map((name) => `${pyPercentD(counts.get(name))} 个 ${name}`);
-      if (!(result.exit_code === 0 && !result.timed_out && !soft.length)) {
-        if (result.timed_out) {
-          return [`正例上的静态用例 ${POSITIVE_TIMEOUT} 秒没跑完（静态断言几秒就该跑完，要等的行为放进探针用例、不列进 static_tests）：${LF}${positiveScrub(tail(text, 15n), scratch)}`];
+      const target = purePathStr(scratch, expected);
+      mkdirSync(purePathParent(target), { recursive: true });
+      copyFileSync(purePathStr(workspace, expected), target);
+      return null;
+    },
+    async (scratch) => {
+      if (nodes.length) {
+        const pytestRoot = mkdtempSync(join(tmpdir(), "themis-positive-pytest-"));
+        let result;
+        try {
+          result = await deps.runSupervised([...kernelPytest(), ...nodes, "-rfE", "-vv", "--tb=no"], {
+            // 同一秒里又核验一次时照新的写（补丁也是照新的复制）
+            cwd: scratch, env: [...kernelPytestEnv(pytestRoot, scratch)], stdout: { path: logPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
+            handleSignals: true,
+          });
+        } finally {
+          rmSync(pytestRoot, { recursive: true, force: true });
         }
-        if (result.exit_code === 0) return [`正例上的静态用例有 ${soft.join("、")}：static_tests 列的用例都要真的跑过，不许 skip、xfail`];
-        const failures = positiveFailures(text, scratch);
-        return ["正例补丁打在基线上之后，static_tests 里这些用例没过（pytest 退出码 "
-          + `${result.exit_code === null ? "None" : String(result.exit_code)}）：断言多半钉了被改文件里同类条目没有的写法，`
-          + `照既有写法改断言；正例自己漏了合同写死的片段的，补正例。${LF}${failures.length ? failures.join(LF) : positiveScrub(tail(text, 15n), scratch)}`];
+        const text = pyDecodeUtf8Replace(readFileSync(logPath));
+        const [counts] = pytestOutcomes(logPath);
+        const soft = SOFT_OUTCOMES.filter((name) => pyTruthy(counts.get(name) ?? null)).map((name) => `${pyPercentD(counts.get(name))} 个 ${name}`);
+        if (!(result.exit_code === 0 && !result.timed_out && !soft.length)) {
+          if (result.timed_out) {
+            return [`正例上的静态用例 ${POSITIVE_TIMEOUT} 秒没跑完（静态断言几秒就该跑完，要等的行为放进探针用例、不列进 static_tests）：${LF}${positiveScrub(tail(text, 15n), scratch)}`];
+          }
+          if (result.exit_code === 0) return [`正例上的静态用例有 ${soft.join("、")}：static_tests 列的用例都要真的跑过，不许 skip、xfail`];
+          const failures = positiveFailures(text, scratch);
+          return ["正例补丁打在基线上之后，static_tests 里这些用例没过（pytest 退出码 "
+            + `${result.exit_code === null ? "None" : String(result.exit_code)}）：断言多半钉了被改文件里同类条目没有的写法，`
+            + `照既有写法改断言；正例自己漏了合同写死的片段的，补正例。${LF}${failures.length ? failures.join(LF) : positiveScrub(tail(text, 15n), scratch)}`];
+        }
       }
-    }
 
-    if (dynamicNodes.length) {
-      const pytestRoot2 = mkdtempSync(join(tmpdir(), "themis-positive-dyn-pytest-"));
-      let dynResult;
-      try {
-        dynResult = await deps.runSupervised([...kernelPytest(), ...dynamicNodes, "-rfE", "-vv", "--tb=short"], {
-          cwd: scratch, env: [...kernelPytestEnv(pytestRoot2, scratch)], stdout: { path: dynamicLogPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
-          handleSignals: true,
-        });
-      } finally {
-        rmSync(pytestRoot2, { recursive: true, force: true });
+      if (dynamicNodes.length) {
+        const pytestRoot2 = mkdtempSync(join(tmpdir(), "themis-positive-dyn-pytest-"));
+        let dynResult;
+        try {
+          dynResult = await deps.runSupervised([...kernelPytest(), ...dynamicNodes, "-rfE", "-vv", "--tb=short"], {
+            cwd: scratch, env: [...kernelPytestEnv(pytestRoot2, scratch)], stdout: { path: dynamicLogPath, how: "truncate" }, stderr: "stdout", timeout: POSITIVE_TIMEOUT, grace: 15,
+            handleSignals: true,
+          });
+        } finally {
+          rmSync(pytestRoot2, { recursive: true, force: true });
+        }
+        const dynProblems = dynamicPositiveProblems(dynResult, dynamicLogPath, scratch);
+        if (dynProblems.length) return dynProblems;
       }
-      const dynProblems = dynamicPositiveProblems(dynResult, dynamicLogPath, scratch);
-      if (dynProblems.length) return dynProblems;
-    }
 
-    return [];
-  });
+      return [];
+    },
+  );
 }

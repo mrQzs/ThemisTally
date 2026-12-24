@@ -598,3 +598,129 @@ def test_vitest_report_rejects_timeout_and_unhandled_suite_failure():
     with pytest.raises(gate_probe.GateProbeShortCircuitError) as e_td:
         teardown_fail_report.assert_case("ok case")
     assert gate_probe.TAG_SHORT_CIRCUIT in str(e_td.value)
+
+    # Secondary failureMessages runtime crash (e.g. afterEach TypeError after AssertionError) must be ShortCircuit
+    secondary_crash_report = gate_probe.VitestPipelineReport(
+        json_data={
+            "numTotalTests": 1,
+            "testResults": [
+                {
+                    "status": "failed",
+                    "message": "",
+                    "assertionResults": [
+                        {
+                            "fullName": "suite secondary crash",
+                            "status": "failed",
+                            "failureMessages": [
+                                "AssertionError: expected 1 to be 2",
+                                "TypeError: cleanup failed\n  at afterEach",
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as e_sec:
+        secondary_crash_report.assert_case("secondary crash")
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(e_sec.value)
+
+
+def test_bun_probe_allows_mixed_type_value_imports_and_handles_ctrl_paren_regex_and_postfix_inc():
+    """B2：未写 import type 的混合类型/值导入不得被 __THEMIS_KEEP__ 误伤；控制流括号后正则与后缀 ++ 除法不得吞掉导入。"""
+    ok_out = gate_probe.run_bun_probe(
+        'import { PyDict, loads } from "@themis/base/pyjson";\n'
+        'import assert from "node:assert/strict";\n'
+        'const d: PyDict = loads(\'{"a":1}\') as PyDict;\n'
+        'assert.equal(d.get("a"), 1n);\n',
+        cwd=str(TS_DIR),
+        timeout=15,
+    )
+    assert gate_probe.PROBE_ENVELOPE_RAN in ok_out
+
+    # Unreferenced missing import whose name appears only as property access / object key must still be caught
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_prop:
+        gate_probe.run_bun_probe(
+            'import { missing } from "./__themis_prop_missing__.ts";\n'
+            'const obj = { missing: 1 };\n'
+            'console.log(obj.missing);\n',
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_prop.value)
+
+    # Regex after `if (cond)` containing `/*` or single backtick must not swallow subsequent imports
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_if_cmt:
+        gate_probe.run_bun_probe(
+            'if (true) /\\/*foo/.test("/*foo");\n'
+            'import { missing } from "./__themis_if_regex_missing__.ts";\n',
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_if_cmt.value)
+
+    with pytest.raises(gate_probe.GateProbeUsageError) as exc_if_bt:
+        gate_probe.run_bun_probe(
+            'if (true) /`/.test("x");\n'
+            'import { test } from "bun:test";\n',
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_USAGE_ERROR in str(exc_if_bt.value)
+
+    # Postfix `++` followed by division `/` must not enter regex mode and swallow comments/imports
+    with pytest.raises(gate_probe.GateProbeUsageError) as exc_pp:
+        gate_probe.run_bun_probe(
+            'let a = 4, b = 6;\n'
+            'const x = a++ / 2; /*`*/ const y = b++ / 2;\n'
+            'import { test } from "bun:test";\n',
+            cwd=str(TS_DIR),
+            timeout=15,
+        )
+    assert gate_probe.TAG_USAGE_ERROR in str(exc_pp.value)
+
+
+def test_node_probe_rejects_after_hook_async_uncaught_and_premature_exit():
+    """B2：Node test 探针拒收文件级 after() 异常、测试结束后异步未捕获异常以及中途 process.exit。"""
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_after:
+        gate_probe.run_node_test_probe(
+            'const { test, after } = require("node:test");\n'
+            'const assert = require("node:assert/strict");\n'
+            'test("t1", () => assert.equal(1, 2));\n'
+            'after(() => { throw new TypeError("teardown boom"); });\n',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_after.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_async:
+        gate_probe.run_node_test_probe(
+            'const { test } = require("node:test");\n'
+            'const assert = require("node:assert/strict");\n'
+            'test("t1", () => { setTimeout(() => { throw new TypeError("late crash"); }, 10); assert.equal(1, 2); });\n',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_async.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_exit0:
+        gate_probe.run_node_test_probe(
+            'const { test } = require("node:test");\n'
+            'const assert = require("node:assert/strict");\n'
+            'test("t1", () => assert.equal(1, 1));\n'
+            'test("t2", async () => { await new Promise(r => setTimeout(r, 40)); process.exit(0); });\n',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_exit0.value)
+
+    with pytest.raises(gate_probe.GateProbeShortCircuitError) as exc_exit1:
+        gate_probe.run_node_test_probe(
+            'const { test } = require("node:test");\n'
+            'const assert = require("node:assert/strict");\n'
+            'test("t1", () => assert.equal(1, 2));\n'
+            'test("t2", async () => { await new Promise(r => setTimeout(r, 40)); process.exit(1); });\n',
+            cwd=str(REPO_ROOT),
+            timeout=15,
+        )
+    assert gate_probe.TAG_SHORT_CIRCUIT in str(exc_exit1.value)

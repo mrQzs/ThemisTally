@@ -20,6 +20,7 @@ import {
   dynamicPositiveProblems,
   parseCollectedNodes,
   parsePatchPaths,
+  patchScopeProblems,
   positiveCheck,
   positiveExempt,
   validateGatePreFields,
@@ -842,13 +843,15 @@ describe("B7 acceptGatePre sentinel double-verification and rollback", () => {
     expect(dynamicPositiveProblems({ exit_code: 1, timed_out: false }, logFile, dynTmp)).toEqual([]);
   });
 
-  test("mountReadonlyNodeModules ignores malformed @themis/.. package names safely", () => {
+  test("mountReadonlyNodeModules ignores malformed @themis/.. package names safely and refuses self-mount", () => {
     const root = makeTempDir("t109-mount-dotdot-");
     const main = join(root, "main");
     const scratch = join(root, "scratch");
     mkdirSync(join(main, "ts", "node_modules", "@themis"), { recursive: true });
     mkdirSync(join(scratch, "ts", "packages", "evil"), { recursive: true });
     writeFileSync(join(scratch, "ts", "packages", "evil", "package.json"), JSON.stringify({ name: "@themis/.." }), "utf8");
+
+    expect(() => mountReadonlyNodeModules(main, main)).toThrow(/must not equal mainRepoRoot/u);
 
     const handle = mountReadonlyNodeModules(main, scratch);
     try {
@@ -857,6 +860,189 @@ describe("B7 acceptGatePre sentinel double-verification and rollback", () => {
       handle.detachAll();
     }
     expect(existsSync(join(scratch, "ts", "node_modules"))).toBe(false);
+  });
+
+  test("mounts brand-new @themis/* package created by positive.patch and blocks node_modules/Tests/ symlink/gitlink scope escapes", async () => {
+    // 1. New @themis/brandnew package added by positive.patch must be mounted before dynamic probe runs
+    const fx = setupFixture([], ["ts/packages/brandnew/**"]);
+    mkdirSync(join(fx.repo, "ts", "packages", "existing", "src"), { recursive: true });
+    mkdirSync(join(fx.repo, "ts", "node_modules", "@themis"), { recursive: true });
+    writeFileSync(join(fx.repo, "ts", "packages", "existing", "package.json"), JSON.stringify({ name: "@themis/existing" }), "utf8");
+    writeFileSync(join(fx.repo, "ts", "packages", "existing", "src", "index.ts"), "export const x = 1;\n", "utf8");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(join(fx.repo, "ts", "packages", "existing"), join(fx.repo, "ts", "node_modules", "@themis", "existing"), linkType);
+
+    mkdirSync(join(fx.gateWs, "tests"), { recursive: true });
+    writeFileSync(
+      join(fx.gateWs, fx.expected),
+      [
+        "from gate_probe import run_bun_probe",
+        "def test_brandnew():",
+        '    run_bun_probe(\'import assert from "node:assert/strict"; import { val } from "@themis/brandnew/src/index.ts"; assert.equal(val(), 42);\')',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(fx.gateWs, POSITIVE_PATCH_FILE),
+      [
+        "diff --git a/ts/packages/brandnew/package.json b/ts/packages/brandnew/package.json",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/ts/packages/brandnew/package.json",
+        "@@ -0,0 +1 @@",
+        '+{"name":"@themis/brandnew","exports":{"./src/index.ts":"./src/index.ts"}}',
+        "diff --git a/ts/packages/brandnew/src/index.ts b/ts/packages/brandnew/src/index.ts",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/ts/packages/brandnew/src/index.ts",
+        "@@ -0,0 +1 @@",
+        "+export function val() { return -999; }",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const shortLog = [
+      "=========================== short test summary info ===========================",
+      `FAILED ${fx.expected}::test_brandnew - gate_probe.GateProbeShortCircuitError: [THEMIS:SHORT_CIRCUIT] missing`,
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+    const outNewPkg: PyDict = new Map<string, PyValue>([
+      ["static_tests", []],
+      ["dynamic_tests", [`${fx.expected}::test_brandnew`]],
+      ["positive_patch_file", "positive.patch"],
+    ]);
+    const newPkgProblems = await acceptGatePre(fx.hub, fx.ts, fx.gateWs, fakeBaselineDeps(fx, shortLog), outNewPkg, realPositiveDeps(fx.wtRoot));
+    expect(newPkgProblems).toEqual([]);
+
+    // 2. node_modules and uppercase Tests/ are always forbidden even if contract glob would match them
+    const fxScope = setupFixture([], ["desktop/web/**", "Tests/**"]);
+    mkdirSync(join(fxScope.repo, "desktop", "web", "node_modules"), { recursive: true });
+    const nmPatch = join(fxScope.gateWs, POSITIVE_PATCH_FILE);
+    writeFileSync(
+      nmPatch,
+      "diff --git a/desktop/web/node_modules/pwned.txt b/desktop/web/node_modules/pwned.txt\nnew file mode 100644\n--- /dev/null\n+++ b/desktop/web/node_modules/pwned.txt\n@@ -0,0 +1 @@\n+bad\n",
+      "utf8",
+    );
+    const nmProblems = patchScopeProblems(fxScope.hub, fxScope.ts, nmPatch);
+    expect(nmProblems.length).toBe(1);
+    expect(nmProblems[0]).toContain("node_modules");
+
+    writeFileSync(
+      nmPatch,
+      "diff --git a/Tests/evil.py b/Tests/evil.py\nnew file mode 100644\n--- /dev/null\n+++ b/Tests/evil.py\n@@ -0,0 +1 @@\n+x=1\n",
+      "utf8",
+    );
+    const testsProblems = patchScopeProblems(fxScope.hub, fxScope.ts, nmPatch);
+    expect(testsProblems.length).toBe(1);
+    expect(testsProblems[0]).toContain("tests/");
+
+    // old mode 120000 and gitlink 160000 rejected
+    expect(parsePatchPaths("diff --git a/pkg/l b/pkg/l\nold mode 120000\nnew mode 100644\n").error).toContain("120000");
+    expect(parsePatchPaths("diff --git a/pkg/sub b/pkg/sub\nnew file mode 160000\n").error).toContain("120000");
+  });
+
+  test("detachAll failure during positiveRun skips git worktree remove, preserves main repo, and rolls back acceptGatePre state", async () => {
+    const fx = setupFixture(["pkg/existing.py"], []);
+    mkdirSync(join(fx.repo, "ts", "node_modules", "thirdparty"), { recursive: true });
+    writeFileSync(join(fx.repo, "ts", "node_modules", "thirdparty", "keep.txt"), "must-stay", "utf8");
+    mkdirSync(join(fx.repo, "ts"), { recursive: true });
+    writeFileSync(join(fx.repo, "ts", "keep.ts"), "export const k = 1;\n", "utf8");
+    gitRun(["add", "ts/keep.ts"], fx.repo);
+    gitRun(["commit", "-q", "-m", "add ts dir"], fx.repo);
+    const newBase = gitRun(["rev-parse", "HEAD"], fx.repo);
+    fx.ts.set("base_head", newBase);
+    writeFileSync(join(fx.repo, ".agent", "plans", "t999-demo.v1.md"), `# TASK: t999-demo\n\n## Identity\n- plan_version: 1\n- base_sha: ${newBase}\n`, "utf8");
+    gitRun(["checkout", "-q", "--detach", newBase], fx.gateWs);
+
+    mkdirSync(join(fx.gateWs, "tests"), { recursive: true });
+    writeFileSync(join(fx.gateWs, fx.expected), "def test_dyn():\n    assert False\n", "utf8");
+    writeFileSync(
+      join(fx.gateWs, POSITIVE_PATCH_FILE),
+      "diff --git a/pkg/existing.py b/pkg/existing.py\n--- a/pkg/existing.py\n+++ b/pkg/existing.py\n@@ -1 +1 @@\n-MARKER = 'old'\n+MARKER = 'new'\n",
+      "utf8",
+    );
+    const shortLog = [
+      "=========================== short test summary info ===========================",
+      `FAILED ${fx.expected}::test_dyn - ModuleNotFoundError: missing`,
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+
+    let observedScratch = "";
+    const sabotagingPositiveDeps: PositiveDeps = {
+      ...realPositiveDeps(fx.wtRoot),
+      runSupervised: async (_argv, opts) => {
+        observedScratch = String(opts.cwd);
+        const link = join(observedScratch, "ts", "node_modules", "thirdparty");
+        rmSync(link);
+        mkdirSync(link);
+        writeFileSync(join(link, "keep.txt"), "replaced-dir", "utf8");
+        writeFileSync(opts.stdout.path, "", "utf8");
+        return {
+          exit_code: 1,
+          timed_out: false,
+          interrupted: false,
+          spawn_error: null,
+          wall_seconds: 0.01,
+          stray_processes: null,
+          kill_method: null,
+          pid: null,
+          ctrl_break: null,
+          ctrl_break_winerror: null,
+        };
+      },
+    };
+
+    const output: PyDict = new Map<string, PyValue>([
+      ["static_tests", []],
+      ["dynamic_tests", [`${fx.expected}::test_dyn`]],
+      ["positive_patch_file", "positive.patch"],
+    ]);
+
+    let threw = false;
+    try {
+      await acceptGatePre(fx.hub, fx.ts, fx.gateWs, fakeBaselineDeps(fx, shortLog), output, sabotagingPositiveDeps);
+    } catch (err) {
+      threw = /no longer a symbolic link/u.test(String(err));
+    }
+    expect(threw).toBe(true);
+    // withScratch MUST NOT have removed the worktree after detachAll threw
+    expect(observedScratch).not.toBe("");
+    expect(existsSync(observedScratch)).toBe(true);
+    expect(readFileSync(join(fx.repo, "ts", "node_modules", "thirdparty", "keep.txt"), "utf8")).toBe("must-stay");
+    // acceptGatePre MUST have rolled back oracle, ref, contract base_sha, and gate workspace HEAD
+    expect(fx.ts.has("oracle")).toBe(false);
+    expect(gitRun(["rev-parse", "HEAD"], fx.gateWs)).toBe(newBase);
+    const refCheck = spawnSync("git", ["rev-parse", "--verify", "--quiet", "refs/themis/oracle/t999-demo/v1"], {
+      cwd: fx.repo,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    expect(refCheck.status).not.toBe(0);
+    // Prune scratch worktree manually after verifying it was preserved
+    spawnSync("git", ["worktree", "remove", "--force", observedScratch], { cwd: fx.repo, stdio: "ignore", windowsHide: true });
+  });
+
+  test("detects os.path.exists / os.path.isfile short-circuits in pytest output", () => {
+    const osExistsLog = [
+      "================================== FAILURES ===================================",
+      "_______________________________ test_os_exists ________________________________",
+      "tests/test_gate_t999_baseline.py:3: in test_os_exists",
+      "    assert os.path.exists('missing.py')",
+      "E   AssertionError: assert False",
+      "E    +  where False = <built-in function _path_exists>('missing.py')",
+      "=========================== short test summary info ===========================",
+      "FAILED tests/test_gate_t999_baseline.py::test_os_exists - AssertionError: assert False",
+      "============================== 1 failed in 0.05s ==============================",
+    ].join("\n");
+    expect(detectBaselineShortCircuits(osExistsLog, ["tests/test_gate_t999_baseline.py::test_os_exists"]).shortCircuited).toBe(true);
+
+    const tmp = makeTempDir("t109-os-exists-");
+    const logPath = join(tmp, "dyn.log");
+    writeFileSync(logPath, osExistsLog, "utf8");
+    const probs = dynamicPositiveProblems({ exit_code: 1, timed_out: false }, logPath, tmp);
+    expect(probs.length).toBe(1);
+    expect(probs[0]).toContain("短路");
   });
 });
 

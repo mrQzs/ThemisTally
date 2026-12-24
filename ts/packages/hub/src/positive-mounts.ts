@@ -79,6 +79,12 @@ function safeRemoveLink(linkPath: string): void {
 export function mountReadonlyNodeModules(mainRepoRoot: string, scratchWorktreeRoot: string): MountedDepsHandle {
   const mainRoot = resolve(mainRepoRoot);
   const scratchRoot = resolve(scratchWorktreeRoot);
+  const sameRoot = process.platform === "win32"
+    ? mainRoot.toLowerCase() === scratchRoot.toLowerCase()
+    : mainRoot === scratchRoot;
+  if (sameRoot) {
+    throw new Error(`mountReadonlyNodeModules: scratchWorktreeRoot must not equal mainRepoRoot (${mainRoot})`);
+  }
   const linkType = process.platform === "win32" ? "junction" : "dir";
   const createdLinks: string[] = [];
   const createdRealDirs: string[] = [];

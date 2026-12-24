@@ -389,14 +389,21 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
     const record: PyDict = new Map<string, PyValue>([["tests", gateFields.staticTests]]);
     if (gateFields.dynamicTests.length) record.set("dynamic_tests", gateFields.dynamicTests);
     if (gateFields.hasPatch) {
-      const scopeProblems = patchScopeProblems(hub, ts, purePathStr(workspace, POSITIVE_PATCH_FILE));
-      if (scopeProblems.length) {
+      let scopeProblems: string[];
+      let positiveProblems: string[];
+      try {
+        scopeProblems = patchScopeProblems(hub, ts, purePathStr(workspace, POSITIVE_PATCH_FILE));
+        if (scopeProblems.length) {
+          await rollbackAfterCommit();
+          return scopeProblems;
+        }
+        positiveProblems = await positiveRun(
+          hub, ts, workspace, expected, gateFields.staticTests, record, positiveDeps, gateFields.dynamicTests,
+        );
+      } catch (error) {
         await rollbackAfterCommit();
-        return scopeProblems;
+        throw error;
       }
-      const positiveProblems = await positiveRun(
-        hub, ts, workspace, expected, gateFields.staticTests, record, positiveDeps, gateFields.dynamicTests,
-      );
       if (positiveProblems.length) {
         await rollbackAfterCommit();
         return positiveProblems;

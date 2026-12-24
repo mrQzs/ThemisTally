@@ -266,10 +266,10 @@ def _extract_clause_bindings(clause: str) -> list[str]:
 
 
 _REGEX_PREV_TOKENS = frozenset({
-    "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
-    "+", "-", "*", "%", "<", ">", "/", "${", "=>",
+    "", "(", "[", "{", "}", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
+    "+", "-", "*", "%", "<", ">", "/", "${", "=>", "CTRL_PAREN",
     "return", "case", "throw", "typeof", "void", "in", "of", "new",
-    "delete", "yield", "await", "else", "do",
+    "delete", "yield", "await", "else", "do", "default",
 })
 
 
@@ -301,13 +301,15 @@ def _read_js_regex(source: str, pos: int) -> Optional[int]:
 
 
 def _scan_js_imports(source: str) -> tuple[list[str], bool]:
-    """词法级扫描 JS/TS 源码：跳过注释/字符串/模板字面量/正则字面量，提取顶层值导入本地标识符并检测 bun:test 导入。"""
+    """词法级扫描 JS/TS 源码：跳过注释/字符串/模板字面量/正则字面量，提取未在正文被引用的顶层值导入本地标识符并检测 bun:test 导入。"""
     seen: list[str] = []
+    body_refs: set[str] = set()
     uses_bun_test = False
     n = len(source)
     i = 0
     brace_depth = 0
     template_stack: list[int] = []
+    paren_ctrl_stack: list[bool] = []
     prev_token = ""
 
     def advance_template(pos: int) -> int:
@@ -358,6 +360,16 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
                 prev_token = "TPL"
             i = nxt
             continue
+        if ch == "(":
+            paren_ctrl_stack.append(prev_token in ("if", "while", "for", "with"))
+            i += 1
+            prev_token = "("
+            continue
+        if ch == ")":
+            is_ctrl = paren_ctrl_stack.pop() if paren_ctrl_stack else False
+            i += 1
+            prev_token = "CTRL_PAREN" if is_ctrl else ")"
+            continue
         if ch == "{":
             brace_depth += 1
             i += 1
@@ -381,6 +393,10 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
         if ch == "=" and i + 1 < n and source[i + 1] == ">":
             i += 2
             prev_token = "=>"
+            continue
+        if ch in ("+", "-") and i + 1 < n and source[i + 1] == ch:
+            i += 2
+            prev_token = ch + ch
             continue
         if ch in _IDENT_START:
             word, end_pos = _read_ident(source, i)
@@ -473,12 +489,18 @@ def _scan_js_imports(source: str) -> tuple[list[str], bool]:
                         i = stmt_end
                         prev_token = ";"
                         continue
+            if prev_token != ".":
+                nxt_pos = _skip_ws_and_comments(source, end_pos)
+                is_obj_key = prev_token in ("{", ",") and nxt_pos < n and source[nxt_pos] == ":"
+                if not is_obj_key:
+                    body_refs.add(word)
             i = end_pos
             prev_token = word
             continue
         i += 1
         prev_token = ch
-    return seen, uses_bun_test
+    unreferenced = [ident for ident in seen if ident not in body_refs]
+    return unreferenced, uses_bun_test
 
 
 def _value_import_identifiers(source: str) -> list[str]:
@@ -598,15 +620,46 @@ _NODE_REPORTER_CODE = (
     "let realFail = 0;\n"
     "let realSkip = 0;\n"
     "let nonAssertFailCount = 0;\n"
+    "let sawFileSummary = false;\n"
     "const failures = [];\n"
     "function emit() {\n"
-    "  const payload = { realTotal, realPass, realFail, realSkip, nonAssertFailCount, failures: failures.slice(0, 20) };\n"
+    "  const payload = { realTotal, realPass, realFail, realSkip, nonAssertFailCount, sawFileSummary, failures: failures.slice(0, 20) };\n"
     '  try { writeSync(1, "\\n__THEMIS_NODE_SUMMARY__" + JSON.stringify(payload) + "\\n"); } catch {}\n'
     "}\n"
     "export default async function* reporter(source) {\n"
     "  for await (const event of source) {\n"
+    '    if (event.type === "test:summary") {\n'
+    "      if (event.data && event.data.file) {\n"
+    "        sawFileSummary = true;\n"
+    "        emit();\n"
+    "      }\n"
+    "      continue;\n"
+    "    }\n"
+    '    if (event.type === "test:diagnostic") {\n'
+    '      const msg = event.data && typeof event.data.message === "string" ? event.data.message : "";\n'
+    '      if (msg.includes("generated asynchronous activity after the test ended")) {\n'
+    "        nonAssertFailCount += 1;\n"
+    '        failures.push({ name: "<async-activity>", causeName: "Error", causeCode: "ERR_TEST_ASYNC_ACTIVITY" });\n'
+    "        emit();\n"
+    "      }\n"
+    "      continue;\n"
+    "    }\n"
     '    if (event.type === "test:pass" || event.type === "test:fail") {\n'
     "      const data = event.data;\n"
+    "      if (data && data.name === data.file) {\n"
+    '        if (event.type === "test:fail") {\n'
+    "          const err = data.details && data.details.error ? data.details.error : null;\n"
+    '          if (!err || err.failureType !== "subtestsFailed") {\n'
+    '            const inner = err && err.cause && typeof err.cause === "object" ? err.cause : err;\n'
+    '            const causeName = inner && inner.name ? String(inner.name) : "";\n'
+    '            const causeCode = inner && inner.code ? String(inner.code) : "";\n'
+    "            nonAssertFailCount += 1;\n"
+    '            failures.push({ name: "<file>", causeName, causeCode });\n'
+    "            emit();\n"
+    "          }\n"
+    "        }\n"
+    "        continue;\n"
+    "      }\n"
     "      if (data && data.name !== data.file) {\n"
     "        if (Boolean(data.skip) || Boolean(data.todo)) {\n"
     "          realSkip += 1;\n"
@@ -709,6 +762,7 @@ def run_node_test_probe(
     real_fail = int(summary.get("realFail", 0))
     real_skip = int(summary.get("realSkip", 0))
     non_assert_fail_count = int(summary.get("nonAssertFailCount", 0))
+    saw_file_summary = bool(summary.get("sawFileSummary", False))
     failures = summary.get("failures", [])
 
     if real_skip > 0:
@@ -719,11 +773,21 @@ def run_node_test_probe(
     if real_total == 0:
         raise GateProbeShortCircuitError(f"{TAG_SHORT_CIRCUIT} run_node_test_probe 0 真实子用例（退出码 {rc}）: {tail}")
 
+    if not saw_file_summary:
+        raise GateProbeShortCircuitError(
+            f"{TAG_SHORT_CIRCUIT} run_node_test_probe 测试文件未正常结束（疑似中途 process.exit 或崩溃，退出码 {rc}）: {tail}"
+        )
+
+    if non_assert_fail_count > 0:
+        raise GateProbeShortCircuitError(
+            f"{TAG_SHORT_CIRCUIT} run_node_test_probe 非断言/钩子/异步失败: {json.dumps(failures[:5], ensure_ascii=False)}: {tail}"
+        )
+
     if rc == 0 and real_fail == 0:
         return f"{output}\n{PROBE_ENVELOPE_RAN}"
 
     if real_fail > 0 and isinstance(failures, list) and len(failures) > 0:
-        all_assert = non_assert_fail_count == 0 and all(
+        all_assert = all(
             (f.get("causeName") == "AssertionError" or f.get("causeCode") == "ERR_ASSERTION")
             for f in failures
         )
@@ -817,12 +881,16 @@ class VitestPipelineReport:
             return None
         if status == "failed":
             msgs = case.get("failureMessages") or []
-            raw_msg = _ANSI_RE.sub("", str(msgs[0])) if msgs else ""
-            non_empty = [ln.strip() for ln in raw_msg.splitlines() if ln.strip()]
-            first_line = non_empty[0] if non_empty else ""
-            head = "\n".join(raw_msg.splitlines()[:6]) if raw_msg else ""
-            if first_line and not _VITEST_ASSERT_PREFIX_RE.match(first_line) and _VITEST_RUNTIME_SHORT_CIRCUIT_RE.search(first_line):
-                raise GateProbeShortCircuitError(f"{TAG_SHORT_CIRCUIT} Vitest 探针运行时短路:\n{head}\n{self._tail}")
+            head = ""
+            for idx, msg in enumerate(msgs):
+                cleaned = _ANSI_RE.sub("", str(msg))
+                if idx == 0:
+                    head = "\n".join(cleaned.splitlines()[:6])
+                non_empty = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+                first_line = non_empty[0] if non_empty else ""
+                if first_line and not _VITEST_ASSERT_PREFIX_RE.match(first_line) and _VITEST_RUNTIME_SHORT_CIRCUIT_RE.search(first_line):
+                    msg_head = "\n".join(cleaned.splitlines()[:6])
+                    raise GateProbeShortCircuitError(f"{TAG_SHORT_CIRCUIT} Vitest 探针运行时短路:\n{msg_head}\n{self._tail}")
             raise AssertionError(f"{TAG_BEHAVIORAL_FAIL} {PROBE_ENVELOPE_RAN}\n{head}\n{self._tail}")
         raise GateProbeShortCircuitError(f"{TAG_SHORT_CIRCUIT} Vitest 用例状态异常 {status!r}: {self._tail}")
 
