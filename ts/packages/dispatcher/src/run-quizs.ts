@@ -261,6 +261,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   });
   let brokerOutcome: Awaited<ReturnType<BrokerKernel["launchWorker"]>> | null = null;
   let brokerError: string | null = null;
+  let execBudgetExhausted = false;
   try {
     kernel.ensureTask({ taskId, phase: "EXECUTE" });
     kernel.reopenTaskIfWaitingOrBlocked(taskId, "dispatcher:run-quizs");
@@ -307,7 +308,15 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     });
     const brokerLogDir = path.join(kernel.stateDir, "logs", brokerOutcome.attemptId);
     const brokerStderr = path.join(brokerLogDir, "stderr.log");
-    if (existsSync(brokerStderr)) copyFileSync(brokerStderr, path.join(runDir, "stderr.log"));
+    let stderrText = "";
+    if (existsSync(brokerStderr)) {
+      copyFileSync(brokerStderr, path.join(runDir, "stderr.log"));
+      try {
+        stderrText = readFileSync(brokerStderr, "utf8");
+      } catch {
+        stderrText = "";
+      }
+    }
     let eventLinesCount = 0n;
     const stdoutTelemetryLines: Array<Record<string, unknown>> = [];
     const brokerStdout = path.join(brokerLogDir, "stdout.log");
@@ -480,9 +489,14 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
 
     const isolationState = brokerOutcome.cleanupStatus === "COMPLETE" ? "restored" : "unknown";
     const stopReason = telemetry?.stop_reason ?? (brokerOutcome.finalized ? "stop" : "error");
+    const stderrBudgetExhausted = /worker run stopped:\s*BUDGET_EXHAUSTED/u.test(stderrText);
     const errorClass =
-      telemetry?.error_class ?? (brokerOutcome.finalized ? null : (brokerOutcome.subReason ?? `EXIT_${brokerOutcome.normalizedCode}`));
+      telemetry?.error_class
+      ?? (brokerOutcome.normalizedCode === 15 && stderrBudgetExhausted
+        ? "BUDGET_EXHAUSTED"
+        : (brokerOutcome.finalized ? null : (brokerOutcome.subReason ?? `EXIT_${brokerOutcome.normalizedCode}`)));
     const isExecBudgetExhausted = brokerOutcome.normalizedCode === 15 && errorClass === "BUDGET_EXHAUSTED";
+    execBudgetExhausted = isExecBudgetExhausted;
     const cancelSource =
       brokerOutcome.normalizedCode === 15
         ? (isExecBudgetExhausted ? "budget_exhausted" : brokerOutcome.leaseExpired ? "lease_expired" : "deadline")
@@ -556,7 +570,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   runInfo.set("exit_code", rawExit !== null ? BigInt(rawExit) : null);
   runInfo.set(
     "timed_out",
-    brokerOutcome?.normalizedCode === 15 && brokerOutcome?.telemetry?.error_class !== "BUDGET_EXHAUSTED",
+    brokerOutcome?.normalizedCode === 15 && !execBudgetExhausted,
   );
   runInfo.set("wall_seconds", wallSeconds);
   runInfo.set("ended_at", utcNow());

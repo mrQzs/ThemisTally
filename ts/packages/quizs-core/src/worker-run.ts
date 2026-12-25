@@ -545,6 +545,11 @@ export async function runWorkerV2(options: WorkerRunOptions): Promise<V2Normaliz
               : null;
           let permit: Permit | null = null;
           try {
+            try {
+              permitStore.reclaimDeadUnknownRemote(permitScope);
+            } catch {
+              // best effort: never block acquire on dead-permit reclamation
+            }
             const acquireSignal =
               queueTimer !== null ? AbortSignal.any([controller.signal, queueController.signal]) : controller.signal;
             permit = await permitStore.acquire({

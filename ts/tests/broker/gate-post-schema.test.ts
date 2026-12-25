@@ -1,24 +1,32 @@
 // T111 B9/D09：BrokerAdjudicator 对 gate-post（draft/gate-post.json）与 auditor（draft/review.json defect_rulings）
 // 的当场角色 Schema 校验与错误归因，以及与 Hub readDraftDeliverable 的双端提取一致性。
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { utcNow } from "@themis/base/clock";
 import { canonicalJson } from "@themis/base/jcs";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
-import type { V2LaunchManifest, V2Phase, V2Role } from "@themis/contracts/quizs/v2-launch-manifest";
+import { V2_NORMALIZED_EXIT_CODES, type V2LaunchManifest, type V2Phase, type V2Role } from "@themis/contracts/quizs/v2-launch-manifest";
 import { V2_TOOLS, type V2ToolResultEnvelope, type V2WorkerName } from "@themis/contracts/quizs/v2-tools";
 import { BrokerAdjudicator } from "@themis/broker/adjudicator";
 import type { PeerIdentity } from "@themis/broker/ipc";
 import { ControlDb, sha256Prefixed } from "@themis/broker/control-db";
+import { BrokerKernel } from "@themis/broker/launcher";
 import { issueLaunchTicket } from "@themis/broker/ticket";
-import { readDraftDeliverable } from "@themis/hub/turn";
+import { QUIZS_BEHAVIOR_ERRORS } from "@themis/hub/constants";
+import { classifyWorkerOutcomeFailure, readDraftDeliverable } from "@themis/hub/turn";
+import { ProviderPermitStore } from "@themis/quizs-base/permits";
+import { end, event, serve, sseHeaders, start } from "../quizs/helpers/http-server.ts";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const HUB_SCHEMAS_DIR = join(REPO_ROOT, "scripts", "hub", "schemas");
+const BROKER_PIPE_EXE = join(REPO_ROOT, "dist", "native", "broker-pipe.exe");
+const WORKTREE_FS_EXE = join(REPO_ROOT, "dist", "native", "worktree-fs.exe");
+const CLI_ENTRY = fileURLToPath(import.meta.resolve("@themis/quizs-cli/main"));
 const cleanupDirs: string[] = [];
 
 afterEach(() => {
@@ -384,6 +392,203 @@ describe("BrokerAdjudicator gate-post draft/gate-post.json & auditor defect_ruli
       expect(badEnv.code).toBe("VALIDATION_REJECTED");
       expect(badEnv.error?.message ?? "").toContain("draft/review.json");
       expect(badRes.attemptStatus).toBe("RUNNING");
+    }
+  });
+});
+
+describe("Live BrokerKernel + quizs worker run E2E for Fix #3 (BUDGET_EXHAUSTED & stderr) and Fix #4 (concurrent dead permits)", () => {
+  test("real quizs worker run hitting max_tool_calls exits 15 with BUDGET_EXHAUSTED, logs stderr, and classifies as retryable behaviorError", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "themis-e2e-budget-"));
+    cleanupDirs.push(dir);
+    const srcDir = join(dir, "src");
+    const buildDir = join(dir, "build");
+    const tmpDir = join(dir, "tmp");
+    const draftDir = join(dir, "draft");
+    const providerStateDir = join(dir, "provider-state");
+    for (const d of [srcDir, buildDir, tmpDir, draftDir, providerStateDir]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(srcDir, "a.txt"), "alpha\n", "utf8");
+
+    const server = await serve((_req, res) => {
+      sseHeaders(res);
+      res.end(
+        start()
+          + event("tool_call_delta", {
+            index: 0,
+            id: `call_${randomUUID().slice(0, 8)}`,
+            name: "fs_read",
+            arguments: JSON.stringify({ path: "src/a.txt" }),
+          })
+          + event("tool_call_delta", {
+            index: 1,
+            id: `call_${randomUUID().slice(0, 8)}`,
+            name: "fs_read",
+            arguments: JSON.stringify({ path: "src/a.txt" }),
+          })
+          + end("tool_calls"),
+      );
+    });
+
+    try {
+      const kernel = await BrokerKernel.open({
+        repoRoot: dir,
+        ...(process.platform === "win32" ? { brokerPipeExe: BROKER_PIPE_EXE, worktreeFsExe: WORKTREE_FS_EXE } : {}),
+        quizsCommand: [process.execPath, CLI_ENTRY],
+        hubSchemasDir: HUB_SCHEMAS_DIR,
+        importLegacy: false,
+      });
+      try {
+        const outcome = await kernel.launchWorker({
+          taskId: "task_e2e_budget_exhausted",
+          projectId: "proj_t111",
+          workerName: "gate-sonnet",
+          role: "gate-post",
+          attemptPurpose: "STAGE",
+          phase: "GATE_POST",
+          promptText: "Trigger tool call budget exhaustion.",
+          roleTools: [...V2_TOOLS],
+          readRoots: ["src", "build", "tmp", "draft"],
+          writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
+          providerRef: "loopback-sse",
+          modelId: "loopback-v1",
+          requestedThinkingLevel: "off",
+          limits: { max_tool_calls: 1, max_inference_calls: 4 },
+          providerBundle: {
+            mode: "loopback-sse",
+            provider_state_dir: providerStateDir,
+            loopback_endpoint: server.endpoint,
+            test_mode: true,
+          },
+          roots: { src: srcDir, build: buildDir, tmp: tmpDir, draft: draftDir },
+          requireRoleSchemaValidation: false,
+        });
+
+        expect(outcome.normalizedCode).toBe(V2_NORMALIZED_EXIT_CODES.TIMEOUT_OR_RESOURCE_LIMIT);
+        expect(outcome.finalized).toBe(false);
+        expect(outcome.telemetry?.error_class).toBe("BUDGET_EXHAUSTED");
+
+        const logDir = join(kernel.stateDir, "logs", outcome.attemptId);
+        const stderrText = existsSync(join(logDir, "stderr.log")) ? readFileSync(join(logDir, "stderr.log"), "utf8") : "";
+        const stdoutText = existsSync(join(logDir, "stdout.log")) ? readFileSync(join(logDir, "stdout.log"), "utf8") : "";
+        expect(stderrText).toContain("worker run stopped: BUDGET_EXHAUSTED");
+
+        const classified = classifyWorkerOutcomeFailure(outcome.normalizedCode, outcome.telemetry, stdoutText, stderrText);
+        expect(classified.timedOut).toBe(false);
+        expect(classified.apiErr).toBeNull();
+        expect(classified.behaviorError).toBe(QUIZS_BEHAVIOR_ERRORS["BUDGET_EXHAUSTED"]!);
+
+        // Even if telemetry were null, stderr fallback classifies identically
+        const classifiedFallback = classifyWorkerOutcomeFailure(outcome.normalizedCode, null, stdoutText, stderrText);
+        expect(classifiedFallback.timedOut).toBe(false);
+        expect(classifiedFallback.apiErr).toBeNull();
+        expect(classifiedFallback.behaviorError).toBe(QUIZS_BEHAVIOR_ERRORS["BUDGET_EXHAUSTED"]!);
+      } finally {
+        await kernel.close();
+      }
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
+
+  test("real quizs worker run failure writes error summary to stderr.log and classifyWorkerOutcomeFailure surfaces real error (not stack frames)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "themis-e2e-errlog-"));
+    cleanupDirs.push(dir);
+    const srcDir = join(dir, "src");
+    const buildDir = join(dir, "build");
+    const tmpDir = join(dir, "tmp");
+    const draftDir = join(dir, "draft");
+    const providerStateDir = join(dir, "provider-state");
+    for (const d of [srcDir, buildDir, tmpDir, draftDir, providerStateDir]) mkdirSync(d, { recursive: true });
+
+    const kernel = await BrokerKernel.open({
+      repoRoot: dir,
+      ...(process.platform === "win32" ? { brokerPipeExe: BROKER_PIPE_EXE, worktreeFsExe: WORKTREE_FS_EXE } : {}),
+      quizsCommand: [process.execPath, CLI_ENTRY],
+      hubSchemasDir: HUB_SCHEMAS_DIR,
+      importLegacy: false,
+    });
+    try {
+      const outcome = await kernel.launchWorker({
+        taskId: "task_e2e_crash_stderr",
+        projectId: "proj_t111",
+        workerName: "gate-sonnet",
+        role: "gate-post",
+        attemptPurpose: "STAGE",
+        phase: "GATE_POST",
+        promptText: "Trigger provider error to verify stderr logging.",
+        roleTools: [...V2_TOOLS],
+        readRoots: ["src", "build", "tmp", "draft"],
+        writeRules: [{ root: "draft", pattern: "**", actions: ["create", "modify", "delete"] }],
+        providerRef: "loopback-sse",
+        modelId: "loopback-v1",
+        requestedThinkingLevel: "off",
+        providerBundle: {
+          mode: "loopback-sse",
+          provider_state_dir: providerStateDir,
+          loopback_endpoint: "http://127.0.0.1:1/unreachable-endpoint",
+          test_mode: true,
+        },
+        roots: { src: srcDir, build: buildDir, tmp: tmpDir, draft: draftDir },
+        requireRoleSchemaValidation: false,
+      });
+
+      expect(outcome.finalized).toBe(false);
+      const logDir = join(kernel.stateDir, "logs", outcome.attemptId);
+      const stderrText = existsSync(join(logDir, "stderr.log")) ? readFileSync(join(logDir, "stderr.log"), "utf8") : "";
+      expect(stderrText).toContain("worker run failed (exit_code=");
+
+      const classified = classifyWorkerOutcomeFailure(19, outcome.telemetry, "", stderrText);
+      expect(classified.apiErr).toContain("worker run failed (exit_code=");
+      expect(classified.apiErr).not.toMatch(/退出码 19：at\s+/u);
+    } finally {
+      await kernel.close();
+    }
+  }, 30_000);
+
+  test("concurrent reclaimDeadUnknownRemote across two stores reclaims dead permits exactly once without SQLITE_BUSY", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "themis-permits-concurrent-"));
+    cleanupDirs.push(stateDir);
+    const permitsModuleUrl = new URL("../../packages/quizs-base/src/permits.ts", import.meta.url).href;
+
+    for (const attId of ["preq_dead_c1", "preq_dead_c2"]) {
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--eval",
+          `import { ProviderPermitStore } from ${JSON.stringify(permitsModuleUrl)};
+           const s = new ProviderPermitStore(${JSON.stringify(stateDir)});
+           const p = await s.acquire({ scope: "scope-concurrent", capacity: 3, attemptId: ${JSON.stringify(attId)}, signal: new AbortController().signal });
+           p.dispatch();
+           s.close();`,
+        ],
+        { encoding: "utf8", timeout: 15_000, windowsHide: true },
+      );
+      expect(child.status).toBe(0);
+    }
+
+    const storeA = new ProviderPermitStore(stateDir);
+    const storeB = new ProviderPermitStore(stateDir);
+    try {
+      const live = await storeA.acquire({
+        scope: "scope-concurrent",
+        capacity: 3,
+        attemptId: "preq_live_c1",
+        signal: new AbortController().signal,
+      });
+      live.dispatch();
+      live.finish("unknown_remote");
+
+      const [resA, resB] = await Promise.all([
+        Promise.resolve().then(() => storeA.reclaimDeadUnknownRemote("scope-concurrent")),
+        Promise.resolve().then(() => storeB.reclaimDeadUnknownRemote("scope-concurrent")),
+      ]);
+      const combined = [...resA, ...resB].map((r) => r.attempt_id).sort();
+      expect(combined).toEqual(["preq_dead_c1", "preq_dead_c2"]);
+      expect(storeA.inspect("scope-concurrent").occupied).toBe(1);
+      expect(storeA.listOpen().map((p) => [p.attempt_id, p.owner_alive])).toEqual([["preq_live_c1", true]]);
+      live.close();
+    } finally {
+      storeA.close();
+      storeB.close();
     }
   });
 });

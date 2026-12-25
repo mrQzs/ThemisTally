@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initFileAttributes } from "@themis/base/native";
+import { PyOut } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue, loads } from "@themis/base/pyjson";
+import { cmdMutate } from "@themis/dispatcher/mutate";
 import { ProviderPermitStore } from "@themis/quizs-base/permits";
 import { computeBallotBudgetTarget, validateBallotBeforeSend, verifyBallotContext } from "../src/ballot.ts";
 import { applyBudgetRaise } from "../src/commands.ts";
@@ -29,7 +31,7 @@ import { turnPrompt } from "../src/prompt.ts";
 import { SCHEMA_KEYWORDS } from "../src/schema.ts";
 import { guard, invalidateAfter, newTaskState } from "../src/taskstate.ts";
 import { classifyWorkerOutcomeFailure, readDraftDeliverable, reclaimExpiredTurnTmpDirs, removeDirJunctionSafe } from "../src/turn.ts";
-import { QUIZS_BEHAVIOR_ERRORS, QUIZS_CANCELLED, QUIZS_OUTPUT_STOP } from "../src/constants.ts";
+import { QUIZS_BEHAVIOR_ERRORS, QUIZS_CANCELLED, QUIZS_OUTPUT_STOP, QUIZS_PERMIT_HELD } from "../src/constants.ts";
 
 await initFileAttributes();
 
@@ -918,7 +920,7 @@ describe("对抗自审加固回归测试", () => {
     // runMutations 传 deselectNodes 但 mutate 失败时，必须删掉旧的 deselected_mutations_ok=true
     const runDir = join(root, ".agent", "runs", "t111", "attempt-001");
     mkdirSync(runDir, { recursive: true });
-    writeFileSync(join(runDir, "scope.json"), JSON.stringify({ changed: [{ path: "anchor.ts", status: "M" }] }), "utf8");
+    writeFileSync(join(runDir, "scope.json"), JSON.stringify({ files: [{ path: "anchor.ts", status: "M" }] }), "utf8");
     writeFileSync(
       join(runDir, "candidate.patch"),
       "diff --git a/anchor.ts b/anchor.ts\n--- a/anchor.ts\n+++ b/anchor.ts\n@@ -1,3 +1,3 @@\n header\n-export const verifiedAnchor = 0;\n+export const verifiedAnchor = 111;\n footer\n",
@@ -1011,4 +1013,329 @@ describe("对抗自审加固回归测试", () => {
     ]);
     expect(blocked.verified).toBeNull();
   });
+});
+
+describe("对抗自审 #2：深度边界与真实集成验证", () => {
+  test("Fix #1 加固 (gate_probe.py): 单错误 BuildMessage 同样暴露 file:line:col 而非裸 Unexpected ;", () => {
+    const res = spawnSync(
+      "python",
+      [
+        "-c",
+        [
+          "import sys, tempfile",
+          "from pathlib import Path",
+          `sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, "scripts", "hub"))})`,
+          "import gate_probe",
+          `ts_dir = Path(${JSON.stringify(join(REPO_ROOT, "ts"))}).resolve()`,
+          "with tempfile.TemporaryDirectory(dir=ts_dir) as d:",
+          "  bad = Path(d) / 'single_err.ts'",
+          "  bad.write_text('export const a = 1;\\nexport const b = 2;\\nexport const x = ;\\n', encoding='utf-8')",
+          "  rel = './' + bad.relative_to(ts_dir).as_posix()",
+          "  try:",
+          "    gate_probe.run_bun_probe(f'import {{ a }} from \"{rel}\"; console.log(a);')",
+          "  except gate_probe.GateProbeShortCircuitError as exc:",
+          "    print(str(exc))",
+        ].join("\n"),
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8", timeout: 30_000, windowsHide: true },
+    );
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("single_err.ts:3:");
+    expect(res.stdout).toContain("Unexpected ;");
+  });
+
+  test("parseCandidatePatchForQuota: 裸 unified diff 不泄漏新文件标记、空上下文行不破坏跨文件边界、0 字节新文件仍计入接线", () => {
+    // 1. untracked 测试文件 --- /dev/null 后接既有跟踪文件 --- a/pkg/a.ts，不得把 pkg/a.ts 误标成新文件
+    const bareNewTestThenExisting = [
+      "--- /dev/null",
+      "+++ b/tests/new.test.ts",
+      "@@ -0,0 +1 @@",
+      "+expect(1).toBe(1);",
+      "--- a/pkg/a.ts",
+      "+++ b/pkg/a.ts",
+      "@@ -1 +1 @@",
+      "-const v = 0;",
+      "+const v = 1;",
+    ].join("\n");
+    const s1 = parseCandidatePatchForQuota(bareNewTestThenExisting, ["pkg/a.ts"]);
+    expect(s1.hasNewFileOrCrossFileWiring).toBe(false);
+    expect(s1.executableLines).toBe(1);
+    expect(s1.modifiedRanges.get("pkg/a.ts")).toEqual([[1, 1]]);
+
+    // 2. 裸多文件 diff 中文件 1 含空白剥离后的空上下文行 ""，不得破坏文件 2 的头与统计
+    const strippedBlankContext = [
+      "--- a/pkg/a.ts",
+      "+++ b/pkg/a.ts",
+      "@@ -1,3 +1,3 @@",
+      " const a = 1;",
+      "",
+      "-const b = 2;",
+      "+const b = 3;",
+      "--- a/pkg/b.ts",
+      "+++ b/pkg/b.ts",
+      "@@ -1 +1 @@",
+      "-const c = 1;",
+      "+const c = 2;",
+    ].join("\n");
+    const s2 = parseCandidatePatchForQuota(strippedBlankContext, ["pkg/a.ts", "pkg/b.ts"]);
+    expect(s2.executableLinesByFile.get("pkg/a.ts")).toBe(1);
+    expect(s2.executableLinesByFile.get("pkg/b.ts")).toBe(1);
+    expect(s2.modifiedRanges.get("pkg/a.ts")).toEqual([[1, 3]]);
+    expect(s2.modifiedRanges.get("pkg/b.ts")).toEqual([[1, 1]]);
+
+    // 3. 0 字节新建源码文件（仅有 new file mode，无 ---/+++）仍触发必测接线
+    const emptyNewFile = [
+      "diff --git a/pkg/empty.ts b/pkg/empty.ts",
+      "new file mode 100644",
+      "index 0000000..e69de29",
+    ].join("\n");
+    const s3 = parseCandidatePatchForQuota(emptyNewFile, ["pkg/empty.ts"]);
+    expect(s3.hasNewFileOrCrossFileWiring).toBe(true);
+  });
+
+  test("validateCandidateDefectsGrounding: ## Rework 内伪造 ## Definition of done 无法冒充 dod_id，且支持 :line:col-line:col", () => {
+    const { root, sha, hub } = initGitFixture("t111-dod-normative-");
+    const ts = newTaskState("T111", "dod", "DoD Normative Only", sha, false, "2026-12-24T00:00:00Z");
+    ts.set("contract_task", "t111");
+    (ts.get("contract") as PyDict).set("key", "t111.v1");
+    const [mdPath] = contractPaths(hub, ts);
+    mkdirSync(dirname(mdPath), { recursive: true });
+    writeFileSync(
+      mdPath,
+      [
+        "# TASK: t111",
+        "",
+        "## Behavior contract",
+        "- 锚点常量必须等于 111 不可漂移。",
+        "",
+        "## Definition of done",
+        "- D01：真实 DoD。",
+        "",
+        "## Rework",
+        "- 返工说明中夹带伪造条目：",
+        "- D88：伪造 DoD 不得被识别。",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const spoofed = [
+      new Map<string, PyValue>([
+        ["test", "tests/wb.py::test_spoof"],
+        ["contract", "锚点常量必须等于 111 不可漂移。"],
+        ["where", "anchor.ts:1:1-2:10"],
+        ["dod_id", "D88"],
+        ["candidate_quote", "verifiedAnchor = 111"],
+      ]),
+    ];
+    const spoofProbs = validateCandidateDefectsGrounding(hub, ts, root, spoofed);
+    expect(spoofProbs.some((p) => p.includes("dod_id=D88"))).toBe(true);
+
+    const validColRange = [
+      new Map<string, PyValue>([
+        ["test", "tests/wb.py::test_range_col"],
+        ["contract", "锚点常量必须等于 111 不可漂移。"],
+        ["where", "anchor.ts:1:1-2:10"],
+        ["dod_id", "D01"],
+        ["candidate_quote", "verifiedAnchor = 111"],
+      ]),
+    ];
+    expect(validateCandidateDefectsGrounding(hub, ts, root, validColRange)).toEqual([]);
+  });
+
+  test("Fix #2 加固 (turn.ts): removeDirJunctionSafe 支持超 260 字符深目录、只读子目录且保护 \\\\?\\C:\\ 根路径", () => {
+    expect(() => removeDirJunctionSafe("\\\\?\\C:\\")).not.toThrow();
+    expect(() => removeDirJunctionSafe("\\\\?\\D:\\")).not.toThrow();
+
+    const outer = makeTempDir("t111-longpath-");
+    const precious = join(outer, "precious");
+    mkdirSync(precious, { recursive: true });
+    writeFileSync(join(precious, "keep.txt"), "keep", "utf8");
+
+    const tmpRoot = join(outer, "tmp");
+    let deep = tmpRoot;
+    for (let i = 0; i < 10; i += 1) {
+      deep = join(deep, `segment_${String(i).padStart(2, "0")}_aaaaaaaaaaaaaaaaaaaaaaaaaaaa`);
+    }
+    expect(deep.length).toBeGreaterThan(260);
+    const fsDeep = process.platform === "win32" ? `\\\\?\\${deep}` : deep;
+    mkdirSync(fsDeep, { recursive: true });
+    const leafFile = join(fsDeep, "payload.txt");
+    writeFileSync(leafFile, "deep-payload", "utf8");
+    chmodSync(leafFile, 0o444);
+    symlinkSync(precious, join(tmpRoot, "link-to-precious"), process.platform === "win32" ? "junction" : "dir");
+
+    removeDirJunctionSafe(tmpRoot);
+    expect(existsSync(tmpRoot)).toBe(false);
+    expect(readFileSync(join(precious, "keep.txt"), "utf8")).toBe("keep");
+  });
+
+  test("Fix #3 加固 (turn.ts): 多行 exit_code=19 堆栈提取真实报错行而非末尾帧；QUEUE_TIMEOUT/CONTEXT_BUDGET_EXCEEDED 精确归类；gate-post.json 拒收未知键与 null", () => {
+    const multiLineStderr = [
+      "worker run failed (exit_code=19, error_class=TypeError): TypeError: Cannot read properties of undefined (reading 'model')",
+      "    at runWorkerV2 (ts/packages/quizs-core/src/worker-run.ts:512:18)",
+      "    at async runWorkerRunArgv (ts/packages/quizs-cli/src/worker-run-cmd.ts:69:12)",
+      "    at async main (ts/packages/quizs-cli/src/main.ts:115:12)",
+    ].join("\n");
+    const err19 = classifyWorkerOutcomeFailure(19, { error_class: "TypeError" }, "", multiLineStderr);
+    expect(err19.timedOut).toBe(false);
+    expect(err19.apiErr).toContain("TypeError: Cannot read properties of undefined");
+    expect(err19.apiErr).not.toContain("at async main");
+
+    const queueTimeout = classifyWorkerOutcomeFailure(15, { error_class: "QUEUE_TIMEOUT" }, "", "");
+    expect(queueTimeout.timedOut).toBe(false);
+    expect(queueTimeout.apiErr).toBe(QUIZS_PERMIT_HELD);
+    expect(queueTimeout.behaviorError).toBeNull();
+
+    const ctxBudget = classifyWorkerOutcomeFailure(15, { error_class: "CONTEXT_BUDGET_EXCEEDED" }, "", "");
+    expect(ctxBudget.timedOut).toBe(false);
+    expect(ctxBudget.apiErr).toBeNull();
+    expect(ctxBudget.behaviorError).toBe(QUIZS_BEHAVIOR_ERRORS["CONTEXT_BUDGET_EXCEEDED"]!);
+
+    const draftDir = makeTempDir("t111-gatepost-strict-");
+    writeFileSync(join(draftDir, "report.md"), "ok", "utf8");
+    writeFileSync(join(draftDir, "state.md"), "ok", "utf8");
+    for (const payload of [
+      JSON.stringify({ unknown_field: true }),
+      JSON.stringify({ mutation_spec_file: null }),
+      JSON.stringify({ mutation_meta: null }),
+      JSON.stringify({ downstream_notes: 123 }),
+    ]) {
+      writeFileSync(join(draftDir, "gate-post.json"), payload, "utf8");
+      expect(readDraftDeliverable("gate-post", draftDir, "{}", draftDir)).toBeNull();
+    }
+  });
+
+  test("runMutations 空 deselectNodes 与提前失败路径均清除陈旧 deselected_mutations_ok / mutate_exec_spec / deselect_nodes", async () => {
+    const { root, sha, hub } = initGitFixture("t111-stale-clear-");
+    const ts = newTaskState("T111", "stale", "Stale Clear", sha, false, "2026-12-24T00:00:00Z");
+    ts.set("contract_task", "t111");
+    (ts.get("contract") as PyDict).set("key", "t111.v1");
+    const runDir = join(root, ".agent", "runs", "t111", "attempt-001");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "scope.json"), JSON.stringify({ files: [{ path: "anchor.ts", status: "M" }] }), "utf8");
+    (ts.get("exec") as PyDict).set("run_dir", runDir);
+    ts.set(
+      "gate_post",
+      new Map<string, PyValue>([
+        ["deselected_mutations_ok", true],
+        ["mutate_exec_spec", "stale-deselected.json"],
+        ["deselect_nodes", ["tests/wb.py::old_red"]],
+      ]),
+    );
+    const stageDir = hub.taskDir("T111-6-gate-post");
+    mkdirSync(stageDir, { recursive: true });
+
+    // 空 deselectNodes 且缺失 mutation-spec.json 提前失败 -> 三个陈旧键必须全清
+    const probs = await runMutations(hub, ts, root, stageDir, new Map(), REAL_GATE_POST_DEPS, []);
+    expect(probs.length).toBeGreaterThan(0);
+    const gp = ts.get("gate_post") as PyDict;
+    expect(gp.has("deselected_mutations_ok")).toBe(false);
+    expect(gp.has("mutate_exec_spec")).toBe(false);
+    expect(gp.has("deselect_nodes")).toBe(false);
+  });
+
+  test("真实 mutate.ts (cmdMutate) + 真实 pytest --deselect 集成测试（含空格参数化 nodeid 与 0 绿灯补 baseline）", async () => {
+    const { root, sha, hub } = initGitFixture("t111-real-mutate-deselect-");
+    const ws = makeTempDir("t111-real-mutate-ws-");
+    writeFileSync(join(ws, "calc.py"), "def add_one(x: int) -> int:\n    return x + 1\n", "utf8");
+    mkdirSync(join(ws, "tests"), { recursive: true });
+    const baseRel = "tests/test_gate_t111_baseline.py";
+    const wbRel = "tests/test_gate_t111_whitebox.py";
+    writeFileSync(
+      join(ws, baseRel),
+      "import sys, pathlib\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\nfrom calc import add_one\n\ndef test_baseline_add():\n    assert add_one(2) == 3\n",
+      "utf8",
+    );
+    // 场景 A：1 绿灯 + 1 含空格参数化红灯 nodeid
+    writeFileSync(
+      join(ws, wbRel),
+      [
+        "import sys, pathlib, pytest",
+        "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))",
+        "from calc import add_one",
+        "",
+        "def test_green_path():",
+        "    assert add_one(5) == 6",
+        "",
+        "@pytest.mark.parametrize('label', ['a b'])",
+        "def test_param_red(label):",
+        "    assert add_one(5) == 999, label",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const runDir = join(root, ".agent", "runs", "t111", "attempt-001");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "scope.json"), JSON.stringify({ files: [{ path: "calc.py", status: "M" }] }), "utf8");
+    writeFileSync(
+      join(runDir, "candidate.patch"),
+      "diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n def add_one(x: int) -> int:\n-    return x\n+    return x + 1\n",
+      "utf8",
+    );
+    const spec = {
+      commands: [{ id: "W1", argv: ["python", "-m", "pytest", wbRel, "-q"] }],
+      mutations: [{ name: "M01_add", file: "calc.py", old: "return x + 1", new: "return x + 2" }],
+    };
+    writeFileSync(join(ws, "mutation-spec.json"), JSON.stringify(spec, null, 2), "utf8");
+
+    class CaptureOut extends PyOut {
+      readonly chunks: string[] = [];
+      override print(text = ""): void { this.chunks.push(`${text}\n`); }
+      override write(text: string): void { this.chunks.push(text); }
+      override printErr(text = ""): void { this.chunks.push(`${text}\n`); }
+    }
+
+    const realMutateDeps = {
+      ...REAL_GATE_POST_DEPS,
+      runPd: async (_h: Hub, args: readonly string[]): Promise<[number, string]> => {
+        const treeIdx = args.indexOf("--tree");
+        const specIdx = args.indexOf("--spec");
+        const outIdx = args.indexOf("--out");
+        const checkAnchors = args.includes("--check-anchors");
+        const pyOut = new CaptureOut();
+        const code = await cmdMutate(
+          {
+            repo: null,
+            run_dir: null,
+            spec: args[specIdx + 1]!,
+            keep_workspace: false,
+            tree: args[treeIdx + 1]!,
+            out: outIdx >= 0 ? args[outIdx + 1]! : null,
+            check_anchors: checkAnchors,
+          },
+          pyOut,
+          () => null,
+        );
+        return [code, pyOut.chunks.join("")];
+      },
+    };
+
+    const ts = newTaskState("T111", "real-mutate", "Real Mutate", sha, false, "2026-12-24T00:00:00Z");
+    ts.set("contract_task", "t111");
+    (ts.get("contract") as PyDict).set("key", "t111.v1");
+    (ts.get("exec") as PyDict).set("run_dir", runDir);
+    ts.set("gate_post", new Map<string, PyValue>([["whitebox_counts", new Map<string, PyValue>([["passed", 1n], ["failed", 1n]])]]));
+    const stageDir = hub.taskDir("T111-6-gate-post");
+    mkdirSync(stageDir, { recursive: true });
+
+    const output = new Map<string, PyValue>([["mutation_spec_file", "mutation-spec.json"]]);
+    const probsA = await runMutations(hub, ts, ws, stageDir, output, realMutateDeps, [`${wbRel}::test_param_red[a b]`]);
+    expect(probsA).toEqual([]);
+    const gpA = ts.get("gate_post") as PyDict;
+    expect(gpA.get("deselected_mutations_ok")).toBe(true);
+    expect((gpA.get("mutation_counts") as PyDict).get("caught")).toBe(1n);
+
+    // 场景 B：0 绿灯（白盒文件仅含 1 条红灯用例）-> 自动补 baseline 避免 pytest 退出码 5，真实 mutate 抓住变异
+    writeFileSync(
+      join(ws, wbRel),
+      "import sys, pathlib\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\nfrom calc import add_one\n\ndef test_only_red():\n    assert add_one(5) == 999\n",
+      "utf8",
+    );
+    ts.set("gate_post", new Map<string, PyValue>([["whitebox_counts", new Map<string, PyValue>([["passed", 0n], ["failed", 1n]])]]));
+    const probsB = await runMutations(hub, ts, ws, stageDir, output, realMutateDeps, [`${wbRel}::test_only_red`]);
+    expect(probsB).toEqual([]);
+    const gpB = ts.get("gate_post") as PyDict;
+    expect(gpB.get("deselected_mutations_ok")).toBe(true);
+    expect((gpB.get("mutation_counts") as PyDict).get("caught")).toBe(1n);
+  }, 60_000);
 });

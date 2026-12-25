@@ -74,7 +74,7 @@ const RULING_VALUES = new Set([
 const ABSENT_SENTINEL = "ABSENT_IN_NORMATIVE_CONTRACT";
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 const DOD_ITEM_RE = /^\s*-\s*(D\d+)[：:]/u;
-const WHERE_LINE_RE = /^(.+?):L?\d+(?:[:-]L?\d+)?$/u;
+const WHERE_LINE_RE = /^(.+?):L?\d+(?:(?::\d+)?(?:[-–]L?\d+(?::\d+)?)?)?$/u;
 
 const isDict = (value: PyValue | undefined): value is PyDict => value instanceof Map;
 
@@ -229,7 +229,8 @@ export function parseCandidatePatchForQuota(
   let hunkOldRem = 0;
   let hunkNewRem = 0;
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
     if (line.startsWith("diff --git ")) {
       inHunk = false;
       hunkOldRem = 0;
@@ -267,23 +268,37 @@ export function parseCandidatePatchForQuota(
       }
       continue;
     }
-    const activeHunk = inHunk && (hunkOldRem > 0 || hunkNewRem > 0);
+    const looksLikeFileHeaderTriple = line.startsWith("--- ")
+      && idx + 2 < lines.length
+      && lines[idx + 1]!.startsWith("+++ ")
+      && HUNK_HEADER_RE.test(lines[idx + 2]!);
+    const activeHunk = inHunk && (hunkOldRem > 0 || hunkNewRem > 0) && !looksLikeFileHeaderTriple;
     if (!activeHunk) {
       if (line.startsWith("new file mode ")) {
         currentIsNewFile = true;
+        if (currentFile !== null && tracked.has(currentFile)) {
+          hasNewFileOrCrossFileWiring = true;
+        }
         continue;
       }
       if (line === "--- /dev/null" || line.startsWith("--- /dev/null\t")) {
         inHunk = false;
+        hunkOldRem = 0;
+        hunkNewRem = 0;
         currentIsNewFile = true;
         continue;
       }
       if (line.startsWith("--- ")) {
         inHunk = false;
+        hunkOldRem = 0;
+        hunkNewRem = 0;
+        currentIsNewFile = false;
         continue;
       }
       if (line.startsWith("+++ ")) {
         inHunk = false;
+        hunkOldRem = 0;
+        hunkNewRem = 0;
         const target = line.slice(4).trim();
         if (target === "/dev/null" || target.startsWith("/dev/null\t")) {
           currentFile = null;
@@ -293,6 +308,7 @@ export function parseCandidatePatchForQuota(
             hasNewFileOrCrossFileWiring = true;
           }
         }
+        currentIsNewFile = false;
         continue;
       }
     }
@@ -311,7 +327,7 @@ export function parseCandidatePatchForQuota(
       }
     } else if (line.startsWith("-")) {
       if (hunkOldRem > 0) hunkOldRem -= 1;
-    } else if (line.startsWith(" ")) {
+    } else if (line.startsWith(" ") || (line === "" && (hunkOldRem > 0 || hunkNewRem > 0))) {
       if (hunkOldRem > 0) hunkOldRem -= 1;
       if (hunkNewRem > 0) hunkNewRem -= 1;
     }
@@ -639,7 +655,7 @@ export function validateCandidateDefectsGrounding(
   }
 
   const normativeBody = extractNormativeContract(mdText);
-  const dodIds = extractDodIds(mdText);
+  const dodIds = extractDodIds(normativeBody);
 
   for (let index = 0; index < defects.length; index += 1) {
     const i = index + 1;

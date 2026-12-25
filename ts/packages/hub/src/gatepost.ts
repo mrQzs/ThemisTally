@@ -463,8 +463,11 @@ const ANCHOR_FAILED_RE = pyRegex(`${LINE_START}(?:MISMATCH|MISSING)${S}+M(${D}+)
 
 export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stageDir: string, output: PyValue,
   deps: GatePostDeps = REAL_GATE_POST_DEPS, deselectNodes: readonly string[] = []): Promise<string[]> {
-  if (deselectNodes.length > 0 && isDict(pyGet(ts, "gate_post"))) {
-    dict(pyItem(ts, "gate_post")).delete("deselected_mutations_ok");
+  if (isDict(pyGet(ts, "gate_post"))) {
+    const existingGp = dict(pyItem(ts, "gate_post"));
+    existingGp.delete("deselected_mutations_ok");
+    existingGp.delete("mutate_exec_spec");
+    existingGp.delete("deselect_nodes");
   }
   let [given, problem] = gateSpec(workspace, output);
   if (problem !== null) return [problem];

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { BrokerKernel, type BrokerWorkerTelemetry } from "@themis/broker";
 import type { V2Phase, V2Role, V2RunnerProfileSpec, V2ThinkingLevel, V2WriteRule } from "@themis/contracts/quizs/v2-launch-manifest";
 import { V2_TOOLS, type V2ToolName, type V2WorkerName } from "@themis/contracts/quizs/v2-tools";
@@ -558,29 +558,51 @@ export function maybePromoteGatePreTmpPatchForTurn(
   return promoteGatePreTmpPatch(tmpDir, workspaceDir, draftDir, { srcPatchWrittenInTurn });
 }
 
+function isFilesystemRoot(targetPath: string): boolean {
+  const trimmed = targetPath.trim();
+  if (!trimmed) return true;
+  const stripped = process.platform === "win32" && trimmed.startsWith("\\\\?\\")
+    ? (trimmed.startsWith("\\\\?\\UNC\\") ? `\\\\${trimmed.slice(8)}` : trimmed.slice(4))
+    : trimmed;
+  if (!stripped) return true;
+  const resolved = resolve(stripped);
+  if (resolved === parse(resolved).root) return true;
+  if (process.platform === "win32" && /^\\\\[^\\]+\\[^\\]+\\?$/u.test(resolved)) return true;
+  return false;
+}
+
+function toSafeFsPath(targetPath: string): string {
+  if (process.platform !== "win32") return targetPath;
+  if (targetPath.startsWith("\\\\?\\")) return targetPath;
+  const resolved = resolve(targetPath);
+  if (resolved.startsWith("\\\\")) return `\\\\?\\UNC\\${resolved.slice(2)}`;
+  return `\\\\?\\${resolved}`;
+}
+
 /**
  * 安全递归删除临时目录：遇到符号链接或 Windows 目录联接（junction）仅移除链接本身，绝不沿链接下降到目标目录；
- * 遇到 Windows 只读普通文件（如 git pack 文件）先清只读属性再删。
+ * 支持 Windows 长路径（\\?\）并清理只读文件与只读子目录属性。
  */
 export function removeDirJunctionSafe(targetDir: string): void {
-  if (!targetDir || targetDir.length < 4) return;
+  if (!targetDir || isFilesystemRoot(targetDir)) return;
+  const fsPath = toSafeFsPath(targetDir);
   let st: ReturnType<typeof lstatSync>;
   try {
-    st = lstatSync(targetDir);
+    st = lstatSync(fsPath);
   } catch {
     return;
   }
   if (st.isSymbolicLink()) {
     if (process.platform === "win32") {
       try {
-        rmdirSync(targetDir);
+        rmdirSync(fsPath);
         return;
       } catch {
         // file symlink falls through to unlinkSync
       }
     }
     try {
-      unlinkSync(targetDir);
+      unlinkSync(fsPath);
     } catch {
       // best effort
     }
@@ -588,13 +610,13 @@ export function removeDirJunctionSafe(targetDir: string): void {
   }
   if (!st.isDirectory()) {
     try {
-      unlinkSync(targetDir);
+      unlinkSync(fsPath);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code === "EPERM" || code === "EACCES") {
         try {
-          chmodSync(targetDir, 0o666);
-          unlinkSync(targetDir);
+          chmodSync(fsPath, 0o666);
+          unlinkSync(fsPath);
         } catch {
           // best effort
         }
@@ -604,17 +626,35 @@ export function removeDirJunctionSafe(targetDir: string): void {
   }
   let entries: string[];
   try {
-    entries = readdirSync(targetDir);
-  } catch {
-    return;
+    entries = readdirSync(fsPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "EPERM" || code === "EACCES") {
+      try {
+        chmodSync(fsPath, 0o777);
+        entries = readdirSync(fsPath);
+      } catch {
+        return;
+      }
+    } else {
+      return;
+    }
   }
   for (const entry of entries) {
-    removeDirJunctionSafe(join(targetDir, entry));
+    removeDirJunctionSafe(join(fsPath, entry));
   }
   try {
-    rmdirSync(targetDir);
-  } catch {
-    // best effort (e.g. locked file on Windows)
+    rmdirSync(fsPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "EPERM" || code === "EACCES") {
+      try {
+        chmodSync(fsPath, 0o777);
+        rmdirSync(fsPath);
+      } catch {
+        // best effort (e.g. locked file on Windows)
+      }
+    }
   }
 }
 
@@ -638,9 +678,28 @@ export function reclaimExpiredTurnTmpDirs(agentTurnsDir: string, currentTurnId: 
       continue;
     }
     removeDirJunctionSafe(siblingTmp);
-    reclaimed += 1;
+    try {
+      lstatSync(siblingTmp);
+    } catch {
+      reclaimed += 1;
+    }
   }
   return reclaimed;
+}
+
+function summarizeWorkerStderr(stderrText: string): string {
+  const lines = redactSecrets(stderrText)
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const explicit = lines.find((line) =>
+    /^worker run (?:failed|stopped|usage snapshot failed|telemetry write failed)|^worker\.bootstrap rejected/u.test(line),
+  );
+  if (explicit) return explicit.slice(0, 240);
+  const nonFrame = lines.find((line) => !/^at\s+/u.test(line));
+  if (nonFrame) return nonFrame.slice(0, 240);
+  return lines.slice(-3).join(" | ").slice(0, 240);
 }
 
 function reclaimDeadPermitsForStateDir(stateDir: string | undefined): number {
@@ -674,10 +733,10 @@ export function classifyWorkerOutcomeFailure(
   stderrText: string,
 ): WorkerOutcomeClassification {
   const combinedLogs = redactSecrets(`${stderrText}${LF}${stdoutText}`);
-  const isBudgetExhausted = normalizedCode === 15 && (
+  const matchErrorClass = (target: string): boolean => (
     brokerTel !== null
-      ? brokerTel.error_class === "BUDGET_EXHAUSTED"
-      : /"error_class"\s*:\s*"BUDGET_EXHAUSTED"|worker run stopped:\s*BUDGET_EXHAUSTED/u.test(combinedLogs)
+      ? brokerTel.error_class === target
+      : new RegExp(`"error_class"\\s*:\\s*"${target}"|worker run (?:stopped|failed)[^\\n]*${target}`, "u").test(combinedLogs)
   );
   if (normalizedCode === 14) {
     if (THROTTLE.search(combinedLogs) !== null) {
@@ -689,12 +748,27 @@ export function classifyWorkerOutcomeFailure(
     return { timedOut: false, apiErr: `${QUIZS_UPSTREAM}（quizs worker run 退出码 14）：${combinedLogs.trim().slice(0, 240) || "上游请求失败"}`, behaviorError: null };
   }
   if (normalizedCode === 15) {
-    if (isBudgetExhausted) {
+    if (matchErrorClass("BUDGET_EXHAUSTED")) {
       return {
         timedOut: false,
         apiErr: null,
         behaviorError: QUIZS_BEHAVIOR_ERRORS["BUDGET_EXHAUSTED"]
           ?? "这一回合用完了请求或工具调用的预算还没交差。重交时少翻目录，只读要用的文件，尽早写入 draft/ 并调用 mail_send 交差",
+      };
+    }
+    if (matchErrorClass("CONTEXT_BUDGET_EXCEEDED")) {
+      return {
+        timedOut: false,
+        apiErr: null,
+        behaviorError: QUIZS_BEHAVIOR_ERRORS["CONTEXT_BUDGET_EXCEEDED"]
+          ?? "这一回合读进对话的内容撑满了单次请求的输入上限，回合被结束。重交时用 fs_read / fs_list 只读要用的文件与段落，同一处不重复读，读够了就写 draft/ 并调用 mail_send",
+      };
+    }
+    if (matchErrorClass("QUEUE_TIMEOUT")) {
+      return {
+        timedOut: false,
+        apiErr: QUIZS_PERMIT_HELD,
+        behaviorError: null,
       };
     }
     return {
@@ -705,7 +779,7 @@ export function classifyWorkerOutcomeFailure(
       behaviorError: null,
     };
   }
-  const errSnippet = redactSecrets(stderrText).trim().split(/\r?\n/u).filter(Boolean).slice(-3).join(" | ").slice(0, 240);
+  const errSnippet = summarizeWorkerStderr(stderrText);
   return {
     timedOut: false,
     apiErr: errSnippet
@@ -914,11 +988,24 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       meta = parsed;
     }
     if (meta !== null) {
-      if (meta.has("mutation_spec_file") && meta.get("mutation_spec_file") !== null && typeof meta.get("mutation_spec_file") !== "string") {
+      const allowedPostKeys = new Set([
+        "mutation_spec_file",
+        "unmutated",
+        "candidate_defects",
+        "mutation_meta",
+        "downstream_notes",
+      ]);
+      for (const key of meta.keys()) {
+        if (!allowedPostKeys.has(String(key))) return null;
+      }
+      if (meta.has("mutation_spec_file") && typeof meta.get("mutation_spec_file") !== "string") {
+        return null;
+      }
+      if (meta.has("downstream_notes") && typeof meta.get("downstream_notes") !== "string") {
         return null;
       }
       for (const arrayKey of ["unmutated", "candidate_defects", "mutation_meta"] as const) {
-        if (meta.has(arrayKey) && meta.get(arrayKey) !== null && !Array.isArray(meta.get(arrayKey))) {
+        if (meta.has(arrayKey) && !Array.isArray(meta.get(arrayKey))) {
           return null;
         }
       }
