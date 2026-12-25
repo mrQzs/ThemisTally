@@ -1,0 +1,285 @@
+{
+  "schema_version": 1,
+  "task_id": "t112-repo-navigation-jev-c1",
+  "plan_version": 1,
+  "title": "C1：1-plan↔2-contract 代码地图（## Repo navigation）内核反查直通与 runJev 规范切片净化",
+  "repository": "ThemisTally",
+  "base_sha": "e2689bd4429627c6b3533de9d96f29fdb78accbe",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/planner.json",
+      "scripts/hub/schemas/contract.json",
+      "scripts/hub/worker.md",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/accept.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/mutations/*.ts.json"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/navigation.ts",
+      "ts/packages/hub/test/repo-navigation.test.ts",
+      "ts/tests/broker/repo-navigation.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t112_*.py",
+      "tests/test_gate_t*.py",
+      "tests/conftest.py",
+      "scripts/hub/gate_probe.py",
+      "scripts/hub/coordinator.md",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/packages/quizs-base/src/build-identity.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/contract.ts",
+      "ts/packages/hub/src/surface.ts",
+      "ts/packages/hub/src/tombstone.ts",
+      "ts/packages/hub/src/gatepost.ts",
+      "ts/packages/dispatcher/src/contract.ts",
+      "desktop/**",
+      "dist/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t112_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "红线 1：`planner.json` 只新增可选 `repo_navigation`（顶层 `required` 仍为 `[\"letter\",\"report\",\"state\",\"external_facts\"]`），`contract.json` 只新增可选 `omit_plan_nav_ids`/`extra_navigation`（顶层 `required` 仍为 `[\"letter\",\"report\",\"state\"]`）；两份 schema 仍只用 11 关键字、`additionalProperties: false`、ASCII `pattern`、无 `oneOf`/`anyOf`/`minItems`/`maxItems`/`minimum`/`maximum`、无新增 Schema 文件",
+      "evidence": [
+        "G01",
+        "V03",
+        "V04"
+      ],
+      "intent": "旧快照与跨阶段复用零破坏，内核能复核新节点"
+    },
+    {
+      "id": "D02",
+      "text": "红线 2：Broker `adjudicator.ts` 在 planner 与 contractor 两角色上扩展 `draft/repo-navigation.json` 与 `draft/contract-meta.json` 的纯静态解析、键名白名单与 Schema 校验（空白/非法 JSON/非数组/缺字段/多余字段/错类型当场可恢复拒收并归因到对应草稿文件名），不读 state、不起 Git；Hub `turn.ts` 对同一草稿提取一致字段且 `repo-navigation.json` 解析失败返回 `null`",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "两条交差路径不漂移且在交差瞬间暴露字段错误"
+    },
+    {
+      "id": "D03",
+      "text": "`normative.ts` 的 `DYNAMIC_SECTION_STARTS` 仅末尾追加 `\"Repo navigation\"`（前五项逐字保留）；`UniqueSpanMatch` 与 `locateUniqueNormalizedSpan` 按 B3 以 Unicode 码点计长、空白折叠、返回 1-based 行号，`TOO_SHORT`/`NOT_FOUND`/`AMBIGUOUS`（逐字 detail）/`SPAN_TOO_LONG` 可区分，跨行/CRLF/非 BMP 不错位；既有 `extractNormativeContract`/`normativeContractSha256`/`locateNormalizedSubstring`/`assertNoCodeLeak`/`readGitBlobText` 行为不变",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "防幻觉、防多处误定位且不破坏 T105 取证语义"
+    },
+    {
+      "id": "D04",
+      "text": "`navigation.ts` 的 `readBaseSnapshotText` 按 B4.1 做路径安全校验并优先在锁定基线 worktree 同步读取、否则回退 `readGitBlobText`；`validatePlanRepoNavigation` 按 B4.2 做 20 条上限、ID 去重、基线文件存在、唯一反查、`note` 防代码泄漏、标准记录（`BigInt` 行号、`anchor_preview` 首行 80 码点）；`engine.ts` 的 1-plan `verifyDelivery` 合并问题、`afterDelivery` 每次成功交付覆盖 `verified_plan_nav`（无导航写 `[]`）；无导航时返回 `[null, []]` 且不访问基线",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "规划锚点在交付瞬间被真实校验，失败可在同一会话重交"
+    },
+    {
+      "id": "D05",
+      "text": "`resolveContractRepoNavigation` 按 B4.3 拦截围栏外手写章节（逐字消息）、对照未过滤 `verified_plan_nav` 校验 `omit_plan_nav_ids`、`extra_navigation` 同规则核验并防冲突、合并顺序与总上限 30（含 `autoNavItems`）、历史缺省短路；`renderRepoNavigationSection`/`upsertRepoNavigationSection` 按 B4.4 逐字渲染、围栏感知且幂等；`acceptContract` 在写盘/归档/改状态之前完成解析（失败无半成品），章节排在 `## Public surface` 之后、`## 门禁推代对照`/`## 站主决定` 之前，空条目不生成章节，`ts.contract.repo_navigation` 仅非空时写入且被 `bumpContractVersion` 继承",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "执行端从合同直接拿到精确代码地图，合同端可无损增删且不半途改状态"
+    },
+    {
+      "id": "D06",
+      "text": "双视图不变式：`## Repo navigation` 增删改后 `extractNormativeContract` 与 `normativeContractSha256` 逐字节一致，导航文字不能作为规范原文引用命中（`locateNormalizedSubstring` 返回未匹配）；`runexec.ts` 的 `DYNAMIC_SECTION_RE` 仍只剥 `Rework|Retry|Tombstone`；`bumpContractVersion`/`startRework`/`startRetry`/`startTombstoneReset` 生成的下一版 Markdown 保留该节且规范哈希不变",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "哈希剥离与返工保留同时成立且不被回归"
+    },
+    {
+      "id": "D07",
+      "text": "`prepareContractForJev` 按 B4.5 先 `extractNormativeContract` 剥离动态节与代码地图，按 Unicode 码点计长，短合同直返，超长时只把 `Repository facts`/`Steps`/`Setup` 压缩为前 300 码点加指定标记并顺序停止，高权威章节完整保护，极端情况按码点兜底截断；`runJev` 的 `contractMd` 改由 `prepareContractForJev(mdText, JEV_CONTEXT_CHARS)` 取得且 `goal`/JSON scope/DoD/diff 上下文不变；9000 码点 `Repository facts` 夹具下总码点 `<= 8000` 且 `Validation commands`/`Definition of done`/`Forbidden` 完整；`hub-it06.test.ts` 的 `GOAL_END` 断言通过",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "JEV 不再被动态尾节或硬截断误导，验收与禁区不再腰斩"
+    },
+    {
+      "id": "D08",
+      "text": "`scripts/hub/worker.md` 两个角色块、`constants.ts` 的 `ROLE_EXTRA_OUTPUT.planner`/`contract` 与 `prompt.ts` 交差清单按 B7 只改/追加且含全部必需令牌；T106/T108/T109/T110 既有 worker.md/constants.ts/turnPrompt 断言与 `turn-policy.test.ts` 零回归",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "规划端与合同端实际按新协议交差，界面文字与运行时提示词不矛盾"
+    },
+    {
+      "id": "D09",
+      "text": "新增测试覆盖 B8：`ts/packages/hub/test/repo-navigation.test.ts` 与 `ts/tests/broker/repo-navigation.test.ts` 用真实 `Engine`/`acceptContract`/`derive-json`/`validate`/`ControlDb`/`BrokerAdjudicator` 覆盖唯一反查、合并落盘、拒绝面、双视图与升版保留、JEV 净化与优先级压缩、Broker/Hub fail-closed 双路径；`ts/packages/hub/package.json` 仅新增 `./navigation` 导出；`ts/mutations/*.ts.json` 失配锚点按真实新原文同步；`V01`–`V04` 退出码全部为 0",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04"
+      ],
+      "intent": "新协议由真实调用与自然后果锁住，不靠纯函数或影子实现"
+    },
+    {
+      "id": "D10",
+      "text": "兼容与范围：无导航旧合同与旧草稿完全走旧路径，`ts.contract` 不新增 `repo_navigation`、Markdown 输出与既有章节顺序不变；未修改任何 `tests/**`、`desktop/**`、`dist/**`、`ts/package.json`、`ts/bun.lock`、`embedded-assets.ts`、`build-identity.ts`、`schema.ts`、`contract.ts`、`surface.ts`、`dispatcher/src/contract.ts`；无删除、跳过、放宽或弱化既有测试；`source-hygiene.test.ts` 与 `mutation-specs.test.ts` 全绿；所有改动落在 Scope 允许集合内且无未跟踪临时文件",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "scope",
+        "review"
+      ],
+      "intent": "扩展类任务零回归且不越界"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
