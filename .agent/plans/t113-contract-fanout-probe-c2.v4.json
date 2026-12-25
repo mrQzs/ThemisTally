@@ -1,0 +1,277 @@
+{
+  "schema_version": 1,
+  "task_id": "t113-contract-fanout-probe-c2",
+  "plan_version": 4,
+  "title": "C2：合同交差四类一阶扇出预检（fanout.ts）、fanout_waivers 豁免闭环与活跃变异锚点自动排雷导航",
+  "repository": "ThemisTally",
+  "base_sha": "74de5ff8d76e98ac4365dcd0152c6bcdc3efdccb",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/contract.json",
+      "scripts/hub/worker.md",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/accept.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/fanout.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/fanout.ts",
+      "ts/packages/hub/test/contract-fanout-probe.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t113_*.py",
+      "tests/test_gate_t*.py",
+      "tests/conftest.py",
+      "scripts/hub/gate_probe.py",
+      "scripts/hub/coordinator.md",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/mutations/**",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/packages/quizs-base/src/build-identity.ts",
+      "ts/packages/hub/src/contract.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/navigation.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/surface.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/contract-checks.ts",
+      "ts/packages/hub/src/positive.ts",
+      "ts/packages/dispatcher/src/contract.ts",
+      "ts/packages/dispatcher/src/patterns.ts",
+      "ts/packages/contracts/**",
+      "ts/tests/**",
+      "desktop/**",
+      "dist/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t113_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t110_baseline.py",
+        "tests/test_gate_t111_baseline.py",
+        "tests/test_gate_t112_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`contract.json` 只新增可选 `fanout_waivers`（顶层 `required` 仍为 `[\"letter\",\"report\",\"state\"]`、11 关键字、ASCII `pattern`、无 `oneOf`/`anyOf`/`minItems`/`maxItems`/`minimum`/`maximum`/`uniqueItems`）；Broker `adjudicator.ts` 三处同步（白名单九键、复制入 `extra`、`/fanout_waivers` 错误归因 `draft/contract-meta.json`）；Hub `turn.ts` 对 `null`/非数组 `fanout_waivers` 返回 `null`、合法数组原样传出；两路径语义一致",
+      "evidence": [
+        "G01",
+        "V03",
+        "V04"
+      ],
+      "intent": "新豁免协议在交差瞬间双端一致拒收非法形状，旧八键与旧行为零漂移"
+    },
+    {
+      "id": "D02",
+      "text": "`runContractFanoutProbe` 按 B2–B7 实现四类规则与豁免：无 Scope/空 Scope 不读盘短路；1a 不可豁免、1b/2/3 仅按规则编号与 `target_path` 逐字匹配生效且 Hub 侧再次校验 `reason` 8..240 码点与条目形状（非法条目阻断）；规则 2 跳过 `RETIRED_PRE_CUTOVER_SPECS` 且只把基线目标文本真实存在的 `old` 当活跃锚点；规则 4 只在 `baseDir` 可用时扫描、识别注释外静态 import/export-from、忽略动态导入/注释/字符串/测试文件，删除阻断、修改告警；基线读取磁盘优先并缓存、至多一次 `git rev-parse HEAD`、无逐文件 `git show`",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "5-exec 开工即暴露一阶扇出漏算，失败零副作用且不误伤退役清单与伪 import"
+    },
+    {
+      "id": "D03",
+      "text": "规则 2 豁免后按 B4 生成 `AUTO-MUT-*` 自动导航：恰七键且顺序固定、`start_line`/`end_line` 为 `BigInt` 且按 LF 规范化的 1-based 行区间精确（含 CRLF 与非 BMP 行不偏移）、`anchor_preview` 非空且 ≤80 码点、`note` 4..240 码点且含指定模板关键句；容量按「最终保留的 plan + 最终验证通过的 extra」计算（`Math.max(0, 30 - kept - validatedExtra)`），超容按排序裁前 `cap` 条且不阻断、不静默丢弃非法 extra；`.v1.md` 的 `## Repo navigation` 渲染出正确 `:L<a>-L<b>`",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "执行端直接得到不可扰动的锚点行地图且不挤爆 30 条导航上限"
+    },
+    {
+      "id": "D04",
+      "text": "`accept.ts` 在写盘前调用探针、阻断时零目录/文件/事件/状态副作用、通过时传 `autoNavItems` 并保存 `fanout_audit_warnings`、`bumpContractVersion` 继承该字段；`taskstate.ts` 与 `engine.ts` 只对非热修补的 `4-audit-pre` 各注入一次警告（`oracle.hotfix_diff` 或 `ts.hotfix.reason` 时不注入、`7-audit-post` 不注入、两路径不重复注入）",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "一审拿到静态扫描结果而热修补与终审不受干扰"
+    },
+    {
+      "id": "D05",
+      "text": "`ts/packages/hub/src/fanout.ts` 只导出冻结的 `FanoutProbeResult` 与 `runContractFanoutProbe`；`ts/packages/hub/package.json` 只追加 `./fanout`；`scripts/hub/worker.md` 只追加且含 B9 令牌且保留 T110/T111/T112 全部既有令牌；`scripts/hub/schemas/contract.json` 11 关键字子集不变；`accept.ts`/`taskstate.ts`/`engine.ts` 既有活跃变异锚点原文与次数零扰动；`source-hygiene.test.ts` 与 `mutation-specs.test.ts` 全绿",
+      "evidence": [
+        "G01",
+        "V01",
+        "V03",
+        "V05"
+      ],
+      "intent": "公开面冻结、锚点不变、旧门禁与旧提示词协议零回归"
+    },
+    {
+      "id": "D06",
+      "text": "新增 `ts/packages/hub/test/contract-fanout-probe.test.ts` 覆盖 B10 全部面（Schema/双端协议、四规则正反例与豁免、退役隔离、七键 AUTO-MUT 与容量边界、零副作用、升版继承、例行/协调人双路径与热修补/终审、无 Scope 短路、真实基线性能），且真实基线预热后单次扫描 `< 150` ms 并命中非空",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "新能力由真实调用与自然后果锁住，性能指标有真实测量而非宣称"
+    },
+    {
+      "id": "D07",
+      "text": "范围与回归：全部改动落在 Scope 允许集合内，无依赖/锁文件/`ts/mutations/**`/旧门禁/既有测试/`desktop/**`/`dist/**`/自动生成文件改动；无删除、跳过、放宽或弱化既有测试；G01 与 V01–V05 退出码全部为 0",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "scope",
+        "review"
+      ],
+      "intent": "扩展类任务零越界、零回归"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
