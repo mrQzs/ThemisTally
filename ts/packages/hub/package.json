@@ -43,7 +43,8 @@
     "./positive-mounts": "./src/positive-mounts.ts",
     "./surface": "./src/surface.ts",
     "./mutation-quota": "./src/mutation-quota.ts",
-    "./navigation": "./src/navigation.ts"
+    "./navigation": "./src/navigation.ts",
+    "./fanout": "./src/fanout.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

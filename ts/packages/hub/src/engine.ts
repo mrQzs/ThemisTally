@@ -763,6 +763,29 @@ export class Engine implements Landing {
         repoBounce: repoBounceRecord,
         briefPrefix: options.briefPrefix ?? null,
       };
+      // T113: 非热修补 4-audit-pre 协调人路径注入扇出警告
+      if (stage === "4-audit-pre") {
+        const orDictT113 = live.get("oracle");
+        const hotfixDiffT113 = orDictT113 instanceof Map ? orDictT113.get("hotfix_diff") : null;
+        const hotfixMapT113 = live.get("hotfix");
+        const hotfixReasonT113 = hotfixMapT113 instanceof Map ? hotfixMapT113.get("reason") : null;
+        const isHotfixT113 = pyTruthy(hotfixDiffT113) || (hotfixMapT113 instanceof Map && pyTruthy(hotfixReasonT113));
+        if (!isHotfixT113) {
+          const contractT113 = live.get("contract");
+          const fwT113 = contractT113 instanceof Map ? contractT113.get("fanout_audit_warnings") : null;
+          if (typeof fwT113 === "string" && fwT113.length > 0 && typeof brief === "string") {
+            const warningFirstLine = fwT113.split(LF)[0] as string;
+            if (!brief.includes(warningFirstLine)) {
+              const existingPrefix = briefExtras.briefPrefix;
+              if (!existingPrefix || existingPrefix.trim().length === 0) {
+                briefExtras.briefPrefix = fwT113;
+              } else {
+                briefExtras.briefPrefix = `${fwT113}${LF}${LF}${existingPrefix}`;
+              }
+            }
+          }
+        }
+      }
       if (rosterSpec(to).adapter === "quizs") {
         this.writeBrief(meta.get("task-id") as string, brief as string, briefExtras);
       } else if (typeof brief === "string" && pyStrip(brief)) {

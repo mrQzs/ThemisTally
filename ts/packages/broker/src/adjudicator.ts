@@ -4351,6 +4351,7 @@ export class BrokerAdjudicator {
                   'public_surface',
                   'omit_plan_nav_ids',
                   'extra_navigation',
+                  'fanout_waivers',
                 ]);
                 for (const key of Object.keys(metaObj)) {
                   if (!allowedContractMetaKeys.has(key)) {
@@ -4360,7 +4361,7 @@ export class BrokerAdjudicator {
                 if ('downstream_notes' in metaObj && typeof metaObj['downstream_notes'] !== 'string') {
                   return 'draft/contract-meta.json: /downstream_notes must be string';
                 }
-                for (const key of ['contract_md', 'contract_md_file', 'gate_compat', 'surface_policy', 'public_surface', 'omit_plan_nav_ids', 'extra_navigation'] as const) {
+                for (const key of ['contract_md', 'contract_md_file', 'gate_compat', 'surface_policy', 'public_surface', 'omit_plan_nav_ids', 'extra_navigation', 'fanout_waivers'] as const) {
                   if (key in metaObj) {
                     extra[key] = metaObj[key];
                   }
@@ -4494,6 +4495,7 @@ export class BrokerAdjudicator {
                   || err.includes('/public_surface')
                   || err.includes('/omit_plan_nav_ids')
                   || err.includes('/extra_navigation')
+                  || err.includes('/fanout_waivers')
                 )
               ) {
                 return `draft/contract-meta.json: ${err}`;

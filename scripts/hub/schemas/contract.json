@@ -121,6 +121,34 @@
           }
         }
       }
+    },
+    "fanout_waivers": {
+      "type": "array",
+      "description": "合同交差一阶扇出预检的显式豁免声明（写在 draft/contract-meta.json）：确认无需扩大 Scope 时逐项声明豁免理由",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule_id", "target_path", "reason"],
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "enum": ["INTERNAL_NEW_FILE_NO_PACKAGE_EXPORT", "PRESERVE_MUTATION_SPEC_ANCHORS", "SCHEMA_META_ONLY_NO_CONSUMER_CHANGE"],
+            "description": "豁免的扇出规则编号"
+          },
+          "target_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260,
+            "description": "触发该扇出规则的源文件、Schema 文件或包 package.json 相对路径"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 240,
+            "description": "确认不构成范围遗漏的具体技术依据"
+          }
+        }
+      }
     }
   }
 }

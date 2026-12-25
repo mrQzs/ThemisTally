@@ -36,6 +36,7 @@ import {
 } from "./surface.ts";
 import { gateFile, relativeTo as relative } from "./taskstate.ts";
 import { resolveContractRepoNavigation, renderRepoNavigationSection, upsertRepoNavigationSection } from "./navigation.ts";
+import { runContractFanoutProbe } from "./fanout.ts";
 
 const LF = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -202,8 +203,11 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
   }
   const [surface, surfaceProblems] = validateContractPublicSurface(hub, ts, baseMarkup, derived, output);
   if (surfaceProblems.length) return surfaceProblems;
+  // T113: 扇出预检（在导航解析之前，失败时零副作用）
+  const fanout = runContractFanoutProbe(hub, ts, derived, surface, output);
+  if (fanout.blockingProblems.length > 0) return fanout.blockingProblems;
   // T112: 解析导航（在 mkdirSync 之前，失败时不创建目录）
-  const [navItems, navProblems] = resolveContractRepoNavigation(hub, ts, baseMarkup, output, []);
+  const [navItems, navProblems] = resolveContractRepoNavigation(hub, ts, baseMarkup, output, fanout.autoNavItems);
   if (navProblems.length > 0) return navProblems;
   mkdirSync(purePathParent(path), { recursive: true });
   if (existsSync(path)) {
@@ -239,6 +243,8 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
   if (surface !== null) contractEntry.set("public_surface", surface);
   // T112: 存储导航（仅当非空时）
   if (navItems.length > 0) contractEntry.set("repo_navigation", navItems);
+  // T113: 存储扇出警告（仅当非空时）
+  if (fanout.auditPreWarningsMd.length > 0) contractEntry.set("fanout_audit_warnings", fanout.auditPreWarningsMd);
   ts.set("contract", contractEntry);
   await hub.appendEvent("contract.written", [["task", pyItem(ts, "task")], ["key", key]]);
   let problems = await deps.revalidateContract(hub, ts, deps);
@@ -271,6 +277,9 @@ export async function bumpContractVersion(hub: Hub, ts: PyDict): Promise<string[
   // T112: 继承 repo_navigation
   const prevRepoNav = pyGet(pyItem(ts, "contract"), "repo_navigation");
   if (Array.isArray(prevRepoNav) && prevRepoNav.length > 0) bumpedContract.set("repo_navigation", prevRepoNav);
+  // T113: 继承 fanout_audit_warnings
+  const prevFanoutWarnings = pyGet(pyItem(ts, "contract"), "fanout_audit_warnings");
+  if (typeof prevFanoutWarnings === "string" && prevFanoutWarnings.length > 0) bumpedContract.set("fanout_audit_warnings", prevFanoutWarnings);
   ts.set("contract", bumpedContract);
   await hub.appendEvent("contract.bumped", [["task", pyItem(ts, "task")], ["key", key]]);
   return [];

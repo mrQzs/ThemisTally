@@ -611,6 +611,19 @@ export function renderRoutineBrief(repo: string, ts: PyDict, move: PyDict): stri
     lines.push("", "## 最近一次审核也退回了这一阶段（阻塞项原文）", "", textItem(pyTruthy(blockers) ? blockers : "（空）"));
   }
   if (hotfix !== null) lines.push("", "## 这是门禁热修补之后的重做", "", ...HOTFIX_REVIEW);
+  // T113: 非热修补 4-audit-pre 注入扇出警告
+  const hotfixReasonActive = pyTruthy(pyGet(orDict(pyGet(ts, "hotfix")), "reason"));
+  if (suffix === "4-audit-pre" && hotfix === null && !hotfixReasonActive) {
+    const contractMap = ts instanceof Map ? ts.get("contract") : null;
+    if (contractMap instanceof Map) {
+      const fw = contractMap.get("fanout_audit_warnings");
+      if (typeof fw === "string" && fw.length > 0) {
+        const warningLines = fw.split(LF);
+        if (warningLines.length > 0 && warningLines[warningLines.length - 1] === "") warningLines.pop();
+        lines.push("", ...warningLines);
+      }
+    }
+  }
   return lines.join(LF) + LF;
 }
 

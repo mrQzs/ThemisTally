@@ -939,6 +939,11 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       // T112: 读取 omit_plan_nav_ids 和 extra_navigation
       if (meta.has("omit_plan_nav_ids")) out.set("omit_plan_nav_ids", meta.get("omit_plan_nav_ids") as PyValue);
       if (meta.has("extra_navigation")) out.set("extra_navigation", meta.get("extra_navigation") as PyValue);
+      // T113: 读取 fanout_waivers（null/非数组 fail-closed）
+      if (meta.has("fanout_waivers") && meta.get("fanout_waivers") !== undefined) {
+        if (!Array.isArray(meta.get("fanout_waivers"))) return null;
+        out.set("fanout_waivers", meta.get("fanout_waivers") as PyValue);
+      }
       if (downstreamNotes === "无") {
         downstreamNotes = nonEmptyText(meta.get("downstream_notes"), "无");
         letter.set("下游须知", downstreamNotes);
