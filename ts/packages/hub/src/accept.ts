@@ -35,6 +35,7 @@ import {
   validateContractPublicSurface,
 } from "./surface.ts";
 import { gateFile, relativeTo as relative } from "./taskstate.ts";
+import { resolveContractRepoNavigation, renderRepoNavigationSection, upsertRepoNavigationSection } from "./navigation.ts";
 
 const LF = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -201,6 +202,9 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
   }
   const [surface, surfaceProblems] = validateContractPublicSurface(hub, ts, baseMarkup, derived, output);
   if (surfaceProblems.length) return surfaceProblems;
+  // T112: 解析导航（在 mkdirSync 之前，失败时不创建目录）
+  const [navItems, navProblems] = resolveContractRepoNavigation(hub, ts, baseMarkup, output, []);
+  if (navProblems.length > 0) return navProblems;
   mkdirSync(purePathParent(path), { recursive: true });
   if (existsSync(path)) {
     const evidence = purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-2-contract`), "evidence"); // 没过核验的旧稿留档
@@ -218,6 +222,12 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
     const section = renderPublicSurfaceSection(pyStrValue(pyGet(surface, "policy")), pyGet(surface, "items") as readonly PyDict[]);
     text = upsertPublicSurfaceSection(text, section);
   }
+  // T112: 插入 Repo navigation 节（在 Public surface 之后，gate_compat 之前）
+  if (navItems.length > 0) {
+    const baseHead = pyStrValue(pyItem(ts, "base_head"));
+    const navSection = renderRepoNavigationSection(baseHead, navItems);
+    text = upsertRepoNavigationSection(text, navSection);
+  }
   if (pyTruthy(compat)) text += LF + gateCompatSection(compat);
   if (pyTruthy(pyGet(ts, "decisions"))) text += LF + decisionsSection(pyItem(ts, "decisions"));
   writeText(path, `${pyRstrip(text)}${LF}`, false);
@@ -227,6 +237,8 @@ export async function acceptContract(hub: Hub, ts: PyDict, output: PyValue, deps
     ["written_version", version],
   ]);
   if (surface !== null) contractEntry.set("public_surface", surface);
+  // T112: 存储导航（仅当非空时）
+  if (navItems.length > 0) contractEntry.set("repo_navigation", navItems);
   ts.set("contract", contractEntry);
   await hub.appendEvent("contract.written", [["task", pyItem(ts, "task")], ["key", key]]);
   let problems = await deps.revalidateContract(hub, ts, deps);
@@ -256,6 +268,9 @@ export async function bumpContractVersion(hub: Hub, ts: PyDict): Promise<string[
     ["written_version", pyGet(pyItem(ts, "contract"), "written_version")],
   ]);
   if (prevPublicSurface instanceof Map) bumpedContract.set("public_surface", prevPublicSurface);
+  // T112: 继承 repo_navigation
+  const prevRepoNav = pyGet(pyItem(ts, "contract"), "repo_navigation");
+  if (Array.isArray(prevRepoNav) && prevRepoNav.length > 0) bumpedContract.set("repo_navigation", prevRepoNav);
   ts.set("contract", bumpedContract);
   await hub.appendEvent("contract.bumped", [["task", pyItem(ts, "task")], ["key", key]]);
   return [];

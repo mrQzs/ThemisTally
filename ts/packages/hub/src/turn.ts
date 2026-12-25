@@ -896,6 +896,17 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       }
     }
     out.set("external_facts", facts);
+    // T112: 读取 repo-navigation.json（经 loads 转为 PyDict/PyValue，空文件或坏 JSON 均 fail-closed）
+    const repoNavRaw = readDraft("repo-navigation.json");
+    if (repoNavRaw !== null) {
+      if (repoNavRaw.trim().length === 0) return null;
+      try {
+        const repoNav = loads(repoNavRaw);
+        out.set("repo_navigation", repoNav);
+      } catch {
+        return null;
+      }
+    }
   } else if (v2Role === "contractor") {
     const contractMd = readDraft("contract.md");
     if (contractMd !== null && contractMd.trim().length > 0) out.set("contract_md", contractMd);
@@ -925,6 +936,9 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       if (Array.isArray(gateCompat)) out.set("gate_compat", gateCompat);
       if (meta.has("surface_policy")) out.set("surface_policy", meta.get("surface_policy") as PyValue);
       if (meta.has("public_surface")) out.set("public_surface", meta.get("public_surface") as PyValue);
+      // T112: 读取 omit_plan_nav_ids 和 extra_navigation
+      if (meta.has("omit_plan_nav_ids")) out.set("omit_plan_nav_ids", meta.get("omit_plan_nav_ids") as PyValue);
+      if (meta.has("extra_navigation")) out.set("extra_navigation", meta.get("extra_navigation") as PyValue);
       if (downstreamNotes === "无") {
         downstreamNotes = nonEmptyText(meta.get("downstream_notes"), "无");
         letter.set("下游须知", downstreamNotes);

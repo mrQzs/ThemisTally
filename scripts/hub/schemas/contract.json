@@ -77,6 +77,50 @@
           }
         }
       }
+    },
+    "omit_plan_nav_ids": {
+      "type": "array",
+      "description": "在 draft/contract-meta.json 中按编号剔除不适用于本合同范围的 1-plan 导航条目（如 NAV-2）",
+      "items": {
+        "type": "string",
+        "pattern": "^NAV-[1-9][0-9]*$"
+      }
+    },
+    "extra_navigation": {
+      "type": "array",
+      "description": "合同期补充的代码地图锚点（写 draft/contract-meta.json）：同样只给 verbatim_anchor 免填行号，内核自动反算行区间并合入 ## Repo navigation",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nav_id", "kind", "file", "verbatim_anchor", "note"],
+        "properties": {
+          "nav_id": {
+            "type": "string",
+            "pattern": "^(?:NAV|EX)-[1-9][0-9]*$",
+            "description": "补充导航编号，如 EX-1"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["CALL_CHAIN_ENTRY", "REUSABLE_HELPER", "TYPE_OR_SCHEMA_DEF", "PITFALL_OR_INVARIANT"]
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^[A-Za-z0-9_./-]+$"
+          },
+          "verbatim_anchor": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 800
+          },
+          "note": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 240
+          }
+        }
+      }
     }
   }
 }

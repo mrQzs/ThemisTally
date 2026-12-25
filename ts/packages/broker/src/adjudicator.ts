@@ -4315,6 +4315,17 @@ export class BrokerAdjudicator {
               } else {
                 extra['external_facts'] = [];
               }
+              // T112: 读取 repo-navigation.json
+              const repoNavRaw = readDraft('repo-navigation.json');
+              if (repoNavRaw !== null) {
+                if (repoNavRaw.trim().length === 0) return 'draft/repo-navigation.json is empty';
+                try {
+                  const parsed = parseJson(repoNavRaw);
+                  extra['repo_navigation'] = parsed;
+                } catch {
+                  return 'draft/repo-navigation.json is not valid JSON';
+                }
+              }
             } else if (ctx.manifest.role === 'contractor') {
               const contractMd = readDraft('contract.md');
               if (contractMd !== null) extra['contract_md'] = contractMd;
@@ -4338,6 +4349,8 @@ export class BrokerAdjudicator {
                   'downstream_notes',
                   'surface_policy',
                   'public_surface',
+                  'omit_plan_nav_ids',
+                  'extra_navigation',
                 ]);
                 for (const key of Object.keys(metaObj)) {
                   if (!allowedContractMetaKeys.has(key)) {
@@ -4347,7 +4360,7 @@ export class BrokerAdjudicator {
                 if ('downstream_notes' in metaObj && typeof metaObj['downstream_notes'] !== 'string') {
                   return 'draft/contract-meta.json: /downstream_notes must be string';
                 }
-                for (const key of ['contract_md', 'contract_md_file', 'gate_compat', 'surface_policy', 'public_surface'] as const) {
+                for (const key of ['contract_md', 'contract_md_file', 'gate_compat', 'surface_policy', 'public_surface', 'omit_plan_nav_ids', 'extra_navigation'] as const) {
                   if (key in metaObj) {
                     extra[key] = metaObj[key];
                   }
@@ -4461,6 +4474,15 @@ export class BrokerAdjudicator {
             };
             const err = this.validateAgainstRoleSchema(schemaPath, payload);
             if (err !== null) {
+              // T112: planner 的 repo_navigation 错误归因
+              if (
+                ctx.manifest.role === 'planner'
+                && readDraft('repo-navigation.json') !== null
+                && err.includes('/repo_navigation')
+              ) {
+                return `draft/repo-navigation.json: ${err}`;
+              }
+              // T112: contractor 的 omit_plan_nav_ids 和 extra_navigation 错误归因
               if (
                 ctx.manifest.role === 'contractor'
                 && readDraft('contract-meta.json') !== null
@@ -4470,6 +4492,8 @@ export class BrokerAdjudicator {
                   || err.includes('/gate_compat')
                   || err.includes('/surface_policy')
                   || err.includes('/public_surface')
+                  || err.includes('/omit_plan_nav_ids')
+                  || err.includes('/extra_navigation')
                 )
               ) {
                 return `draft/contract-meta.json: ${err}`;

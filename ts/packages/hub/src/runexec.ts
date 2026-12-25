@@ -38,13 +38,14 @@ import { contractPaths, tail, SCOPE_SECTION_RE } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import {
   GATE_COMPAT_FILE, RETRY_LOG_LINES, RETRY_MAX_CHECKS, addModifiedFiles, attemptsLeft, attemptsOf, carryChanges, carrySource, checksPassed, cutOff, emptyCommit, failedAttempt,
-  failedChecksBrief, failureLines, gateClaims, gateCompatReport, gateDisputes, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
+  failedChecksBrief, failureLines, gateClaims, gateCompatReport, gateDisputes, gateProbeShortCircuitClaims, jevFlag, latestChecks, pySliceHead, reportLeftovers, retrySection, returnedBlockers, reworkSection, unreportedGateClaims,
 } from "./exec.ts";
 import { REAL_GATE_POST_DEPS, addWorktree, attemptBase } from "./gatepost.ts";
 import { LaneBusy, checkMismatches, checkedInLane, checksSeconds, regressionFloors, withHeavyLane } from "./heavy.ts";
 import { TEMPLATE_DIR, git } from "./kernel.ts";
 import { DirLock, type Hub, type HubState, holdLetters } from "./mailbox.ts";
 import { gatePattern, jevModeOf, relativeTo, tierOf } from "./taskstate.ts";
+import { prepareContractForJev } from "./navigation.ts";
 import { gateClaimFingerprint } from "./triage.ts";
 
 const BS = String.fromCharCode(92);
@@ -494,7 +495,7 @@ function dropRetrySections(text: string): string {
 export const DYNAMIC_SECTION_RE = compilePy(`(?ms)^## (?:Rework|Retry|Tombstone)(?:$|[ (（:：][^${LF}]*)${BS}r?${BS}n.*?(?=^## |${BS}Z)`);
 
 /** DYNAMIC_SECTION_RE.sub("", text)。 */
-function dropDynamicExecSections(text: string): string {
+export function dropDynamicExecSections(text: string): string {
   const points = toPoints(text);
   let out = "";
   let at = 0;
@@ -1086,6 +1087,10 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
       if (!claims.length && !pyTruthy(report)) {
         claims = unreportedGateClaims(runDir);
       }
+      // 优先级 3: 内核从失败的锁定门禁检查日志自动识别官方探针自身崩溃（[THEMIS:SHORT_CIRCUIT] entered=True ReferenceError/SyntaxError 或 PROBE_USAGE_ERROR）
+      if (!claims.length) {
+        claims = gateProbeShortCircuitClaims(runDir, ts);
+      }
     }
   }
   // T105: 门禁全绿过滤
@@ -1360,7 +1365,7 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     const mdText = readText(mdPath);
     contract = loads(readText(jsonPath));
     goal = codePoints(pyStrip(mdSection(mdText, "Goal") ?? "")).slice(0, JEV_CONTEXT_CHARS).join("");
-    contractMd = codePoints(pyStrip(mdText)).slice(0, JEV_CONTEXT_CHARS).join("");
+    contractMd = prepareContractForJev(mdText, JEV_CONTEXT_CHARS);
   } catch (error) {
     if (!pyCaught(error, ["ValueError", "KeyError"])) throw error;
   }

@@ -35,6 +35,46 @@
           "verified": {"type": "string", "minLength": 1, "description": "核实的命令与结果；没核实就写“未核实”"}
         }
       }
+    },
+    "repo_navigation": {
+      "type": "array",
+      "description": "规划期探明的代码地图锚点（写 draft/repo-navigation.json）：只给原文片段 verbatim_anchor，严禁手数行号，由内核在基线上校验唯一命中并自动反算精确行区间直通合同",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nav_id", "kind", "file", "verbatim_anchor", "note"],
+        "properties": {
+          "nav_id": {
+            "type": "string",
+            "pattern": "^NAV-[1-9][0-9]*$",
+            "description": "规划导航编号，如 NAV-1"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["CALL_CHAIN_ENTRY", "REUSABLE_HELPER", "TYPE_OR_SCHEMA_DEF", "PITFALL_OR_INVARIANT"],
+            "description": "导航锚点类别：调用链入口、建议复用的既有工具函数、类型或Schema定义、历史陷阱或不变式"
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^[A-Za-z0-9_./-]+$",
+            "description": "基线仓库相对路径（POSIX 斜杠）"
+          },
+          "verbatim_anchor": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 800,
+            "description": "目标文件中的唯一连续原文片段（1..35 行），内核据此反查唯一性并自动解算起止行号"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 240,
+            "description": "简短导航说明（只指路与说明用途，严禁编写伪代码或修改方案）"
+          }
+        }
+      }
     }
   }
 }

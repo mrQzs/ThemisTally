@@ -410,14 +410,14 @@
   {
    "name": "D01 空报告不算问题",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "? [] : [\"规划端的 report 为空\"]), ...externalFactProblems(output)];",
-   "new": "? [] : []), ...externalFactProblems(output)];"
+   "old": "? [] : [\"规划端的 report 为空\"]), ...externalFactProblems(output), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];",
+   "new": "? [] : []), ...externalFactProblems(output), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];"
   },
   {
    "name": "D02 不核对仓库外事实",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "? [] : [\"规划端的 report 为空\"]), ...externalFactProblems(output)];",
-   "new": "? [] : [\"规划端的 report 为空\"])];"
+   "old": "? [] : [\"规划端的 report 为空\"]), ...externalFactProblems(output), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];",
+   "new": "? [] : [\"规划端的 report 为空\"]), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];"
   },
   {
    "name": "D03 合同端不核验",
@@ -910,8 +910,8 @@
   {
    "name": "Z05 规划的两类问题换次序（themistally-04 抽查）",
    "file": "ts/packages/hub/src/engine.ts",
-   "old": "return [...(pyStrip(pyStrValue(or(pyGet(output, \"report\"), \"\"))) ? [] : [\"规划端的 report 为空\"]), ...externalFactProblems(output)];",
-   "new": "return [...externalFactProblems(output), ...(pyStrip(pyStrValue(or(pyGet(output, \"report\"), \"\"))) ? [] : [\"规划端的 report 为空\"])];"
+   "old": "return [...(pyStrip(pyStrValue(or(pyGet(output, \"report\"), \"\"))) ? [] : [\"规划端的 report 为空\"]), ...externalFactProblems(output), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];",
+   "new": "return [...externalFactProblems(output), ...(pyStrip(pyStrValue(or(pyGet(output, \"report\"), \"\"))) ? [] : [\"规划端的 report 为空\"]), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];"
   }
  ]
 }

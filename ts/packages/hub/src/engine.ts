@@ -49,6 +49,7 @@ import { validateTombstone } from "./tombstone.ts";
 import { validateSignatureGaps } from "./surface.ts";
 import { defectRulingProblems } from "./mutation-quota.ts";
 import { extractNormativeContract } from "./normative.ts";
+import { validatePlanRepoNavigation } from "./navigation.ts";
 import { EXEC_LAND_RETRY_SECONDS, ExecEnvFailed, LandBusy, execEnvFailed, finishExec, runExec, runJev } from "./runexec.ts";
 import { REAL_SWEEP_DEPS, type SweepDeps, regressionSweep, rehearsalLetter, rehearseAndTell, warnDirtyLanding, withSweepWindow } from "./sweep.ts";
 import { gatePostModeOf, guard, guardStart, hotfixReason, invalidateAfter, moveBase, renderRoutineBrief, routineMoves, stageBusy } from "./taskstate.ts";
@@ -1335,7 +1336,7 @@ export class Engine implements Landing {
 
   async verifyDelivery(ts: PyDict, agent: string, suffix: string, output: PyValue, fields: PyDict): Promise<string[]> {
     if (suffix === "1-plan") {
-      return [...(pyStrip(pyStrValue(or(pyGet(output, "report"), ""))) ? [] : ["规划端的 report 为空"]), ...externalFactProblems(output)];
+      return [...(pyStrip(pyStrValue(or(pyGet(output, "report"), ""))) ? [] : ["规划端的 report 为空"]), ...externalFactProblems(output), ...validatePlanRepoNavigation(this.hub, ts, output)[1]];
     }
     if (suffix === "2-contract") return acceptContract(this.hub, ts, output, this.deps);
     if (suffix === "3-gate-pre") return acceptGatePre(this.hub, ts, pathArg(pyItem(pyItem(pyItem(ts, "workspaces"), "gate"), "path")), this.deps, output, this.deps);
@@ -1434,6 +1435,9 @@ export class Engine implements Landing {
           ["证据", `.agent/mailbox/tasks/${pyStrValue(task)}-1-plan/report.md`],
         ]));
       }
+      // T112: 验证并存储规划导航
+      const [verifiedItems] = validatePlanRepoNavigation(this.hub, ts, output);
+      ts.set("verified_plan_nav", verifiedItems ?? []);
     }
     if (suffix === "3-gate-pre" && pyTruthy(pyGet(pyItem(ts, "oracle"), "baseline_deferred"))) {
       const deferred = pyStrValue(pyItem(pyItem(ts, "oracle"), "baseline_deferred"));

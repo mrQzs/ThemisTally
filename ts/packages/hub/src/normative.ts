@@ -10,7 +10,7 @@ function normalizeLineEndings(text: string): string {
 }
 
 /** 动态尾节的起始关键字（## 之后）。 */
-const DYNAMIC_SECTION_STARTS = ["Rework", "Retry", "Tombstone", "Gate Compat", "站主决定"];
+const DYNAMIC_SECTION_STARTS = ["Rework", "Retry", "Tombstone", "Gate Compat", "站主决定", "Repo navigation"];
 
 /** 判断 ## 标题是否是动态尾节。 */
 function isDynamicSectionHeading(heading: string): boolean {
@@ -166,6 +166,44 @@ function buildNormalizedMapping(haystack: string): {
   return { folded: folded.join(""), offsetMap, lineNumbers };
 }
 
+/** 唯一反查结果（PS-1）。 */
+export type UniqueSpanMatch =
+  | { readonly ok: true; readonly startLine: number; readonly endLine: number }
+  | { readonly ok: false; readonly reason: "TOO_SHORT" | "NOT_FOUND" | "AMBIGUOUS" | "SPAN_TOO_LONG"; readonly detail: string };
+
+/**
+ * 空白折叠后在 haystack 中唯一查找 verbatimAnchor，返回 1-based [startLine, endLine]。
+ * PS-2：locateUniqueNormalizedSpan
+ */
+export function locateUniqueNormalizedSpan(
+  haystack: string,
+  verbatimAnchor: string,
+  minNormalizedChars: number = 10,
+  maxSpanLines: number = 35,
+): UniqueSpanMatch {
+  const foldedNeedle = foldWhitespace(verbatimAnchor);
+  const needleCodePoints = [...foldedNeedle];
+  if (foldedNeedle.length === 0 || needleCodePoints.length < minNormalizedChars) {
+    return { ok: false, reason: "TOO_SHORT", detail: `过短：需要至少 ${minNormalizedChars} 个归一化码点，实际 ${needleCodePoints.length} 个` };
+  }
+  const { folded, lineNumbers } = buildNormalizedMapping(haystack);
+  const firstIdx = folded.indexOf(foldedNeedle);
+  if (firstIdx < 0) {
+    return { ok: false, reason: "NOT_FOUND", detail: "未找到：该锚点在目标文件中没有匹配" };
+  }
+  const secondIdx = folded.indexOf(foldedNeedle, firstIdx + 1);
+  if (secondIdx >= 0) {
+    return { ok: false, reason: "AMBIGUOUS", detail: "在目标文件中命中多处，请补充上下 1..2 行上下文使其唯一" };
+  }
+  const startLine = lineNumbers[firstIdx] ?? 1;
+  const endIdx = firstIdx + foldedNeedle.length - 1;
+  const endLine = lineNumbers[endIdx] ?? 1;
+  if (endLine - startLine + 1 > maxSpanLines) {
+    return { ok: false, reason: "SPAN_TOO_LONG", detail: `超过 ${maxSpanLines} 行（实际 ${endLine - startLine + 1} 行）` };
+  }
+  return { ok: true, startLine, endLine };
+}
+
 /**
  * 防代码泄漏检查：合法返回 null，违规返回中文错误原因。
  * 按 Unicode 码点计数、非空行数、代码围栏、unified diff 行检查。
@@ -216,13 +254,13 @@ export function readGitBlobText(repoRoot: string, commitSha: string, relPosixPat
   if (relPosixPath.includes("\0")) return null;
 
   try {
-    // 存在校验
-    const checkResult = spawnSync("git", ["cat-file", "-e", `${commitSha}:${relPosixPath}`], {
+    // 存在且为 blob 文件（拒绝目录 tree）
+    const checkResult = spawnSync("git", ["cat-file", "-t", `${commitSha}:${relPosixPath}`], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 10000,
     });
-    if (checkResult.status !== 0) return null;
+    if (checkResult.status !== 0 || checkResult.stdout.trim() !== "blob") return null;
 
     // 读取内容
     const showResult = spawnSync("git", ["show", `${commitSha}:${relPosixPath}`], {

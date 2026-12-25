@@ -42,7 +42,8 @@
     "./tombstone": "./src/tombstone.ts",
     "./positive-mounts": "./src/positive-mounts.ts",
     "./surface": "./src/surface.ts",
-    "./mutation-quota": "./src/mutation-quota.ts"
+    "./mutation-quota": "./src/mutation-quota.ts",
+    "./navigation": "./src/navigation.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

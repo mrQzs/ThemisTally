@@ -887,6 +887,84 @@ export function unreportedGateClaims(runDir: string): string[] {
   return claims;
 }
 
+const PROBE_USAGE_TAG = "[THEMIS:PROBE_USAGE_ERROR]";
+const PROBE_SHORT_CIRCUIT_RE = /\[THEMIS:SHORT_CIRCUIT\][^\n]*entered=True[^\n]*err=(?:ReferenceError|SyntaxError)\//u;
+
+function isGateCheckItem(item: PyValue, oracleFiles: PyValue, gatePatternStr: string): boolean {
+  const argv = pyGet(item, "argv");
+  if (!Array.isArray(argv)) return false;
+  const regex = new RegExp(`^${gatePatternStr.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, "(.+)")}$`, "u");
+  return argv.some((arg) => {
+    if (typeof arg !== "string") return false;
+    if (Array.isArray(oracleFiles) && oracleFiles.includes(arg)) return true;
+    return regex.test(arg);
+  });
+}
+
+/**
+ * 从失败的锁定门禁基准检查日志中自动识别官方探针自身崩溃（[THEMIS:PROBE_USAGE_ERROR] 或 entered=True 的
+ * ReferenceError/SyntaxError 短路）。绝不对 entered=False 的编译/缺导出错误、超时或业务 AssertionError 误报。
+ */
+export function gateProbeShortCircuitClaims(runDir: string, ts: PyDict): string[] {
+  const checks = checksOf(runDir);
+  if (checks.length === 0) return [];
+  let results: PyValue;
+  try {
+    results = or(pyGet(readJson(checks.at(-1) as string), "results"), []);
+  } catch (error) {
+    if (pyCaught(error, ["ValueError", "OSError"])) return [];
+    throw error;
+  }
+  if (!Array.isArray(results) || results.length === 0) return [];
+
+  const oracle = pyGet(ts, "oracle");
+  const oracleFiles = oracle instanceof Map ? pyGet(oracle, "files") : null;
+  const gatePatternStr = gatePattern(ts);
+  const seen = new Set<string>();
+  const claims: string[] = [];
+
+  for (const item of results) {
+    if (!(item instanceof Map)) continue;
+    const passed = pyGet(item, "passed");
+    const status = pyGet(item, "status");
+    if (passed === true || status === "passed") continue;
+    if (!isGateCheckItem(item, oracleFiles, gatePatternStr)) continue;
+
+    const logPath = checkLog(checks, item);
+    if (!isFile(logPath)) continue;
+    let text: string;
+    try {
+      text = readText(logPath);
+    } catch {
+      continue;
+    }
+    const checkId = pyStrValue(or(pyGet(item, "id"), "G01"));
+    const lines = pySplitlines(text);
+    for (let i = 0; i < lines.length; i++) {
+      const rawLine = pyStrip(lines[i] ?? "");
+      if (!rawLine) continue;
+      if (!rawLine.includes(PROBE_USAGE_TAG) && !PROBE_SHORT_CIRCUIT_RE.test(rawLine)) continue;
+      // 跳过 traceback 详细块里带 "E " 前缀的重复行，优先保留 FAILED 或正文行
+      const cleaned = rawLine.replace(/^E\s+/u, "");
+      let detail = cleaned;
+      for (let look = i + 1; look <= Math.min(i + 2, lines.length - 1); look++) {
+        const candidate = pyStrip(lines[look] ?? "").replace(/^E\s*/u, "");
+        if (!candidate) continue;
+        if (candidate.includes("__THEMIS_ENVELOPE__")) {
+          detail = `${cleaned} ${candidate}`;
+        }
+        break;
+      }
+      const dedupKey = detail.replace(/^FAILED\s+\S+\s+-\s+/u, "");
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      claims.push(codePoints(`内核自动检测到锁定门禁探针自身崩溃（${checkId}）：${detail}`).slice(0, 400).join(""));
+      if (claims.length >= 4) return claims;
+    }
+  }
+  return claims;
+}
+
 /** 按题库阈值标出要审核端留意的题，附上那一档的判据：JEV 只回概率，不写理由。 */
 export function jevFlag(answer: PyValue, question: PyValue, thresholds: PyValue): string {
   const criteria = pyGet(question, "criteria");
