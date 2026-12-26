@@ -1,0 +1,282 @@
+{
+  "schema_version": 1,
+  "task_id": "t114-contract-check-guards-c3",
+  "plan_version": 2,
+  "title": "C3：合同 Validation commands 静态防呆预检（check-guards.ts）与 baseline→check --fresh 动态测试计数单调性防假绿核验",
+  "repository": "ThemisTally",
+  "base_sha": "cb420582f20c0d9cf0afd429317c0cc110b27b22",
+  "risk_level": "high",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/worker.md",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/accept.ts",
+      "ts/packages/hub/src/contract.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/check-guards.ts",
+      "ts/packages/hub/test/check-guards-monotonicity.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/check-guards.ts",
+      "ts/packages/hub/test/check-guards-monotonicity.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t114_*.py",
+      "tests/test_gate_t*.py",
+      "tests/conftest.py",
+      "scripts/hub/gate_probe.py",
+      "scripts/hub/coordinator.md",
+      "scripts/hub/schemas/**",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/mutations/**",
+      "ts/packages/cli/src/embedded-assets.ts",
+      "ts/packages/quizs-base/src/build-identity.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/fanout.ts",
+      "ts/packages/hub/src/navigation.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/surface.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/broker/**",
+      "ts/packages/dispatcher/**",
+      "ts/packages/contracts/**",
+      "ts/tests/**",
+      "desktop/**",
+      "dist/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t114_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/dispatcher/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "(?s)(?=.*[1-9]\\d* pass)(?=.*\\b0 fail\\b)"
+      ],
+      "expect_on_base": "pass"
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t105_baseline.py",
+        "tests/test_gate_t110_baseline.py",
+        "tests/test_gate_t111_baseline.py",
+        "tests/test_gate_t112_baseline.py",
+        "tests/test_gate_t113_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`staticCheckCommandProblems` 按 B2 完成静态防呆预检：宿主机路径与环境变量（`C:\\Users\\`、`/Users/`、`/home/`、`$HOME`、`%USERPROFILE%`、`%APPDATA%`、`%LOCALAPPDATA%`）、Windows 保留设备名（放行 `/dev/null`、`console.test.ts`、`null`、`config`、`tsconfig.json`、`com10`、`lpt10`）、非法 `output_must_match` 正则返回静态问题而不抛异常、四条空跑反向语料全匹配拦截、新增测试文件防孤儿（cwd 归一化、`::nodeid` 剥离、带值选项跳值、裸运行器与 `bun run test`/`test:unit`/`test:packages` 按 cwd 树覆盖、仅 `required: false` 不覆盖）；经真实 `contractRequirements` 接线生效且对既有合同夹具零误报",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "把“0 用例空跑假绿”、宿主路径/设备名误写与孤儿测试在合同收下之前就退回"
+    },
+    {
+      "id": "D02",
+      "text": "`parseTestRunnerCounts` 按 B3 解析 pytest（默认与 `-q`）、bun、vitest、node spec/TAP 四框架摘要并识别各自空跑标记，ANSI 剥离，非测试运行器与无法识别摘要的非空日志返回 `null`",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "动态核验只信真实落盘摘要，不把识别不了当通过或空跑"
+    },
+    {
+      "id": "D03",
+      "text": "`collectBaselinePassCounts` 与 `acceptGatePre` 接线：baseline 通过并写入 `locked` 后按数值选最新 `.agent/runs/<contract_task>/baseline/<NN>/checks.json`，仅采集 `expect_on_base === 'pass'` 且状态通过、日志真实存在非空的测试项，`passed`/`skipped` 为 bigint 的嵌套 Map，双日志路径（`01/R01.log` 祖父目录优先、`R01.log` 同级回退），缺文件/空日志/坏合同安全跳过，`counts.size > 0` 才写 `ts.oracle.baseline_test_counts`，不改既有回滚与 oracle 行为",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "把基线可比较的通过/跳过计数锁进 oracle，给 L2 单调性提供真实基线"
+    },
+    {
+      "id": "D04",
+      "text": "`verifyFreshCheckTestCounts` 与 `finishExec` 接线：仅 `checkCode === 0` 时读最新 `checks/<NN>/checks.json` 与日志（零新增子进程），L1 对空跑（`zeroCollected || passed <= 0`）硬锁、L2 对 `expect_on_base === 'pass'` 的基线计数要求 `passed` 不降且 `skipped` 不升；发现问题时 `exec.check_ok = false`、写 `exec.count_monotonicity_problems`、`exec.check_tail` 与交付信 `验证` 都带精确问题文本（含检查 ID 与基线/当前计数），`41/42` 与 `42/1` 被拦、`45/0` 放行、无 `<id>.log` 或合同 JSON 缺失的历史 mock 夹具安全放行；`startRework`/`startRetry` 写出的下一版合同含 `### 用例计数核验失败（内核）` 与问题原文",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "无额外进程即可在 fresh 检查后拦截空跑、删测与新增 skip，并让下一轮执行端直接看到差值"
+    },
+    {
+      "id": "D05",
+      "text": "公开面、提示词与锚点：`check-guards.ts` 只导出 PS-1..PS-5；`package.json#exports` 只追加 `./check-guards`；`worker.md` 只在 contract 块追加 C3 提醒并保留 T110/T112/T113 全部令牌；`contract.ts`/`accept.ts`/`runexec.ts` 既有活跃变异锚点原文与次数零扰动，`contractMd = prepareContractForJev(mdText, JEV_CONTEXT_CHARS)` 与 `DYNAMIC_SECTION_RE` 原文不动，`ts/mutations/**`、`constants.ts`、`dispatcher`、`broker` 未改；`source-hygiene.test.ts` 与 `mutation-specs.test.ts` 全绿",
+      "evidence": [
+        "G01",
+        "V01",
+        "V04",
+        "V05"
+      ],
+      "intent": "公开面冻结、锚点不变、旧门禁与旧提示词协议零回归"
+    },
+    {
+      "id": "D06",
+      "text": "新增 `ts/packages/hub/test/check-guards-monotonicity.test.ts` 按 B8 覆盖全部面（真实 `contractRequirements`/`acceptGatePre`/`finishExec`/`startRetry`/`startRework` 调用、四框架、双日志路径、L1/L2、41/42、42/1、45/0、无日志 mock、latest numeric `10` 新于 `09`、非法正则不抛、Rework/Retry 可见、导出/提示词/无子进程），不复制业务逻辑绕过实现",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "新能力由真实调用与自然后果锁住"
+    },
+    {
+      "id": "D07",
+      "text": "范围与回归：改动只在 2 个新增与 5 个修改文件内，无依赖/锁文件/`ts/mutations/**`/旧门禁/既有 `tests/**`/既有 hub 测试/`desktop/**`/`dist/**`/自动生成文件改动，无删除、跳过、放宽或弱化既有测试；G01 与 V01–V05 退出码全部为 0",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "scope",
+        "review"
+      ],
+      "intent": "扩展类任务零越界、零回归"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
