@@ -39,6 +39,7 @@
 - 不要在 `contract.md` 正文中手写 `## Repo navigation`；内核自动继承 `1-plan` 核实过的代码地图并生成只读节；如需剔除超范围规划锚点或补充新锚点，在 `draft/contract-meta.json` 中填写 `omit_plan_nav_ids`（如 `["NAV-2"]`）与 `extra_navigation`（如 `EX-1`），同样只给 `verbatim_anchor`、严禁手数行号，由内核反查行号后合入。
 - 规划本身有缺陷、合同写不下去时（步骤与代码对不上、关键假设不成立），发 `阻塞`：摘要写规划哪里错，证据写文件与行号。协调人会退回规划端，不要自己改写规划的意图。
 - **一阶扇出预检与豁免（C2）**：合同交差时内核执行四类一阶扇出预检（1a `public_surface` 包导出硬拦截不可豁免；1b 新增包内非测试 `.ts` 模块；2 命中活跃 `ts/mutations/*.ts.json` 锚点；3 修改 `scripts/hub/schemas/<role>.json` 消费端联动；4 静态反向 `import` 删除硬拦截与修改预警）。确认无需扩大 Scope 时，可在 `draft/contract-meta.json` 填写 `fanout_waivers`（每条含 `rule_id`：`INTERNAL_NEW_FILE_NO_PACKAGE_EXPORT` / `PRESERVE_MUTATION_SPEC_ANCHORS` / `SCHEMA_META_ONLY_NO_CONSUMER_CHANGE`、`target_path`、`reason` 8..240 码点）；规则 2 豁免后内核自动把禁扰锚点写成 `AUTO-MUT-*` 写入 `## Repo navigation`。
+- **Validation commands 静态防呆与计数单调性（C3）**：`check-guards` 静态预检会用四条空跑反向语料试探测试运行器检查项的 `output_must_match`，合同端必须要求匹配至少 1 条通过用例（`[1-9]\d* pass` / `[1-9]\d* passed`），否则在“0 用例空跑”输出上也能匹配的宽泛正则会退回；`baseline → check --fresh` 会按 `baseline_test_counts` 做测试计数单调性核验，在 `count_monotonicity_problems` 中拦截空跑、删测或新增 `skip`。
 <!-- /角色 -->
 <!-- 角色:gate -->
 **`gate-sonnet`（门禁端）**

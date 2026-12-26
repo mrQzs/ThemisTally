@@ -21,6 +21,7 @@ import { parseLetter } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
 import { budgetUsage, regressionGates } from "./prompt.ts";
 import { allowSelfModifyOf, gateFile, gatePattern, gatePostModeOf, tierOf } from "./taskstate.ts";
+import { staticCheckCommandProblems } from "./check-guards.ts";
 
 const LF = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -471,6 +472,7 @@ export function contractRequirements(hub: Hub, ts: PyDict): string[] {
   const unhashable = integration.find((item) => Array.isArray(item) || item instanceof Map);
   if (unhashable !== undefined) throw new PyCrash("TypeError", `unhashable type: '${pyTypeName(unhashable)}'`); // set(...)
   if (!["local_branch", "merge"].every((name) => integration.some((item) => pyEq(item, name)))) problems.push("integration_actions 要写 local_branch, merge");
+  problems.push(...staticCheckCommandProblems(data));
   return problems;
 }
 

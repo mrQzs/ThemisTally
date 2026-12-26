@@ -47,6 +47,7 @@ import { DirLock, type Hub, type HubState, holdLetters } from "./mailbox.ts";
 import { gatePattern, jevModeOf, relativeTo, tierOf } from "./taskstate.ts";
 import { prepareContractForJev } from "./navigation.ts";
 import { gateClaimFingerprint } from "./triage.ts";
+import { verifyFreshCheckTestCounts } from "./check-guards.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -447,6 +448,14 @@ export async function startRework(hub: Hub, ts: PyDict, previous: string, why: P
         }
       }
       reworkText += `${keepLines.join(LF)}${LF}`;
+    }
+    // C3: 用例计数核验失败节（注入下一轮 rework 合同）
+    const execMapRework = ts.get("exec");
+    if (execMapRework instanceof Map) {
+      const cmpRaw = execMapRework.get("count_monotonicity_problems");
+      if (Array.isArray(cmpRaw) && cmpRaw.length > 0 && cmpRaw.every((x): x is string => typeof x === "string")) {
+        reworkText = `${rstripLf(reworkText)}${LF}${LF}### 用例计数核验失败（内核）${LF}${LF}${cmpRaw.map((p) => `- ${p}`).join(LF)}${LF}`;
+      }
     }
     writeText(md, `${text}${LF}${LF}${reworkText}`, false);
     problems = await setContractBase(hub, ts, sha, deps);
@@ -1036,6 +1045,14 @@ export async function startRetry(hub: Hub, ts: PyDict, failed: string, deps: Exe
       `- 取证路径：${evidencePath}${LF}`;
     retryText += banner;
   }
+  // C3: 用例计数核验失败节（注入下一轮 retry 合同）
+  const execMapRetry = ts.get("exec");
+  if (execMapRetry instanceof Map) {
+    const cmpRaw = execMapRetry.get("count_monotonicity_problems");
+    if (Array.isArray(cmpRaw) && cmpRaw.length > 0 && cmpRaw.every((x): x is string => typeof x === "string")) {
+      retryText = `${rstripLf(retryText)}${LF}${LF}### 用例计数核验失败（内核）${LF}${LF}${cmpRaw.map((p) => `- ${p}`).join(LF)}${LF}`;
+    }
+  }
   writeText(md, `${rstripLf(readText(md))}${LF}${LF}${retryText}`, false);
   pyListOf(notes, "append").push(purePathName(failed));
   await hub.appendEvent("exec.retry_noted", [["task", pyItem(ts, "task")], ["previous", purePathName(failed)], ["contract", pyItem(pyItem(ts, "contract"), "key")]]);
@@ -1069,6 +1086,38 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
   exec.set("check_tail", tail(checkOut, 20n));
   exec.set("conflicts", BigInt(pyLenValue(or(pyGet(report, "contract_conflicts"), []))));
   exec.set("attempts_left", attemptsLeft(hub, ts));
+  // C3: 动态测试计数核验（零子进程，只读落盘）
+  let countProblems: string[] = [];
+  if (checkCode === 0) {
+    try {
+      let contractJson: PyValue = new Map();
+      const runContractPath = join(runDir, "contract.json");
+      if (existsSync(runContractPath)) {
+        try {
+          const parsed = loads(readFileSync(runContractPath, "utf8"));
+          if (parsed instanceof Map) contractJson = parsed;
+        } catch { /* fall through */ }
+      }
+      if (!(contractJson instanceof Map) || contractJson.size === 0) {
+        try {
+          const [, jsPath] = contractPaths(hub, ts);
+          const parsed = loads(readFileSync(jsPath, "utf8"));
+          if (parsed instanceof Map) contractJson = parsed;
+        } catch { /* use empty Map */ }
+      }
+      const baselineCounts = pyGet(or(pyGet(ts, "oracle"), new Map()), "baseline_test_counts");
+      countProblems = verifyFreshCheckTestCounts(runDir, contractJson, baselineCounts);
+    } catch {
+      countProblems = [];
+    }
+    if (countProblems.length > 0) {
+      exec.set("check_ok", false);
+      exec.set("count_monotonicity_problems", countProblems);
+      const prevTail = pyStrValue(exec.get("check_tail") ?? "");
+      const suffix = `${prevTail.length > 0 ? LF : ""}用例计数核验失败：${countProblems.join("；")}`;
+      exec.set("check_tail", prevTail + suffix);
+    }
+  }
   ts.set("exec", exec);
   await hub.appendEvent("exec.finished", [["task", pyItem(ts, "task")], ["run_dir", runDir], ["status", status], ["check_exit", BigInt(checkCode)],
     ["scope_violations", BigInt(pyLenValue(violations))]]);
@@ -1160,6 +1209,7 @@ export async function finishExec(hub: Hub, ts: PyDict, runDir: string, runCode: 
   const done = pyIter(or(pyGet(report, "dod"), [])).filter((item) => item instanceof Map)
     .map((item) => `${pyStrValue(pyGet(item, "id"))}:${pyStrValue(pyGet(item, "status"))}`).join("、") || "（报告没有 DoD）";
   let verdictLine = `内核 check --fresh：${checkCode === 0 ? "通过" : `失败（退出码 ${checkCode}）`}；范围违规 ${pyLenValue(violations)} 条；attempt 状态 ${status}`;
+  if (countProblems.length > 0) verdictLine += `；用例计数核验失败：${countProblems.join("；")}`;
   const failed = checkCode !== 0 ? failedChecksBrief(runDir) : "";
   if (failed) verdictLine += `；没过的检查：${failed}`;
   // T105: 门禁异议处理状态

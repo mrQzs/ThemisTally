@@ -44,7 +44,8 @@
     "./surface": "./src/surface.ts",
     "./mutation-quota": "./src/mutation-quota.ts",
     "./navigation": "./src/navigation.ts",
-    "./fanout": "./src/fanout.ts"
+    "./fanout": "./src/fanout.ts",
+    "./check-guards": "./src/check-guards.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

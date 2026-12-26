@@ -570,7 +570,12 @@ export interface SubscriptionTransportInput {
   readonly guard: SecretGuard;
   readonly signal: AbortSignal;
   readonly model: string;
+  readonly idle_timeout_ms?: number | undefined;
 }
+
+export const SUBSCRIPTION_SSE_WIRE_MULTIPLIER = 8;
+export const SUBSCRIPTION_SSE_MAX_WIRE_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_SUBSCRIPTION_SSE_IDLE_TIMEOUT_MS = 180_000;
 
 export type SubscriptionTransport = (
   input: SubscriptionTransportInput,
@@ -1547,17 +1552,66 @@ export async function postSubscriptionSse(
     };
   }
 
+  const idleTimeoutMs =
+    typeof input.idle_timeout_ms === 'number' && Number.isFinite(input.idle_timeout_ms) && input.idle_timeout_ms > 0
+      ? input.idle_timeout_ms
+      : DEFAULT_SUBSCRIPTION_SSE_IDLE_TIMEOUT_MS;
+  const idleController = new AbortController();
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearIdleTimer = (): void => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+  const resetIdleTimer = (): void => {
+    clearIdleTimer();
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      idleController.abort(new Error('SSE_IDLE_TIMEOUT'));
+    }, idleTimeoutMs);
+  };
+  const fetchSignal = AbortSignal.any([input.signal, idleController.signal]);
+  const makeIdleTimeoutResponse = (partialBytes: Buffer): ProviderResponse => ({
+    model: null,
+    text: '',
+    tool_calls: [],
+    usage: [],
+    complete: true,
+    error: {
+      class: 'TIMEOUT',
+      retry_at: null,
+      provider_code: 'SSE_IDLE_TIMEOUT',
+      retry_at_source: 'unknown',
+    },
+    transport_evidence: {
+      transport: effectiveTarget.startsWith('https://') ? 'https_sse' : 'http_sse',
+      endpoint_digest: digest('endpoint', effectiveTarget),
+      sent_body_digest: input.prepared.body_digest,
+      response_body_digest: createHash('sha256').update(partialBytes).digest('hex'),
+      response_bytes: partialBytes.byteLength,
+      http_status: 504,
+      protocol_completed: false,
+    },
+  });
+
   let res: Response;
+  resetIdleTimer();
   try {
     res = await fetch(fetchTarget, {
       method: 'POST',
       headers,
       body: input.prepared.body,
-      signal: input.signal,
+      signal: fetchSignal,
     });
   } catch (err) {
+    clearIdleTimer();
     if (input.signal.aborted) {
       throw new ProviderFailure('CANCELLED', 'Subscription request cancelled', 5, 'not_sent');
+    }
+    if (idleTimedOut) {
+      return makeIdleTimeoutResponse(Buffer.alloc(0));
     }
     throw new ProviderFailure(
       'UPSTREAM_CONNECTION',
@@ -1567,8 +1621,89 @@ export async function postSubscriptionSse(
     );
   }
 
-  const rawBytes = Buffer.from(await res.arrayBuffer());
-  if (rawBytes.byteLength > input.prepared.response_byte_limit) {
+  // SSE streams wrap every 1-token delta (including long reasoning_content) in ~300-600B JSON envelopes.
+  // Enforce a streaming wire ceiling (up to 8x logical limit, capped at 64 MiB) during read, then verify
+  // the decoded logical payload against input.prepared.response_byte_limit.
+  const wireByteLimit =
+    res.status === 200
+      ? Math.min(
+          SUBSCRIPTION_SSE_MAX_WIRE_BYTES,
+          Math.max(
+            input.prepared.response_byte_limit,
+            input.prepared.response_byte_limit * SUBSCRIPTION_SSE_WIRE_MULTIPLIER,
+          ),
+        )
+      : input.prepared.response_byte_limit;
+
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    if (res.body) {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          resetIdleTimer();
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            totalBytes += value.byteLength;
+            if (totalBytes > wireByteLimit) {
+              try {
+                await reader.cancel();
+              } catch {
+                // ignore reader cancel failure
+              }
+              throw new ProviderFailure(
+                'UPSTREAM',
+                `Subscription response exceeded byte limit (${totalBytes} > ${wireByteLimit})`,
+                4,
+                'unknown',
+              );
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      const fallback = Buffer.from(await res.arrayBuffer());
+      totalBytes = fallback.byteLength;
+      if (totalBytes > wireByteLimit) {
+        throw new ProviderFailure(
+          'UPSTREAM',
+          `Subscription response exceeded byte limit (${totalBytes} > ${wireByteLimit})`,
+          4,
+          'unknown',
+        );
+      }
+      chunks.push(fallback);
+    }
+  } catch (err) {
+    clearIdleTimer();
+    if (err instanceof ProviderFailure) throw err;
+    if (input.signal.aborted) {
+      throw new ProviderFailure('CANCELLED', 'Subscription request cancelled', 5, 'unknown');
+    }
+    if (idleTimedOut) {
+      return makeIdleTimeoutResponse(Buffer.concat(chunks));
+    }
+    throw new ProviderFailure(
+      'UPSTREAM_CONNECTION',
+      err instanceof Error ? err.message : 'Subscription stream read failed',
+      4,
+      'unknown',
+    );
+  } finally {
+    clearIdleTimer();
+  }
+
+  const rawBytes = Buffer.concat(chunks);
+  if (res.status !== 200 && rawBytes.byteLength > input.prepared.response_byte_limit) {
     throw new ProviderFailure(
       'UPSTREAM',
       `Subscription response exceeded byte limit (${rawBytes.byteLength} > ${input.prepared.response_byte_limit})`,
@@ -1617,6 +1752,14 @@ export async function postSubscriptionSse(
   }
 
   const text = rawBytes.toString('utf8');
+  if (!/^\s*data:/m.test(text) && rawBytes.byteLength > input.prepared.response_byte_limit) {
+    throw new ProviderFailure(
+      'UPSTREAM',
+      `Subscription response exceeded byte limit (${rawBytes.byteLength} > ${input.prepared.response_byte_limit})`,
+      4,
+      'unknown',
+    );
+  }
   let parsed: ProviderResponse;
   switch (effectiveProtocol) {
     case 'anthropic.messages.v1':
@@ -1632,6 +1775,15 @@ export async function postSubscriptionSse(
     default:
       parsed = parseOpenAiChatSse(text, input.model);
       break;
+  }
+  const logicalBytes = Buffer.byteLength(canonicalJson(parsed), 'utf8');
+  if (logicalBytes > input.prepared.response_byte_limit) {
+    throw new ProviderFailure(
+      'UPSTREAM',
+      `Subscription response exceeded byte limit (${logicalBytes} > ${input.prepared.response_byte_limit})`,
+      4,
+      'unknown',
+    );
   }
   input.guard.assertSafe(parsed);
   return { ...parsed, transport_evidence: evidence };

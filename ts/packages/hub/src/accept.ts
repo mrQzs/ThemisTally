@@ -2,7 +2,7 @@
 // bump_contract_version、set_contract_base、accept_gate_pre。改 ts、写合同与证据、记账本、提交门禁的基准测试。
 // deps 只给契约用（themistally-15 定的，设计稿第 8.8 节）：契约把用例当时换掉的 run_pd、contract_requirements、budget_problems、
 // revalidate_contract 照记录注入；真的 revalidate 里调的也走传进来的 deps。生产调用方不传。
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { utcCompact } from "@themis/base/clock";
@@ -10,6 +10,7 @@ import { readText, writeText } from "@themis/base/fsutil";
 import { PyCrash, pyGet, pyIntOf, pyItem, pyPercentD, pyReprValue, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { PyUnicodeDecodeError, pyDecodeUtf8Replace, pyReadText } from "@themis/base/pyio";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
+import { loads } from "@themis/base/pyjson";
 import { firstLinkComponent, purePathName, purePathParent, purePathStr } from "@themis/base/pypath";
 import { D, S, pyLstrip, pyRegex, pyRstrip, pySplitlines, pyStrip } from "@themis/base/pyre";
 import { runSupervised } from "@themis/base/supervise";
@@ -37,6 +38,7 @@ import {
 import { gateFile, relativeTo as relative } from "./taskstate.ts";
 import { resolveContractRepoNavigation, renderRepoNavigationSection, upsertRepoNavigationSection } from "./navigation.ts";
 import { runContractFanoutProbe } from "./fanout.ts";
+import { collectBaselinePassCounts } from "./check-guards.ts";
 
 const LF = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -483,6 +485,50 @@ export async function acceptGatePre(hub: Hub, ts: PyDict, workspace: string, dep
   if (positive !== null) dict(pyItem(ts, "oracle")).set("positive", positive);
 
   dict(pyItem(ts, "oracle")).set("locked", true);
+  // C3: 基线测试计数采集（只读落盘，零子进程）
+  try {
+    const contractJsonPath = contractPaths(hub, ts)[1];
+    if (existsSync(contractJsonPath)) {
+      const contractJson = loads(readFileSync(contractJsonPath, "utf8"));
+      if (contractJson instanceof Map) {
+        const taskIdFromJson = contractJson.get("task_id");
+        const taskId = (typeof taskIdFromJson === "string" && taskIdFromJson.length > 0)
+          ? taskIdFromJson
+          : pyStrValue(pyItem(ts, "contract_task"));
+        const baselineRoot = purePathStr(hub.repo, ".agent", "runs", taskId, "baseline");
+        if (existsSync(baselineRoot) && statSync(baselineRoot).isDirectory()) {
+          const entries = readdirSync(baselineRoot);
+          let bestDir: string | null = null;
+          let bestVal = BigInt(-1);
+          for (const entry of entries) {
+            if (!/^[0-9]{2,}$/.test(entry)) continue;
+            const fullPath = join(baselineRoot, entry);
+            try {
+              if (!statSync(fullPath).isDirectory()) continue;
+            } catch {
+              continue;
+            }
+            const val = BigInt(entry);
+            if (val > bestVal) {
+              bestVal = val;
+              bestDir = fullPath;
+            }
+          }
+          if (bestDir !== null) {
+            const checksJsonPath = join(bestDir, "checks.json");
+            if (existsSync(checksJsonPath)) {
+              const counts = collectBaselinePassCounts(contractJson, checksJsonPath);
+              if (counts.size > 0) {
+                dict(pyItem(ts, "oracle")).set("baseline_test_counts", counts);
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // 静默跳过：合同 JSON 不可解析或路径不存在时不写 baseline_test_counts
+  }
   dict(pyItem(ts, "contract")).set("sha256", contractDigest(hub, ts));
   if (pyTruthy(pyGet(ts, "hotfix"))) {
     if (!ts.has("hotfixes")) ts.set("hotfixes", []);

@@ -865,4 +865,120 @@ describe('@themis/quizs-providers unit suite', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('postSubscriptionSse tolerates high-reasoning SSE framing amplification within wire ceiling and times out hung streams', async () => {
+    let mode: 'reasoning_sse' | 'oversized_logical' | 'stalled_stream' = 'reasoning_sse';
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (mode === 'reasoning_sse') {
+        // 18 reasoning delta chunks (~2.8 KB raw SSE framing > 1024B logical limit), but decoded text is tiny ("OK")
+        const lines: string[] = [];
+        for (let i = 0; i < 18; i++) {
+          lines.push(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-think-1',
+              object: 'chat.completion.chunk',
+              model: 'qwen3.7-plus',
+              choices: [{ index: 0, delta: { reasoning_content: '思考步骤' }, finish_reason: null }],
+            })}\n\n`,
+          );
+        }
+        lines.push(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-think-1',
+            object: 'chat.completion.chunk',
+            model: 'qwen3.7-plus',
+            choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 100, completion_tokens: 56, completion_tokens_details: { reasoning_tokens: 54 } },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+        res.end(lines.join(''));
+      } else if (mode === 'oversized_logical') {
+        const bigContent = 'A'.repeat(1600);
+        res.end(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-big',
+            model: 'qwen3.7-plus',
+            choices: [{ index: 0, delta: { content: bigContent }, finish_reason: 'stop' }],
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      } else {
+        res.write('data: {"id":"chatcmpl-stall","model":"qwen3.7-plus","choices":[{"index":0,"delta":{"reasoning_content":"..."},"finish_reason":null}]}\n\n');
+        // intentionally never call res.end() to simulate half-open stalled SSE stream
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const profile = makeSubscriptionProfile({
+        provider: 'custom-api',
+        accountId: 'qwen-sse',
+        model: 'qwen3.7-plus',
+      });
+      const prepared = {
+        ...prepareSubscriptionRequest('custom-api', makeInput('qwen3.7-plus'), profile),
+        response_byte_limit: 1024,
+      };
+      // 1. Raw SSE bytes (~2.9 KB) > 1024, within 8x wire ceiling (8192), decoded logical payload < 1024 => succeeds!
+      const okRes = await postSubscriptionSse(
+        {
+          provider: 'custom-api',
+          account_id: 'qwen-sse',
+          endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
+          model: 'qwen3.7-plus',
+          prepared,
+          access_token: 'themis_stub_atok_qwen_sse_framing_1234',
+          guard: new SecretGuard(),
+          signal: new AbortController().signal,
+        },
+        true,
+      );
+      expect(okRes.error).toBeUndefined();
+      expect(okRes.text).toBe('OK');
+      expect((okRes.transport_evidence?.response_bytes ?? 0) > 1024).toBe(true);
+
+      // 2. Decoded logical payload > 1024 => rejected with UPSTREAM!
+      mode = 'oversized_logical';
+      await expect(
+        postSubscriptionSse(
+          {
+            provider: 'custom-api',
+            account_id: 'qwen-sse',
+            endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
+            model: 'qwen3.7-plus',
+            prepared,
+            access_token: 'themis_stub_atok_qwen_sse_framing_1234',
+            guard: new SecretGuard(),
+            signal: new AbortController().signal,
+          },
+          true,
+        ),
+      ).rejects.toMatchObject({ errorClass: 'UPSTREAM' });
+
+      // 3. Half-open stalled SSE stream => aborts after idle_timeout_ms and returns retryable TIMEOUT (http_status 504)
+      mode = 'stalled_stream';
+      const stalledRes = await postSubscriptionSse(
+        {
+          provider: 'custom-api',
+          account_id: 'qwen-sse',
+          endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
+          model: 'qwen3.7-plus',
+          prepared,
+          access_token: 'themis_stub_atok_qwen_sse_framing_1234',
+          guard: new SecretGuard(),
+          signal: new AbortController().signal,
+          idle_timeout_ms: 80,
+        },
+        true,
+      );
+      expect(stalledRes.error?.class).toBe('TIMEOUT');
+      expect(stalledRes.error?.provider_code).toBe('SSE_IDLE_TIMEOUT');
+      expect(stalledRes.transport_evidence?.http_status).toBe(504);
+    } finally {
+      await new Promise<void>((done) => {
+        server.closeAllConnections?.();
+        server.close(() => done());
+      });
+    }
+  });
 });
