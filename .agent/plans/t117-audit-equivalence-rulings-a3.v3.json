@@ -1,0 +1,353 @@
+{
+  "schema_version": 1,
+  "task_id": "t117-audit-equivalence-rulings-a3",
+  "plan_version": 3,
+  "title": "A3：战后存活等价变异固定枚举分类与行区间声明（6-gate-post）及终审反例推翻/非自指守卫核销闭环（7-audit-post equivalence_rulings）",
+  "repository": "ThemisTally",
+  "base_sha": "c310e8fb65cbcd37580f2e98647ed2a5a3cbd1ea",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/schemas/audit.json",
+      "ts/packages/hub/src/mutation-quota.ts",
+      "ts/packages/hub/src/gatepost.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/src/audit-forensics.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/constants.ts",
+      "scripts/hub/worker.md",
+      "tests/test_gate_t111_baseline.py"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/test/audit-equivalence-rulings.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t117_*.py",
+      "tests/test_gate_t110_baseline.py",
+      "tests/test_gate_t112_baseline.py",
+      "tests/test_gate_t113_baseline.py",
+      "tests/test_gate_t114_baseline.py",
+      "tests/test_gate_t115_baseline.py",
+      "tests/test_gate_t116_baseline.py",
+      "tests/test_gate_t0*_baseline.py",
+      "ts/mutations/*.ts.json",
+      "scripts/hub/schemas/planner.json",
+      "scripts/hub/schemas/contract.json",
+      "scripts/hub/coordinator.md",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/schema.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/test/gate-post-quota-and-dismissal.test.ts",
+      "ts/packages/hub/test/audit-pre-stub-matrix.test.ts",
+      "ts/packages/hub/test/audit-structured-blockers.test.ts",
+      "ts/packages/hub/test/public-surface-gate.test.ts",
+      "ts/packages/hub/test/turn-policy.test.ts",
+      "ts/packages/hub/test/check-guards-monotonicity.test.ts",
+      "desktop/web/tests/page-app.test.tsx",
+      "desktop/web/tests/readonly2-app.test.tsx"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t117_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V00",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t110_baseline.py",
+        "tests/test_gate_t111_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t112_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    },
+    {
+      "id": "V07",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t115_baseline.py",
+        "tests/test_gate_t116_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`gate.json`/`audit.json` 仅用 11 关键字子集且保留 `required`；7 枚举顺序精确、`gate_post_schema_v2: const true` 与 `equivalence_rulings` 五字段/枚举/长度正确；Broker 与 Hub 双端拒收手写 `gate_post_schema_v2`（Broker `draft/gate-post.json` 归因、`VALIDATION_REJECTED`、attempt RUNNING），Hub 对交付/返工完成无条件自动打标（含无 `draft/gate-post.json`）并通过 `deliveredOutput(\"gate\", out)`，非交付不打标；`equivalence_rulings` 在 Broker/Hub 数组白名单、非法者归因 `draft/review.json:`、合法者通过 `deliveredOutput(\"audit\", out)`",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04"
+      ],
+      "intent": "把双阶 Schema 与两端白名单闭环钉死，同时不误伤旧协议与工人手写伪造面"
+    },
+    {
+      "id": "D02",
+      "text": "v2 标记下 `mutationQuotaProblems` 对等价变异强制非 `NONE` 固定枚举、非空守卫文件/引文、`src/` 回退读取与原文反查，并执行声明侧非自指锁（`NON_CONTRACTUAL_LOG_OR_METRIC` 仅豁免自指锁）；漏 meta/NONE/空守卫/伪造引文/同文件复读 old 全部精准拒收，三类新枚举合法非自指守卫通过；无 v2 标记的旧 T111 直传夹具与旧 DEFENSIVE 守卫行为零回归",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V05"
+      ],
+      "intent": "让门禁端只能提交可被反查的非自指守卫分类，又不破坏历史夹具"
+    },
+    {
+      "id": "D03",
+      "text": "`extractEquivalentDeclarations` 按 PS-1 精确签名导出，为纯函数，按 spec 顺序返回恰好 11 键的 `PyDict[]`；变异与守卫行区间为原始 1-based bigint（守卫缺失为 null，变异缺失为 `0n`），`equivalent_kind` 无 meta 回退 `UNCLASSIFIED`，`src/` 回退记录实际命中路径，重复文本取首次命中",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "让终审卡片数据可机械核销且不伪造行号或唯一性"
+    },
+    {
+      "id": "D04",
+      "text": "`runMutations` 在取得 `gate_post` 后即清理陈旧 `equivalent_declarations`，在 `--check-anchors` 成功后写入/删除新声明；成功/空声明/早期失败/锚点失败四类状态正确，全部活跃变异锚点原文行保持不变；`turnPrompt` 终审紧随旧 equivalent 列表渲染精确标题与 `src/<file>:Lx-Ly` 卡片（bigint 不带 `n`、无声明不渲染空节），gate/audit 提示、`constants.ts` 三个指定键与 `worker.md` 两个角色块新令牌齐全且 T111/T112/T115/T116 旧令牌与单行格式零回归",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V04",
+        "V05",
+        "V06",
+        "V07"
+      ],
+      "intent": "让声明数据真实进入终审输入且不触碰变异的门禁锚点"
+    },
+    {
+      "id": "D05",
+      "text": "`verifyEquivalenceRulings` 按 PS-2 导出；历史三条件豁免、`contract_checks`、无等价声明、返工无 rulings 豁免、`通过` 必填与 1:1 漏/重/多、proof 安全读取与 `src/` 回退、引文命中、note 码点与禁泄漏、UPHOLD 非自指锁（含 `NON_CONTRACTUAL_LOG_OR_METRIC` 豁免）、OVERTURN 禁判通过均按第 6 节精确归因；`verifyAuditPostForensics` 返回 A2 与等价核销错误的稳定拼接，不提前 return 吞掉任一方",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V05",
+        "V07"
+      ],
+      "intent": "把终审从开放式证明变成可机械核销的反例/守卫闭环，封死同源复读与反例误放行"
+    },
+    {
+      "id": "D06",
+      "text": "`Engine.verifyDelivery` 在 `7-audit-post` 的 `whitebox_mutate` 与 `contract_checks` 两条路径都触发新核销（不改 `engine.ts`）；新测试文件覆盖第 8 节全部 6 组场景，无 `skip`/`only`/`todo`，被 V02 真实执行并含关键业务用例；T116 A2 错误并存与 T111 旧夹具零回归",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V07"
+      ],
+      "intent": "证明新规则接在现役总入口上，不是孤立的私有函数"
+    },
+    {
+      "id": "D07",
+      "text": "`tests/test_gate_t111_baseline.py` 仅第 63 行按 `gate_compat` 单行 1:1 替换，`gateCompatReport` 的 `unlisted_total === 0n` 且 `unchanged_total === 0n`；T110/T111/T112/T115/T116 基线零越权改动全绿；任务书全部 pytest、typecheck、Hub、contracts、broker 命令均退出 0 并在报告记录退出码与关键用例名",
+      "evidence": [
+        "G01",
+        "V00",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "V06",
+        "V07",
+        "scope",
+        "review"
+      ],
+      "intent": "证明旧门禁兼容承诺被机械对账且全量回归真实执行"
+    },
+    {
+      "id": "D08",
+      "text": "所有修改与新增都在 Scope 允许集合内，未触碰任何 `forbidden_paths`、`ts/mutations/*.ts.json`、前端文件或既有其他基线；活跃变异锚点行原文保留",
+      "evidence": [
+        "scope",
+        "review",
+        "V02"
+      ],
+      "intent": "守住三片并集范围与既有变异锚点稳定"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 9,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 21600,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
