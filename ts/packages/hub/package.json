@@ -45,7 +45,8 @@
     "./mutation-quota": "./src/mutation-quota.ts",
     "./navigation": "./src/navigation.ts",
     "./fanout": "./src/fanout.ts",
-    "./check-guards": "./src/check-guards.ts"
+    "./check-guards": "./src/check-guards.ts",
+    "./audit-forensics": "./src/audit-forensics.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",

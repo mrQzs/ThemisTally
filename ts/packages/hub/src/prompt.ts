@@ -523,7 +523,7 @@ export function turnPrompt(
               ? "  - `draft/report.md`、`draft/state.md`、`draft/gate-post.json`（`contract_checks` 模式无需 `tests/test_gate_<t>_whitebox.py` 或 `mutation-spec.json`）"
               : "  - `draft/report.md`、`draft/state.md`；战前另写 `draft/gate-pre.json`（`static_tests`、`dynamic_tests`、`positive_patch_file`，可选 `gate_pre_status`、`bound_surface_ids`、`signature_gaps`）与工作目录根 `src/positive.patch`（Low IL 沙箱下亦可写 `tmp/positive.patch` 由内核免转录同步）；战后另写 `draft/gate-post.json`（`mutation_spec_file`、`unmutated`、`mutation_meta`、`candidate_defects`）与工作目录根 `src/mutation-spec.json`"
             : role === "audit"
-              ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes` 与终审 `defect_rulings`）"
+              ? "  - `draft/report.md`、`draft/state.md`、`draft/review.json`（含 `conclusion`、`return_to`、`blockers`，可选 `downstream_notes`、一审 `stub_penetration_matrix` 与 `fanout_review_checks`、终审 `defect_rulings`；`review_schema_v2` 由内核自动打标，工人禁止手写）"
               : "  - `draft/report.md`、`draft/state.md`",
     role === "coordinator"
       ? "- 然后调用 `mail_send`（`to` 填有效目标工人如 `\"exec-step\"` / `\"contract-glm\"` / `\"gate-sonnet\"` / `\"audit-sonnet\"` / `\"planner-opus\"`，禁止自发给 `\"womovie-c8\"`；`kind=\"HANDOFF\"`、`disposition=\"HANDOFF\"` 或 `\"DELIVERED\"`）交差；内核会用岗位 Schema 校验草稿产物，不合时退回并说明原因。"
@@ -808,7 +808,14 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
   if (stage === "4-audit-pre") {
     parts.push("", "## 公开契约面复核（一审必查）", "",
       "- 核对门禁测试是否只依赖基线既有公开入口或合同 `## Public surface` 冻结的 `public_surface` 签名，是否越界依赖了未列入 `public_surface` 的私有内部实现细节。",
-      "- 核对 `bound_surface_ids` 是否与合同公开契约面条目精确对应。");
+      "- 核对 `bound_surface_ids` 是否与合同公开契约面条目精确对应。",
+      "", "## 最小作弊穿透表与一阶扇出取证核验（一审必交，内核硬反查）", "",
+      "- 非热修补增量一审时，必须在 `draft/review.json` 填写与合同 `definition_of_done` 精确 1:1 覆盖的 `stub_penetration_matrix`（`ts.oracle.hotfix_diff` 热修补增量一审或仅退回规划端/合同端时可省略；`review_schema_v2` 由内核自动打标，严禁在 `draft/review.json` 手写）：",
+      "  - `normative_dod_quote` 必须逐字取自规范合同 `## Definition of done` 节内；`minimal_stub_hypothesis` 用单段文字描述最小作弊实现，严禁以 `- ` / `+ ` 开头或夹带代码围栏。",
+      "  - `killing_test_line_or_case` 必须带显式 1-based 行号（如 `L42`、`L42-L45` 或 `test_case:L119`），且 `killing_assertion_quote` 必须指向 ±5 行内含 `assert` / `expect` / `assert_case` 的具体可执行断言行（内嵌探针须指向三引号内部的真实断言行，不得只指外层 `run_bun_probe` 启动行、导入行或注释字符串）。",
+      "  - 纯 `scope` / `review` 元数据 DoD 固定填三元组哨兵 `killing_test_file: \"KERNEL_SCOPE_OR_REVIEW\"`、`killing_test_line_or_case: \"KERNEL_MECHANICAL_GATE\"`、`killing_assertion_quote: \"KERNEL_MECHANICAL_GATE\"`（含业务检查项的 DoD 严禁冒用）。",
+      "  - 门禁确属空心/漏测且结论判 `返工` 退回 `门禁端` 时，对该业务 DoD 的 `killing_test_line_or_case` 与 `killing_assertion_quote` 成对填 `\"HOLLOW_OR_MISSING_ASSERTION\"`，并必须在 `阻塞项` 中明确点名该 `dod_id`（判 `通过` 时零容忍空心哨兵）。",
+      "- 当生效合同存在 `fanout_audit_warnings` 一阶扇出预警时，必须在 `draft/review.json` 填写非空 `fanout_review_checks` 逐项核销（若任一条为 `REQUIRES_CONTRACT_REWIND`，禁止判通过，须判返工退回合同端扩围或补豁免）。");
   }
   const listed = (key: string, heading: string): void => {
     if (post && pyTruthy(pyGet(gatePost(), key))) parts.push("", heading, "", ...pyIter(pyItem(gatePost(), key)).map((item) => pyPlus("- ", item)));

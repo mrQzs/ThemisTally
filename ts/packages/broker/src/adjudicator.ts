@@ -4160,6 +4160,14 @@ export class BrokerAdjudicator {
       if (ctx.manifest.role === 'executor' && args.candidate_manifest_sha256 === null) {
         return 'executor DELIVERED mail_send requires candidate_manifest_sha256';
       }
+      const AUDITOR_REVIEW_ARRAY_KEYS = ['defect_rulings', 'stub_penetration_matrix', 'fanout_review_checks'] as const;
+      const ALLOWED_AUDITOR_REVIEW_KEYS = new Set<string>([
+        'conclusion',
+        'return_to',
+        'blockers',
+        'downstream_notes',
+        ...AUDITOR_REVIEW_ARRAY_KEYS,
+      ]);
       let auditorReviewObj: Record<string, unknown> | null = null;
       if (ctx.manifest.role === 'auditor' && ctx.requireRoleSchemaValidation !== false) {
         const reviewRaw = readDraft('review.json');
@@ -4176,6 +4184,14 @@ export class BrokerAdjudicator {
           return 'review.json must be a JSON object';
         }
         const reviewRec = parsedReview as Record<string, unknown>;
+        for (const key of Object.keys(reviewRec)) {
+          if (!ALLOWED_AUDITOR_REVIEW_KEYS.has(key)) {
+            return `draft/review.json: unexpected property "${key}"`;
+          }
+        }
+        if ('downstream_notes' in reviewRec && typeof reviewRec['downstream_notes'] !== 'string') {
+          return 'draft/review.json: /downstream_notes must be string';
+        }
         const conclusion = reviewRec['conclusion'];
         if (conclusion !== '通过' && conclusion !== '返工') {
           return 'review.json must contain an explicit conclusion ("通过" or "返工")';
@@ -4372,8 +4388,14 @@ export class BrokerAdjudicator {
               letter['结论'] = reviewObj['conclusion'];
               letter['退回'] = typeof reviewObj['return_to'] === 'string' && reviewObj['return_to'].trim().length > 0 ? reviewObj['return_to'].trim() : '无';
               letter['阻塞项'] = typeof reviewObj['blockers'] === 'string' && reviewObj['blockers'].trim().length > 0 ? reviewObj['blockers'].trim() : '无';
-              if ('defect_rulings' in reviewObj && reviewObj['defect_rulings'] !== undefined) {
-                extra['defect_rulings'] = reviewObj['defect_rulings'];
+              if (typeof reviewObj['downstream_notes'] === 'string') {
+                const trimmedNotes = reviewObj['downstream_notes'].trim();
+                letter['下游须知'] = trimmedNotes.length > 0 ? trimmedNotes : '无';
+              }
+              for (const key of AUDITOR_REVIEW_ARRAY_KEYS) {
+                if (key in reviewObj && reviewObj[key] !== undefined) {
+                  extra[key] = reviewObj[key];
+                }
               }
             } else if (ctx.manifest.role === 'gate-pre') {
               // T109 B5 + T110 G2: gate-pre 角色从 draft/gate-pre.json 提取字段并当场过角色 schema
@@ -4530,7 +4552,7 @@ export class BrokerAdjudicator {
               if (
                 ctx.manifest.role === 'auditor'
                 && readDraft('review.json') !== null
-                && err.includes('/defect_rulings')
+                && AUDITOR_REVIEW_ARRAY_KEYS.some((k) => err.includes('/' + k))
               ) {
                 return `draft/review.json: ${err}`;
               }

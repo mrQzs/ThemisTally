@@ -31,6 +31,7 @@ import {
 } from "./constants.ts";
 
 const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "fs_search", "read", "grep", "find", "ls"];
+import { archiveStubPenetrationEvidence, verifyAuditPreForensics } from "./audit-forensics.ts";
 import { contractPaths, dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
@@ -1370,7 +1371,15 @@ export class Engine implements Landing {
     if (suffix === "4-audit-pre" || suffix === "7-audit-post") {
       const verdict = pyGet(fields, "结论");
       if (!(VERDICTS as readonly PyValue[]).some((item) => pyEq(item, verdict))) return ["审核结论缺失"];
-      if (suffix === "4-audit-pre") return dodCoverageProblems(this.hub, ts, pyStrValue(or(pyGet(output, "report"), "")));
+      if (suffix === "4-audit-pre") return dodCoverageProblems(this.hub, ts, pyStrValue(or(pyGet(output, "report"), ""))).concat(verifyAuditPreForensics(this.hub, ts, verdict, fields, output));
+      if (
+        suffix === "7-audit-post"
+        && output instanceof Map
+        && Array.isArray(output.get("stub_penetration_matrix"))
+        && (output.get("stub_penetration_matrix") as PyValue[]).length > 0
+      ) {
+        return ["stub_penetration_matrix 仅用于一审（4-audit-pre），终审请勿填写"];
+      }
       const defects = (): PyValue => pyGet(pyItem(ts, "gate_post"), "defects"); // 照 Python 短路：结论不是“通过”就不读
       if (gatePostModeOf(ts) === "contract_checks") {
         if (pyEq(verdict, "通过") && pyTruthy(defects())) {
@@ -1525,6 +1534,13 @@ export class Engine implements Landing {
       auditPre.set("verdict", pyGet(fields, "结论")).set("target", pyGet(fields, "退回"))
         .set("contract_sha256", pyGet(pyItem(ts, "contract"), "sha256")).set("oracle_sha", pyGet(pyItem(ts, "oracle"), "sha"));
       if (pyEq(pyGet(fields, "结论"), "返工")) auditPre.set("fails", pyIntOf(pyGet(auditPre, "fails", 0n)) + 1n);
+      const matrixVal = output instanceof Map ? output.get("stub_penetration_matrix") : null;
+      if (pyEq(pyGet(fields, "结论"), "通过") && Array.isArray(matrixVal) && matrixVal.length > 0) {
+        const archivedPath = await archiveStubPenetrationEvidence(this.hub, ts, fields, output);
+        if (archivedPath !== null) {
+          auditPre.set("stub_matrix_verified_count", BigInt(matrixVal.length));
+        }
+      }
     }
     if (suffix === "7-audit-post") dict(pyItem(ts, "audit_post"), "update").set("verdict", pyGet(fields, "结论")).set("target", pyGet(fields, "退回"));
     if (suffix === "7-audit-post" && postRulingItems.length > 0) {

@@ -1052,14 +1052,38 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       letter.set("下游须知", downstreamNotes);
     }
   } else if (v2Role === "auditor") {
-    const reviewObj = readJsonDictOrNull(join(draftDir, "review.json"));
+    const AUDITOR_REVIEW_ARRAY_KEYS = ["defect_rulings", "stub_penetration_matrix", "fanout_review_checks"] as const;
+    const ALLOWED_AUDITOR_REVIEW_KEYS = new Set<string>([
+      "conclusion",
+      "return_to",
+      "blockers",
+      "downstream_notes",
+      ...AUDITOR_REVIEW_ARRAY_KEYS,
+    ]);
+    const reviewRaw = readDraft("review.json");
     const isDelivery = chineseType === "交付" || chineseType === "返工完成";
-    if (reviewObj === null) {
+    if (reviewRaw === null) {
       if (isDelivery) return null;
       letter.set("结论", "无");
       letter.set("退回", "无");
       letter.set("阻塞项", "无");
+      out.set("review_schema_v2", true);
     } else {
+      if (reviewRaw.trim().length === 0) return null;
+      let parsed: PyValue;
+      try {
+        parsed = loads(reviewRaw);
+      } catch {
+        return null;
+      }
+      if (!(parsed instanceof Map)) return null;
+      const reviewObj = parsed;
+      for (const key of reviewObj.keys()) {
+        if (!ALLOWED_AUDITOR_REVIEW_KEYS.has(String(key))) return null;
+      }
+      if (reviewObj.has("downstream_notes") && typeof reviewObj.get("downstream_notes") !== "string") {
+        return null;
+      }
       const rawConclusion = reviewObj.get("conclusion");
       const conclusion = typeof rawConclusion === "string" ? rawConclusion.trim() : "";
       if (isDelivery) {
@@ -1071,16 +1095,20 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       }
       letter.set("退回", nonEmptyText(reviewObj.get("return_to"), "无"));
       letter.set("阻塞项", nonEmptyText(reviewObj.get("blockers"), "无"));
-      if (reviewObj.has("defect_rulings")) {
-        const rawRulings = reviewObj.get("defect_rulings");
-        if (rawRulings !== null && rawRulings !== undefined) {
-          out.set("defect_rulings", rawRulings as PyValue);
+      for (const arrayKey of AUDITOR_REVIEW_ARRAY_KEYS) {
+        if (reviewObj.has(arrayKey)) {
+          const rawArr = reviewObj.get(arrayKey);
+          if (rawArr !== undefined) {
+            if (!Array.isArray(rawArr)) return null;
+            out.set(arrayKey, rawArr as PyValue);
+          }
         }
       }
       if (downstreamNotes === "无") {
         downstreamNotes = nonEmptyText(reviewObj.get("downstream_notes"), "无");
         letter.set("下游须知", downstreamNotes);
       }
+      out.set("review_schema_v2", true);
     }
   }
   return out;

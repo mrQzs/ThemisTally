@@ -47,6 +47,93 @@
           "note": {"type": "string", "minLength": 6, "maxLength": 240, "description": "确认缺陷时写修复要求；驳回越界时写留给站主的非阻塞结项备注"}
         }
       }
+    },
+    "stub_penetration_matrix": {
+      "type": "array",
+      "description": "一审（4-audit-pre）：按合同 definition_of_done 逐条填写 1:1 最小作弊穿透表，由内核反查规范合同 DoD 原文与门禁测试可执行断言行",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dod_id",
+          "normative_dod_quote",
+          "minimal_stub_hypothesis",
+          "killing_test_file",
+          "killing_test_line_or_case",
+          "killing_assertion_quote"
+        ],
+        "properties": {
+          "dod_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "对应合同 definition_of_done[].id（如 D01）"
+          },
+          "normative_dod_quote": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 300,
+            "description": "规范合同 ## Definition of done 节内的精确原文子串"
+          },
+          "minimal_stub_hypothesis": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 240,
+            "description": "假想的最小作弊实现单段自然语言描述（严禁以 diff 的 - / + 开头或夹带代码围栏）"
+          },
+          "killing_test_file": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 260,
+            "description": "杀死该作弊实现的战前门禁测试相对路径；纯 scope/review 元数据 DoD 填 KERNEL_SCOPE_OR_REVIEW；退回门禁端且确属空心时可填 HOLLOW_OR_MISSING_ASSERTION"
+          },
+          "killing_test_line_or_case": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 160,
+            "description": "必含显式 1-based 行号的定位串（如 L42、L42-L45 或 test_case:L119）；纯 scope/review 填 KERNEL_MECHANICAL_GATE；空心退回门禁端填 HOLLOW_OR_MISSING_ASSERTION"
+          },
+          "killing_assertion_quote": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 360,
+            "description": "所指测试行区间（±5 行内）包含真实可执行断言的代码原文子串；纯 scope/review 填 KERNEL_MECHANICAL_GATE；空心退回门禁端填 HOLLOW_OR_MISSING_ASSERTION"
+          }
+        }
+      }
+    },
+    "fanout_review_checks": {
+      "type": "array",
+      "description": "一审（4-audit-pre）：当 ts.contract.fanout_audit_warnings 非空时，逐项核销一阶扇出预警的兼容性结论",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["warning_target", "disposition", "evidence_note"],
+        "properties": {
+          "warning_target": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 240,
+            "description": "被核查的范围外反向引用目标文件或变异清单条目"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": ["COMPATIBLE_AS_IS", "REQUIRES_CONTRACT_REWIND"],
+            "description": "COMPATIBLE_AS_IS 表示现有范围外调用方完全兼容；REQUIRES_CONTRACT_REWIND 表示必须退回合同端扩围或补豁免"
+          },
+          "evidence_note": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 240,
+            "description": "核查过目标调用方或变异锚点兼容性的证据摘要（严禁写代码围栏或 diff 行）"
+          }
+        }
+      }
+    },
+    "review_schema_v2": {
+      "type": "boolean",
+      "const": true,
+      "description": "内核从 draft/review.json 组装交付物时自动打标的 v2 协议标识，工人禁止在 draft/review.json 中手写"
     }
   }
 }
