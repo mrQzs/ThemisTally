@@ -206,6 +206,52 @@
           }
         }
       }
+    },
+    "equivalence_rulings": {
+      "type": "array",
+      "description": "终审（7-audit-post）：当战后门禁存在 equivalent 存活变异声明时必填，按 mutation_name 1:1 核销（构造具体反例推翻其固定分类，或提交非自指守卫源码确认分类成立）",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mutation_name",
+          "ruling",
+          "proof_file",
+          "non_self_proof_quote",
+          "counterexample_or_guard_note"
+        ],
+        "properties": {
+          "mutation_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "对应 mutation-spec.json 中含 equivalent 字段的 mutations[].name"
+          },
+          "ruling": {
+            "type": "string",
+            "enum": ["UPHOLD_EQUIVALENT", "OVERTURN_NOT_EQUIVALENT"],
+            "description": "UPHOLD_EQUIVALENT 确认非自指守卫使等价分类成立；OVERTURN_NOT_EQUIVALENT 给出具体输入反例推翻伪等价声明"
+          },
+          "proof_file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260,
+            "description": "UPHOLD_EQUIVALENT 时填提供等价守卫的候选源码路径；OVERTURN_NOT_EQUIVALENT 时填被变异文件路径"
+          },
+          "non_self_proof_quote": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 300,
+            "description": "proof_file 中的精确代码子串；UPHOLD_EQUIVALENT 时严禁仅复读该变异自身的 old 锚点"
+          },
+          "counterexample_or_guard_note": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 260,
+            "description": "OVERTURN_NOT_EQUIVALENT 时给出区分原代码与变异体的具体输入反例；UPHOLD_EQUIVALENT 时说明为何该守卫代码使声明的 equivalent_kind 不可被任何合法输入推翻"
+          }
+        }
+      }
     }
   }
 }

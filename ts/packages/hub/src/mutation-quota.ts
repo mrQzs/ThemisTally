@@ -1,6 +1,6 @@
 // G3 战后变异动态配额、candidate.patch Hunk 作用域、必测接线、equivalent 硬双锁、
 // candidate_defects 双原文反查、--deselect 派生执行清单与 7-audit-post 逐条裁决校验。
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readText } from "@themis/base/fsutil";
 import { pyGet, pyIter, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
@@ -61,6 +61,9 @@ const META_CATEGORIES = new Set([
 ]);
 const META_EQUIVALENT_KINDS = new Set([
   "NONE",
+  "DEAD_DEFENSIVE_BRANCH",
+  "OBSERVATIONALLY_IDENTICAL_MATH",
+  "NON_CONTRACTUAL_LOG_OR_METRIC",
   "EXHAUSTIVE_NEVER_BRANCH",
   "IDEMPOTENT_FAST_PATH",
   "DEFENSIVE_UPSTREAM_GUARD",
@@ -106,6 +109,79 @@ function readWorkspaceRegularFile(workspace: string, rel: string): string | null
   } catch {
     return null;
   }
+}
+
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+function foldWs(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function isSelfReferentialQuote(foldedQuote: string, foldedOld: string): boolean {
+  if (!foldedOld) return false;
+  if (foldedQuote === foldedOld) return true;
+  if (foldedOld.includes(foldedQuote)) return true;
+  if (foldedQuote.includes(foldedOld) && codePoints(foldedQuote).length < codePoints(foldedOld).length + 12) {
+    return true;
+  }
+  return false;
+}
+
+function tryReadSingleRegularUtf8(workspace: string, cand: string): { text: string | null; blocked: boolean } {
+  if (!isSafeRelPosixPath(cand)) return { text: null, blocked: true };
+  try {
+    if (firstLinkComponent(workspace, cand) !== null) return { text: null, blocked: true };
+  } catch {
+    return { text: null, blocked: true };
+  }
+  const full = join(workspace, cand);
+  let lst: ReturnType<typeof lstatSync>;
+  try {
+    lst = lstatSync(full);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { text: null, blocked: false };
+    return { text: null, blocked: true };
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    return { text: null, blocked: true };
+  }
+  try {
+    const bytes = readFileSync(full);
+    return { text: STRICT_UTF8.decode(bytes), blocked: false };
+  } catch {
+    return { text: null, blocked: true };
+  }
+}
+
+function resolveWorkspaceRegularFileWithSrcFallback(
+  workspace: string,
+  rawPath: string,
+): { text: string | null; resolvedPath: string; blocked: boolean } {
+  const norm = normalizePosix(rawPath.trim());
+  if (!norm || !isSafeRelPosixPath(norm)) {
+    return { text: null, resolvedPath: norm, blocked: true };
+  }
+  const primary = tryReadSingleRegularUtf8(workspace, norm);
+  if (primary.text !== null) {
+    return { text: primary.text, resolvedPath: norm, blocked: false };
+  }
+  if (primary.blocked) {
+    return { text: null, resolvedPath: norm, blocked: true };
+  }
+  if (norm.startsWith("src/") && norm.length > 4) {
+    const stripped = norm.slice(4);
+    if (isSafeRelPosixPath(stripped)) {
+      const fallback = tryReadSingleRegularUtf8(workspace, stripped);
+      if (fallback.text !== null) {
+        return { text: fallback.text, resolvedPath: stripped, blocked: false };
+      }
+      if (fallback.blocked) {
+        return { text: null, resolvedPath: norm, blocked: true };
+      }
+    }
+  }
+  return { text: null, resolvedPath: norm, blocked: false };
 }
 
 function matchesDefectName(declared: string, nodeid: string): boolean {
@@ -582,6 +658,13 @@ export function mutationQuotaProblems(input: MutationQuotaInput): string[] {
     problems.push(`全清单 equivalent 变异 ${totalEquiv} 条，超过上限 ${equivCap}（硬上限 2 条）`);
   }
 
+  const isV2GatePost = isDict(input.output) && pyTruthy(pyGet(input.output, "gate_post_schema_v2"));
+  if (isV2GatePost && totalEquiv > 0 && !hasMeta) {
+    problems.push(
+      "v2 战后门禁（gate_post_schema_v2）存在 equivalent 存活变异时，必须在 draft/gate-post.json 的 mutation_meta 中按固定枚举分类并提交非自指守卫引用",
+    );
+  }
+
   if (hasMeta) {
     for (const [name, entry] of metaByName) {
       const mut = mutationByName.get(name);
@@ -592,7 +675,45 @@ export function mutationQuotaProblems(input: MutationQuotaInput): string[] {
       } else if (!hasEquiv && entry.equivalentKind !== "NONE" && META_EQUIVALENT_KINDS.has(entry.equivalentKind)) {
         problems.push(`mutation_meta 的 ${name} 写了 equivalent_kind=${entry.equivalentKind}，但 mutation_spec 里这条变异没有 equivalent 字段`);
       }
-      if (entry.equivalentKind === "DEFENSIVE_UPSTREAM_GUARD") {
+      if (isV2GatePost) {
+        if (hasEquiv && META_EQUIVALENT_KINDS.has(entry.equivalentKind) && entry.equivalentKind !== "NONE") {
+          const guardFileTrim = entry.guardFile.trim();
+          const guardQuoteTrim = entry.guardQuote.trim();
+          if (!guardFileTrim) {
+            problems.push(`mutation_meta 的 ${name} 标为 ${entry.equivalentKind}，equivalent_guard_file 不能为空`);
+          }
+          if (!guardQuoteTrim) {
+            problems.push(`mutation_meta 的 ${name} 标为 ${entry.equivalentKind}，equivalent_guard_quote 不能为空`);
+          }
+          if (guardFileTrim) {
+            const guardRes = resolveWorkspaceRegularFileWithSrcFallback(input.workspace, guardFileTrim);
+            if (guardRes.text === null) {
+              problems.push(
+                `mutation_meta 的 ${name} 中 equivalent_guard_file 指向的文件不存在或不是普通文件：${entry.guardFile}`,
+              );
+            } else if (guardQuoteTrim) {
+              if (!locateNormalizedSubstring(guardRes.text, entry.guardQuote, 6).matched) {
+                problems.push(
+                  `mutation_meta 把 ${name} 标成 ${entry.equivalentKind}，但 equivalent_guard_quote 在 ${entry.guardFile || "(未填)"} 里找不到（归一化后至少 6 个非空白字符）`,
+                );
+              }
+              if (entry.equivalentKind !== "NON_CONTRACTUAL_LOG_OR_METRIC") {
+                const rawMutFile = pyStrValue(pyGet(mut, "file") ?? "");
+                const mutRes = resolveWorkspaceRegularFileWithSrcFallback(input.workspace, rawMutFile);
+                if (guardRes.resolvedPath === mutRes.resolvedPath) {
+                  const foldedGuard = foldWs(entry.guardQuote);
+                  const foldedOld = foldWs(pyStrValue(pyGet(mut, "old") ?? ""));
+                  if (isSelfReferentialQuote(foldedGuard, foldedOld)) {
+                    problems.push(
+                      `mutation_meta[${name}] 的 equivalent_guard_quote 不能仅复读该变异自身的 old 锚点，必须引用变异点之外的上游守卫或平行兜底代码`,
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (entry.equivalentKind === "DEFENSIVE_UPSTREAM_GUARD") {
         const guardRel = normalizePosix(entry.guardFile);
         const guardText = guardRel ? readWorkspaceRegularFile(input.workspace, guardRel) : null;
         const matched = guardText !== null && locateNormalizedSubstring(guardText, entry.guardQuote, 6).matched;
@@ -877,4 +998,97 @@ export function deriveDeselectedSpec(
     }
   }
   return derived;
+}
+
+/** PS-1（A3）：从变异清单与输出提取存活等价变异固定分类与 1-based 行区间声明卡片（纯函数）。 */
+export function extractEquivalentDeclarations(spec: PyValue, output: PyValue, workspace: string): PyDict[] {
+  const rawMutations = isDict(spec) ? pyGet(spec, "mutations") : null;
+  if (!Array.isArray(rawMutations) || rawMutations.length === 0) return [];
+
+  const metaByName = new Map<string, PyDict>();
+  const rawMeta = isDict(output) ? pyGet(output, "mutation_meta") : null;
+  if (Array.isArray(rawMeta)) {
+    for (const item of rawMeta) {
+      if (!isDict(item)) continue;
+      const rawName = item.get("name");
+      const name = typeof rawName === "string" ? pyStrip(rawName) : "";
+      if (name && !metaByName.has(name)) {
+        metaByName.set(name, item);
+      }
+    }
+  }
+
+  const declarations: PyDict[] = [];
+  for (const mut of rawMutations) {
+    if (!isDict(mut)) continue;
+    const rawEquiv = mut.get("equivalent");
+    const declaredReason = typeof rawEquiv === "string" ? pyStrip(rawEquiv) : pyStrip(pyStrValue(rawEquiv ?? ""));
+    if (!declaredReason) continue;
+
+    const rawName = mut.get("name");
+    const name = typeof rawName === "string" ? pyStrip(rawName) : pyStrip(pyStrValue(rawName ?? ""));
+    const rawFile = typeof mut.get("file") === "string" ? (mut.get("file") as string) : pyStrValue(pyGet(mut, "file") ?? "");
+    const rawFileTrim = pyStrip(rawFile);
+    const oldSnippet = typeof mut.get("old") === "string" ? (mut.get("old") as string) : pyStrValue(pyGet(mut, "old") ?? "");
+
+    let resolvedMutFile = normalizePosix(rawFileTrim);
+    let mutantStartLine = 0n;
+    let mutantEndLine = 0n;
+    if (rawFileTrim) {
+      const mutFileRes = resolveWorkspaceRegularFileWithSrcFallback(workspace, rawFileTrim);
+      resolvedMutFile = mutFileRes.resolvedPath;
+      if (mutFileRes.text !== null && foldWs(oldSnippet).length > 0) {
+        const loc = locateNormalizedSubstring(mutFileRes.text, oldSnippet, 1);
+        if (loc.matched && loc.startLine !== null && loc.endLine !== null) {
+          mutantStartLine = BigInt(loc.startLine);
+          mutantEndLine = BigInt(loc.endLine);
+        }
+      }
+    }
+
+    const metaItem = name ? metaByName.get(name) : undefined;
+    const rawEqKind = metaItem && typeof metaItem.get("equivalent_kind") === "string"
+      ? pyStrip(metaItem.get("equivalent_kind") as string)
+      : "";
+    const equivalentKind = rawEqKind || "UNCLASSIFIED";
+
+    const rawGuardFile = metaItem && typeof metaItem.get("equivalent_guard_file") === "string"
+      ? pyStrip(metaItem.get("equivalent_guard_file") as string)
+      : "";
+    const guardQuote = metaItem && typeof metaItem.get("equivalent_guard_quote") === "string"
+      ? pyStrip(metaItem.get("equivalent_guard_quote") as string)
+      : "";
+
+    let resolvedGuardFile = "";
+    let guardStartLine: bigint | null = null;
+    let guardEndLine: bigint | null = null;
+    if (rawGuardFile) {
+      const guardRes = resolveWorkspaceRegularFileWithSrcFallback(workspace, rawGuardFile);
+      resolvedGuardFile = guardRes.resolvedPath;
+      if (guardRes.text !== null && guardQuote.length > 0) {
+        const gLoc = locateNormalizedSubstring(guardRes.text, guardQuote, 6);
+        if (gLoc.matched && gLoc.startLine !== null && gLoc.endLine !== null) {
+          guardStartLine = BigInt(gLoc.startLine);
+          guardEndLine = BigInt(gLoc.endLine);
+        }
+      }
+    }
+
+    const decl: PyDict = new Map<PyKey, PyValue>([
+      ["name", name],
+      ["file", resolvedMutFile],
+      ["mutant_start_line", mutantStartLine],
+      ["mutant_end_line", mutantEndLine],
+      ["declared_reason", declaredReason],
+      ["equivalent_kind", equivalentKind],
+      ["guard_file", resolvedGuardFile],
+      ["guard_start_line", guardStartLine],
+      ["guard_end_line", guardEndLine],
+      ["guard_quote", guardQuote],
+      ["old_snippet", oldSnippet],
+    ]);
+    declarations.push(decl);
+  }
+
+  return declarations;
 }

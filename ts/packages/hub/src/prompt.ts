@@ -823,12 +823,40 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
     parts.push("", "## 结构化退单三要素与反品味挑刺核验（终审返工必交，内核硬反查）", "",
       "- 判 `返工` 时必须在 `draft/review.json` 填写 1..20 条唯一 `blocker_id` 的 `structured_blockers`（九字段：`blocker_id`、`return_target`、`blocker_kind`（`UNMET_CONTRACT_CLAUSE`/`COUNTEREXAMPLE_TRACE`/`EQUIVALENT_MUTANT_FALLACY`）、`clause_or_mutant_id`、`normative_quote`、`target_file`（漏建文件填 `MISSING_FILE` 并配 `target_quote: \"MISSING_TARGET\"`，一审空心专用 `HOLLOW_OR_MISSING_ASSERTION`）、`target_quote`、`counterexample_input`、`corrupted_state`）；若确认 `CONFIRMED_CONTRACT_BUG` 并判 `返工` 退回执行端，须同步填写 `structured_blockers`。",
       "- `return_target` 去重集合须与信件 `退回` 栏完全一致；`normative_quote` 必须取自规范合同正文（禁引用 `## Repo navigation`/`## Rework`/`## Retry`/`## Tombstone`），仅 `EQUIVALENT_MUTANT_FALLACY` 退 `战后门禁` 时可填 `MUTATION_EQUIVALENCE_CHALLENGE`（退 `执行端` 仍必须命中规范合同正文）。",
-      "- `counterexample_input` 与 `corrupted_state` 禁填无/略/代码审查等套话、禁以 - 或 + 开头、禁代码围栏与 diff 行；退回执行端必须给出具体错误返回、异常或状态损坏推演，禁止纯命名/函数拆分/风格/类型已非空的防御性判空阻塞项。");
+      "- `counterexample_input` 与 `corrupted_state` 禁填无/略/代码审查等套话、禁以 - 或 + 开头、禁代码围栏与 diff 行；退回执行端必须给出具体错误返回、异常或状态损坏推演，禁止纯命名/函数拆分/风格/类型已非空的防御性判空阻塞项。",
+      "", "## 存活等价变异 1:1 核销（equivalence_rulings，A3 内核硬反查）", "",
+      "- 当战后门禁（`gate_post_schema_v2`）存在 `equivalent` 存活变异声明时，终审无需从零开放式证明：判 `通过` 时必须在 `draft/review.json` 按 `mutation_name` 精确 1:1 填写 `equivalence_rulings`（五字段：`mutation_name`、`ruling`（`UPHOLD_EQUIVALENT`/`OVERTURN_NOT_EQUIVALENT`）、`proof_file`、`non_self_proof_quote`、`counterexample_or_guard_note`）：",
+      "  - `UPHOLD_EQUIVALENT`：核实并提交变异点 `old` 之外的非自指源码守卫引用（`NON_CONTRACTUAL_LOG_OR_METRIC` 豁免同文件自指锁，但引文仍须真实命中 `proof_file`）；仅原样复读变异自身 `old` 原文将被内核当场拒收。",
+      "  - `OVERTURN_NOT_EQUIVALENT`：给出区分原实现与变异体的具体输入反例推翻该分类；存在任一条 `OVERTURN_NOT_EQUIVALENT` 时内核严禁判 `通过`，必须改判 `返工` 退回 `战后门禁` 或 `执行端`（判 `返工` 未显式提交 `equivalence_rulings` 时直接由 A2 `structured_blockers` 的 `EQUIVALENT_MUTANT_FALLACY` 把关）。");
   }
   const listed = (key: string, heading: string): void => {
     if (post && pyTruthy(pyGet(gatePost(), key))) parts.push("", heading, "", ...pyIter(pyItem(gatePost(), key)).map((item) => pyPlus("- ", item)));
   };
   listed("equivalent", "## 门禁端声明的等价变异（逐条复核：改了真的测不出来吗）");
+  if (post) {
+    const rawEqDecls = pyGet(gatePost(), "equivalent_declarations");
+    if (Array.isArray(rawEqDecls) && rawEqDecls.length > 0) {
+      const displayCardPath = (p: string): string => (!p ? "(未填)" : p.startsWith("src/") ? p : `src/${p}`);
+      const formatCardSpan = (s: PyValue, e: PyValue): string =>
+        typeof s === "bigint" && typeof e === "bigint" && s > 0n && e > 0n ? `L${s.toString()}-L${e.toString()}` : "L?-L?";
+      const cardLines = rawEqDecls
+        .filter((item): item is PyDict => item instanceof Map)
+        .map((item) => {
+          const name = pyStrValue(pyGet(item, "name", ""));
+          const kind = pyStrValue(pyGet(item, "equivalent_kind", "UNCLASSIFIED"));
+          const mFile = displayCardPath(pyStrValue(pyGet(item, "file", "")));
+          const mSpan = formatCardSpan(pyGet(item, "mutant_start_line", null), pyGet(item, "mutant_end_line", null));
+          const gFile = displayCardPath(pyStrValue(pyGet(item, "guard_file", "")));
+          const gSpan = formatCardSpan(pyGet(item, "guard_start_line", null), pyGet(item, "guard_end_line", null));
+          const gQuote = pyStrValue(pyGet(item, "guard_quote", ""));
+          const reason = pyStrValue(pyGet(item, "declared_reason", ""));
+          return `- ${name} [${kind}] 变异位置: ${mFile}:${mSpan} | 声明守卫: ${gFile}:${gSpan}（「${gQuote}」）| 声明理由: ${reason}`;
+        });
+      if (cardLines.length > 0) {
+        parts.push("", "## 等价变异固定分类与非自指守卫行区间卡片（equivalence_rulings 1:1 核销，内核）", "", ...cardLines);
+      }
+    }
+  }
   listed("expect_missed", "## 门禁端标了“这条命令预期抓不住”的变异（逐条复核：那条命令真的测不到吗）");
   listed("unmutated", "## 门禁端说没法变异的改动文件（逐条复核：这些改动真的不用测吗）");
 }
@@ -921,7 +949,7 @@ function gateParts(ts: PyDict, taskId: string, parts: PyValue[], shown: (path: P
   if (stage === "6-gate-post") {
     parts.push("", "## 战后变异动态配额与 --deselect 协议（G3，内核会核对）", "",
       "- 动态总配额：`[M, max(M+4, min(24, M+4+ceil(L/25)))]`（`M` 为可变异改动非测试文件数，`L` 为 `candidate.patch` 净改动可执行行数）；单文件上限 `max(5, min(12, 3+ceil(fileChangedLines/20)))`。",
-      "- `draft/gate-post.json` 可选填写 `mutation_meta`（与 `mutation-spec.json` 的 `mutations[].name` 精确 1:1，含 `name`、`category`：`WIRING_OR_REGISTRATION`/`BRANCH_OR_BOUNDARY`/`STATE_OR_DATAFLOW`/`LITERAL_OR_CONST`、`equivalent_kind`：`NONE`/`EXHAUSTIVE_NEVER_BRANCH`/`IDEMPOTENT_FAST_PATH`/`DEFENSIVE_UPSTREAM_GUARD`、`equivalent_guard_file`、`equivalent_guard_quote`）。",
+      "- `draft/gate-post.json` 可选填写 `mutation_meta`（与 `mutation-spec.json` 的 `mutations[].name` 精确 1:1，含 `name`、`category`：`WIRING_OR_REGISTRATION`/`BRANCH_OR_BOUNDARY`/`STATE_OR_DATAFLOW`/`LITERAL_OR_CONST`、`equivalent_kind`：`NONE`/`DEAD_DEFENSIVE_BRANCH`/`OBSERVATIONALLY_IDENTICAL_MATH`/`NON_CONTRACTUAL_LOG_OR_METRIC`/`EXHAUSTIVE_NEVER_BRANCH`/`IDEMPOTENT_FAST_PATH`/`DEFENSIVE_UPSTREAM_GUARD`、`equivalent_guard_file`、`equivalent_guard_quote`；`gate_post_schema_v2` 由内核自动打标，工人严禁手写；v2 回合凡含 `equivalent` 存活变异必须填非 `NONE` 的 `equivalent_kind` 并给出非自指守卫文件与引文，供终审按 `equivalence_rulings` 1:1 核销 `UPHOLD_EQUIVALENT`/`OVERTURN_NOT_EQUIVALENT`）。",
       "- 非接线变异必须落在 `candidate.patch` 修改 Hunk（上下 3 行）内，严禁纯 `console`/`logger`/`log` 噪音变异，新建源码文件或跨模块 `import`/`export`/`require` 接线变更必含至少 1 条 `WIRING_OR_REGISTRATION`；已有非等价变异的文件严禁再塞 `equivalent`，全清单 `equivalent` 硬上限 2 条。",
       "- `candidate_defects` 每条除 `test`/`contract`/`where` 外应填写 `dod_id`、`normative_quote`（规范合同精确子串）与 `candidate_quote`（候选源码精确子串）；即使存在红灯缺陷用例，白盒文件也必须保留至少 1 条覆盖正常契约路径的正向绿灯用例，供内核派生 `--deselect` 清单跑完真实变异杀死矩阵。");
   }

@@ -35,7 +35,7 @@ import { worktreeRoot } from "./inputs.ts";
 import { git, workspaceStatus } from "./kernel.ts";
 import type { Hub } from "./mailbox.ts";
 import { kernelPytest, kernelPytestEnv, runPd } from "./runpd.ts";
-import { deriveDeselectedSpec, mutationQuotaProblems, validateCandidateDefectsGrounding } from "./mutation-quota.ts";
+import { deriveDeselectedSpec, extractEquivalentDeclarations, mutationQuotaProblems, validateCandidateDefectsGrounding } from "./mutation-quota.ts";
 import { gateFile, gatePostModeOf, relativeTo as relative } from "./taskstate.ts";
 
 const LF = String.fromCharCode(10);
@@ -468,6 +468,7 @@ export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stag
     existingGp.delete("deselected_mutations_ok");
     existingGp.delete("mutate_exec_spec");
     existingGp.delete("deselect_nodes");
+    existingGp.delete("equivalent_declarations");
   }
   let [given, problem] = gateSpec(workspace, output);
   if (problem !== null) return [problem];
@@ -501,6 +502,12 @@ export async function runMutations(hub: Hub, ts: PyDict, workspace: string, stag
   let [code, out] = await deps.runPd(hub, ["mutate", "--tree", purePathStr(workspace), "--spec", specPath, "--check-anchors"]);
   if (code !== 0) return [anchorProblem(hub, ts, spec, specPath, out)];
   gatePost.delete("anchor_mismatch");
+  const eqDecls = extractEquivalentDeclarations(spec, output, workspace);
+  if (eqDecls.length > 0) {
+    gatePost.set("equivalent_declarations", eqDecls);
+  } else {
+    gatePost.delete("equivalent_declarations");
+  }
   let execSpecPath = specPath;
   if (deselectNodes.length > 0) {
     const wbCounts = pyGet(gatePost, "whitebox_counts");

@@ -60,7 +60,7 @@ def test_static_gate_and_audit_schemas_extend_without_changing_required():
         "WIRING_OR_REGISTRATION", "BRANCH_OR_BOUNDARY", "STATE_OR_DATAFLOW", "LITERAL_OR_CONST",
     ]
     assert mp["equivalent_kind"]["enum"] == [
-        "NONE", "EXHAUSTIVE_NEVER_BRANCH", "IDEMPOTENT_FAST_PATH", "DEFENSIVE_UPSTREAM_GUARD",
+        "NONE", "DEAD_DEFENSIVE_BRANCH", "OBSERVATIONALLY_IDENTICAL_MATH", "NON_CONTRACTUAL_LOG_OR_METRIC", "EXHAUSTIVE_NEVER_BRANCH", "IDEMPOTENT_FAST_PATH", "DEFENSIVE_UPSTREAM_GUARD",
     ]
     defects = props["candidate_defects"]["items"]
     assert defects["required"] == ["test", "contract", "where"]

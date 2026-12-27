@@ -14,6 +14,7 @@ import { pathArg } from "@themis/dispatcher/evidence";
 import { contractPaths } from "./contract.ts";
 import { splitReturnNames } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
+import { gatePostModeOf } from "./taskstate.ts";
 import {
   assertNoCodeLeak,
   extractNormativeContract,
@@ -1826,6 +1827,18 @@ export function verifyStructuredBlockers(hub: Hub, ts: PyDict, suffix: string, v
           if (mutErr !== null) problems.push(mutErr);
         }
       }
+    } else if (blockerKind === "EQUIVALENT_MUTANT_FALLACY") {
+      if (suffix !== "7-audit-post" || (returnTarget !== "战后门禁" && returnTarget !== "执行端")) {
+        problems.push(`${prefix}.blocker_kind: EQUIVALENT_MUTANT_FALLACY 仅允许终审（7-audit-post）退回 战后门禁 或 执行端`);
+      } else {
+        if (returnTarget === "执行端" && rawNormQuote.trim() === "MUTATION_EQUIVALENCE_CHALLENGE") {
+          problems.push(
+            `${prefix}.normative_quote 未在规范合同正文命中（EQUIVALENT_MUTANT_FALLACY 退回执行端时禁止填 MUTATION_EQUIVALENCE_CHALLENGE，禁止引用 ## Repo navigation / ## Rework / ## Retry / ## Tombstone）`,
+          );
+        }
+        const mutErr = verifyMutationSpecMatch(hub, ts, rawClauseId, i);
+        if (mutErr !== null) problems.push(mutErr);
+      }
     }
 
     const spanRes = resolveTargetSpan(
@@ -1891,9 +1904,322 @@ export function verifyStructuredBlockers(hub: Hub, ts: PyDict, suffix: string, v
   return problems;
 }
 
+function foldWsA3(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function isSelfReferentialProofA3(foldedProof: string, foldedOld: string): boolean {
+  if (!foldedOld) return false;
+  if (foldedProof === foldedOld) return true;
+  if (foldedOld.includes(foldedProof)) return true;
+  if (foldedProof.includes(foldedOld) && codePointLen(foldedProof) < codePointLen(foldedOld) + 12) {
+    return true;
+  }
+  return false;
+}
+
+function tryReadSinglePostFileStrict(
+  postDir: string,
+  cand: string,
+): { text: string | null; fatalError: string | null } {
+  const linkComp = firstLinkComponent(postDir, cand);
+  if (linkComp !== null) {
+    return { text: null, fatalError: `路径组件 "${linkComp}" 是符号链接或重解析点` };
+  }
+  const full = join(postDir, cand);
+  let lst: ReturnType<typeof lstatSync>;
+  try {
+    lst = lstatSync(full);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { text: null, fatalError: null };
+    return { text: null, fatalError: err instanceof Error ? err.message : String(err) };
+  }
+  if (lst.isSymbolicLink()) {
+    return { text: null, fatalError: "文件是符号链接或重解析点" };
+  }
+  if (!lst.isFile()) {
+    return { text: null, fatalError: `"${cand}" 不是普通文件` };
+  }
+  const decoded = decodeStrictUtf8File(full);
+  if (decoded.error !== null) return { text: null, fatalError: decoded.error };
+  return { text: decoded.text, fatalError: null };
+}
+
+function resolvePostFileWithSrcFallback(
+  postDir: string,
+  rawPath: string,
+): { text: string | null; resolvedPath: string; error: string | null } {
+  const safe = safeRelPosixPath(rawPath);
+  if ("error" in safe) {
+    return { text: null, resolvedPath: "", error: safe.error };
+  }
+  const primary = tryReadSinglePostFileStrict(postDir, safe.rel);
+  if (primary.fatalError !== null) {
+    return { text: null, resolvedPath: safe.rel, error: primary.fatalError };
+  }
+  if (primary.text !== null) {
+    return { text: primary.text, resolvedPath: safe.rel, error: null };
+  }
+  if (safe.rel.startsWith("src/") && safe.rel.length > 4) {
+    const stripped = safe.rel.slice(4);
+    const safeStripped = safeRelPosixPath(stripped);
+    if (!("error" in safeStripped)) {
+      const fb = tryReadSinglePostFileStrict(postDir, safeStripped.rel);
+      if (fb.fatalError !== null) {
+        return { text: null, resolvedPath: safeStripped.rel, error: fb.fatalError };
+      }
+      if (fb.text !== null) {
+        return { text: fb.text, resolvedPath: safeStripped.rel, error: null };
+      }
+    }
+  }
+  return { text: null, resolvedPath: safe.rel, error: `找不到文件 "${safe.rel}"` };
+}
+
+interface EquivalentTargetSpec {
+  readonly name: string;
+  readonly file: string;
+  readonly equivalentKind: string;
+  readonly oldSnippet: string;
+}
+
+/** PS-2（A3）：终审（7-audit-post）存活等价变异 1:1 核销器。 */
+export function verifyEquivalenceRulings(hub: Hub, ts: PyDict, suffix: string, verdict: PyValue, fields: PyDict, output: PyValue): string[] {
+  void fields;
+  if (suffix !== "7-audit-post") return [];
+
+  const isMap = output instanceof Map;
+  const gpObj = pyGet(ts, "gate_post");
+  const gpHasEqDecls = gpObj instanceof Map && gpObj.has("equivalent_declarations");
+  const isV2 = isMap && pyTruthy(pyGet(output, "review_schema_v2"));
+  const hasRulingsKey = isMap && output.has("equivalence_rulings");
+
+  // 1. 历史兼容门控
+  if (!isV2 && !gpHasEqDecls && !hasRulingsKey) {
+    if (output !== null && output !== undefined && !isMap) {
+      return ["equivalence_rulings 必须是数组"];
+    }
+    return [];
+  }
+
+  if (!isMap) {
+    if (output !== null && output !== undefined) {
+      return ["equivalence_rulings 必须是数组"];
+    }
+  }
+
+  const rawRulings = isMap ? output.get("equivalence_rulings") : undefined;
+  if (rawRulings !== undefined && rawRulings !== null && !Array.isArray(rawRulings)) {
+    return ["equivalence_rulings 必须是数组"];
+  }
+  const rulingsArr = Array.isArray(rawRulings) ? rawRulings : [];
+  const hasNonEmptyRulings = rulingsArr.length > 0;
+
+  // 3. 返工无显式非空 rulings 豁免
+  if (pyEq(verdict, "返工") && !hasNonEmptyRulings) {
+    return [];
+  }
+
+  // 4. contract_checks 模式
+  if (gatePostModeOf(ts) === "contract_checks") {
+    if (hasNonEmptyRulings) {
+      return ["contract_checks 战后模式下无需核销变异等价性，equivalence_rulings 必须省略或写 []"];
+    }
+    return [];
+  }
+
+  // 5. 提取待核销等价变异声明列表
+  const rawPostPath = readPostWorktreePath(ts);
+  const validPostDir = isExistingDir(rawPostPath) ? rawPostPath : null;
+  const eqMutants: EquivalentTargetSpec[] = [];
+
+  if (gpHasEqDecls) {
+    const rawDecls = (gpObj as PyDict).get("equivalent_declarations");
+    if (Array.isArray(rawDecls)) {
+      for (const d of rawDecls) {
+        if (!(d instanceof Map)) continue;
+        const name = rowStringField(d, "name").trim();
+        if (!name) continue;
+        eqMutants.push({
+          name,
+          file: rowStringField(d, "file").trim(),
+          equivalentKind: rowStringField(d, "equivalent_kind").trim() || "UNCLASSIFIED",
+          oldSnippet: rowStringField(d, "old_snippet"),
+        });
+      }
+    }
+  } else {
+    const specRes = readMutationSpec(hub, ts);
+    if (specRes.mutations === null) {
+      if (hasNonEmptyRulings && validPostDir === null) {
+        return ["终审找不到候选工作树（无法读取候选源码与 mutation-spec.json 核销 equivalence_rulings）"];
+      }
+    } else {
+      for (const m of specRes.mutations) {
+        const rawEquiv = typeof m["equivalent"] === "string" ? (m["equivalent"] as string).trim() : "";
+        const rawName = typeof m["name"] === "string" ? (m["name"] as string).trim() : "";
+        if (!rawEquiv || !rawName) continue;
+        eqMutants.push({
+          name: rawName,
+          file: typeof m["file"] === "string" ? (m["file"] as string).trim() : "",
+          equivalentKind: "UNCLASSIFIED",
+          oldSnippet: typeof m["old"] === "string" ? (m["old"] as string) : "",
+        });
+      }
+    }
+  }
+
+  // 6. 无待核销等价变异
+  if (eqMutants.length === 0) {
+    if (hasNonEmptyRulings) {
+      return ["当前没有待核销的 equivalent 存活变异声明，equivalence_rulings 必须省略或写 []"];
+    }
+    return [];
+  }
+
+  // 7. 精确 1:1 核销与逐条校验
+  const problems: string[] = [];
+  if (!hasNonEmptyRulings) {
+    problems.push("结论为通过时必须提交 equivalence_rulings 按 mutation_name 精确 1:1 核销全部存活等价变异");
+    for (const eq of eqMutants) {
+      problems.push(`equivalence_rulings 缺少 mutation_name=${eq.name}（必须按 mutation_name 精确 1:1 覆盖）`);
+    }
+    return problems;
+  }
+
+  const eqByName = new Map<string, EquivalentTargetSpec>();
+  for (const eq of eqMutants) {
+    if (!eqByName.has(eq.name)) eqByName.set(eq.name, eq);
+  }
+  const seenNames = new Set<string>();
+  let hasOverturn = false;
+
+  for (let idx = 0; idx < rulingsArr.length; idx++) {
+    const i = idx + 1;
+    const item = rulingsArr[idx];
+    if (!(item instanceof Map)) {
+      problems.push(`equivalence_rulings[${i}] 必须是对象`);
+      continue;
+    }
+
+    const rawName = item.get("mutation_name");
+    const mutName = typeof rawName === "string" ? rawName.trim() : "";
+    const prefix = mutName ? `equivalence_rulings[${mutName}]` : `equivalence_rulings[${i}]`;
+
+    if (!mutName) {
+      problems.push(`${prefix}: mutation_name 必须是非空字符串且按 1:1 对应`);
+    } else {
+      if (seenNames.has(mutName)) {
+        problems.push(`${prefix}: 存在重复的 mutation_name=${mutName}（必须精确 1:1 覆盖）`);
+      }
+      seenNames.add(mutName);
+      if (!eqByName.has(mutName)) {
+        problems.push(`${prefix}: 多出未声明的 mutation_name=${mutName}（必须精确 1:1 覆盖）`);
+      }
+    }
+
+    const rawRuling = item.get("ruling");
+    const rulingStr = typeof rawRuling === "string" ? rawRuling.trim() : "";
+    if (rulingStr !== "UPHOLD_EQUIVALENT" && rulingStr !== "OVERTURN_NOT_EQUIVALENT") {
+      problems.push(`${prefix}: ruling 非法（必须为 UPHOLD_EQUIVALENT 或 OVERTURN_NOT_EQUIVALENT）`);
+    }
+    if (rulingStr === "OVERTURN_NOT_EQUIVALENT") {
+      hasOverturn = true;
+    }
+
+    const rawNote = item.get("counterexample_or_guard_note");
+    if (typeof rawNote !== "string") {
+      problems.push(`${prefix}: counterexample_or_guard_note 必须是 10..260 码点的字符串`);
+    } else {
+      const noteCp = codePointLen(rawNote);
+      if (noteCp < 10) {
+        problems.push(`${prefix}: counterexample_or_guard_note 码点长度不足（至少 10 码点）`);
+      }
+      if (noteCp > 260) {
+        problems.push(`${prefix}: counterexample_or_guard_note 码点长度超限（至多 260 码点）`);
+      }
+      const leakErr = assertNoCodeLeak(`${prefix}.counterexample_or_guard_note`, rawNote, 260, 3);
+      if (leakErr !== null) {
+        problems.push(`${prefix}: counterexample_or_guard_note 违反禁代码泄漏约束：${leakErr}`);
+      }
+    }
+
+    const rawProofFile = item.get("proof_file");
+    const rawProofQuote = item.get("non_self_proof_quote");
+    const proofFileStr = typeof rawProofFile === "string" ? rawProofFile.trim() : "";
+    const hasQuoteStr = typeof rawProofQuote === "string" && rawProofQuote.trim().length > 0;
+    const proofQuoteStr = typeof rawProofQuote === "string" ? rawProofQuote : "";
+    if (!hasQuoteStr) {
+      problems.push(`${prefix}: non_self_proof_quote 不能为空`);
+    }
+
+    let resolvedProofPath = "";
+    if (!proofFileStr) {
+      problems.push(`${prefix}: proof_file 不能为空（读不到目标文件）`);
+    } else if (validPostDir === null) {
+      problems.push(`${prefix}: 终审找不到候选工作树（无法读取 proof_file "${proofFileStr}"）`);
+    } else {
+      const proofRes = resolvePostFileWithSrcFallback(validPostDir, proofFileStr);
+      resolvedProofPath = proofRes.resolvedPath;
+      if (proofRes.error !== null || proofRes.text === null) {
+        problems.push(`${prefix}: proof_file 读不到（${proofRes.error ?? proofFileStr}）`);
+      } else if (hasQuoteStr) {
+        if (!locateNormalizedSubstring(proofRes.text, proofQuoteStr, 6).matched) {
+          problems.push(
+            `${prefix}: non_self_proof_quote 未在 ${proofFileStr} 命中（归一化后至少 6 个非空白字符）`,
+          );
+        }
+      }
+    }
+
+    const eqSpec = mutName ? eqByName.get(mutName) : undefined;
+    if (
+      rulingStr === "UPHOLD_EQUIVALENT"
+      && eqSpec !== undefined
+      && eqSpec.equivalentKind !== "NON_CONTRACTUAL_LOG_OR_METRIC"
+      && hasQuoteStr
+    ) {
+      let resolvedMutPath = "";
+      if (validPostDir !== null && eqSpec.file) {
+        resolvedMutPath = resolvePostFileWithSrcFallback(validPostDir, eqSpec.file).resolvedPath;
+      } else if (eqSpec.file) {
+        const s = safeRelPosixPath(eqSpec.file);
+        resolvedMutPath = "error" in s ? eqSpec.file : s.rel;
+      }
+      if (resolvedProofPath && resolvedProofPath === resolvedMutPath) {
+        const foldedProof = foldWsA3(proofQuoteStr);
+        const foldedOld = foldWsA3(eqSpec.oldSnippet);
+        if (isSelfReferentialProofA3(foldedProof, foldedOld)) {
+          problems.push(
+            `equivalence_rulings[${mutName}] 选择 UPHOLD_EQUIVALENT 时，non_self_proof_quote 不能仅复读该变异自身的 old 原文，必须引用变异点之外使其等价分类成立的上游守卫、类型定义或平行兜底代码`,
+          );
+        }
+      }
+    }
+  }
+
+  for (const eq of eqMutants) {
+    if (!seenNames.has(eq.name)) {
+      problems.push(`equivalence_rulings 缺少 mutation_name=${eq.name}（必须按 mutation_name 精确 1:1 覆盖）`);
+    }
+  }
+
+  if (hasOverturn && pyEq(verdict, "通过")) {
+    problems.push(
+      "equivalence_rulings 含 OVERTURN_NOT_EQUIVALENT 推翻等价声明时禁止判 通过，必须改判 返工 并退回 战后门禁 或 执行端",
+    );
+  }
+
+  return problems;
+}
+
 /** PS-10：终审（7-audit-post）总取证入口。 */
 export function verifyAuditPostForensics(hub: Hub, ts: PyDict, suffix: string, verdict: PyValue, fields: PyDict, output: PyValue): string[] {
-  return verifyStructuredBlockers(hub, ts, suffix, verdict, fields, output);
+  return [
+    ...verifyStructuredBlockers(hub, ts, suffix, verdict, fields, output),
+    ...verifyEquivalenceRulings(hub, ts, suffix, verdict, fields, output),
+  ];
 }
 
 /** PS-11：按数组顺序格式化结构化阻塞项（含精确解算行号），suffix 不改变输出文本。 */
