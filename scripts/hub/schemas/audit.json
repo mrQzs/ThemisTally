@@ -134,6 +134,78 @@
       "type": "boolean",
       "const": true,
       "description": "内核从 draft/review.json 组装交付物时自动打标的 v2 协议标识，工人禁止在 draft/review.json 中手写"
+    },
+    "structured_blockers": {
+      "type": "array",
+      "description": "一审或终审（4-audit-pre / 7-audit-post）判返工时必填 1..20 条三要素结构化阻塞项，每条绑定规范合同原文、真实目标定位与具体反例/异常状态推演，硬拦截纯品味挑刺",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "blocker_id",
+          "return_target",
+          "blocker_kind",
+          "clause_or_mutant_id",
+          "normative_quote",
+          "target_file",
+          "target_quote",
+          "counterexample_input",
+          "corrupted_state"
+        ],
+        "properties": {
+          "blocker_id": {
+            "type": "string",
+            "pattern": "^B[1-9][0-9]*$",
+            "description": "唯一阻塞项编号，如 B1"
+          },
+          "return_target": {
+            "type": "string",
+            "enum": ["规划端", "合同端", "门禁端", "战后门禁", "执行端"],
+            "description": "该条阻塞项归属的退回对象，去重集合须与信件 退回 栏完全一致；一审只能退回 规划端/合同端/门禁端"
+          },
+          "blocker_kind": {
+            "type": "string",
+            "enum": ["UNMET_CONTRACT_CLAUSE", "COUNTEREXAMPLE_TRACE", "EQUIVALENT_MUTANT_FALLACY"],
+            "description": "三要素分类：UNMET_CONTRACT_CLAUSE 未满足规范合同条款；COUNTEREXAMPLE_TRACE 反例输入至状态损坏推演；EQUIVALENT_MUTANT_FALLACY 等价变异声明逻辑漏洞"
+          },
+          "clause_or_mutant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "前两类填合同条款编号（D01/PS-1/V01 等）或六个固定规范节令牌；第三类填 mutation-spec.json 中对应的 equivalent 变异 name"
+          },
+          "normative_quote": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 300,
+            "description": "被违反的规范合同精确原文子串；退战后门禁推翻伪等价变异可填 MUTATION_EQUIVALENCE_CHALLENGE；禁止引用 ## Repo navigation / ## Rework / ## Retry / ## Tombstone"
+          },
+          "target_file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260,
+            "description": "存在缺陷的相对 POSIX 路径，或 MISSING_FILE / HOLLOW_OR_MISSING_ASSERTION / NORMATIVE_CONTRACT / PLAN_REPORT 哨兵"
+          },
+          "target_quote": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 300,
+            "description": "target_file 中的唯一缺陷代码或断言原文子串；target_file 为 MISSING_FILE 时固定填 MISSING_TARGET，空心哨兵成对填 HOLLOW_OR_MISSING_ASSERTION"
+          },
+          "counterexample_input": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 240,
+            "description": "触发缺陷的具体反例输入取值、调用参数或区分原实现与变异体的输入；禁空泛套话、禁以 - 或 + 开头、禁代码围栏与 diff 行"
+          },
+          "corrupted_state": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 260,
+            "description": "由 counterexample_input 导致的错误返回、未捕获异常、状态损坏或空心测试假绿推演；禁空泛套话、禁以 - 或 + 开头"
+          }
+        }
+      }
     }
   }
 }

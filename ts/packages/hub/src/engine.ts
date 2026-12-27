@@ -31,7 +31,7 @@ import {
 } from "./constants.ts";
 
 const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "fs_search", "read", "grep", "find", "ls"];
-import { archiveStubPenetrationEvidence, verifyAuditPreForensics } from "./audit-forensics.ts";
+import { archiveStubPenetrationEvidence, formatVerifiedStructuredBlockers, verifyAuditPostForensics, verifyAuditPreForensics } from "./audit-forensics.ts";
 import { contractPaths, dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
@@ -1385,17 +1385,18 @@ export class Engine implements Landing {
         if (pyEq(verdict, "通过") && pyTruthy(defects())) {
           return [`战后门禁举证了 ${pyLenValue(defects())} 处候选缺陷，不能判通过：成立的退回执行端，不成立（白盒测试误读合同）的退回战后门禁`];
         }
-        return [];
+        return verifyAuditPostForensics(this.hub, ts, suffix, verdict, fields, output);
       }
       const gpObj = pyGet(ts, "gate_post");
       const postDefects = gpObj instanceof Map ? pyGet(gpObj, "defects") : null;
       if (Array.isArray(postDefects) && postDefects.length > 0) {
-        return this.verifyAuditPostDefectRulings(ts, verdict, fields, output, postDefects);
+        return this.verifyAuditPostDefectRulings(ts, verdict, fields, output, postDefects).concat(verifyAuditPostForensics(this.hub, ts, suffix, verdict, fields, output));
       }
       const strayRulings = output instanceof Map ? pyGet(output, "defect_rulings") : null;
       if (strayRulings !== null && strayRulings !== undefined && !(Array.isArray(strayRulings) && strayRulings.length === 0)) {
-        return defectRulingProblems("", [], strayRulings);
+        return defectRulingProblems("", [], strayRulings).concat(verifyAuditPostForensics(this.hub, ts, suffix, verdict, fields, output));
       }
+      return verifyAuditPostForensics(this.hub, ts, suffix, verdict, fields, output);
     }
     return [];
   }
@@ -1522,6 +1523,12 @@ export class Engine implements Landing {
       if (nextLines.length > 0) filteredPostBlockers = nextLines.join(LF);
     }
     if (suffix === "4-audit-pre" || suffix === "7-audit-post") {
+      if (pyEq(pyGet(fields, "结论"), "返工")) {
+        const structuredLines = formatVerifiedStructuredBlockers(this.hub, ts, suffix, output);
+        if (structuredLines !== null && structuredLines.length > 0) {
+          filteredPostBlockers = filteredPostBlockers === null ? structuredLines : `${filteredPostBlockers}${LF}${structuredLines}`;
+        }
+      }
       // 不随 invalidate_after 清掉：返工之后的下一轮审核要拿上一轮的阻塞项来复核（复审封板）
       if (!ts.has("audit_history")) ts.set("audit_history", []);
       const histEntry = new Map<string, PyValue>([["stage", suffix], ["verdict", pyGet(fields, "结论")],

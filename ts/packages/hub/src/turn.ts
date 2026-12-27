@@ -1052,7 +1052,7 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       letter.set("下游须知", downstreamNotes);
     }
   } else if (v2Role === "auditor") {
-    const AUDITOR_REVIEW_ARRAY_KEYS = ["defect_rulings", "stub_penetration_matrix", "fanout_review_checks"] as const;
+    const AUDITOR_REVIEW_ARRAY_KEYS = ["defect_rulings", "stub_penetration_matrix", "fanout_review_checks", "structured_blockers"] as const;
     const ALLOWED_AUDITOR_REVIEW_KEYS = new Set<string>([
       "conclusion",
       "return_to",

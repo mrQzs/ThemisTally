@@ -1,18 +1,26 @@
 // 一审（4-audit-pre）反同源盲区取证防线（T115 / A1）：
 // 整文件保持行号去注释、全命中空白归一化定位、可执行断言判定、1:1 DoD 最小作弊穿透表核验与通过后取证归档。
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { utcCompact, utcNow } from "@themis/base/clock";
 import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
-import { firstLinkComponent, purePathStr } from "@themis/base/pypath";
+import { firstLinkComponent, purePathName, purePathStr } from "@themis/base/pypath";
 import { pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
+import { pathArg } from "@themis/dispatcher/evidence";
 import { contractPaths } from "./contract.ts";
 import { splitReturnNames } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
-import { assertNoCodeLeak, extractNormativeContract, locateNormalizedSubstring, readGitBlobText } from "./normative.ts";
+import {
+  assertNoCodeLeak,
+  extractNormativeContract,
+  locateNormalizedSubstring,
+  locateUniqueNormalizedSpan,
+  readGitBlobText,
+} from "./normative.ts";
 
 const LF = "\n";
 const META_FILE_SENTINEL = "KERNEL_SCOPE_OR_REVIEW";
@@ -869,24 +877,28 @@ function verifyFanoutReviewChecks(ts: PyDict, verdict: PyValue, fields: PyDict, 
 
 /** PS-6：一审（4-audit-pre）总取证入口（按冻结豁免顺序核验矩阵与扇出核销）。 */
 export function verifyAuditPreForensics(hub: Hub, ts: PyDict, verdict: PyValue, fields: PyDict, output: PyValue): string[] {
-  // 1. 热修补增量一审豁免
+  // 0. A2 结构化阻塞项核验先于热修补与旧夹具豁免执行
+  const a2Problems = verifyStructuredBlockers(hub, ts, "4-audit-pre", verdict, fields, output);
+
+  // 1. 热修补增量一审豁免矩阵与扇出，但返回 A2 核验结果
   const oracleObj = pyGet(ts, "oracle");
   if (oracleObj instanceof Map && pyTruthy(pyGet(oracleObj, "hotfix_diff"))) {
-    return [];
+    return a2Problems;
   }
 
-  // 2. 历史 Engine.verifyDelivery 直调兼容：携带 report 但无 review_schema_v2 且未显式携带矩阵/扇出键
+  // 2. 历史 Engine.verifyDelivery 直调兼容：携带 report 但无 review_schema_v2 且未显式携带矩阵/扇出/结构化阻塞项键
   const isMap = output instanceof Map;
   const isV2 = isMap && pyTruthy(pyGet(output, "review_schema_v2"));
   const hasMatrixKey = isMap && output.has("stub_penetration_matrix");
   const hasFanoutKey = isMap && output.has("fanout_review_checks");
-  if (isMap && output.has("report") && !isV2 && !hasMatrixKey && !hasFanoutKey) {
-    return [];
+  const hasStructuredKey = isMap && output.has("structured_blockers");
+  if (isMap && output.has("report") && !isV2 && !hasMatrixKey && !hasFanoutKey && !hasStructuredKey) {
+    return a2Problems;
   }
 
   const rawMatrix = isMap ? output.get("stub_penetration_matrix") : undefined;
   if (rawMatrix === null || (rawMatrix !== undefined && !Array.isArray(rawMatrix))) {
-    return ["stub_penetration_matrix 必须是数组"];
+    return [...a2Problems, "stub_penetration_matrix 必须是数组"];
   }
   const matrix = Array.isArray(rawMatrix) ? rawMatrix : [];
 
@@ -895,7 +907,7 @@ export function verifyAuditPreForensics(hub: Hub, ts: PyDict, verdict: PyValue, 
   const returnNames = splitReturnNames(pyStrValue(pyGet(fields, "退回", "")));
   const exemptMatrixOnRework = isRework && !returnNames.includes("门禁端") && matrix.length === 0;
 
-  const problems: string[] = [];
+  const problems: string[] = [...a2Problems];
   if (!exemptMatrixOnRework) {
     const loaded = loadContractDodSpecs(hub, ts);
     if (loaded.error !== null) {
@@ -1052,4 +1064,869 @@ function archiveStubPenetrationEvidenceSync(
   const fullFilePath = purePathStr(evidenceDir, fileName);
   writeTextAtomic(fullFilePath, `${JSON.stringify(doc, null, 2)}${LF}`);
   return relative(hub.repo, fullFilePath).replace(/\\/gu, "/");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A2 结构化阻塞项（PS-9 / PS-10 / PS-11）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const BLOCKER_KINDS = new Set(["UNMET_CONTRACT_CLAUSE", "COUNTEREXAMPLE_TRACE", "EQUIVALENT_MUTANT_FALLACY"]);
+const RETURN_TARGETS = new Set(["规划端", "合同端", "门禁端", "战后门禁", "执行端"]);
+const PRE_AUDIT_TARGETS = new Set(["规划端", "合同端", "门禁端"]);
+const FIXED_SECTION_TOKENS = new Set([
+  "BEHAVIOR_CONTRACT",
+  "FORBIDDEN",
+  "SCOPE",
+  "STOP_CONDITIONS",
+  "VALIDATION_COMMANDS",
+  "PLAN_GOAL",
+]);
+const BLOCKER_ID_RE = /^B[1-9][0-9]*$/u;
+const VAGUE_RE = /^(?:无|略|none|n\/a|null|tbd|待定|见报告|代码审查|静态审查|代码风格|可读性|任意输入|正常输入)$/iu;
+const TASTE_RE =
+  /(?:建议|推荐|最好|宜|可以考虑)(?:增加|改为|拆分|重命名|优化)|(?:命名|拆分|行数|风格|可读性|优雅|整洁)(?:不够|欠佳|偏长|过长|较差)|类型(?:系统|签名)?已(?:保证|约束)非空/u;
+const CONCRETE_ERROR_RE =
+  /(?:返回|抛出|异常|崩溃|损坏|丢失|越界|死锁|泄漏|失败|错误|error|exception|throw|undefined|nan|null|exit|status)/iu;
+const REQUIRED_BLOCKER_FIELDS = [
+  "blocker_id",
+  "return_target",
+  "blocker_kind",
+  "clause_or_mutant_id",
+  "normative_quote",
+  "target_file",
+  "target_quote",
+  "counterexample_input",
+  "corrupted_state",
+] as const;
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function codePointLen(s: string): number {
+  return [...s].length;
+}
+
+function decodeStrictUtf8File(filePath: string): { text: string | null; error: string | null } {
+  let rawBytes: Buffer;
+  try {
+    rawBytes = readFileSync(filePath);
+  } catch (err) {
+    return { text: null, error: `读取文件失败：${err instanceof Error ? err.message : String(err)}` };
+  }
+  try {
+    return { text: STRICT_UTF8_DECODER.decode(rawBytes), error: null };
+  } catch {
+    return { text: null, error: "目标文件不是合法 UTF-8 文本" };
+  }
+}
+
+function checkRepoRelativeSymlink(repoRoot: string, fullTargetPath: string): string | null {
+  if (repoRoot) {
+    const rel = relative(repoRoot, fullTargetPath).replace(/\\/gu, "/");
+    if (rel && !rel.startsWith("..") && !rel.startsWith("/") && !/^[A-Za-z]:/u.test(rel)) {
+      if (firstLinkComponent(repoRoot, rel) !== null) {
+        return "路径含符号链接或重解析点（symlink/reparse），拒绝越界读取";
+      }
+    }
+  }
+  try {
+    if (lstatSync(fullTargetPath).isSymbolicLink()) {
+      return "路径是符号链接或重解析点（symlink/reparse），拒绝越界读取";
+    }
+  } catch {
+    // ENOENT handled by caller
+  }
+  return null;
+}
+
+function decisionsTextFromTs(ts: PyDict): string {
+  const raw = pyGet(ts, "decisions");
+  if (!Array.isArray(raw)) return "";
+  const parts: string[] = [];
+  for (const item of raw) {
+    if (item instanceof Map) {
+      const t = item.get("text");
+      if (typeof t === "string" && t.trim()) parts.push(t);
+    }
+  }
+  return parts.join("\n");
+}
+
+function resolveMainTaskPrefix(ts: PyDict): string {
+  const rawTask = pyStrip(pyStrValue(pyGet(ts, "task", "")));
+  return rawTask.split("-")[0]?.trim() ?? "";
+}
+
+function readPlanReportSafe(hub: Hub, ts: PyDict): { text: string | null; error: string | null } {
+  const taskKey = resolveMainTaskPrefix(ts);
+  if (!taskKey) return { text: null, error: "读不到规划报告（缺少有效主任务号）" };
+  const reportPath = purePathStr(hub.taskDir(`${taskKey}-1-plan`), "report.md");
+  const linkErr = checkRepoRelativeSymlink(hub.repo, reportPath);
+  if (linkErr !== null) return { text: null, error: linkErr };
+  if (!existsSync(reportPath)) return { text: null, error: "读不到规划报告" };
+  return decodeStrictUtf8File(reportPath);
+}
+
+function loadContractForA2(
+  hub: Hub,
+  ts: PyDict,
+): {
+  normativeBody: string;
+  legalIds: Set<string>;
+  hasNonFixedIds: boolean;
+  error: string | null;
+} {
+  const contractObj = pyGet(ts, "contract");
+  const contractKey = contractObj instanceof Map ? pyGet(contractObj, "key") : null;
+  if (typeof contractKey !== "string" || !contractKey.trim()) {
+    return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: "读不到生效合同（ts.contract 缺少有效 key）" };
+  }
+  let mdPath: string;
+  let jsonPath: string;
+  try {
+    [mdPath, jsonPath] = contractPaths(hub, ts);
+  } catch {
+    return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: "读不到生效合同（路径解析失败）" };
+  }
+  const mdLink = checkRepoRelativeSymlink(hub.repo, mdPath);
+  if (mdLink !== null) return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: mdLink };
+  const jsLink = checkRepoRelativeSymlink(hub.repo, jsonPath);
+  if (jsLink !== null) return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: jsLink };
+
+  if (!existsSync(mdPath) || !existsSync(jsonPath)) {
+    return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: "读不到生效合同（合同文件缺失）" };
+  }
+  const mdRes = decodeStrictUtf8File(mdPath);
+  const jsRes = decodeStrictUtf8File(jsonPath);
+  if (mdRes.error !== null || mdRes.text === null || jsRes.error !== null || jsRes.text === null) {
+    return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: "读不到生效合同（读取失败）" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsRes.text);
+  } catch {
+    return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: "读不到生效合同（派生 JSON 非法）" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { normativeBody: "", legalIds: new Set(), hasNonFixedIds: false, error: "读不到生效合同（派生 JSON 非对象）" };
+  }
+  const parsedRec = parsed as Record<string, unknown>;
+  const ids = collectLegalIds(parsedRec, ts);
+  let hasNonFixed = false;
+  for (const id of ids) {
+    if (!FIXED_SECTION_TOKENS.has(id)) {
+      hasNonFixed = true;
+      break;
+    }
+  }
+  const normativeBody = stripRepoNavigationIfPresent(extractNormativeContract(mdRes.text));
+  return { normativeBody, legalIds: ids, hasNonFixedIds: hasNonFixed, error: null };
+}
+
+function collectLegalIds(parsed: Record<string, unknown>, ts: PyDict): Set<string> {
+  const ids = new Set<string>();
+  const dodArr = parsed["definition_of_done"];
+  if (Array.isArray(dodArr)) {
+    for (const e of dodArr) {
+      if (e && typeof e === "object" && !Array.isArray(e)) {
+        const id = (e as Record<string, unknown>)["id"];
+        if (typeof id === "string" && id.trim()) ids.add(id.trim());
+      }
+    }
+  }
+  const psRaw = parsed["public_surface"];
+  if (Array.isArray(psRaw)) {
+    for (const e of psRaw) {
+      if (e && typeof e === "object" && !Array.isArray(e)) {
+        const sid = (e as Record<string, unknown>)["surface_id"];
+        if (typeof sid === "string" && sid.trim()) ids.add(sid.trim());
+      }
+    }
+  } else if (psRaw && typeof psRaw === "object" && !Array.isArray(psRaw)) {
+    const items = (psRaw as Record<string, unknown>)["items"];
+    if (Array.isArray(items)) {
+      for (const e of items) {
+        if (e && typeof e === "object" && !Array.isArray(e)) {
+          const sid = (e as Record<string, unknown>)["surface_id"];
+          if (typeof sid === "string" && sid.trim()) ids.add(sid.trim());
+        }
+      }
+    }
+  }
+  const tsContract = pyGet(ts, "contract");
+  if (tsContract instanceof Map) {
+    const tsPs = tsContract.get("public_surface");
+    if (Array.isArray(tsPs)) {
+      for (const e of tsPs) {
+        if (e instanceof Map) {
+          const sid = e.get("surface_id");
+          if (typeof sid === "string" && sid.trim()) ids.add(sid.trim());
+        }
+      }
+    } else if (tsPs instanceof Map) {
+      const tsItems = tsPs.get("items");
+      if (Array.isArray(tsItems)) {
+        for (const e of tsItems) {
+          if (e instanceof Map) {
+            const sid = e.get("surface_id");
+            if (typeof sid === "string" && sid.trim()) ids.add(sid.trim());
+          }
+        }
+      }
+    }
+  }
+  const checks = parsed["checks"];
+  if (Array.isArray(checks)) {
+    for (const e of checks) {
+      if (e && typeof e === "object" && !Array.isArray(e)) {
+        const cid = (e as Record<string, unknown>)["id"];
+        if (typeof cid === "string" && cid.trim()) ids.add(cid.trim());
+      }
+    }
+  }
+  for (const tok of FIXED_SECTION_TOKENS) ids.add(tok);
+  return ids;
+}
+
+function readPostWorktreePath(ts: PyDict): string | null {
+  const execObj = pyGet(ts, "exec");
+  if (!(execObj instanceof Map)) return null;
+  const runDir = pyGet(execObj, "run_dir");
+  if (typeof runDir !== "string" || !runDir.trim()) return null;
+  const dirName = purePathName(pathArg(runDir));
+  const wsObj = pyGet(ts, "workspaces");
+  if (!(wsObj instanceof Map)) return null;
+  const wsEntry = wsObj.get(`post-${dirName}`) ?? wsObj.get(dirName);
+  if (!(wsEntry instanceof Map)) return null;
+  const wsPath = wsEntry.get("path");
+  if (typeof wsPath !== "string" || !wsPath.trim()) return null;
+  return wsPath;
+}
+
+function parseMutationSpecFile(filePath: string): { mutations: Array<Record<string, unknown>> | null; error: string | null } {
+  const decoded = decodeStrictUtf8File(filePath);
+  if (decoded.error !== null || decoded.text === null) {
+    return { mutations: null, error: "读不到 mutation-spec.json" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decoded.text);
+  } catch {
+    return { mutations: null, error: "mutation-spec.json 格式非法" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { mutations: null, error: "mutation-spec.json 格式非法" };
+  }
+  const muts = (parsed as Record<string, unknown>)["mutations"];
+  if (!Array.isArray(muts)) {
+    return { mutations: null, error: "mutation-spec.json 格式非法" };
+  }
+  const result: Array<Record<string, unknown>> = [];
+  for (const m of muts) {
+    if (m && typeof m === "object" && !Array.isArray(m)) result.push(m as Record<string, unknown>);
+  }
+  return { mutations: result, error: null };
+}
+
+function readMutationSpec(hub: Hub, ts: PyDict): { mutations: Array<Record<string, unknown>> | null; error: string | null } {
+  const postPath = readPostWorktreePath(ts);
+  if (postPath) {
+    const linkComp = firstLinkComponent(postPath, "mutation-spec.json");
+    if (linkComp !== null) return { mutations: null, error: "mutation-spec.json 路径含符号链接或重解析点" };
+    const specPath = join(postPath, "mutation-spec.json");
+    if (existsSync(specPath)) {
+      return parseMutationSpecFile(specPath);
+    }
+  }
+  const gpObj = pyGet(ts, "gate_post");
+  if (gpObj instanceof Map) {
+    const mutateSpec = gpObj.get("mutate_spec");
+    if (typeof mutateSpec === "string" && mutateSpec.trim()) {
+      const resolved = mutateSpec.startsWith("/") || /^[A-Za-z]:/u.test(mutateSpec) ? mutateSpec : join(hub.repo, mutateSpec);
+      const linkErr = checkRepoRelativeSymlink(hub.repo, resolved);
+      if (linkErr !== null) return { mutations: null, error: linkErr };
+      if (existsSync(resolved)) {
+        return parseMutationSpecFile(resolved);
+      }
+    }
+  }
+  return { mutations: null, error: "读不到 mutation-spec.json" };
+}
+
+function safeRelPosixPath(raw: string): { rel: string } | { error: string } {
+  if (/[\x00-\x1f]/u.test(raw) || raw.includes("\\")) {
+    return { error: "target_file 必须是仓库内相对 POSIX 路径" };
+  }
+  let s = raw.trim();
+  while (s.startsWith("./")) s = s.slice(2);
+  if (s.startsWith("inputs/")) s = s.slice("inputs/".length);
+  while (s.startsWith("./")) s = s.slice(2);
+  if (!s || s.startsWith("/") || /^[A-Za-z]:/u.test(s)) {
+    return { error: "target_file 必须是仓库内相对 POSIX 路径" };
+  }
+  const segs = s.split("/");
+  if (segs.some((seg) => !seg || seg === "." || seg === "..")) {
+    return { error: "target_file 必须是仓库内相对 POSIX 路径" };
+  }
+  return { rel: s };
+}
+
+function tryReadWorktreeDir(dirPath: string, candidates: readonly string[]): { text: string | null; fatalError: string | null } {
+  for (const cand of candidates) {
+    const linkComp = firstLinkComponent(dirPath, cand);
+    if (linkComp !== null) {
+      return { text: null, fatalError: `target_file 路径组件 "${linkComp}" 是符号链接或重解析点` };
+    }
+    const full = join(dirPath, cand);
+    let lst: ReturnType<typeof lstatSync> | null = null;
+    try {
+      lst = lstatSync(full);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      return { text: null, fatalError: `读取目标文件失败：${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (lst.isSymbolicLink()) {
+      return { text: null, fatalError: "target_file 是符号链接或重解析点" };
+    }
+    if (!lst.isFile()) {
+      return { text: null, fatalError: `target_file（"${cand}"）不是普通文件` };
+    }
+    const decoded = decodeStrictUtf8File(full);
+    if (decoded.error !== null) return { text: null, fatalError: decoded.error };
+    return { text: decoded.text, fatalError: null };
+  }
+  return { text: null, fatalError: null };
+}
+
+function tryReadOracleBlobStrict(
+  repoRoot: string,
+  oracleSha: string,
+  candidates: readonly string[],
+): { text: string | null; fatalError: string | null } {
+  for (const cand of candidates) {
+    const blobText = readGitBlobText(repoRoot, oracleSha, cand);
+    if (blobText === null) continue;
+    if (blobText.includes("\uFFFD")) {
+      const rawShow = spawnSync("git", ["show", `${oracleSha}:${cand}`], {
+        cwd: repoRoot,
+        encoding: "buffer",
+        timeout: 10000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      if (rawShow.status === 0 && rawShow.stdout) {
+        try {
+          return { text: STRICT_UTF8_DECODER.decode(rawShow.stdout), fatalError: null };
+        } catch {
+          return { text: null, fatalError: "oracle 提交中的目标文件不是合法 UTF-8 文本" };
+        }
+      }
+    }
+    return { text: blobText, fatalError: null };
+  }
+  return { text: null, fatalError: null };
+}
+
+function isExistingDir(p: unknown): p is string {
+  if (typeof p !== "string" || !p.trim()) return false;
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function tryReadTargetFile(
+  hub: Hub,
+  ts: PyDict,
+  mode: "4-audit-pre" | "7-audit-post" | "format-any",
+  relPath: string,
+): { text: string | null; error: string | null } {
+  const safe = safeRelPosixPath(relPath);
+  if ("error" in safe) return { text: null, error: safe.error };
+  const candidates = [safe.rel];
+  if (safe.rel.startsWith("src/") && safe.rel.length > 4) candidates.push(safe.rel.slice(4));
+
+  const wsObj = pyGet(ts, "workspaces");
+  const gateObj = wsObj instanceof Map ? wsObj.get("gate") : null;
+  const rawGatePath = gateObj instanceof Map ? gateObj.get("path") : null;
+  const gatePath = isExistingDir(rawGatePath) ? rawGatePath : null;
+
+  const baseObj = wsObj instanceof Map ? wsObj.get("base") : null;
+  const rawBasePath = baseObj instanceof Map ? baseObj.get("path") : null;
+  const basePath = isExistingDir(rawBasePath) ? rawBasePath : null;
+
+  const oracleObj = pyGet(ts, "oracle");
+  const rawOracleSha = oracleObj instanceof Map ? oracleObj.get("sha") : null;
+  const oracleSha = typeof rawOracleSha === "string" && rawOracleSha.trim() ? rawOracleSha.trim() : null;
+
+  const rawPostPath = readPostWorktreePath(ts);
+  const postPath = isExistingDir(rawPostPath) ? rawPostPath : null;
+
+  if (mode === "7-audit-post") {
+    if (postPath === null) return { text: null, error: "终审找不到候选工作树" };
+    const fromPost = tryReadWorktreeDir(postPath, candidates);
+    if (fromPost.fatalError !== null) return { text: null, error: fromPost.fatalError };
+    if (fromPost.text !== null) return { text: fromPost.text, error: null };
+  } else if (mode === "format-any" && postPath !== null) {
+    const fromPost = tryReadWorktreeDir(postPath, candidates);
+    if (fromPost.fatalError !== null) return { text: null, error: fromPost.fatalError };
+    if (fromPost.text !== null) return { text: fromPost.text, error: null };
+  }
+
+  // ① gate → ② oracle → ③ base
+  if (gatePath !== null) {
+    const fromGate = tryReadWorktreeDir(gatePath, candidates);
+    if (fromGate.fatalError !== null) return { text: null, error: fromGate.fatalError };
+    if (fromGate.text !== null) return { text: fromGate.text, error: null };
+  }
+  if (oracleSha !== null && hub.repo) {
+    const fromOracle = tryReadOracleBlobStrict(hub.repo, oracleSha, candidates);
+    if (fromOracle.fatalError !== null) return { text: null, error: fromOracle.fatalError };
+    if (fromOracle.text !== null) return { text: fromOracle.text, error: null };
+  }
+  if (basePath !== null) {
+    const fromBase = tryReadWorktreeDir(basePath, candidates);
+    if (fromBase.fatalError !== null) return { text: null, error: fromBase.fatalError };
+    if (fromBase.text !== null) return { text: fromBase.text, error: null };
+  }
+
+  return { text: null, error: `找不到目标文件 "${safe.rel}"` };
+}
+
+function formatSpanError(field: string, span: { ok: false; reason: string; detail: string }): string {
+  if (span.reason === "TOO_SHORT") return `${field} 过短`;
+  if (span.reason === "NOT_FOUND") return `找不到 ${field}`;
+  if (span.reason === "AMBIGUOUS") return `${field} 命中多处，请补充上下文使其唯一`;
+  if (span.reason === "SPAN_TOO_LONG") return `${field} 超过 35 行`;
+  return `${field} 定位失败：${span.detail}`;
+}
+
+function resolveTargetSpan(
+  hub: Hub,
+  ts: PyDict,
+  mode: "4-audit-pre" | "7-audit-post" | "format-any",
+  returnTarget: string,
+  clauseId: string,
+  targetFile: string,
+  targetQuote: string,
+  normativeBodyFallback?: string,
+): { startLine: number; endLine: number; sentinel: boolean; error: string | null } {
+  const tf = targetFile.trim();
+  const tq = targetQuote.trim();
+
+  if (tf === "MISSING_FILE") {
+    if (tq !== "MISSING_TARGET") {
+      return { startLine: 0, endLine: 0, sentinel: false, error: "MISSING_FILE 时 target_quote 必须为 MISSING_TARGET" };
+    }
+    return { startLine: 0, endLine: 0, sentinel: true, error: null };
+  }
+
+  if (tf === HOLLOW_SENTINEL || tq === HOLLOW_SENTINEL) {
+    if (tf !== HOLLOW_SENTINEL || tq !== HOLLOW_SENTINEL) {
+      return { startLine: 0, endLine: 0, sentinel: false, error: "HOLLOW_OR_MISSING_ASSERTION 哨兵必须成对填写" };
+    }
+    if (mode !== "format-any" && (mode !== "4-audit-pre" || returnTarget !== "门禁端")) {
+      return {
+        startLine: 0,
+        endLine: 0,
+        sentinel: false,
+        error: "HOLLOW_OR_MISSING_ASSERTION 目标哨兵仅允许一审（4-audit-pre）退回门禁端时使用",
+      };
+    }
+    return { startLine: 0, endLine: 0, sentinel: true, error: null };
+  }
+
+  if (tf === "NORMATIVE_CONTRACT" || tf === "CONTRACT_MD" || /^\.agent\/plans\/[^/]+\.md$/u.test(tf)) {
+    let body = normativeBodyFallback ?? "";
+    if (!body) {
+      const loaded = loadContractForA2(hub, ts);
+      if (loaded.error !== null) return { startLine: 0, endLine: 0, sentinel: false, error: "读不到规范合同" };
+      body = loaded.normativeBody;
+    }
+    const span = locateUniqueNormalizedSpan(body, targetQuote, 6, 35);
+    if (!span.ok) return { startLine: 0, endLine: 0, sentinel: false, error: formatSpanError("target_quote", span) };
+    return { startLine: span.startLine, endLine: span.endLine, sentinel: false, error: null };
+  }
+
+  if (tf === "PLAN_REPORT" || /^\.agent\/mailbox\/tasks\/[^/]+-1-plan\/report\.md$/u.test(tf)) {
+    if (mode !== "format-any") {
+      const canUsePlanReport =
+        returnTarget === "规划端" || (mode === "4-audit-pre" && returnTarget === "合同端" && clauseId === "PLAN_GOAL");
+      if (!canUsePlanReport) {
+        return {
+          startLine: 0,
+          endLine: 0,
+          sentinel: false,
+          error: "PLAN_REPORT 仅允许退回规划端或一审 PLAN_GOAL 退回合同端时定位（其余情况未在规范合同正文，禁止引用规划报告代替规范合同）",
+        };
+      }
+    }
+    const planRes = readPlanReportSafe(hub, ts);
+    if (planRes.error !== null || planRes.text === null) {
+      return { startLine: 0, endLine: 0, sentinel: false, error: planRes.error ?? "读不到规划报告" };
+    }
+    const span = locateUniqueNormalizedSpan(planRes.text, targetQuote, 6, 35);
+    if (!span.ok) return { startLine: 0, endLine: 0, sentinel: false, error: formatSpanError("target_quote", span) };
+    return { startLine: span.startLine, endLine: span.endLine, sentinel: false, error: null };
+  }
+
+  const fileRes = tryReadTargetFile(hub, ts, mode, targetFile);
+  if (fileRes.error !== null || fileRes.text === null) {
+    return { startLine: 0, endLine: 0, sentinel: false, error: fileRes.error ?? "找不到目标文件" };
+  }
+  const span = locateUniqueNormalizedSpan(fileRes.text, targetQuote, 6, 35);
+  if (!span.ok) return { startLine: 0, endLine: 0, sentinel: false, error: formatSpanError("target_quote", span) };
+  return { startLine: span.startLine, endLine: span.endLine, sentinel: false, error: null };
+}
+
+function checkCounterexampleOrStateText(fieldName: "counterexample_input" | "corrupted_state", value: string, idx: number): string[] {
+  const errs: string[] = [];
+  const trimmed = value.trim();
+  const norm = trimmed.replace(/\s+/gu, " ");
+  if (VAGUE_RE.test(norm)) {
+    errs.push(`structured_blockers[${idx}].${fieldName} 不得填无、略、代码审查、代码风格、可读性等空泛套话`);
+  }
+  if (trimmed.startsWith("-") || trimmed.startsWith("+")) {
+    errs.push(`structured_blockers[${idx}].${fieldName} 严禁以 - 或 + 开头`);
+  }
+  const maxCp = fieldName === "corrupted_state" ? 260 : 240;
+  const leakErr = assertNoCodeLeak(`structured_blockers[${idx}].${fieldName}`, value, maxCp, 3);
+  if (leakErr !== null) {
+    errs.push(`structured_blockers[${idx}].${fieldName} 违反禁代码泄漏约束：${leakErr}`);
+  }
+  return errs;
+}
+
+function checkTasteFence(returnTarget: string, counterexample: string, corrupted: string): string | null {
+  if (returnTarget !== "执行端") return null;
+  const hitsTaste = TASTE_RE.test(counterexample) || TASTE_RE.test(corrupted);
+  const hitsConcrete = CONCRETE_ERROR_RE.test(corrupted);
+  if (hitsTaste && !hitsConcrete) {
+    return "退回执行端的 Blocker 必须给出 counterexample_input 触发的具体错误状态或违约结果，纯重构/命名/函数拆分/类型已非空的防御性建议请写入 report.md，不得作为返工阻塞项";
+  }
+  return null;
+}
+
+function verifyNormativeQuoteForA2(
+  hub: Hub,
+  ts: PyDict,
+  suffix: string,
+  kind: string,
+  returnTarget: string,
+  clauseId: string,
+  normativeQuote: string,
+  normativeBody: string,
+  decisionsText: string,
+  idx: number,
+): string | null {
+  const prefix = `structured_blockers[${idx}]`;
+  if (kind === "EQUIVALENT_MUTANT_FALLACY") {
+    if (suffix !== "7-audit-post" || (returnTarget !== "战后门禁" && returnTarget !== "执行端")) {
+      return `${prefix}.blocker_kind: EQUIVALENT_MUTANT_FALLACY 仅允许终审（7-audit-post）退回 战后门禁 或 执行端`;
+    }
+    if (returnTarget === "执行端") {
+      if (normativeQuote.trim() === "MUTATION_EQUIVALENCE_CHALLENGE") {
+        return `${prefix}.normative_quote 未在规范合同正文命中（退回执行端时禁止填 MUTATION_EQUIVALENCE_CHALLENGE，禁止引用 ## Repo navigation / ## Rework / ## Retry / ## Tombstone）`;
+      }
+      if (!locateNormalizedSubstring(normativeBody, normativeQuote, 8).matched) {
+        return `${prefix}.normative_quote 未在规范合同正文命中（禁止引用 ## Repo navigation / ## Rework / ## Retry / ## Tombstone）`;
+      }
+      return null;
+    }
+    if (normativeQuote.trim() === "MUTATION_EQUIVALENCE_CHALLENGE") return null;
+    if (!locateNormalizedSubstring(normativeBody, normativeQuote, 8).matched) {
+      return `${prefix}.normative_quote 未在规范合同正文命中（禁止引用 ## Repo navigation / ## Rework / ## Retry / ## Tombstone）`;
+    }
+    return null;
+  }
+
+  const canUsePlanReport =
+    returnTarget === "规划端" || (suffix === "4-audit-pre" && returnTarget === "合同端" && clauseId === "PLAN_GOAL");
+  const sources: string[] = [normativeBody];
+  if (decisionsText) sources.push(decisionsText);
+  if (canUsePlanReport) {
+    const planRes = readPlanReportSafe(hub, ts);
+    if (planRes.text !== null) sources.push(planRes.text);
+  }
+  for (const src of sources) {
+    if (locateNormalizedSubstring(src, normativeQuote, 8).matched) return null;
+  }
+  return `${prefix}.normative_quote 未在规范合同正文命中（禁止引用 ## Repo navigation / ## Rework / ## Retry / ## Tombstone）`;
+}
+
+function verifyMutationSpecMatch(hub: Hub, ts: PyDict, rawClauseId: string, idx: number): string | null {
+  const prefix = `structured_blockers[${idx}]`;
+  const spec = readMutationSpec(hub, ts);
+  if (spec.error !== null) return `${prefix}: ${spec.error}`;
+  if (spec.mutations === null) return `${prefix}: 读不到 mutation-spec.json`;
+  for (const m of spec.mutations) {
+    const name = typeof m["name"] === "string" ? (m["name"] as string) : "";
+    if (name === rawClauseId) {
+      const equiv = m["equivalent"];
+      if (typeof equiv === "string" && equiv.trim().length > 0) return null;
+      return `${prefix}: 未在 mutation-spec.json 中匹配到含非空 equivalent 的变异 name`;
+    }
+  }
+  return `${prefix}: 未在 mutation-spec.json 中匹配到含非空 equivalent 的变异 name`;
+}
+
+/** PS-9：A2 结构化阻塞项总核验器。 */
+export function verifyStructuredBlockers(hub: Hub, ts: PyDict, suffix: string, verdict: PyValue, fields: PyDict, output: PyValue): string[] {
+  const isMap = output instanceof Map;
+  const raw = isMap ? output.get("structured_blockers") : undefined;
+
+  if (raw !== undefined && !Array.isArray(raw)) {
+    return ["structured_blockers 必须是数组"];
+  }
+
+  if (pyEq(verdict, "通过")) {
+    if (Array.isArray(raw) && raw.length > 0) {
+      return ["结论为通过时 structured_blockers 必须省略或为空数组"];
+    }
+    return [];
+  }
+
+  if (!pyEq(verdict, "返工")) return [];
+
+  const isV2 = isMap && pyTruthy(pyGet(output, "review_schema_v2"));
+  const hasStructuredKey = isMap && output.has("structured_blockers");
+  if (!isV2 && !hasStructuredKey) return [];
+
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return ["判定返工时必须填写非空的 structured_blockers 数组"];
+  }
+  if (raw.length > 20) {
+    return ["structured_blockers 至多 20 条"];
+  }
+
+  const problems: string[] = [];
+  const contractInfo = loadContractForA2(hub, ts);
+  if (contractInfo.error !== null) {
+    problems.push(contractInfo.error);
+  }
+  const decisionsText = decisionsTextFromTs(ts);
+  const seenIds = new Set<string>();
+  const blockerTargets = new Set<string>();
+  const mode: "4-audit-pre" | "7-audit-post" = suffix === "7-audit-post" ? "7-audit-post" : "4-audit-pre";
+
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    const prefix = `structured_blockers[${i}]`;
+    if (!(item instanceof Map)) {
+      problems.push(`${prefix} 必须是对象`);
+      continue;
+    }
+
+    const fieldVals = new Map<string, string>();
+    let missingAny = false;
+    for (const key of REQUIRED_BLOCKER_FIELDS) {
+      const val = item.get(key);
+      if (typeof val !== "string") {
+        problems.push(`${prefix} 缺少字符串字段 ${key}`);
+        missingAny = true;
+      } else {
+        fieldVals.set(key, val);
+        if (!val.trim()) {
+          problems.push(
+            key === "target_file"
+              ? `${prefix}.target_file 不能为空白字符串（target_file 必须是仓库内相对 POSIX 路径）`
+              : `${prefix}.${key} 不能为空白字符串`,
+          );
+          missingAny = true;
+        }
+      }
+    }
+    if (missingAny) continue;
+
+    const rawBlockerId = fieldVals.get("blocker_id")!;
+    const rawReturnTarget = fieldVals.get("return_target")!;
+    const rawBlockerKind = fieldVals.get("blocker_kind")!;
+    const rawClauseId = fieldVals.get("clause_or_mutant_id")!;
+    const rawNormQuote = fieldVals.get("normative_quote")!;
+    const rawTargetFile = fieldVals.get("target_file")!;
+    const rawTargetQuote = fieldVals.get("target_quote")!;
+    const rawCounterInput = fieldVals.get("counterexample_input")!;
+    const rawCorruptedSt = fieldVals.get("corrupted_state")!;
+
+    if (!BLOCKER_ID_RE.test(rawBlockerId)) {
+      problems.push(`${prefix}.blocker_id 必须符合 ^B[1-9][0-9]*$（当前 "${rawBlockerId}"）`);
+    }
+    if (seenIds.has(rawBlockerId)) {
+      problems.push(`structured_blockers 中存在重复的 blocker_id: ${rawBlockerId}`);
+    }
+    seenIds.add(rawBlockerId);
+
+    if (codePointLen(rawClauseId) < 1 || codePointLen(rawClauseId) > 200) {
+      problems.push(`${prefix}.clause_or_mutant_id 码点长度必须在 1..200 范围内`);
+    }
+    if (codePointLen(rawNormQuote) < 8 || codePointLen(rawNormQuote) > 300) {
+      problems.push(`${prefix}.normative_quote 码点长度必须在 8..300 范围内`);
+    }
+    if (codePointLen(rawTargetFile) < 1 || codePointLen(rawTargetFile) > 260) {
+      problems.push(`${prefix}.target_file 码点长度必须在 1..260 范围内`);
+    }
+    if (codePointLen(rawTargetQuote) < 6 || codePointLen(rawTargetQuote) > 300) {
+      problems.push(`${prefix}.target_quote 码点长度必须在 6..300 范围内`);
+    }
+    if (codePointLen(rawCounterInput) < 6 || codePointLen(rawCounterInput) > 240) {
+      problems.push(`${prefix}.counterexample_input 码点长度必须在 6..240 范围内`);
+    }
+    if (codePointLen(rawCorruptedSt) < 8 || codePointLen(rawCorruptedSt) > 260) {
+      problems.push(`${prefix}.corrupted_state 码点长度必须在 8..260 范围内`);
+    }
+
+    const returnTarget = rawReturnTarget.trim();
+    const blockerKind = rawBlockerKind.trim();
+    const clauseId = rawClauseId.trim();
+
+    if (!BLOCKER_KINDS.has(blockerKind)) {
+      problems.push(`${prefix}.blocker_kind 取值非法（"${rawBlockerKind}"）`);
+    }
+    if (!RETURN_TARGETS.has(returnTarget) || rawReturnTarget !== returnTarget) {
+      problems.push(`${prefix}.return_target 取值非法（"${rawReturnTarget}"）`);
+    } else if (suffix === "4-audit-pre" && !PRE_AUDIT_TARGETS.has(returnTarget)) {
+      problems.push("一审（4-audit-pre）的 structured_blockers.return_target 只能退回 规划端/合同端/门禁端");
+    }
+    blockerTargets.add(returnTarget);
+
+    if (contractInfo.error === null) {
+      if (blockerKind === "UNMET_CONTRACT_CLAUSE" || blockerKind === "COUNTEREXAMPLE_TRACE") {
+        const relaxedOk = !contractInfo.hasNonFixedIds && (/^D\d+$/u.test(clauseId) || /^V\d+$/u.test(clauseId));
+        if (!contractInfo.legalIds.has(clauseId) && !relaxedOk) {
+          problems.push(`${prefix}.clause_or_mutant_id（"${clauseId}"）不在生效合同的合法条款 ID 集合中`);
+        }
+        const quoteErr = verifyNormativeQuoteForA2(
+          hub,
+          ts,
+          suffix,
+          blockerKind,
+          returnTarget,
+          clauseId,
+          rawNormQuote,
+          contractInfo.normativeBody,
+          decisionsText,
+          i,
+        );
+        if (quoteErr !== null) problems.push(quoteErr);
+      } else if (blockerKind === "EQUIVALENT_MUTANT_FALLACY") {
+        const quoteErr = verifyNormativeQuoteForA2(
+          hub,
+          ts,
+          suffix,
+          blockerKind,
+          returnTarget,
+          clauseId,
+          rawNormQuote,
+          contractInfo.normativeBody,
+          decisionsText,
+          i,
+        );
+        if (quoteErr !== null) problems.push(quoteErr);
+        if (suffix === "7-audit-post" && (returnTarget === "战后门禁" || returnTarget === "执行端")) {
+          const mutErr = verifyMutationSpecMatch(hub, ts, rawClauseId, i);
+          if (mutErr !== null) problems.push(mutErr);
+        }
+      }
+    }
+
+    const spanRes = resolveTargetSpan(
+      hub,
+      ts,
+      mode,
+      returnTarget,
+      clauseId,
+      rawTargetFile,
+      rawTargetQuote,
+      contractInfo.normativeBody || undefined,
+    );
+    if (spanRes.error !== null) {
+      problems.push(`${prefix}: ${spanRes.error}`);
+    }
+
+    problems.push(...checkCounterexampleOrStateText("counterexample_input", rawCounterInput, i));
+    problems.push(...checkCounterexampleOrStateText("corrupted_state", rawCorruptedSt, i));
+    const tasteErr = checkTasteFence(returnTarget, rawCounterInput, rawCorruptedSt);
+    if (tasteErr !== null) problems.push(tasteErr);
+  }
+
+  const headerTargets = new Set<string>();
+  for (const name of splitReturnNames(pyStrValue(pyGet(fields, "退回", "")))) {
+    const trimmed = name.trim();
+    if (trimmed && trimmed !== "无") headerTargets.add(trimmed);
+  }
+  const headerArr = [...headerTargets].sort();
+  const blockerArr = [...blockerTargets].sort();
+  if (headerArr.length !== blockerArr.length || headerArr.some((v, idx) => v !== blockerArr[idx])) {
+    problems.push(
+      `structured_blockers 的 return_target 集合与信件 退回 栏不一致：退回={${headerArr.join(",")}} vs blockers={${blockerArr.join(",")}}`,
+    );
+  }
+
+  if (suffix === "4-audit-pre") {
+    const rawMatrix = isMap ? output.get("stub_penetration_matrix") : undefined;
+    if (Array.isArray(rawMatrix)) {
+      for (const mRow of rawMatrix) {
+        if (!(mRow instanceof Map)) continue;
+        const kf = rowStringField(mRow, "killing_test_file").trim();
+        const kl = rowStringField(mRow, "killing_test_line_or_case").trim();
+        const ka = rowStringField(mRow, "killing_assertion_quote").trim();
+        if (kf === HOLLOW_SENTINEL || kl === HOLLOW_SENTINEL || ka === HOLLOW_SENTINEL) {
+          const dodId = rowStringField(mRow, "dod_id").trim();
+          if (!dodId) continue;
+          const hasMatch = raw.some((item) => {
+            if (!(item instanceof Map)) return false;
+            const rt = rowStringField(item, "return_target").trim();
+            const cid = rowStringField(item, "clause_or_mutant_id").trim();
+            return rt === "门禁端" && cid === dodId;
+          });
+          if (!hasMatch) {
+            problems.push(
+              `stub_penetration_matrix 中 ${dodId} 标记了 HOLLOW_OR_MISSING_ASSERTION，structured_blockers 必须有一条 return_target="门禁端" 且 clause_or_mutant_id="${dodId}" 的阻塞项`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return problems;
+}
+
+/** PS-10：终审（7-audit-post）总取证入口。 */
+export function verifyAuditPostForensics(hub: Hub, ts: PyDict, suffix: string, verdict: PyValue, fields: PyDict, output: PyValue): string[] {
+  return verifyStructuredBlockers(hub, ts, suffix, verdict, fields, output);
+}
+
+/** PS-11：按数组顺序格式化结构化阻塞项（含精确解算行号），suffix 不改变输出文本。 */
+export function formatVerifiedStructuredBlockers(hub: Hub, ts: PyDict, suffix: string, output: PyValue): string | null {
+  void suffix;
+  if (!(output instanceof Map)) return null;
+  const raw = output.get("structured_blockers");
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+
+  const lines: string[] = [];
+  for (const item of raw) {
+    if (!(item instanceof Map)) continue;
+    const blockerId = rowStringField(item, "blocker_id");
+    const blockerKind = rowStringField(item, "blocker_kind");
+    const clauseId = rowStringField(item, "clause_or_mutant_id");
+    const returnTarget = rowStringField(item, "return_target");
+    const targetFile = rowStringField(item, "target_file");
+    const targetQuote = rowStringField(item, "target_quote");
+    const counterInput = rowStringField(item, "counterexample_input");
+    const corruptedSt = rowStringField(item, "corrupted_state");
+
+    const tf = targetFile.trim();
+    let targetText = tf;
+    if (tf !== "MISSING_FILE" && tf !== HOLLOW_SENTINEL && tf.length > 0) {
+      const span = resolveTargetSpan(hub, ts, "format-any", returnTarget.trim(), clauseId.trim(), targetFile, targetQuote);
+      if (span.error === null && !span.sentinel && span.startLine > 0) {
+        targetText = `${tf}:L${span.startLine}-L${span.endLine}`;
+      }
+    }
+
+    lines.push(
+      `- [${blockerId}][${blockerKind}][${clauseId} -> ${returnTarget}] target=${targetText} | 反例输入: ${counterInput} -> 异常状态: ${corruptedSt}`,
+    );
+  }
+  return lines.length > 0 ? lines.join(LF) : null;
 }

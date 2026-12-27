@@ -787,7 +787,7 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
       `- 白盒测试的输出：${inRepo(or(pyGet(gatePost(), "whitebox_log"), ""))}`,
       `- 内核 --deselect 变异杀死矩阵核验（\`deselected_mutations_ok\`）：${deselectedOk ? "true（剩余全绿测试集已杀死全部非等价变异）" : "false（未完成）"}${pyTruthy(execSpec) ? `，派生清单 \`mutate_exec_spec\`：${inRepo(execSpec)}` : ""}`,
       "- 必须在 `draft/review.json` 填写与下面条目按 `test` 精确 1:1 对应的 `defect_rulings` 数组（四字段：`test`、`ruling`、`normative_evidence_quote`、`note`）：",
-      "  - `CONFIRMED_CONTRACT_BUG`：确属违反规范合同的真实缺陷，`normative_evidence_quote` 必须给规范合同正文精确原文子串，结论必须判 `返工` 退回执行端。",
+      "  - `CONFIRMED_CONTRACT_BUG`：确属违反规范合同的真实缺陷，`normative_evidence_quote` 必须给规范合同正文精确原文子串，结论必须判 `返工` 退回执行端；若确认 `CONFIRMED_CONTRACT_BUG` 并判 `返工` 退回执行端，须同步填写 `structured_blockers`。",
       "  - `DISMISSED_UNDEFINED_BOUNDARY` / `DISMISSED_GATE_TEST_DEFECT`：属于合同未定义边界或门禁测试写错的越界苛求；合同确实未定义该边界时 `normative_evidence_quote` 固定写 `ABSENT_IN_NORMATIVE_CONTRACT`；若全部候选缺陷均被驳回、`deselected_mutations_ok` 为真且无其他阻塞项，可直接判 `结论: \"通过\"` 零返工结项。",
       ...pyIter(pyItem(gatePost(), "defects")).map((item) =>
         "- " + BT + pyStrValue(pyItem(item, "test")) + BT + `：${pyStrValue(pyItem(item, "where"))} —— 合同：${pyStrValue(pyItem(item, "contract"))}`));
@@ -815,7 +815,15 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
       "  - `killing_test_line_or_case` 必须带显式 1-based 行号（如 `L42`、`L42-L45` 或 `test_case:L119`），且 `killing_assertion_quote` 必须指向 ±5 行内含 `assert` / `expect` / `assert_case` 的具体可执行断言行（内嵌探针须指向三引号内部的真实断言行，不得只指外层 `run_bun_probe` 启动行、导入行或注释字符串）。",
       "  - 纯 `scope` / `review` 元数据 DoD 固定填三元组哨兵 `killing_test_file: \"KERNEL_SCOPE_OR_REVIEW\"`、`killing_test_line_or_case: \"KERNEL_MECHANICAL_GATE\"`、`killing_assertion_quote: \"KERNEL_MECHANICAL_GATE\"`（含业务检查项的 DoD 严禁冒用）。",
       "  - 门禁确属空心/漏测且结论判 `返工` 退回 `门禁端` 时，对该业务 DoD 的 `killing_test_line_or_case` 与 `killing_assertion_quote` 成对填 `\"HOLLOW_OR_MISSING_ASSERTION\"`，并必须在 `阻塞项` 中明确点名该 `dod_id`（判 `通过` 时零容忍空心哨兵）。",
-      "- 当生效合同存在 `fanout_audit_warnings` 一阶扇出预警时，必须在 `draft/review.json` 填写非空 `fanout_review_checks` 逐项核销（若任一条为 `REQUIRES_CONTRACT_REWIND`，禁止判通过，须判返工退回合同端扩围或补豁免）。");
+      "- 当生效合同存在 `fanout_audit_warnings` 一阶扇出预警时，必须在 `draft/review.json` 填写非空 `fanout_review_checks` 逐项核销（若任一条为 `REQUIRES_CONTRACT_REWIND`，禁止判通过，须判返工退回合同端扩围或补豁免）。",
+      "", "## 结构化退单三要素核验（一审返工必交，内核硬反查）", "",
+      "- 判 `返工` 时必须在 `draft/review.json` 填写 1..20 条唯一 `blocker_id` 的 `structured_blockers`（九字段：`blocker_id`、`return_target`、`blocker_kind`（`UNMET_CONTRACT_CLAUSE`/`COUNTEREXAMPLE_TRACE`/`EQUIVALENT_MUTANT_FALLACY`）、`clause_or_mutant_id`、`normative_quote`、`target_file`、`target_quote`、`counterexample_input`、`corrupted_state`；`return_target` 去重集合须与 `退回` 栏一致，一审只能退规划端/合同端/门禁端；`MISSING_FILE` 配 `MISSING_TARGET`，空心门禁退回门禁端成对填 `HOLLOW_OR_MISSING_ASSERTION` 并与矩阵空心 `dod_id` 一一对应；`counterexample_input`/`corrupted_state` 禁空泛套话、禁以 - 或 + 开头、禁代码围栏；退回执行端禁止纯命名/函数拆分/风格/类型已非空的防御性判空阻塞项，终审伪等价变异可填 `MUTATION_EQUIVALENCE_CHALLENGE`）。");
+  }
+  if (stage === "7-audit-post") {
+    parts.push("", "## 结构化退单三要素与反品味挑刺核验（终审返工必交，内核硬反查）", "",
+      "- 判 `返工` 时必须在 `draft/review.json` 填写 1..20 条唯一 `blocker_id` 的 `structured_blockers`（九字段：`blocker_id`、`return_target`、`blocker_kind`（`UNMET_CONTRACT_CLAUSE`/`COUNTEREXAMPLE_TRACE`/`EQUIVALENT_MUTANT_FALLACY`）、`clause_or_mutant_id`、`normative_quote`、`target_file`（漏建文件填 `MISSING_FILE` 并配 `target_quote: \"MISSING_TARGET\"`，一审空心专用 `HOLLOW_OR_MISSING_ASSERTION`）、`target_quote`、`counterexample_input`、`corrupted_state`）；若确认 `CONFIRMED_CONTRACT_BUG` 并判 `返工` 退回执行端，须同步填写 `structured_blockers`。",
+      "- `return_target` 去重集合须与信件 `退回` 栏完全一致；`normative_quote` 必须取自规范合同正文（禁引用 `## Repo navigation`/`## Rework`/`## Retry`/`## Tombstone`），仅 `EQUIVALENT_MUTANT_FALLACY` 退 `战后门禁` 时可填 `MUTATION_EQUIVALENCE_CHALLENGE`（退 `执行端` 仍必须命中规范合同正文）。",
+      "- `counterexample_input` 与 `corrupted_state` 禁填无/略/代码审查等套话、禁以 - 或 + 开头、禁代码围栏与 diff 行；退回执行端必须给出具体错误返回、异常或状态损坏推演，禁止纯命名/函数拆分/风格/类型已非空的防御性判空阻塞项。");
   }
   const listed = (key: string, heading: string): void => {
     if (post && pyTruthy(pyGet(gatePost(), key))) parts.push("", heading, "", ...pyIter(pyItem(gatePost(), key)).map((item) => pyPlus("- ", item)));
