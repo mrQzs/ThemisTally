@@ -1,0 +1,261 @@
+{
+  "schema_version": 1,
+  "task_id": "t116-audit-structured-blockers-a2",
+  "plan_version": 3,
+  "title": "A2：审核退单三要素反例硬约束（structured_blockers）与反品味挑刺防线",
+  "repository": "ThemisTally",
+  "base_sha": "d06691656bc9b3d6c194134cdd12f76d536a3cd7",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/audit.json",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/src/audit-forensics.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/constants.ts",
+      "scripts/hub/worker.md"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/test/audit-structured-blockers.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t116_*.py",
+      "tests/test_gate_t*_baseline.py",
+      "ts/mutations/*.ts.json",
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/schemas/planner.json",
+      "scripts/hub/schemas/contract.json",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/gatepost.ts",
+      "ts/packages/hub/src/mutation-quota.ts",
+      "ts/packages/hub/src/index.ts",
+      "desktop/web/tests/page-app.test.tsx",
+      "desktop/web/tests/readonly2-app.test.tsx",
+      "ts/packages/hub/test/audit-pre-stub-matrix.test.ts",
+      "ts/packages/hub/test/gate-post-quota-and-dismissal.test.ts"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t116_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V00",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`audit.json` 只用 11 关键字子集、顶层 `required` 保持 `[\"letter\",\"report\",\"state\"]` 且只新增可选 `structured_blockers` 九字段 schema（枚举/长度/`^B[1-9][0-9]*$` 与第 1 节一致）；Broker 第一阶对缺字段/非法枚举/`null` 数组/子对象额外键精准拒收且错误归因 `draft/review.json:`，错误码 `VALIDATION_REJECTED`、`retryable: true`、attempt 仍 `RUNNING`，工人手写 `review_schema_v2` 仍被双端拒收；Hub `readDraftDeliverable(\"auditor\")` 保留 `structured_blockers` 并自动打 `review_schema_v2: true` 后 `deliveredOutput(\"audit\", out)` 零报错；BrokerAdjudicator 的构造/`registerAttempt`/`handleRpc` 与 `worker.bootstrap`/`worker.tool` 测试入口按 PS-12..PS-33 保持不变（含 PS-21/PS-22 的拒绝与接收形状）",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04"
+      ],
+      "intent": "把三要素草稿与交付两阶字段集合闭环钉死，同时不误伤历史三字段与 A1 夹具"
+    },
+    {
+      "id": "D02",
+      "text": "`audit-forensics.ts` 恰公开 PS-1..PS-11 冻结签名（PS-1..PS-8 逐字与行为不变，新增 PS-9/PS-10/PS-11 单行精确声明）；`verifyStructuredBlockers` 按第 4–11 节实现通过禁传非空、返工 v2 必填 1..20 且 `blocker_id` 唯一、旧夹具仅在无 v2 且无 `structured_blockers` 键时豁免、`return_target` 集合与信件 `退回` 栏完全一致、一审禁退执行端/战后门禁、A1 空心 `dod_id` 精确闭环、三要素分类与规范原文反查（禁非规范节与自编规范）、唯一目标定位行号与哨兵、等价变异仅终审退战后门禁/执行端、套话/`-`/`+` 首字符/代码泄漏/退执行端品味挑刺拦截",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "让每条返工阻塞项都能被机械反查到规范原文、具体反例与真实代码行，挡住品味挑刺与自编条款"
+    },
+    {
+      "id": "D03",
+      "text": "Engine 接线与历史注入正确：`verifyAuditPreForensics` 在热修补与旧 report 夹具豁免之前执行 A2（热修补命中返回 A2 结果而非无条件 `[]`）且保留原禁查/豁免；`7-audit-post` 的 `contract_checks` 与 `whitebox_mutate` 两条路径都调用 `verifyAuditPostForensics`，有 `postDefects` 时与 `verifyAuditPostDefectRulings` 错误 concat（不提前 return 吞掉 A2）；`afterDelivery` 在一/终审返工且结构化阻塞项存在时把 `formatVerifiedStructuredBlockers` 行与既有 `filteredPostBlockers`/CONFIRMED/DISMISSED 合并写入 `ts.audit_history[].blockers` 且含精确 `file:L<start>-L<end>`；D06–D09 与 A07–A11 锚点行逐字保留",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03"
+      ],
+      "intent": "把 A2 判定落到现役交付链与下游返工输入上，同时保活跃变异锚点与历史夹具零回归"
+    },
+    {
+      "id": "D04",
+      "text": "提示面同步且旧令牌零回归：`OUTPUT_SPECS.audit`、`ROLE_EXTRA_OUTPUT.audit`、`turnPrompt` 的 4-audit-pre 与 7-audit-post 运行时提示、`worker.md` audit 块都含第 13 节要求的 A2 令牌与禁止项（含“若确认 CONFIRMED_CONTRACT_BUG 并判返工退回执行端须同步填写 structured_blockers”的双令牌语义），一/终审提示都不含“有缺陷时不能判通过”，且 T111/T112/T115 旧令牌与 planner/contract/gate 键结构一个不少",
+      "evidence": [
+        "G01",
+        "V02",
+        "V04"
+      ],
+      "intent": "让审核端在写草稿前就知道 A2 协议与禁止项，不破坏永久门禁"
+    },
+    {
+      "id": "D05",
+      "text": "`ts/packages/hub/test/audit-structured-blockers.test.ts` 覆盖第 14 节全部 11 组场景（Schema、Broker/Hub 双阶、触发互斥、目标对账、A1 空心闭环、三要素正例、反例拦截、反品味挑刺、目标定位与链接/越界、Engine 双路径与 `audit_history`、旧协议零回归），不构造“v2 且返工无 structured_blockers 仍放行”的永久断言，不含 skip/only/todo，且被 required 检查 V02 覆盖",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "用真实接线与反例证明不是“只加一个 schema 字段”"
+    },
+    {
+      "id": "D06",
+      "text": "所有修改与新增都在 Scope 允许集合内，未触碰任何 `forbidden_paths`、`ts/mutations/*.ts.json`、`scripts/hub/schemas/gate.json` 或既有 `tests/test_gate_t*_baseline.py`",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "守住单片范围与旧门禁稳定"
+    },
+    {
+      "id": "D07",
+      "text": "没有删除、跳过或弱化既有测试或断言预期值；依赖按锁文件装好用 `bun run typecheck`、hub/broker/contracts 测试全绿，战前门禁基准测试在候选上全过",
+      "evidence": [
+        "G01",
+        "V00",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "review"
+      ],
+      "intent": "测试是规格，不为了通过去改它，且证明对现役内核零回归"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 3,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 7200,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
