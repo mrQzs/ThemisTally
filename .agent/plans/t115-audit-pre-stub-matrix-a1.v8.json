@@ -1,0 +1,304 @@
+{
+  "schema_version": 1,
+  "task_id": "t115-audit-pre-stub-matrix-a1",
+  "plan_version": 8,
+  "title": "A1：一审（4-audit-pre）最小作弊穿透表（stub_penetration_matrix）、全文件去注释就近行号可执行断言硬反查与 review_schema_v2 双阶底座",
+  "repository": "ThemisTally",
+  "base_sha": "6c0c08f3fe779643a34e292831cc36a27ee30f2f",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "scripts/hub/schemas/audit.json",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "scripts/hub/worker.md"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/audit-forensics.ts",
+      "ts/packages/hub/test/audit-pre-stub-matrix.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t115_*.py",
+      "tests/test_gate_t*_baseline.py",
+      "ts/mutations/*.ts.json",
+      "scripts/hub/schemas/gate.json",
+      "scripts/hub/schemas/planner.json",
+      "scripts/hub/schemas/contract.json",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/gatepost.ts",
+      "ts/packages/hub/src/mutation-quota.ts",
+      "ts/packages/hub/src/index.ts",
+      "desktop/web/tests/page-app.test.tsx",
+      "desktop/web/tests/readonly2-app.test.tsx"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t115_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V00",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t110_baseline.py",
+        "tests/test_gate_t111_baseline.py",
+        "tests/test_gate_t112_baseline.py",
+        "tests/test_gate_t113_baseline.py",
+        "tests/test_gate_t114_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`audit.json` 只用 11 关键字子集、顶层 `required` 保持 `[\"letter\",\"report\",\"state\"]` 且只新增 `stub_penetration_matrix`/`fanout_review_checks`/`review_schema_v2` 三个可选属性；Broker 与 Hub 草稿白名单拒收未知键与工人手写 `review_schema_v2`（错误归因 `draft/review.json` 与键名）、对 `null`/非数组 Fail-Closed；Hub `readDraftDeliverable` 自动打 `review_schema_v2: true` 后 `deliveredOutput(\"audit\", out)` 零报错，历史三字段 review 继续通过 Broker",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V03",
+        "V04"
+      ],
+      "intent": "把 v2 草稿与交付两阶字段集合闭环钉死，同时不误伤历史单测"
+    },
+    {
+      "id": "D02",
+      "text": "`audit-forensics.ts` 实现并仅公开冻结的 PS-1..PS-8 精确签名（恰 8 个 `export`，PS-8 为 `(hub, ts, fields, output)`）；`verifyAuditPreForensics` 在规范合同 `## Definition of done` 节内精确反查 `normative_dod_quote`（节外命中或节缺失拒收）、校验 `minimal_stub_hypothesis` 无代码泄漏、DoD 矩阵 1:1 覆盖（漏项/重复/未知 ID 拒收）、空 DoD 明确分支、缺失合同或坏 JSON 返回显式错误",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "让每条 DoD 的取证都能被机械反查而不是文字附和"
+    },
+    {
+      "id": "D03",
+      "text": "整文件保持行号空白化与断言硬反查正确：跨行/跨切片块注释、行注释、字符串字面量、转义引号、独立 Python docstring 内的伪断言一律拒收；`run_bun_probe(r'''...''')` 内嵌 TS 探针按代码态识别通过；CRLF 行号与输出长度保持；L3/L119 同文按 L119 就近命中；行距 >5 行拒收、恰好 5 行放行；缺正整数行号、指向业务源码或越界/符号链接/重解析点路径均拒收；`import`/`require`/恒真式与探针启动行不算断言；`src/` VFS 前缀可回退、gate 缺失时 oracle blob 回退可用",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "确保 killing 证据绑定到真实可执行断言行而非注释或字符串"
+    },
+    {
+      "id": "D04",
+      "text": "豁免与哨兵按序生效：`KERNEL_SCOPE_OR_REVIEW`+`KERNEL_MECHANICAL_GATE` 仅纯 `scope`/`review` 元数据 DoD（`string[] | string` 双态）放行、三元组不完整/混填或业务 DoD 误填拒收；`HOLLOW_OR_MISSING_ASSERTION` 在读盘前短路且必须成对、判通过一律拒收、退门禁端需 `阻塞项` 或 `output.structured_blockers`（遍历条目文本值）点名 `dod_id`；退规划端/合同端免填；`ts.oracle.hotfix_diff` 真值整体豁免；`fanout_audit_warnings` 非空时要求非空 `fanout_review_checks` 且 `REQUIRES_CONTRACT_REWIND` 禁判通过；历史直调返回 `[]`",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "让豁免精准而不成为偷懒通道"
+    },
+    {
+      "id": "D05",
+      "text": "Engine 接线与归档正确：D06–D09/A07–A11 锚点原文逐字保留，D07 行仅链式 `.concat(verifyAuditPreForensics(...))`；`7-audit-post` 误带非空矩阵在 D07 与 D09 之间被拦截；`archiveStubPenetrationEvidence(hub, ts, fields, output)` 的 `verdict` 只取传入 `fields.结论`，归档至 `.agent/mailbox/tasks/<taskKey>-4-audit-pre/evidence/stub-penetration-<utcCompact>.json`（`taskKey` 优先 `contract_task`、空则回退 `task` 第一段），外包装 7 键、行 8 键含反算 `resolved_start_line`/`resolved_end_line`，同秒去重；`afterDelivery(\"4-audit-pre\")` 通过且矩阵非空时再归档并写 `ts.audit_pre.stub_matrix_verified_count = BigInt(核验行数)`，返工或空矩阵不归档、不写且不重置既有计数",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V04"
+      ],
+      "intent": "把核验结果落到现役判定与可复核证据上，同时保持活跃变异锚点有效"
+    },
+    {
+      "id": "D06",
+      "text": "审核端提示词、常量与交差规范同步：`OUTPUT_SPECS.audit` 与 `ROLE_EXTRA_OUTPUT.audit` 字符串值、`worker.md` audit 块、`prompt.ts` audit 清单与 `auditParts` 一审段写明 1:1 矩阵、显式 1-based 行号、精确断言原文、三类哨兵、假说禁 diff 行与“v2 由内核打标工人不得手写”，且新增令牌确实进入真实 `turnPrompt(..., \"<task>-4-audit-pre\", ...)` 运行时提示（不是整文件注释命中）；保留 T111/T112/T113 旧令牌与 `planner/contract/gate` 键结构，audit 运行时提示不含“有缺陷时不能判通过”",
+      "evidence": [
+        "G01",
+        "V02",
+        "V05"
+      ],
+      "intent": "让审核端知道怎样填写才能通过机械反查且不破坏永久门禁"
+    },
+    {
+      "id": "D07",
+      "text": "新增 `ts/packages/hub/test/audit-pre-stub-matrix.test.ts` 覆盖协议静态断言、真实双阶/Engine 接线与攻击语料矩阵（含第 8.6 节点名的边界正反例），并遵守 A2 前向兼容纪律（返工放行用例不带 `review_schema_v2: true`）；该测试被 required 检查 V02 覆盖",
+      "evidence": [
+        "G01",
+        "V02"
+      ],
+      "intent": "用真实接线与反例证明不是“只加一个 schema 字段”"
+    },
+    {
+      "id": "D08",
+      "text": "全量回归零失败：依赖刷新、typecheck、hub 全测、contracts 三测、broker 全测与 T110–T114 门禁 pytest 全部退出码 0 且输出含非空通过计数",
+      "evidence": [
+        "V00",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05"
+      ],
+      "intent": "证明 A1 对现役内核与永久门禁零回归"
+    },
+    {
+      "id": "D09",
+      "text": "所有修改与新增都在 Scope 允许集合内，未触碰任何 forbidden_paths 与既有 `tests/test_gate_t*_baseline.py`",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "守住单片范围与旧门禁稳定"
+    },
+    {
+      "id": "D10",
+      "text": "没有删除、跳过或弱化既有测试或断言预期值",
+      "evidence": [
+        "review"
+      ],
+      "intent": "测试是规格，不为了通过去改它"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 24000,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
