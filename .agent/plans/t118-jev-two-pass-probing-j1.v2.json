@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "task_id": "t118-jev-two-pass-probing-j1",
+  "plan_version": 2,
+  "title": "J1：JEV 端（3j-jev & 6j-jev）粗细两级并发微切片探针、零自由文本热力定位与 gating 模式靶向返工全链路打通",
+  "repository": "ThemisTally",
+  "base_sha": "acbb2d466e2294ddaf36873996b265cf625b66b0",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/taskstate.ts",
+      "ts/packages/hub/src/exec.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/jev-two-pass.ts",
+      "ts/packages/hub/test/jev-two-pass-probing.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t118_*.py",
+      "tests/test_gate_t*_baseline.py",
+      "ts/mutations/*.ts.json",
+      "ts/packages/config/**",
+      "ts/packages/broker/**",
+      "scripts/hub/schemas/**",
+      "scripts/hub/questions/**",
+      "scripts/hub/worker.md",
+      "scripts/hub/coordinator.md",
+      "plugins/decisions/**",
+      "ts/packages/hub/src/navigation.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/normative.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/test/hub-it06.test.ts",
+      "ts/packages/hub/test/audit-equivalence-rulings.test.ts",
+      "ts/packages/hub/test/audit-pre-stub-matrix.test.ts",
+      "ts/packages/hub/test/audit-structured-blockers.test.ts",
+      "ts/packages/hub/test/check-guards-monotonicity.test.ts",
+      "ts/packages/hub/test/contract-fanout-probe.test.ts",
+      "ts/packages/hub/test/exec-brief-forwarding.test.ts",
+      "ts/packages/hub/test/gate-claim-triage.test.ts",
+      "ts/packages/hub/test/gate-post-quota-and-dismissal.test.ts",
+      "ts/packages/hub/test/gate-pre-sentinel.test.ts",
+      "ts/packages/hub/test/public-surface-gate.test.ts",
+      "ts/packages/hub/test/repo-navigation.test.ts",
+      "ts/packages/hub/test/self-iterate.test.ts",
+      "ts/packages/hub/test/single-model-reuse.test.ts",
+      "ts/packages/hub/test/station-ballot.test.ts",
+      "ts/packages/hub/test/tombstone-reset.test.ts",
+      "ts/packages/hub/test/turn-policy.test.ts",
+      "desktop/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "S02",
+      "argv": [
+        "bun",
+        "tools/build-executables.mjs"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t118_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V00",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/config/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t112_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "新建 `ts/packages/hub/src/jev-two-pass.ts` 按 `## Public surface` 精确导出；`extractContractMiddleExcerpt` 只在 >6000 码点返回 `slice(2950, len-2950)`；`splitPatchByFile` 可按文件切分且在超 5600 码点时确定性截断不超限；`packJevStateWithinCap` 先 `redactState` 再按 `Session.ask` 同款序列化测量并压到 ≤19200、不修改输入；`sliceBattery` 为 `PyDict` 保留原 `id/version/sha256/thresholds` 且 `questions` 仅触发子集并逐字保留英文 `instructions`/`criteria`",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "出站状态绝不被 `redactState` 挖空或被 `state_too_large` 拒收，子题库在本地与服务端协议下均合法且零校准漂移"
+    },
+    {
+      "id": "D02",
+      "text": "`runCoarseToFineProbing` 按第 2 节实现 DOD/File 两轴、8 片封顶与 `D_REST`/`F_REST` 聚合标签、单切片零冗余调用、单 `Promise.all` 并发（含 `probe_pass: \\\"fine_slice\\\"`/`slice_axis`/`slice_id` 上下文）、20 秒墙钟与 `<4000ms` 跳过、逐切片 Fail-Open、确定性 `heatmaps` 与前三 `hotspots`（`confidence`/`rebuttal_id`）且不发明概率、不修改入参",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "把全局概率变成可定位的零自由文本病灶坐标且不破坏 Pass 1 结果"
+    },
+    {
+      "id": "D03",
+      "text": "`runJev` 保留 T112 精确语句、`DYNAMIC_SECTION_RE` 与 `JEV_STUCK`/`reportJevStuck` 原文；3j/6j 均在 >6000 码点时附 `contract_middle_excerpt` 且不改 `contract_markdown` 原值，6j 的 `exec_summary`/`diff_summary` 各自 ≤5600，Pass 1 设置 `timeout_seconds: 10.0`/`budget_seconds: 10.5` 并以 `packJevStateWithinCap(state)` 出站；`ts.jev[suffix]` 追加 `localization_status`/`heatmaps`/`hotspots`/`action_criteria`，`flaggedAction` 附 `→ 定位病灶: <slice_id>=<prob2>`，`report.md` 追加 `## 二阶分片热力清单（Coarse-to-Fine Heatmap）` 节（含 `- localization_status:` 与热力/热点行）；advisory 文案逐字 `无（JEV 只是参考，门禁不读）`，IT-06D 的 `calls[0]`/`calls[1]` 与单切片零冗余不变",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02",
+        "V05"
+      ],
+      "intent": "让定位结果进入现役 JEV 链路而不触碰 T112/IT-06D 的既有硬断言"
+    },
+    {
+      "id": "D04",
+      "text": "`taskstate.ts` 的 `guardRework` 只在 `2-contract`/`3-gate-pre` 分支与 `5-exec` 分支各加一处 gating 放行：`3j-jev` gating 放行 `2-contract` 返工、`6j-jev` gating 放行 `5-exec` 返工；`advisory`/`off`/未拦截与既有拒收文案不变；`stageBusy`、L1、`MAX_STAGE_REWORKS`、`attempts_left`、`gate_claim`、`collect_failed`、`stalled`、收敛/墓志铭/零进展与上游退回优先检查均未被绕过；`A13`–`A28` 锚点原文不变",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "解除 gating 拦截后的返工死锁且不放宽任何安全守卫"
+    },
+    {
+      "id": "D05",
+      "text": "`exec.ts` 的 `carrySource` 在 E21 与 E22 之间新增分支：`jevModeOf(ts) === \\\"gating\\\"` 且 `ts.jev[\\\"6j-jev\\\"].gated_blocked` 真值且 `carryable(path, reworkCommits(ts))` 时返回 `[path, \\\"jev_gating\\\"]`，其余情况（ABANDONED、advisory/off、不可接手）保持既有行为；`reworkSection` 对 `why === \\\"jev_gating\\\"` 输出逐字引导语与标题 `### 6j-jev 门禁拦截与二阶分片定位热点（内核结构化探针，非自由文本）`（空占位 `（6j-jev 未记录具体拦截项）`），既有 `timeout`/`rewrite`/`upstream`/`audit` 输出与 E21/E22/T04/T05/T17/E01–E55 锚点原文不变",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "保留已过 `check --fresh` 的候选并给执行端结构化返工指令，不丢候选也不误带不可接手候选"
+    },
+    {
+      "id": "D06",
+      "text": "`startRework` 在 `blockers` 链新增 `jev_gating` 分支：在清除 `6j-jev` 记录前读取 `ts.jev[\\\"6j-jev\\\"]`，`loadLockedBatteries` 全部错误 `try/catch` 吞掉并回退 `battery = null`，经 `formatJevGatingReworkBlockers(record, battery)` 输出题号、锁定英文 `criteria.true` 原文、概率串（如 `D01: 0.09, D03: 0.88`）与热点；`dispatched || why === \\\"audit\\\" || why === \\\"jev_gating\\\"` 时强制升版；新版 `## Rework` 含阻塞项且升版前后 `normativeContractSha256` 相等；T10/T18 锚点原文不变",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "gating 返工必须升版并把零自由文本的热力定位写进下一轮合同，同时动态节不污染规范哈希"
+    },
+    {
+      "id": "D07",
+      "text": "`ts/packages/hub/test/jev-two-pass-probing.test.ts` 真实可执行、无 `.skip`/`.only`/`.todo`、含正向哨兵与真实 `guard → carrySource → startRework` 集成路径（临时 git 仓库、只注入 `ExecDeps` 边界），覆盖第 8 节 12 组场景并通过 V02；6j 断言使用仓库真实锁定 `report-screen` 英文题面",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "闭环由真实调用与并发屏障证明，不由纯函数或影子实现冒充"
+    },
+    {
+      "id": "D08",
+      "text": "范围与卫生：只修改 `ts/packages/hub/package.json`（仅追加 `./jev-two-pass` 导出，无依赖/脚本/锁文件变化、V00 通过）、`ts/packages/hub/src/runexec.ts`、`ts/packages/hub/src/taskstate.ts`、`ts/packages/hub/src/exec.ts`，只新增 `ts/packages/hub/src/jev-two-pass.ts` 与 `ts/packages/hub/test/jev-two-pass-probing.test.ts`；未触碰任何 `forbidden_paths`、`ts/mutations/*.ts.json`、既有门禁/测试、`plugins/decisions/**`、`scripts/hub/questions/**`、`desktop/**`；活跃变异锚点出现次数不变且 `source-hygiene`/`mutation-specs` 全绿",
+      "evidence": [
+        "G01",
+        "V00",
+        "V04",
+        "V05",
+        "scope"
+      ],
+      "intent": "守住最小闭环 Scope 与既有变异追踪"
+    },
+    {
+      "id": "D09",
+      "text": "全量回归命令全部退出码 0 并在报告中记录退出码与关键用例名：`bun install --frozen-lockfile`、`bun run typecheck`、`bun test --max-concurrency 4 --timeout 30000 packages/hub/test`、`bun test --max-concurrency 4 --timeout 30000 packages/config/test`、`bun test packages/contracts/test/schemas.test.ts packages/contracts/test/source-hygiene.test.ts packages/contracts/test/mutation-specs.test.ts`、`python -m pytest tests/test_gate_t112_baseline.py -q`；V00、V01、V02、V03、V04、V05 全部通过",
+      "evidence": [
+        "V00",
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "review"
+      ],
+      "intent": "证明改动在真实基线与现役测试树上可集成"
+    },
+    {
+      "id": "D10",
+      "text": "零自由文本与确定性：热力/热点/`action_criteria`/`formatJevGatingReworkBlockers` 输出只由锁定题库英文原文、内核结构化结果与固定中文模板组成，不调用模型生成解释、不编造概率；同输入重复运行（固定时钟与答案）得到逐字段相同的结果",
+      "evidence": [
+        "G01",
+        "V01",
+        "V02"
+      ],
+      "intent": "保证定位可机械复现且不受提示词注入或自由文本影响"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 6,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 21600,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
