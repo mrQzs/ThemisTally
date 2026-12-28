@@ -1549,12 +1549,12 @@ export class Engine implements Landing {
         }
       }
       const jevRebuttals = output instanceof Map ? output.get("jev_advisory_rebuttals") : null;
-      if (Array.isArray(jevRebuttals) && jevRebuttals.length > 0) {
+      if (pyEq(pyGet(fields, "结论"), "通过") && Array.isArray(jevRebuttals) && jevRebuttals.length > 0) {
         try { await archiveJevAdvisoryRebuttalsEvidence(this.hub, ts, "4-audit-pre", pyGet(fields, "结论"), output); } catch { /* 已通过交付不因归档失败中断 */ }
       }
     }
     if (suffix === "7-audit-post") dict(pyItem(ts, "audit_post"), "update").set("verdict", pyGet(fields, "结论")).set("target", pyGet(fields, "退回"));
-    if (suffix === "7-audit-post" && output instanceof Map && Array.isArray(output.get("jev_advisory_rebuttals")) && (output.get("jev_advisory_rebuttals") as PyValue[]).length > 0) {
+    if (suffix === "7-audit-post" && pyEq(pyGet(fields, "结论"), "通过") && output instanceof Map && Array.isArray(output.get("jev_advisory_rebuttals")) && (output.get("jev_advisory_rebuttals") as PyValue[]).length > 0) {
       try { await archiveJevAdvisoryRebuttalsEvidence(this.hub, ts, "7-audit-post", pyGet(fields, "结论"), output); } catch { /* 已通过交付不因归档失败中断 */ }
     }
     if (suffix === "7-audit-post" && postRulingItems.length > 0) {

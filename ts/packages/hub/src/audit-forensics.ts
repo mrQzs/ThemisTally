@@ -1372,11 +1372,11 @@ function safeRelPosixPath(raw: string): { rel: string } | { error: string } {
   return { rel: s };
 }
 
-function tryReadWorktreeDir(dirPath: string, candidates: readonly string[]): { text: string | null; fatalError: string | null } {
+function tryReadWorktreeDir(dirPath: string, candidates: readonly string[]): { text: string | null; resolvedPath: string | null; fatalError: string | null } {
   for (const cand of candidates) {
     const linkComp = firstLinkComponent(dirPath, cand);
     if (linkComp !== null) {
-      return { text: null, fatalError: `target_file 路径组件 "${linkComp}" 是符号链接或重解析点` };
+      return { text: null, resolvedPath: cand, fatalError: `target_file 路径组件 "${linkComp}" 是符号链接或重解析点` };
     }
     const full = join(dirPath, cand);
     let lst: ReturnType<typeof lstatSync> | null = null;
@@ -1385,26 +1385,26 @@ function tryReadWorktreeDir(dirPath: string, candidates: readonly string[]): { t
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === "ENOENT" || code === "ENOTDIR") continue;
-      return { text: null, fatalError: `读取目标文件失败：${err instanceof Error ? err.message : String(err)}` };
+      return { text: null, resolvedPath: cand, fatalError: `读取目标文件失败：${err instanceof Error ? err.message : String(err)}` };
     }
     if (lst.isSymbolicLink()) {
-      return { text: null, fatalError: "target_file 是符号链接或重解析点" };
+      return { text: null, resolvedPath: cand, fatalError: "target_file 是符号链接或重解析点" };
     }
     if (!lst.isFile()) {
-      return { text: null, fatalError: `target_file（"${cand}"）不是普通文件` };
+      return { text: null, resolvedPath: cand, fatalError: `target_file（"${cand}"）不是普通文件` };
     }
     const decoded = decodeStrictUtf8File(full);
-    if (decoded.error !== null) return { text: null, fatalError: decoded.error };
-    return { text: decoded.text, fatalError: null };
+    if (decoded.error !== null) return { text: null, resolvedPath: cand, fatalError: decoded.error };
+    return { text: decoded.text, resolvedPath: cand, fatalError: null };
   }
-  return { text: null, fatalError: null };
+  return { text: null, resolvedPath: null, fatalError: null };
 }
 
 function tryReadOracleBlobStrict(
   repoRoot: string,
   oracleSha: string,
   candidates: readonly string[],
-): { text: string | null; fatalError: string | null } {
+): { text: string | null; resolvedPath: string | null; fatalError: string | null } {
   for (const cand of candidates) {
     const blobText = readGitBlobText(repoRoot, oracleSha, cand);
     if (blobText === null) continue;
@@ -1417,15 +1417,15 @@ function tryReadOracleBlobStrict(
       });
       if (rawShow.status === 0 && rawShow.stdout) {
         try {
-          return { text: STRICT_UTF8_DECODER.decode(rawShow.stdout), fatalError: null };
+          return { text: STRICT_UTF8_DECODER.decode(rawShow.stdout), resolvedPath: cand, fatalError: null };
         } catch {
-          return { text: null, fatalError: "oracle 提交中的目标文件不是合法 UTF-8 文本" };
+          return { text: null, resolvedPath: cand, fatalError: "oracle 提交中的目标文件不是合法 UTF-8 文本" };
         }
       }
     }
-    return { text: blobText, fatalError: null };
+    return { text: blobText, resolvedPath: cand, fatalError: null };
   }
-  return { text: null, fatalError: null };
+  return { text: null, resolvedPath: null, fatalError: null };
 }
 
 function isExistingDir(p: unknown): p is string {
@@ -1442,9 +1442,9 @@ function tryReadTargetFile(
   ts: PyDict,
   mode: "4-audit-pre" | "7-audit-post" | "format-any",
   relPath: string,
-): { text: string | null; error: string | null } {
+): { text: string | null; resolvedPath: string; error: string | null } {
   const safe = safeRelPosixPath(relPath);
-  if ("error" in safe) return { text: null, error: safe.error };
+  if ("error" in safe) return { text: null, resolvedPath: "", error: safe.error };
   const candidates = [safe.rel];
   if (safe.rel.startsWith("src/") && safe.rel.length > 4) candidates.push(safe.rel.slice(4));
 
@@ -1465,34 +1465,34 @@ function tryReadTargetFile(
   const postPath = isExistingDir(rawPostPath) ? rawPostPath : null;
 
   if (mode === "7-audit-post") {
-    if (postPath === null) return { text: null, error: "终审找不到候选工作树" };
+    if (postPath === null) return { text: null, resolvedPath: safe.rel, error: "终审找不到候选工作树" };
     const fromPost = tryReadWorktreeDir(postPath, candidates);
-    if (fromPost.fatalError !== null) return { text: null, error: fromPost.fatalError };
-    if (fromPost.text !== null) return { text: fromPost.text, error: null };
+    if (fromPost.fatalError !== null) return { text: null, resolvedPath: fromPost.resolvedPath ?? safe.rel, error: fromPost.fatalError };
+    if (fromPost.text !== null) return { text: fromPost.text, resolvedPath: fromPost.resolvedPath ?? safe.rel, error: null };
   } else if (mode === "format-any" && postPath !== null) {
     const fromPost = tryReadWorktreeDir(postPath, candidates);
-    if (fromPost.fatalError !== null) return { text: null, error: fromPost.fatalError };
-    if (fromPost.text !== null) return { text: fromPost.text, error: null };
+    if (fromPost.fatalError !== null) return { text: null, resolvedPath: fromPost.resolvedPath ?? safe.rel, error: fromPost.fatalError };
+    if (fromPost.text !== null) return { text: fromPost.text, resolvedPath: fromPost.resolvedPath ?? safe.rel, error: null };
   }
 
   // ① gate → ② oracle → ③ base
   if (gatePath !== null) {
     const fromGate = tryReadWorktreeDir(gatePath, candidates);
-    if (fromGate.fatalError !== null) return { text: null, error: fromGate.fatalError };
-    if (fromGate.text !== null) return { text: fromGate.text, error: null };
+    if (fromGate.fatalError !== null) return { text: null, resolvedPath: fromGate.resolvedPath ?? safe.rel, error: fromGate.fatalError };
+    if (fromGate.text !== null) return { text: fromGate.text, resolvedPath: fromGate.resolvedPath ?? safe.rel, error: null };
   }
   if (oracleSha !== null && hub.repo) {
     const fromOracle = tryReadOracleBlobStrict(hub.repo, oracleSha, candidates);
-    if (fromOracle.fatalError !== null) return { text: null, error: fromOracle.fatalError };
-    if (fromOracle.text !== null) return { text: fromOracle.text, error: null };
+    if (fromOracle.fatalError !== null) return { text: null, resolvedPath: fromOracle.resolvedPath ?? safe.rel, error: fromOracle.fatalError };
+    if (fromOracle.text !== null) return { text: fromOracle.text, resolvedPath: fromOracle.resolvedPath ?? safe.rel, error: null };
   }
   if (basePath !== null) {
     const fromBase = tryReadWorktreeDir(basePath, candidates);
-    if (fromBase.fatalError !== null) return { text: null, error: fromBase.fatalError };
-    if (fromBase.text !== null) return { text: fromBase.text, error: null };
+    if (fromBase.fatalError !== null) return { text: null, resolvedPath: fromBase.resolvedPath ?? safe.rel, error: fromBase.fatalError };
+    if (fromBase.text !== null) return { text: fromBase.text, resolvedPath: fromBase.resolvedPath ?? safe.rel, error: null };
   }
 
-  return { text: null, error: `找不到目标文件 "${safe.rel}"` };
+  return { text: null, resolvedPath: safe.rel, error: `找不到目标文件 "${safe.rel}"` };
 }
 
 function formatSpanError(field: string, span: { ok: false; reason: string; detail: string }): string {
@@ -2316,30 +2316,16 @@ const JEV_REBUTTAL_FIELDS = ["question_id", "evidence_source", "evidence_quote",
 function resolveJevEvidence(hub: Hub, ts: PyDict, auditStage: AuditStage, source: string, quote: string): {
   text: string | null; error: string | null; resolvedFile: string; lineBasis: "NORMATIVE_CONTRACT" | "WORKTREE_FILE";
 } {
+  void quote;
   const safe = safeRelPosixPath(source);
   if ("error" in safe) return { text: null, error: safe.error, resolvedFile: "", lineBasis: "WORKTREE_FILE" };
-  if (safe.rel === "NORMATIVE_CONTRACT" || safe.rel === "CONTRACT_MD" || /^\.agent\/plans\/[^/]+\.md$/u.test(safe.rel)) {
+  if (safe.rel === "NORMATIVE_CONTRACT" || safe.rel === "CONTRACT_MD" || /^(?:src\/)?\.agent\/plans\/[^/]+\.md$/u.test(safe.rel)) {
     const loaded = loadContractForA2(hub, ts);
     if (loaded.error !== null) return { text: null, error: loaded.error, resolvedFile: "NORMATIVE_CONTRACT", lineBasis: "NORMATIVE_CONTRACT" };
     return { text: loaded.normativeBody, error: null, resolvedFile: "NORMATIVE_CONTRACT", lineBasis: "NORMATIVE_CONTRACT" };
   }
   const read = tryReadTargetFile(hub, ts, auditStage, safe.rel);
-  let resolvedFile = safe.rel;
-  if (read.text === null && safe.rel.startsWith("src/")) {
-    const roots: string[] = [];
-    const ws = pyGet(ts, "workspaces");
-    if (auditStage === "7-audit-post") {
-      const post = readPostWorktreePath(ts);
-      if (post !== null) roots.push(post);
-    } else {
-      const gate = ws instanceof Map ? pyGet(ws.get("gate"), "path") : null;
-      const base = ws instanceof Map ? pyGet(ws.get("base"), "path") : null;
-      if (typeof gate === "string") roots.push(gate);
-      if (typeof base === "string") roots.push(base);
-    }
-    if (roots.some((root) => existsSync(join(root, safe.rel.slice(4))))) resolvedFile = safe.rel.slice(4);
-  }
-  return { text: read.text, error: read.error, resolvedFile, lineBasis: "WORKTREE_FILE" };
+  return { text: read.text, error: read.error, resolvedFile: read.resolvedPath, lineBasis: "WORKTREE_FILE" };
 }
 
 function verifyJevRebuttals(hub: Hub, ts: PyDict, auditStage: AuditStage, verdict: PyValue, output: PyValue, legacyExempt: boolean): JevRebuttalResolution {

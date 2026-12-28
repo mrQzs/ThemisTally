@@ -4,7 +4,7 @@
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PyDict, type PyValue, dumps } from "@themis/base/pyjson";
-import { pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
+import { pyGet, pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { isLinkOrJunction, purePathName, purePathRelativePosix, purePathStr } from "@themis/base/pypath";
 import { cmpCodePoints } from "@themis/base/pyre";
 import { worktreeRoot as dispatcherWorktreeRoot } from "@themis/dispatcher/command-runner";
@@ -40,15 +40,17 @@ function jevReportPlaceholder(hub: Hub, ts: PyDict, stage: JevStage, auditStage:
 }
 
 function summaryTaskLabel(ts: PyDict): string {
-  const task = pyStrValue(pyItem(ts, "task"));
-  if (task.trim()) return task;
-  return pyStrValue(pyItem(ts, "contract_task")).split("-")[0] || "<T>";
+  const task = pyStrValue(pyGet(ts, "task", "")).trim();
+  if (task) return task;
+  const firstSeg = pyStrValue(pyGet(ts, "contract_task", "")).trim().split("-")[0] ?? "";
+  return firstSeg || "<T>";
 }
 
 function auditSummaryRedaction(path: string, expectedJevStage: JevStage, taskLabel: string): string {
   try {
     const text = STRICT_UTF8_DECODER.decode(readFileSync(path));
-    const lines = text.split("\n");
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const lines = text.split(/\r?\n/u);
     const output: string[] = [];
     let inDecision = false;
     for (const line of lines) {
@@ -60,7 +62,7 @@ function auditSummaryRedaction(path: string, expectedJevStage: JevStage, taskLab
       if (!inDecision && !line.includes("report-screen/")) output.push(line);
     }
     if (inDecision) output.push(`（JEV 裸概率数值已对审核端隐藏防锚定，靶向核对项见 inputs/.agent/mailbox/tasks/${taskLabel}-${expectedJevStage}/report.md）`);
-    return output.join("\n");
+    return output.join(eol);
   } catch {
     return "# 审核快照已脱敏\nJEV 裸概率数值已对审核端隐藏防锚定\n";
   }
