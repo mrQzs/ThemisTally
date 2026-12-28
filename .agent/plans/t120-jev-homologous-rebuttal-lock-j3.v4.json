@@ -1,0 +1,235 @@
+{
+  "schema_version": 1,
+  "task_id": "t120-jev-homologous-rebuttal-lock-j3",
+  "plan_version": 4,
+  "title": "J3：JEV 审核快照全路径概率脱敏防锚定、同源模型识别与延迟核对覆写反证锁",
+  "repository": "ThemisTally",
+  "base_sha": "139120a7e9f84c8527612c966c131a3de54d07a2",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/hub/src/audit-forensics.ts",
+      "ts/packages/hub/src/inputs.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "scripts/hub/schemas/audit.json",
+      "scripts/hub/worker.md"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/test/jev-homologous-rebuttal-lock.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t120_*.py"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t120_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`stageInputs` 在审核回合把 JEV 报告及备份、`decisions.jsonl`、`summary.md` / `review-brief.md` 三路裸概率隐藏，当前阶段报告按同源锁输出中立靶向清单且不泄漏数字，协调人回合原档逐字节保留，`INPUTS.json` 记录脱敏后实际 UTF-8 字节数与总数，`skipped` 语义不变",
+      "evidence": [
+        "V02",
+        "G01"
+      ],
+      "intent": "审核端不再被裸概率锚定，且看不到与门控不一致的清单"
+    },
+    {
+      "id": "D02",
+      "text": "`isHomologousAuditBinding` 缺省严格保护，仅完整显式无重叠绑定证明异构，终审同时消费 `exec` 绑定与 `executionRoleProfile`；`activeJevRebuttalIdsForAudit` 为单一事实源，`inputs.ts` / 校验 / 归档共用，off/L1/异构未降级返回空，`required_rebuttal_ids` 有键不回退、缺键按阈值回退",
+      "evidence": [
+        "V01",
+        "V02",
+        "G01"
+      ],
+      "intent": "避免部分配置误判异构导致静默解锁，展示与门控零漂移"
+    },
+    {
+      "id": "D03",
+      "text": "`verifyJevAdvisoryRebuttals` 仅在拟判 `通过` 且待核销列表非空时强制逐项覆盖并点名缺失 `question_id`，`返工` 零额外负担；伪造、缺失、重复、非法路径/链接/缺文件引文被拒收；源码/测试与规范合同原文可解算精确起止行，`afterDelivery` 在通过后归档至 `evidence/jev-rebuttals-*.json` 且同秒不覆盖，返工/空反证不归档",
+      "evidence": [
+        "V02",
+        "V01",
+        "G01"
+      ],
+      "intent": "同源放行必须有可核验的仓库原文反证且留痕可复核"
+    },
+    {
+      "id": "D04",
+      "text": "`audit.json` 仅追加可选 `jev_advisory_rebuttals` 并保持 11 关键字子集与原 `required`；`turn.ts` 与 `adjudicator.ts` 的 `AUDITOR_REVIEW_ARRAY_KEYS` 同步追加且不把 `review_schema_v2` 写入白名单；`constants.ts` 两处 audit 说明、`auditParts` 与 `worker.md` audit 块写清四字段、引文/路径规则、返工不填与禁止手写 v2 标记，且提示不暴露原始概率",
+      "evidence": [
+        "V03",
+        "V02",
+        "G01"
+      ],
+      "intent": "审核端协议与提示同步，旧令牌与协议校验不回归"
+    },
+    {
+      "id": "D05",
+      "text": "所有既有门禁与包内测试不被推翻、不被修改，`ts/mutations` 活跃锚点（T01–T06 与 D06–D09/A07–A11 等）逐字保留，`AUDITOR_REVIEW_ARRAY_KEYS`/`ALLOWED_AUDITOR_REVIEW_KEYS` 与既有 `audit-forensics.ts` 8 导出签名保持兼容",
+      "evidence": [
+        "V03",
+        "V02",
+        "G01"
+      ],
+      "intent": "J3 只新增能力，不破坏既有防线与变异基准"
+    },
+    {
+      "id": "D06",
+      "text": "TypeScript 类型检查通过",
+      "evidence": [
+        "V01"
+      ],
+      "intent": "新增导出、跨文件调用与协议字段类型一致"
+    },
+    {
+      "id": "D07",
+      "text": "Broker 全量测试通过",
+      "evidence": [
+        "V04"
+      ],
+      "intent": "`audit.json` 与 `AUDITOR_REVIEW_ARRAY_KEYS` 协议消费端联动无回归"
+    },
+    {
+      "id": "D08",
+      "text": "所有修改都在允许集合内，未删除、跳过或弱化既有测试",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "范围与测试纪律可审计"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 5,
+    "max_wall_seconds_per_attempt": 3600,
+    "max_wall_seconds_total": 12929,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
