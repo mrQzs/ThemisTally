@@ -8,13 +8,14 @@ import { readText, writeTextAtomic } from "@themis/base/fsutil";
 import { pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import type { PyDict, PyValue } from "@themis/base/pyjson";
 import { firstLinkComponent, purePathName, purePathStr } from "@themis/base/pypath";
-import { pyStrip } from "@themis/base/pyre";
+import { cmpCodePoints, pyStrip } from "@themis/base/pyre";
 import { pyEq } from "@themis/base/pyvalue";
 import { pathArg } from "@themis/dispatcher/evidence";
+import { executionRoleProfile, hubBindings } from "./bindings.ts";
 import { contractPaths } from "./contract.ts";
 import { splitReturnNames } from "./letters.ts";
 import type { Hub } from "./mailbox.ts";
-import { gatePostModeOf } from "./taskstate.ts";
+import { gatePostModeOf, jevModeOf, tierOf } from "./taskstate.ts";
 import {
   assertNoCodeLeak,
   extractNormativeContract,
@@ -884,7 +885,7 @@ export function verifyAuditPreForensics(hub: Hub, ts: PyDict, verdict: PyValue, 
   // 1. 热修补增量一审豁免矩阵与扇出，但返回 A2 核验结果
   const oracleObj = pyGet(ts, "oracle");
   if (oracleObj instanceof Map && pyTruthy(pyGet(oracleObj, "hotfix_diff"))) {
-    return a2Problems;
+    return [...a2Problems, ...verifyJevAdvisoryRebuttals(hub, ts, "4-audit-pre", verdict, output)];
   }
 
   // 2. 历史 Engine.verifyDelivery 直调兼容：携带 report 但无 review_schema_v2 且未显式携带矩阵/扇出/结构化阻塞项键
@@ -894,12 +895,12 @@ export function verifyAuditPreForensics(hub: Hub, ts: PyDict, verdict: PyValue, 
   const hasFanoutKey = isMap && output.has("fanout_review_checks");
   const hasStructuredKey = isMap && output.has("structured_blockers");
   if (isMap && output.has("report") && !isV2 && !hasMatrixKey && !hasFanoutKey && !hasStructuredKey) {
-    return a2Problems;
+    return [...a2Problems, ...verifyJevAdvisoryRebuttals(hub, ts, "4-audit-pre", verdict, output)];
   }
 
   const rawMatrix = isMap ? output.get("stub_penetration_matrix") : undefined;
   if (rawMatrix === null || (rawMatrix !== undefined && !Array.isArray(rawMatrix))) {
-    return [...a2Problems, "stub_penetration_matrix 必须是数组"];
+    return [...a2Problems, "stub_penetration_matrix 必须是数组", ...verifyJevAdvisoryRebuttals(hub, ts, "4-audit-pre", verdict, output)];
   }
   const matrix = Array.isArray(rawMatrix) ? rawMatrix : [];
 
@@ -927,6 +928,7 @@ export function verifyAuditPreForensics(hub: Hub, ts: PyDict, verdict: PyValue, 
   }
 
   problems.push(...verifyFanoutReviewChecks(ts, verdict, fields, output));
+  problems.push(...verifyJevAdvisoryRebuttals(hub, ts, "4-audit-pre", verdict, output));
   return problems;
 }
 
@@ -2219,7 +2221,248 @@ export function verifyAuditPostForensics(hub: Hub, ts: PyDict, suffix: string, v
   return [
     ...verifyStructuredBlockers(hub, ts, suffix, verdict, fields, output),
     ...verifyEquivalenceRulings(hub, ts, suffix, verdict, fields, output),
+    ...verifyJevAdvisoryRebuttals(hub, ts, "7-audit-post", verdict, output),
   ];
+}
+
+type AuditStage = "4-audit-pre" | "7-audit-post";
+type JevStage = "3j-jev" | "6j-jev";
+
+interface JevIdentity {
+  readonly profile: string;
+  readonly account: string;
+  readonly providerModel: string;
+}
+
+function jevIdentity(binding: PyValue | undefined): JevIdentity | null {
+  if (!(binding instanceof Map)) return null;
+  const raw = ["profile", "account", "provider", "model"].map((key) => pyGet(binding, key));
+  if (raw.some((value) => typeof value !== "string" || value.trim() === "")) return null;
+  const fields = raw as string[];
+  return { profile: fields[0]!.trim(), account: fields[1]!.trim(), providerModel: `${fields[2]!.trim()}/${fields[3]!.trim()}` };
+}
+
+/** J3：只有完整且各身份维度均不重叠的岗位绑定才能证明异构独立审核。 */
+export function isHomologousAuditBinding(repo: string, auditStage: "4-audit-pre" | "7-audit-post"): boolean {
+  const bindings = hubBindings(repo);
+  if (!(bindings instanceof Map) || bindings.size === 0) return true;
+  try {
+    return homologousFromBindings(repo, auditStage, bindings);
+  } catch {
+    // 无法取得完整已解析身份时按同源保护，不因配置读取异常静默解锁。
+    return true;
+  }
+}
+
+function homologousFromBindings(repo: string, auditStage: AuditStage, bindings: ReadonlyMap<string, PyDict>): boolean {
+  const audit = jevIdentity(bindings.get("audit"));
+  if (audit === null) return true;
+  const upstreamPosts = auditStage === "4-audit-pre" ? ["contract", "gate"] : ["gate", "exec"];
+  const upstream = upstreamPosts.map((post) => jevIdentity(bindings.get(post)));
+  if (upstream.some((identity) => identity === null)) return true;
+  if (auditStage === "7-audit-post") {
+    const roleProfile = executionRoleProfile(repo);
+    if (typeof roleProfile === "string" && roleProfile.trim() !== "" && roleProfile.trim() === audit.profile) return true;
+  }
+  const overlaps = (other: JevIdentity): boolean => audit.profile === other.profile || audit.account === other.account || audit.providerModel === other.providerModel;
+  if (upstream.some((identity) => overlaps(identity!))) return true;
+  return false;
+}
+
+function jevStageOf(auditStage: AuditStage): JevStage {
+  return auditStage === "4-audit-pre" ? "3j-jev" : "6j-jev";
+}
+
+function jevRecordForAudit(ts: PyDict, auditStage: AuditStage): PyDict | null {
+  const jev = ts.get("jev");
+  if (!(jev instanceof Map)) return null;
+  const rec = jev.get(jevStageOf(auditStage));
+  return rec instanceof Map ? rec : null;
+}
+
+/** J3：快照清单、动态交差与证据归档共用的唯一待核销编号来源。 */
+export function activeJevRebuttalIdsForAudit(hub: Pick<Hub, "repo">, ts: PyDict, auditStage: "4-audit-pre" | "7-audit-post"): string[] {
+  if (jevModeOf(ts) === "off" || tierOf(ts) === "L1") return [];
+  const rec = jevRecordForAudit(ts, auditStage);
+  if (rec === null || pyGet(rec, "status") !== "answered") return [];
+  if (!isHomologousAuditBinding(hub.repo, auditStage) && pyGet(rec, "calibration_downgraded") !== true) return [];
+  if (rec.has("required_rebuttal_ids")) {
+    const raw = rec.get("required_rebuttal_ids");
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : [];
+  }
+  const answers = rec.get("answers");
+  if (!(answers instanceof Map)) return [];
+  const ids: string[] = [];
+  for (const id of [...answers.keys()].filter((key): key is string => typeof key === "string").sort(cmpCodePoints)) {
+    const answer = answers.get(id);
+    if (!(answer instanceof Map)) continue;
+    const noul = pyGet(answer, "noul");
+    const score = pyGet(answer, "score");
+    const confidence = pyGet(answer, "confidence");
+    if (pyGet(answer, "type") === "noul" && typeof noul === "number" && Number.isFinite(noul) && noul >= 0.64) ids.push(id);
+    else if (pyGet(answer, "type") === "score" && typeof score === "number" && Number.isFinite(score) && score >= 1.8
+      && typeof confidence === "number" && Number.isFinite(confidence) && confidence >= 0.50) ids.push(id);
+  }
+  return ids;
+}
+
+interface JevRebuttalResolution {
+  readonly problems: string[];
+  readonly resolved: Map<string, Record<string, PyValue>>;
+}
+
+const JEV_REBUTTAL_FIELDS = ["question_id", "evidence_source", "evidence_quote", "rebuttal_note"] as const;
+
+function resolveJevEvidence(hub: Hub, ts: PyDict, auditStage: AuditStage, source: string, quote: string): {
+  text: string | null; error: string | null; resolvedFile: string; lineBasis: "NORMATIVE_CONTRACT" | "WORKTREE_FILE";
+} {
+  const safe = safeRelPosixPath(source);
+  if ("error" in safe) return { text: null, error: safe.error, resolvedFile: "", lineBasis: "WORKTREE_FILE" };
+  if (safe.rel === "NORMATIVE_CONTRACT" || safe.rel === "CONTRACT_MD" || /^\.agent\/plans\/[^/]+\.md$/u.test(safe.rel)) {
+    const loaded = loadContractForA2(hub, ts);
+    if (loaded.error !== null) return { text: null, error: loaded.error, resolvedFile: "NORMATIVE_CONTRACT", lineBasis: "NORMATIVE_CONTRACT" };
+    return { text: loaded.normativeBody, error: null, resolvedFile: "NORMATIVE_CONTRACT", lineBasis: "NORMATIVE_CONTRACT" };
+  }
+  const read = tryReadTargetFile(hub, ts, auditStage, safe.rel);
+  let resolvedFile = safe.rel;
+  if (read.text === null && safe.rel.startsWith("src/")) {
+    const roots: string[] = [];
+    const ws = pyGet(ts, "workspaces");
+    if (auditStage === "7-audit-post") {
+      const post = readPostWorktreePath(ts);
+      if (post !== null) roots.push(post);
+    } else {
+      const gate = ws instanceof Map ? pyGet(ws.get("gate"), "path") : null;
+      const base = ws instanceof Map ? pyGet(ws.get("base"), "path") : null;
+      if (typeof gate === "string") roots.push(gate);
+      if (typeof base === "string") roots.push(base);
+    }
+    if (roots.some((root) => existsSync(join(root, safe.rel.slice(4))))) resolvedFile = safe.rel.slice(4);
+  }
+  return { text: read.text, error: read.error, resolvedFile, lineBasis: "WORKTREE_FILE" };
+}
+
+function verifyJevRebuttals(hub: Hub, ts: PyDict, auditStage: AuditStage, verdict: PyValue, output: PyValue, legacyExempt: boolean): JevRebuttalResolution {
+  const requiredIds = activeJevRebuttalIdsForAudit(hub, ts, auditStage);
+  const resolved = new Map<string, Record<string, PyValue>>();
+  if (legacyExempt) return { problems: [], resolved };
+  const raw = output instanceof Map ? output.get("jev_advisory_rebuttals") : undefined;
+  const rows = Array.isArray(raw) ? raw : [];
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  if (pyEq(verdict, "通过") && requiredIds.length > 0) {
+    const missing = requiredIds.filter((id) => !seenIdInRows(raw, id));
+    if (missing.length > 0) problems.push(`通过必须逐项提交 jev_advisory_rebuttals 覆盖全部待核销 question_id，缺少：${missing.join("、")}`);
+  }
+  if (raw !== null && raw !== undefined && !Array.isArray(raw)) problems.push("jev_advisory_rebuttals 必须是数组");
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const prefix = `jev_advisory_rebuttals[${index + 1}]`;
+    if (!(row instanceof Map)) {
+      problems.push(`${prefix} 必须是对象`);
+      continue;
+    }
+    for (const key of JEV_REBUTTAL_FIELDS) {
+      if (typeof row.get(key) !== "string") problems.push(`${prefix}.${key} 必须是字符串`);
+    }
+    if ([...row.keys()].some((key) => !JEV_REBUTTAL_FIELDS.includes(key as typeof JEV_REBUTTAL_FIELDS[number]))) {
+      problems.push(`${prefix} 含未允许字段`);
+    }
+    const idRaw = row.get("question_id");
+    const id = typeof idRaw === "string" ? idRaw.trim() : "";
+    const idLen = codePointLen(id);
+    if (typeof idRaw !== "string" || idLen < 2 || idLen > 120 || !/^[A-Za-z0-9_.-]+$/u.test(id)) problems.push(`${prefix}.question_id 必须是 2..120 码点且仅含字母数字下划线点连字符`);
+    if (id) {
+      if (seen.has(id)) problems.push(`jev_advisory_rebuttals 含重复 question_id：${id}`);
+      seen.add(id);
+    }
+    const source = row.get("evidence_source");
+    const sourceText = typeof source === "string" ? source : "";
+    const quote = row.get("evidence_quote");
+    const quoteText = typeof quote === "string" ? quote : "";
+    const note = row.get("rebuttal_note");
+    const noteText = typeof note === "string" ? note : "";
+    if (typeof source !== "string" || codePointLen(sourceText) < 1 || codePointLen(sourceText) > 260) problems.push(`${prefix}.evidence_source 必须是 1..260 码点的字符串`);
+    if (typeof quote !== "string" || codePointLen(quoteText) < 8 || codePointLen(quoteText) > 300) problems.push(`${prefix}.evidence_quote 必须是 8..300 码点的字符串`);
+    if (typeof note !== "string" || codePointLen(noteText) < 10 || codePointLen(noteText) > 240) problems.push(`${prefix}.rebuttal_note 必须是 10..240 码点的字符串`);
+    if (typeof note === "string" && /^[-+]/u.test(noteText.trim())) problems.push(`${prefix}.rebuttal_note 不得以 - 或 + 开头`);
+    if (typeof note === "string") {
+      const leak = assertNoCodeLeak(`${prefix}.rebuttal_note`, noteText, 240, 3);
+      if (leak !== null) problems.push(`${prefix}.rebuttal_note 违反禁代码泄漏约束：${leak}`);
+    }
+    if (typeof source === "string" && typeof quote === "string" && codePointLen(quoteText) >= 8 && codePointLen(quoteText) <= 300) {
+      const evidence = resolveJevEvidence(hub, ts, auditStage, sourceText, quoteText);
+      if (evidence.error !== null || evidence.text === null) problems.push(`${prefix}.evidence_source 读不到（${evidence.error ?? sourceText}）`);
+      else {
+        const span = locateNormalizedSubstring(evidence.text, quoteText, 8);
+        if (!span.matched) problems.push(`${prefix}.evidence_quote 未在 ${sourceText} 的${evidence.lineBasis === "NORMATIVE_CONTRACT" ? "规范合同正文" : "工作树文件"}命中（归一化后至少 8 个非空白字符）`);
+        else resolved.set(String(index), {
+          question_id: id, evidence_source: sourceText, evidence_quote: quoteText, rebuttal_note: noteText,
+          resolved_file: evidence.resolvedFile, resolved_start_line: span.startLine, resolved_end_line: span.endLine, line_basis: evidence.lineBasis,
+        });
+      }
+    }
+  }
+  return { problems, resolved };
+}
+
+function seenIdInRows(raw: PyValue | undefined, id: string): boolean {
+  return Array.isArray(raw) && raw.some((row) => {
+    if (!(row instanceof Map)) return false;
+    const value = row.get("question_id");
+    return typeof value === "string" && value.trim() === id;
+  });
+}
+
+/** J3：拟判通过时强制逐项反证，显式提交的反证始终核验字段与仓库原文。 */
+export function verifyJevAdvisoryRebuttals(hub: Hub, ts: PyDict, auditStage: "4-audit-pre" | "7-audit-post", verdict: PyValue, output: PyValue): string[] {
+  const legacy = !pyTruthy(pyGet(output, "review_schema_v2")) && !(output instanceof Map && output.has("jev_advisory_rebuttals"));
+  return verifyJevRebuttals(hub, ts, auditStage, verdict, output, legacy).problems;
+}
+
+/** J3：通过后归档可反查的原文反证；任何损坏输入都不写半成品。 */
+export function archiveJevAdvisoryRebuttalsEvidence(hub: Hub, ts: PyDict, auditStage: "4-audit-pre" | "7-audit-post", verdict: PyValue, output: PyValue): Promise<string | null> {
+  return Promise.resolve(archiveJevRebuttalsEvidenceSync(hub, ts, auditStage, verdict, output));
+}
+
+function archiveJevRebuttalsEvidenceSync(hub: Hub, ts: PyDict, auditStage: AuditStage, verdict: PyValue, output: PyValue): string | null {
+  if (!pyEq(verdict, "通过") || !(output instanceof Map)) return null;
+  const raw = output.get("jev_advisory_rebuttals");
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const checked = verifyJevRebuttals(hub, ts, auditStage, verdict, output, false);
+  if (checked.problems.length > 0) return null;
+  const taskKey = resolveArchiveTaskKey(ts);
+  if (taskKey === null) return null;
+  const stageTaskId = `${taskKey}-${auditStage}`;
+  const evidenceDir = purePathStr(hub.taskDir(stageTaskId), "evidence");
+  const stamp = utcCompact();
+  let fileName = `jev-rebuttals-${stamp}.json`;
+  let suffix = 1;
+  while (existsSync(purePathStr(evidenceDir, fileName))) {
+    fileName = `jev-rebuttals-${stamp}-${suffix}.json`;
+    suffix += 1;
+  }
+  const contract = pyGet(ts, "contract");
+  const oracle = pyGet(ts, "oracle");
+  const rec = jevRecordForAudit(ts, auditStage);
+  const contractSha = contract instanceof Map ? pyGet(contract, "sha256") : null;
+  const oracleSha = oracle instanceof Map ? pyGet(oracle, "sha") : null;
+  const doc = {
+    schema_version: "themis.jev_advisory_rebuttals.v1", task_id: stageTaskId, stage: auditStage, verdict: "通过",
+    contract_sha256: typeof contractSha === "string" ? contractSha : "", oracle_sha: typeof oracleSha === "string" ? oracleSha : "",
+    jev_stage: jevStageOf(auditStage), homologous: isHomologousAuditBinding(hub.repo, auditStage),
+    calibration_downgraded: pyGet(rec, "calibration_downgraded") === true,
+    required_rebuttal_ids: activeJevRebuttalIdsForAudit(hub, ts, auditStage), created_at: utcNow(),
+    rebuttals: raw.map((_, index) => checked.resolved.get(String(index))),
+  };
+  try {
+    mkdirSync(evidenceDir, { recursive: true });
+    const full = purePathStr(evidenceDir, fileName);
+    writeTextAtomic(full, `${JSON.stringify(doc, null, 2)}${LF}`);
+    return relative(hub.repo, full).replace(/\\/gu, "/");
+  } catch {
+    return null;
+  }
 }
 
 /** PS-11：按数组顺序格式化结构化阻塞项（含精确解算行号），suffix 不改变输出文本。 */

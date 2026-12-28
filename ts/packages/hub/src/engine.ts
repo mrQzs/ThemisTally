@@ -31,7 +31,7 @@ import {
 } from "./constants.ts";
 
 const READ_TOOL_NAMES: readonly string[] = ["fs_read", "fs_list", "fs_search", "read", "grep", "find", "ls"];
-import { archiveStubPenetrationEvidence, formatVerifiedStructuredBlockers, verifyAuditPostForensics, verifyAuditPreForensics } from "./audit-forensics.ts";
+import { archiveJevAdvisoryRebuttalsEvidence, archiveStubPenetrationEvidence, formatVerifiedStructuredBlockers, verifyAuditPostForensics, verifyAuditPreForensics } from "./audit-forensics.ts";
 import { contractPaths, dodCoverageProblems, externalFactProblems, unverifiedFacts } from "./contract.ts";
 import { HubError } from "./errors.ts";
 import { noteCarry, recheckTarget, reworkCarry } from "./exec.ts";
@@ -1548,8 +1548,15 @@ export class Engine implements Landing {
           auditPre.set("stub_matrix_verified_count", BigInt(matrixVal.length));
         }
       }
+      const jevRebuttals = output instanceof Map ? output.get("jev_advisory_rebuttals") : null;
+      if (Array.isArray(jevRebuttals) && jevRebuttals.length > 0) {
+        try { await archiveJevAdvisoryRebuttalsEvidence(this.hub, ts, "4-audit-pre", pyGet(fields, "结论"), output); } catch { /* 已通过交付不因归档失败中断 */ }
+      }
     }
     if (suffix === "7-audit-post") dict(pyItem(ts, "audit_post"), "update").set("verdict", pyGet(fields, "结论")).set("target", pyGet(fields, "退回"));
+    if (suffix === "7-audit-post" && output instanceof Map && Array.isArray(output.get("jev_advisory_rebuttals")) && (output.get("jev_advisory_rebuttals") as PyValue[]).length > 0) {
+      try { await archiveJevAdvisoryRebuttalsEvidence(this.hub, ts, "7-audit-post", pyGet(fields, "结论"), output); } catch { /* 已通过交付不因归档失败中断 */ }
+    }
     if (suffix === "7-audit-post" && postRulingItems.length > 0) {
       const dismissedItems = postRulingItems.filter((item) => pyStrip(pyStrValue(pyGet(item, "ruling", ""))) !== "CONFIRMED_CONTRACT_BUG");
       if (dismissedItems.length > 0) {

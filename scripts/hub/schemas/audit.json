@@ -252,6 +252,20 @@
           }
         }
       }
+    },
+    "jev_advisory_rebuttals": {
+      "type": "array",
+    "description": "审核快照存在《延迟核对靶向清单》且结论通过时必填：逐项覆盖每个 question_id，提交可反查的原文反证；返工不需填写",
+    "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["question_id", "evidence_source", "evidence_quote", "rebuttal_note"],
+      "properties": {
+        "question_id": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": "^[A-Za-z0-9_.-]+$", "description": "对应清单中的待核销 question_id"},
+        "evidence_source": {"type": "string", "minLength": 1, "maxLength": 260, "description": "NORMATIVE_CONTRACT 或工作树相对 POSIX 路径"},
+        "evidence_quote": {"type": "string", "minLength": 8, "maxLength": 300, "description": "证据文件中的精确连续原文子串"},
+        "rebuttal_note": {"type": "string", "minLength": 10, "maxLength": 240, "description": "反证说明，禁以 - 或 + 开头与代码围栏"}
+        }
+      }
     }
-  }
-}
+  }}

@@ -829,6 +829,11 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
       "  - `UPHOLD_EQUIVALENT`：核实并提交变异点 `old` 之外的非自指源码守卫引用（`NON_CONTRACTUAL_LOG_OR_METRIC` 豁免同文件自指锁，但引文仍须真实命中 `proof_file`）；仅原样复读变异自身 `old` 原文将被内核当场拒收。",
       "  - `OVERTURN_NOT_EQUIVALENT`：给出区分原实现与变异体的具体输入反例推翻该分类；存在任一条 `OVERTURN_NOT_EQUIVALENT` 时内核严禁判 `通过`，必须改判 `返工` 退回 `战后门禁` 或 `执行端`（判 `返工` 未显式提交 `equivalence_rulings` 时直接由 A2 `structured_blockers` 的 `EQUIVALENT_MUTANT_FALLACY` 把关）。");
   }
+  parts.push("", "## JEV 延迟核对靶向清单与原文反证（J3）", "",
+    "- 审核快照中的 JEV 裸概率数值已隐藏防锚定；请先独立依据规范合同与工作树源码取证。",
+    `- 若快照存在《延迟核对靶向清单》（inputs/.agent/mailbox/tasks/${pyStrValue(pyItem(ts, "task")) || pyStrValue(pyItem(ts, "contract_task")).split("-")[0] || "<T>"}-${stage === "4-audit-pre" ? "3j-jev" : "6j-jev"}/report.md），仅结论 \`通过\` 时必须在 \`draft/review.json\` 填写 \`jev_advisory_rebuttals\`，逐项覆盖每个 \`question_id\`；判 \`返工\` 不需要填写。显式异构独立审核且未校准降级时无清单。`,
+    "- 每项四字段：`question_id` 对应清单编号；`evidence_source` 用 `NORMATIVE_CONTRACT` 或工作树相对 POSIX 路径；`evidence_quote` 为精确连续原文子串（至少 8 字符）；`rebuttal_note` 为 10..240 码点的反证说明，禁以 `-` 或 `+` 开头与代码围栏。",
+    "- `review_schema_v2` 由内核自动打标，禁止手写。");
   const listed = (key: string, heading: string): void => {
     if (post && pyTruthy(pyGet(gatePost(), key))) parts.push("", heading, "", ...pyIter(pyItem(gatePost(), key)).map((item) => pyPlus("- ", item)));
   };

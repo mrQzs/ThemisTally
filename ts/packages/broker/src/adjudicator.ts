@@ -4160,7 +4160,7 @@ export class BrokerAdjudicator {
       if (ctx.manifest.role === 'executor' && args.candidate_manifest_sha256 === null) {
         return 'executor DELIVERED mail_send requires candidate_manifest_sha256';
       }
-      const AUDITOR_REVIEW_ARRAY_KEYS = ['defect_rulings', 'stub_penetration_matrix', 'fanout_review_checks', 'structured_blockers', 'equivalence_rulings'] as const;
+      const AUDITOR_REVIEW_ARRAY_KEYS = ['defect_rulings', 'stub_penetration_matrix', 'fanout_review_checks', 'structured_blockers', 'equivalence_rulings', 'jev_advisory_rebuttals'] as const;
       const ALLOWED_AUDITOR_REVIEW_KEYS = new Set<string>([
         'conclusion',
         'return_to',

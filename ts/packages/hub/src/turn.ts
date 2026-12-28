@@ -1055,7 +1055,7 @@ export function readDraftDeliverable(v2Role: V2Role, draftDir: string, outboxBod
       out.set("gate_post_schema_v2", true);
     }
   } else if (v2Role === "auditor") {
-    const AUDITOR_REVIEW_ARRAY_KEYS = ["defect_rulings", "stub_penetration_matrix", "fanout_review_checks", "structured_blockers", "equivalence_rulings"] as const;
+    const AUDITOR_REVIEW_ARRAY_KEYS = ["defect_rulings", "stub_penetration_matrix", "fanout_review_checks", "structured_blockers", "equivalence_rulings", "jev_advisory_rebuttals"] as const;
     const ALLOWED_AUDITOR_REVIEW_KEYS = new Set<string>([
       "conclusion",
       "return_to",

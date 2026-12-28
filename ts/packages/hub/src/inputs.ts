@@ -1,7 +1,7 @@
 // 回合的只读输入目录（迁移第 ⑤d 片，kit_hub.py 的 worktree_root、input_sources、_input_files、stage_inputs、remove_inputs）：
 // worktree 根目录下的 <仓库名>-hub-inputs/<键>，每回合复制、回合结束删除。只复制，不用硬链接或联接：工人写进去的东西回不到证据里。
 // INPUTS.json 照 Path.write_text 的缺省换行，Windows 上是 CRLF；SKIPPED.md 写 LF。
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PyDict, type PyValue, dumps } from "@themis/base/pyjson";
 import { pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
@@ -12,6 +12,7 @@ import { configWithBytes } from "@themis/dispatcher/kernel-config";
 import { Repo } from "@themis/dispatcher/repo";
 import { globPaths } from "@themis/dispatcher/instruction";
 import { comparePaths } from "./audit.ts";
+import { activeJevRebuttalIdsForAudit } from "./audit-forensics.ts";
 import { INPUTS_DIR, INPUTS_INDEX, INPUT_FILE_LIMIT, INPUT_PRUNED_DIRS } from "./constants.ts";
 import type { Hub } from "./mailbox.ts";
 
@@ -19,6 +20,60 @@ const LF = String.fromCharCode(10);
 const CRLF = String.fromCharCode(13, 10);
 const READ_ONLY = 0o444;
 const WRITABLE = 0o666;
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+type AuditStage = "4-audit-pre" | "7-audit-post";
+type JevStage = "3j-jev" | "6j-jev";
+
+function jevReportPlaceholder(hub: Hub, ts: PyDict, stage: JevStage, auditStage: AuditStage, historical: boolean): string {
+  if (historical) return `# JEV 历史筛查归档（${stage} · 裸概率已隐藏防锚定）\n\n- 状态：非本审核阶段待核销报告，具体概率数值已对审核端隐藏。\n`;
+  let ids: string[] = [];
+  try { ids = activeJevRebuttalIdsForAudit(hub, ts, auditStage); } catch { /* 损坏状态按无锁项占位，绝不复制原报告 */ }
+  if (ids.length === 0) return `# JEV 辅助筛查（${stage} · 概率数值已隐藏防锚定）\n\n- 状态：已完成筛查，无高置信覆写锁项（具体概率数值已对审核端隐藏，请完全依据规范合同与工作区源码独立取证裁决）。\n`;
+  const items = ids.map((id) => {
+    const focus = id.slice(id.lastIndexOf(".") + 1);
+    return `- \`${id}\`（靶向焦点：核对 ${focus} 是否有真实实现与通过测试证据支撑）`;
+  });
+  return [`# JEV 辅助筛查（${stage} · 延迟核对靶向清单，裸概率已脱敏防锚定）`, "",
+    "- 状态：概率数值已隐藏；请先独立依据规范合同与工作区源码取证，并对下列靶向项逐项提交可核销的原文反证，无具体反例输入的退单会被内核拦截。",
+    "- 靶向核对项：", ...items, ""].join("\n");
+}
+
+function summaryTaskLabel(ts: PyDict): string {
+  const task = pyStrValue(pyItem(ts, "task"));
+  if (task.trim()) return task;
+  return pyStrValue(pyItem(ts, "contract_task")).split("-")[0] || "<T>";
+}
+
+function auditSummaryRedaction(path: string, expectedJevStage: JevStage, taskLabel: string): string {
+  try {
+    const text = STRICT_UTF8_DECODER.decode(readFileSync(path));
+    const lines = text.split("\n");
+    const output: string[] = [];
+    let inDecision = false;
+    for (const line of lines) {
+      if (/^## 决策\s*$/u.test(line)) { inDecision = true; output.push(line); continue; }
+      if (inDecision && /^## /u.test(line)) {
+        output.push(`（JEV 裸概率数值已对审核端隐藏防锚定，靶向核对项见 inputs/.agent/mailbox/tasks/${taskLabel}-${expectedJevStage}/report.md）`);
+        inDecision = false;
+      }
+      if (!inDecision && !line.includes("report-screen/")) output.push(line);
+    }
+    if (inDecision) output.push(`（JEV 裸概率数值已对审核端隐藏防锚定，靶向核对项见 inputs/.agent/mailbox/tasks/${taskLabel}-${expectedJevStage}/report.md）`);
+    return output.join("\n");
+  } catch {
+    return "# 审核快照已脱敏\nJEV 裸概率数值已对审核端隐藏防锚定\n";
+  }
+}
+
+function auditRedactedText(hub: Hub, ts: PyDict, path: string, rel: string, auditStage: AuditStage): string | null {
+  const expectedJevStage: JevStage = auditStage === "4-audit-pre" ? "3j-jev" : "6j-jev";
+  const jev = /(?:^|\/)tasks\/[^/]+-(3j-jev|6j-jev)\/(report[^/]*\.md)$/u.exec(rel);
+  if (jev !== null) return jevReportPlaceholder(hub, ts, jev[1] as JevStage, auditStage, jev[1] !== expectedJevStage || jev[2] !== "report.md");
+  if (/(?:^|\/)runs\/[^/]+\/attempt-[^/]+\/decisions\.jsonl$/u.test(rel)) return '{"status":"redacted_for_audit","note":"numeric JEV probabilities hidden during audit turn to prevent anchoring"}\n';
+  if (/(?:^|\/)runs\/[^/]+\/attempt-[^/]+\/(?:summary|review-brief)\.md$/u.test(rel)) return auditSummaryRedaction(path, expectedJevStage, summaryTaskLabel(ts));
+  return null;
+}
 
 /** 调度器的 worktree 根目录（配置或 PI_DISPATCH_WORKTREE_ROOT，缺省是系统临时目录下的 pi-worktrees），没有就建。 */
 export function worktreeRoot(repo: string): string {
@@ -79,12 +134,15 @@ export function stageInputs(hub: Hub, ts: PyDict, key: string, options: { readon
   const limit = options.limit ?? INPUT_FILE_LIMIT;
   const parent = join(options.root ?? worktreeRoot(hub.repo), INPUTS_DIR.replace("%s", purePathName(hub.repo)));
   // 第 89 轮：runner 被系统收掉、没走到 finally 时输入目录会留下；开新回合时清掉这个主任务留下的旧目录
-  for (const stale of isDir(parent) ? globPaths(parent, [`${pyStrValue(pyItem(ts, "task"))}-*`]) : []) removeInputs(stale);
+  const taskLabel = pyStrValue(pyItem(ts, "task"));
   const target = join(parent, key);
+  for (const stale of isDir(parent) ? globPaths(parent, [`${taskLabel}-*`]) : []) removeInputs(stale);
   removeInputs(target);
   mkdirSync(target, { recursive: true });
   const files: PyDict[] = [];
   const skipped: PyDict[] = [];
+  const auditMatch = /(?:^|-)(4-audit-pre|7-audit-post)(?:-|$)/u.exec(key);
+  const auditStage = auditMatch?.[1] as AuditStage | undefined;
   for (const source of inputSources(hub, ts)) {
     for (const path of inputFiles(source)) {
       const rel = purePathRelativePosix(path, hub.repo) as string;
@@ -95,9 +153,17 @@ export function stageInputs(hub: Hub, ts: PyDict, key: string, options: { readon
       }
       const dest = join(target, ...rel.split("/"));
       mkdirSync(join(dest, ".."), { recursive: true });
-      copyFileSync(path, dest);
+      let writtenBytes = size;
+      if (auditStage !== undefined) {
+        let redactedText: string | null = null;
+        try { redactedText = auditRedactedText(hub, ts, path, rel, auditStage); } catch { redactedText = "# 审核快照已脱敏\nJEV 裸概率数值已对审核端隐藏防锚定\n"; }
+        if (redactedText !== null) {
+          writeFileSync(dest, redactedText, "utf8");
+          writtenBytes = Buffer.byteLength(redactedText, "utf8");
+        } else copyFileSync(path, dest);
+      } else copyFileSync(path, dest);
       chmodSync(dest, READ_ONLY);
-      files.push(new Map<string, PyValue>([["path", rel], ["bytes", BigInt(size)]]));
+      files.push(new Map<string, PyValue>([["path", rel], ["bytes", BigInt(writtenBytes)]]));
     }
   }
   const index = new Map<string, PyValue>([["files", files], ["skipped", skipped]]);
