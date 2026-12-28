@@ -289,6 +289,9 @@ function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?:
   if (suffix === "2-contract" || suffix === "3-gate-pre") {
     if (returnedBy(auditPre) || (suffix === "2-contract" && returnedBy(auditPost))) return null;
     if (suffix === "2-contract" && pyTruthy(pyGet(execution, "conflicts"))) return null;
+    if (suffix === "2-contract" && jevGatingBlock(ts, "3j-jev") !== null) {
+      return tierOf(ts) === "L1" ? `L1 轻量模式跳过阶段 3j-jev（流程：${L1_STAGE_ORDER.join(" → ")}）` : null;
+    }
     return `没有一审或终审退回 ${suffix} 的记录，也没有内核核验失败，站主也没有指定返工`;
   }
   if (suffix === "6-gate-post") return returnedBy(auditPost) ? null : "没有终审退回战后门禁的记录，也没有内核核验失败";
@@ -302,6 +305,9 @@ function guardRework(ts: PyDict, suffix: string, options?: { gateClaimDecision?:
     if (pyTruthy(pyGet(execution, "run_dir")) && !pyTruthy(pyGet(execution, "check_ok"))) return null;
     if (pyTruthy(pyGet(gatePost, "ran")) && !pyTruthy(pyGet(gatePost, "ok"))) return null;
     if (returnedBy(auditPost)) return null;
+    if (jevGatingBlock(ts, "6j-jev") !== null) {
+      return tierOf(ts) === "L1" ? `L1 轻量模式跳过阶段 6j-jev（流程：${L1_STAGE_ORDER.join(" → ")}）` : null;
+    }
     return "没有执行之后的失败记录，也没有终审退回执行端";
   }
   return `阶段 ${suffix} 没有核验失败的记录`;

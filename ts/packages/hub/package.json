@@ -46,7 +46,8 @@
     "./navigation": "./src/navigation.ts",
     "./fanout": "./src/fanout.ts",
     "./check-guards": "./src/check-guards.ts",
-    "./audit-forensics": "./src/audit-forensics.ts"
+    "./audit-forensics": "./src/audit-forensics.ts",
+    "./jev-two-pass": "./src/jev-two-pass.ts"
   },
   "dependencies": {
     "@themis/base": "workspace:*",
