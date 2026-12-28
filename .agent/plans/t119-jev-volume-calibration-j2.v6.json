@@ -1,0 +1,261 @@
+{
+  "schema_version": 1,
+  "task_id": "t119-jev-volume-calibration-j2",
+  "plan_version": 6,
+  "title": "J2：JEV 按文件公平配额防腰斩 Diff 打包器、三档任务体量自适应校准与大任务微切片印证消假阳",
+  "repository": "ThemisTally",
+  "base_sha": "363a03861d9e09c80306d10be75f1ae7b673ec55",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/hub/src/jev-two-pass.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "tests/test_gate_t118_baseline.py"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/test/jev-volume-calibration.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t119_*.py",
+      "tests/test_gate_t112_baseline.py",
+      "ts/packages/hub/test/hub-it06.test.ts",
+      "ts/packages/hub/test/jev-two-pass-probing.test.ts",
+      "ts/packages/hub/package.json",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/mutations/**",
+      "plugins/decisions/**",
+      "ts/packages/hub/src/inputs.ts",
+      "ts/packages/hub/src/audit.ts",
+      "ts/packages/hub/src/audit-forensics.ts",
+      "ts/packages/hub/src/turn.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "scripts/hub/worker.md"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t119_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t112_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t118_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`buildBalancedDiffExcerpt` 按文件公平配额打包并在默认 5600 码点下硬保证 `[...fullExcerpt].length <= 5600`，6 文件 600 行补丁的 6 个文件头与 Hunk 头一个不丢，经真实 `redactState` 后不被中段腰斩",
+      "evidence": [
+        "V04",
+        "G01"
+      ],
+      "intent": "让 Pass 1 在 `redactState` 的安全上限内看到完整多文件改动，杜绝后续文件被截丢导致的假阳性"
+    },
+    {
+      "id": "D02",
+      "text": "6j 状态用 `fullExcerpt` 作 `diff_summary`，`perFileDiffs.size > 0` 时附 `diff_by_file`，`packJevStateWithinCap` 超限时优先整体删除 `diff_by_file` 并保留主摘要 `diff_summary`，总序列化始终 `<= 19200`，探针切片不继承全量 `diff_by_file`",
+      "evidence": [
+        "V02",
+        "V04",
+        "G01"
+      ],
+      "intent": "在状态总预算内兼顾逐文件明细与主摘要，且不破坏微切片的物理隔离"
+    },
+    {
+      "id": "D03",
+      "text": "`computeJevVolumeProfile` 只用客观输入（去重有效 scope 路径数 / `scope.json.files` 长度回退 `perFileDiffs.size`、真实改动行数、DoD 数、规范合同码点数、题库阈值）把任务分为 `SMALL / MEDIUM / LARGE`，阈值与探针水位精确为 0.32/0.64/0.50、0.35/0.70/0.52、0.35/0.76/0.50，空合同与 6j 空补丁落入 `MEDIUM`",
+      "evidence": [
+        "V04",
+        "G01"
+      ],
+      "intent": "随任务体量自适应校准，同时让历史夹具零波动"
+    },
+    {
+      "id": "D04",
+      "text": "`evaluateCalibratedGating` 统一计算 action 拦截：`SMALL` 拦截 0.66、`MEDIUM` 不拦截 0.66、`LARGE` 在 `PROBED` 且同题 `>= 2` 条成功微切片且全部 `< 0.55` 时降级为 advisory；任一切片 `>= 0.55`、单切片本地归因、非 `PROBED`、超时或 `score` 题都不降级",
+      "evidence": [
+        "V04",
+        "G01"
+      ],
+      "intent": "只对已有双切片低分印证的大任务高 `noul` 报警消假阳，不放走真实缺陷"
+    },
+    {
+      "id": "D05",
+      "text": "`required_rebuttal_ids` 按题筛 `sliceProb >= 0.62` 前 3 条、降级题取最高分微切片、未跑 `>= 2` 切片且 `p1 >= 0.64` 时取 `<q>.<slice_id>` 或 `<q>`、`score >= 1.8 && confidence >= 0.50` 取题名；`record` 在原 13 键后追加 4 键且 `volume_profile` 10 键顺序固定，report 热力章节输出体量摘要行",
+      "evidence": [
+        "V02",
+        "V04",
+        "G01"
+      ],
+      "intent": "为下游 J3 提供精确、确定性、可审计的双高覆写清单与画像记录"
+    },
+    {
+      "id": "D06",
+      "text": "既有测试与基线零回归：`tests/test_gate_t112_baseline.py`、按合同 gate_compat 精确演进后的 `tests/test_gate_t118_baseline.py`、`bun run typecheck`、`packages/hub/test`（含 `hub-it06`、`jev-two-pass-probing` 与新增测试）、`schemas`/`source-hygiene`/`mutation-specs` 全部通过，`ts/mutations/*.ts.json` 锚点零失配",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "G01"
+      ],
+      "intent": "保证 J2 不破坏 J1、既有门禁、锁定题库与既有回归网"
+    },
+    {
+      "id": "D07",
+      "text": "所有修改都在允许集合内，未触碰任何 forbidden_paths",
+      "evidence": [
+        "scope"
+      ],
+      "intent": "把变更限制在 2 个源码文件、1 个新测试与既有门禁的唯一断言行"
+    },
+    {
+      "id": "D08",
+      "text": "没有删除、跳过或弱化既有测试，既有测试只按合同 gate_compat 精确演进 `record.keys()` 一行，新增测试为真实断言",
+      "evidence": [
+        "review"
+      ],
+      "intent": "防止以放宽断言换取检查变绿"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 6,
+    "max_wall_seconds_per_attempt": 2400,
+    "max_wall_seconds_total": 11881,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
