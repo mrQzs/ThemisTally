@@ -551,7 +551,7 @@ try {
   } };
   await runJev(hub, ts, "6j-jev", jevDeps, { nowMs: () => 1000 });
   const record = ts.get("jev").get("6j-jev");
-  assert.deepEqual([...record.keys()], ["status", "reason", "answers", "battery", "battery_version", "at", "mode", "action_flags", "gated_blocked", "localization_status", "heatmaps", "hotspots", "action_criteria"]);
+  assert.deepEqual([...record.keys()], ["status", "reason", "answers", "battery", "battery_version", "at", "mode", "action_flags", "gated_blocked", "localization_status", "heatmaps", "hotspots", "action_criteria", "volume_profile", "calibration_downgraded", "calibration_downgraded_dims", "required_rebuttal_ids"]);
   assert.equal(record.get("gated_blocked"), true);
   assert.equal(record.get("localization_status"), "PROBED");
   assert.equal(record.get("heatmaps").get("claims_unsupported").length, 3);

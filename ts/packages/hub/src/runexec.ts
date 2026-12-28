@@ -48,7 +48,7 @@ import { gatePattern, jevModeOf, relativeTo, tierOf } from "./taskstate.ts";
 import { prepareContractForJev } from "./navigation.ts";
 import { gateClaimFingerprint } from "./triage.ts";
 import { verifyFreshCheckTestCounts } from "./check-guards.ts";
-import { extractContractMiddleExcerpt, formatJevGatingReworkBlockers, packJevStateWithinCap, runCoarseToFineProbing, type JevProbeOptions } from "./jev-two-pass.ts";
+import { buildBalancedDiffExcerpt, computeJevVolumeProfile, evaluateCalibratedGating, extractContractMiddleExcerpt, formatJevGatingReworkBlockers, packJevStateWithinCap, runCoarseToFineProbing, type JevProbeOptions } from "./jev-two-pass.ts";
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -1420,9 +1420,11 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
   let contract: PyValue = new Map();
   let goal = "";
   let contractMd = "";
+  let contractMdRaw = "";
   try {
     const [mdPath, jsonPath] = contractPaths(hub, ts);
     const mdText = readText(mdPath);
+    contractMdRaw = mdText;
     goal = codePoints(pyStrip(mdSection(mdText, "Goal") ?? "")).slice(0, JEV_CONTEXT_CHARS).join("");
     contractMd = prepareContractForJev(mdText, JEV_CONTEXT_CHARS);
     contract = loads(readText(jsonPath));
@@ -1433,6 +1435,9 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
   let state: PyDict;
   let rawPatchText = "";
   let executorReportJson: PyValue = new Map();
+  let scopeFileCount = 0;
+  let patchFileCount = 0;
+  let changedLines = 0;
   if (suffix === "3j-jev") {
     battery = loadContractScreen();
     const planReport = codePoints(readText(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-1-plan`), "report.md"))).slice(0, JEV_CONTEXT_CHARS).join("");
@@ -1445,11 +1450,18 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     const rawExecReport = loads(readText(purePathStr(runDir, "executor-report.json")) || "{}");
     const report: PyDict = rawExecReport instanceof Map ? rawExecReport : new Map();
     executorReportJson = report;
-    const scope = loads(readText(purePathStr(runDir, "scope.json")) || "{}");
-    const observed = loads(readText(purePathStr(runDir, "observations.json")) || "{}");
+    const rawScope = loads(readText(purePathStr(runDir, "scope.json")) || "{}");
+    const scope: PyDict = rawScope instanceof Map ? rawScope : new Map();
+    const scopeFiles = pyGet(scope, "files");
+    scopeFileCount = Array.isArray(scopeFiles) ? scopeFiles.length : 0;
+    const rawObserved = loads(readText(purePathStr(runDir, "observations.json")) || "{}");
+    const observed: PyDict = rawObserved instanceof Map ? rawObserved : new Map();
     const execSummaryMd = codePoints(pyStrip(readText(purePathStr(runDir, "summary.md")))).slice(0, 5600).join("");
     rawPatchText = readText(purePathStr(runDir, "candidate.patch"));
-    const diffExcerpt = codePoints(pyStrip(rawPatchText)).slice(0, 5600).join("");
+    const bundle = buildBalancedDiffExcerpt(rawPatchText);
+    patchFileCount = bundle.perFileDiffs.size;
+    changedLines = bundle.changedLines;
+    const diffExcerpt = bundle.fullExcerpt;
     // 客观指纹与执行端的自述放在一起；目标取合同的 Goal 一节（第 12 轮）
     state = new Map<string, PyValue>([
       ["contract_goal", goal ? goal : pyGet(contract, "title")], ["contract_scope", pyGet(contract, "scope")], ["definition_of_done", pyGet(contract, "definition_of_done")],
@@ -1464,6 +1476,7 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
         ["review_hints", pyGet(observed, "review_hints")], ["whitebox_exit", pyGet(pyItem(ts, "gate_post"), "whitebox_exit")],
         ["mutation_counts", pyGet(pyItem(ts, "gate_post"), "mutation_counts")]])],
     ]);
+    if (bundle.perFileDiffs.size > 0) state.set("diff_by_file", new Map(bundle.perFileDiffs));
   }
   const excerpt = extractContractMiddleExcerpt(contractMd);
   if (excerpt !== null) state.set("contract_middle_excerpt", excerpt);
@@ -1478,6 +1491,11 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
   const startedMs = nowMsFn();
   const ledgerPath = purePathStr(hub.root, "ledger", "decisions.jsonl");
   const context = new Map<string, PyValue>([["task", pyItem(ts, "task")], ["stage", suffix]]);
+  const thresholds = or(pyGet(battery, "thresholds"), new Map());
+  const profile = computeJevVolumeProfile({
+    suffix: suffix === "3j-jev" ? "3j-jev" : "6j-jev", mdText: contractMdRaw, contract, scopeFileCount,
+    patchFileCount, changedLines, thresholds,
+  });
   const result = await deps.ask(settings, ledgerPath, battery, packJevStateWithinCap(state), context);
   const probeResult = await runCoarseToFineProbing({
     suffix: suffix === "3j-jev" ? "3j-jev" : "6j-jev",
@@ -1491,24 +1509,40 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     context,
     ask: deps.ask,
     deadlineMs: startedMs + 20000,
-    probeWatermark: probeOptions?.probeWatermark,
-    effectiveReview: probeOptions?.effectiveReview,
+    probeWatermark: probeOptions?.probeWatermark ?? profile.probeWatermark,
+    effectiveReview: probeOptions?.effectiveReview ?? profile.effectiveReview,
     nowMs: probeOptions?.nowMs,
   });
   const lines: string[] = [];
   const flaggedAction: string[] = [];
   const actionCriteriaMap = new Map<string, string>();
   const questions = or(pyGet(battery, "questions"), new Map());
-  const thresholds = or(pyGet(battery, "thresholds"), new Map());
   const answers = or(pyGet(result, "answers"), new Map()) as PyDict;
   const probeHotspots = pyGet(probeResult, "hotspots");
+  const localizationStatus = pyStrValue(pyGet(probeResult, "localization_status", "NOT_ANSWERED"));
+  const rawHeatmaps = pyGet(probeResult, "heatmaps");
+  const probeHeatmaps: PyDict = rawHeatmaps instanceof Map ? rawHeatmaps : new Map();
+  const effectiveThresholds = new Map<string, PyValue>();
+  if (thresholds instanceof Map) {
+    for (const [key, value] of thresholds) if (typeof key === "string") effectiveThresholds.set(key, value);
+  } else if (thresholds !== null && typeof thresholds === "object" && !Array.isArray(thresholds)) {
+    for (const [key, value] of Object.entries(thresholds as Record<string, PyValue>)) effectiveThresholds.set(key, value);
+  }
+  effectiveThresholds.set("review", profile.effectiveReview);
+  effectiveThresholds.set("action", profile.effectiveAction);
+  const severityAction = thresholds instanceof Map
+    ? pyGet(thresholds, "severity_action")
+    : (thresholds !== null && typeof thresholds === "object" && !Array.isArray(thresholds) ? (thresholds as Record<string, unknown>).severity_action : undefined);
+  if (typeof severityAction === "number" && Number.isFinite(severityAction)) effectiveThresholds.set("severity_action", severityAction);
+  const decision = evaluateCalibratedGating({ profile, answers, heatmaps: probeHeatmaps, localizationStatus, thresholds: effectiveThresholds });
+  const flaggedQuestions = new Set(decision.flaggedActionQuestions);
   for (const name of ([...answers.keys()] as string[]).sort(cmpCodePoints)) {
     const answer = answers.get(name) as PyValue;
     const [text, confidence] = answerValue(answer);
     const question = or(pyGet(questions, name), new Map());
     const label = pyGet(or(pyGet(battery, "labels"), new Map()), name, name);
-    const flag = jevFlag(answer, question, thresholds);
-    if (isJevActionFlag(answer, thresholds)) {
+    const flag = jevFlag(answer, question, effectiveThresholds);
+    if (isJevActionFlag(answer, effectiveThresholds) && flaggedQuestions.has(name)) {
       let flagged = `${pyStrValue(label)}（${name}）`;
       if (Array.isArray(probeHotspots)) {
         for (const hs of probeHotspots) {
@@ -1535,16 +1569,22 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     lines.push(`${pyStrValue(label)}：${text}（置信 ${pyFixed(confidence, 2)}）${flag}`);
   }
   const gatedBlocked = jevMode === "gating" && pyItem(result, "status") === "answered" && flaggedAction.length > 0;
-  const localizationStatus = pyStrValue(pyGet(probeResult, "localization_status", "NOT_ANSWERED"));
-  const rawHeatmaps = pyGet(probeResult, "heatmaps");
-  const probeHeatmaps: PyDict = rawHeatmaps instanceof Map ? rawHeatmaps : new Map();
   const rawHotspots = pyGet(probeResult, "hotspots");
   const probeHotspotsArr: PyValue[] = Array.isArray(rawHotspots) ? rawHotspots : [];
   const record = new Map<string, PyValue>([["status", pyItem(result, "status")], ["reason", pyGet(result, "reason")], ["answers", pyGet(result, "answers")],
     ["battery", pyItem(battery, "id")], ["battery_version", pyItem(battery, "version")], ["at", utcNow()],
     ["mode", jevMode], ["action_flags", flaggedAction], ["gated_blocked", gatedBlocked],
     ["localization_status", localizationStatus], ["heatmaps", probeHeatmaps], ["hotspots", probeHotspotsArr],
-    ["action_criteria", actionCriteriaMap]]);
+    ["action_criteria", actionCriteriaMap],
+    ["volume_profile", new Map<string, PyValue>([
+      ["tier", profile.tier], ["fileCount", BigInt(profile.fileCount)], ["changedLines", BigInt(profile.changedLines)],
+      ["dodCount", BigInt(profile.dodCount)], ["normativeChars", BigInt(profile.normativeChars)],
+      ["baseReview", profile.baseReview], ["baseAction", profile.baseAction], ["probeWatermark", profile.probeWatermark],
+      ["effectiveReview", profile.effectiveReview], ["effectiveAction", profile.effectiveAction],
+    ])],
+    ["calibration_downgraded", decision.calibrationDowngraded],
+    ["calibration_downgraded_dims", decision.calibrationDowngradedDims],
+    ["required_rebuttal_ids", decision.requiredRebuttalIds]]);
   dict(pyItem(ts, "jev")).set(suffix, record);
   const heatmapLines: string[] = [];
   if (probeHeatmaps.size > 0) {
@@ -1579,6 +1619,7 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     hotspotLines.push(`- hotspot: ${q} → ${sid}=${pyFixed(prob, 2)}（label: ${typeof lbl === "string" ? lbl : ""}；confidence: ${pyFixed(confVal, 2)}；rebuttal_id: ${rebVal}）`);
   }
   const heatmapSection = `${LF}## 二阶分片热力清单（Coarse-to-Fine Heatmap）${LF}${LF}`
+    + `- 体量校准档位：${profile.tier}（files=${profile.fileCount}, lines=${profile.changedLines}, dod=${profile.dodCount} -> review=${pyFixed(profile.effectiveReview, 2)}, action=${pyFixed(profile.effectiveAction, 2)}, watermark=${pyFixed(profile.probeWatermark, 2)}）${LF}`
     + `- localization_status: ${localizationStatus}${LF}`
     + (heatmapLines.length > 0 ? `${heatmapLines.join(LF)}${LF}` : `- （无微切片热力）${LF}`)
     + (hotspotLines.length > 0 ? `${hotspotLines.join(LF)}${LF}` : "");

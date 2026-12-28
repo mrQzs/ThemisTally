@@ -1,10 +1,11 @@
 // JEV 两阶探针（Coarse-to-Fine）：Pass 1 出站预算、物理隔离微切片并发探测、零自由文本热力定位。
-// 不导入 runexec.ts（避免循环依赖）；仅导出 ## Public surface 冻结的 PS-1..PS-8 符号。
+// 不导入 runexec.ts（避免循环依赖）；仅导出 ## Public surface 冻结的符号。
 import { redactState } from "@themis/base/secrets";
 import { pyFixed, pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyKey, type PyValue, dumps } from "@themis/base/pyjson";
 import { cmpCodePoints, codePoints, pyLen, pyStrip } from "@themis/base/pyre";
 import type { Settings } from "@themis/config/decisions";
+import { extractNormativeContract } from "./normative.ts";
 
 const LF = String.fromCharCode(10);
 
@@ -140,6 +141,319 @@ export function splitPatchByFile(patchText: string): Map<string, string> {
   return result;
 }
 
+/** PS-2：两轮注水的公平码点预算与单块公平截断；每文件明细硬上限 5600。 */
+export interface BalancedDiffBundle {
+  readonly fullExcerpt: string;
+  readonly perFileDiffs: Map<string, string>;
+  readonly changedLines: number;
+  readonly fileLineCounts: Map<string, number>;
+}
+
+const FILE_DIFF_MARKER = "\n... [file diff truncated fairly] ...\n";
+
+function truncatePoints(text: string, budget: number): string {
+  return codePoints(text).slice(0, Math.max(0, budget)).join("");
+}
+
+function countChangedLines(block: string): number {
+  let count = 0;
+  for (const rawLine of splitRawLines(block)) {
+    const line = stripEol(rawLine);
+    if (line.startsWith("+") && !line.startsWith("+++ ") && line !== "+++") count++;
+    else if (line.startsWith("-") && !line.startsWith("--- ") && line !== "---") count++;
+  }
+  return count;
+}
+
+/** 文件头优先；之后所有 Hunk 头优先，再按 Hunk 轮转抽取改动行，并追加公平截断标记。 */
+function truncateDiffBlockFairly(block: string, budget: number): string {
+  const origB = Math.max(0, Math.floor(budget));
+  if (origB === 0) return "";
+  if (codePoints(block).length <= origB) return block;
+  const markerPts = codePoints(FILE_DIFF_MARKER);
+  const markerLen = markerPts.length;
+  const rawLines = splitRawLines(block);
+  const firstHunk = rawLines.findIndex((line) => stripEol(line).startsWith("@@"));
+  const header = firstHunk < 0 ? rawLines.join("") : rawLines.slice(0, firstHunk).join("");
+  const headerLen = codePoints(header).length;
+  if (headerLen >= origB) return truncatePoints(header, origB);
+  if (firstHunk < 0) {
+    return header + markerPts.slice(0, origB - headerLen).join("");
+  }
+  const hunks: string[][] = [];
+  for (let i = firstHunk; i < rawLines.length;) {
+    const start = i++;
+    while (i < rawLines.length && !stripEol(rawLines[i] as string).startsWith("@@")) i++;
+    hunks.push(rawLines.slice(start, i));
+  }
+  let out = header;
+  let used = headerLen;
+  const firstHunkHeaderLen = hunks.length > 0 ? codePoints(hunks[0]![0] as string).length : 0;
+  const reserveForMarker = origB - headerLen >= firstHunkHeaderLen + markerLen
+    ? markerLen
+    : Math.max(0, Math.min(markerLen, origB - headerLen - firstHunkHeaderLen));
+  const contentCap = origB - reserveForMarker;
+  // 先保留全部能完整放下的头；一个放不下就停止继续加头。
+  for (const hunk of hunks) {
+    const line = hunk[0] as string;
+    const lineLen = codePoints(line).length;
+    if (used + lineLen > contentCap) break;
+    out += line;
+    used += lineLen;
+  }
+  const candidates = hunks.map((hunk) => hunk.slice(1).filter((line) => {
+    const s = stripEol(line);
+    return s.startsWith("+") || s.startsWith("-");
+  }));
+  const offsets = candidates.map(() => 0);
+  while (used < contentCap) {
+    let progressed = false;
+    for (let h = 0; h < candidates.length && used < contentCap; h++) {
+      const list = candidates[h] as string[];
+      const offset = offsets[h] as number;
+      if (offset >= list.length) continue;
+      const line = list[offset] as string;
+      offsets[h] = offset + 1;
+      progressed = true;
+      const lineLen = codePoints(line).length;
+      if (used + lineLen <= contentCap) {
+        out += line;
+        used += lineLen;
+      } else {
+        if (used + 1 <= contentCap) {
+          out += truncatePoints(line, contentCap - used - 1) + "\n";
+          used = contentCap;
+        }
+        break;
+      }
+    }
+    if (!progressed || used >= contentCap) break;
+  }
+  const remainForMarker = origB - used;
+  return remainForMarker > 0 ? out + markerPts.slice(0, remainForMarker).join("") : out;
+}
+
+/** PS-1：按原始行切块并合并同名路径；两轮注水、公平截断与最终硬封顶。 */
+export function buildBalancedDiffExcerpt(patchText: string, maxChars: number = 5600): BalancedDiffBundle {
+  const max = Math.max(0, Math.floor(Number.isFinite(maxChars) ? maxChars : 5600));
+  const empty = (): BalancedDiffBundle => ({ fullExcerpt: "", perFileDiffs: new Map(), changedLines: 0, fileLineCounts: new Map() });
+  if (!patchText || !pyStrip(patchText)) return empty();
+  const rawLines = splitRawLines(patchText);
+  const hasGitHeader = rawLines.some((line) => stripEol(line).startsWith("diff --git "));
+  const blocks = new Map<string, string>();
+  if (!hasGitHeader) {
+    const fallback = rawLines.some((line) => {
+      const s = stripEol(line);
+      return s.startsWith("@@") || s.startsWith("--- ") || s.startsWith("+++ ") || s === "---" || s === "+++";
+    });
+    if (!fallback) return empty();
+    blocks.set("(patch)", patchText);
+  } else {
+    const headerRe = /^diff --git a\/(.+) b\/(.+)$/;
+    let path = "(patch)";
+    let current: string[] = [];
+    const flush = () => {
+      if (current.length === 0) return;
+      const block = current.join("");
+      const prev = blocks.get(path);
+      blocks.set(path, prev === undefined ? block : prev + block);
+    };
+    for (const rawLine of rawLines) {
+      const line = stripEol(rawLine);
+      if (line.startsWith("diff --git ")) {
+        flush();
+        current = [];
+        const match = headerRe.exec(line);
+        path = match && typeof match[2] === "string" ? match[2] : "(patch)";
+      }
+      current.push(rawLine);
+    }
+    flush();
+  }
+  const perFileDiffs = new Map<string, string>();
+  const fileLineCounts = new Map<string, number>();
+  let changedLines = 0;
+  for (const [path, block] of blocks) {
+    const count = countChangedLines(block);
+    changedLines += count;
+    fileLineCounts.set(path, count);
+    perFileDiffs.set(path, codePoints(block).length <= 5600 ? block : truncateDiffBlockFairly(block, 5600));
+  }
+  if (max === 0 || blocks.size === 0) return { fullExcerpt: "", perFileDiffs, changedLines, fileLineCounts };
+  const N = blocks.size;
+  let baseShare = Math.max(180, Math.floor(max / N));
+  if (N * 180 > max) baseShare = Math.floor(max / N);
+  let surplus = 0;
+  let sumExcess = 0;
+  const lengths = new Map<string, number>();
+  for (const [path, block] of blocks) {
+    const len = codePoints(block).length;
+    lengths.set(path, len);
+    if (len <= baseShare) surplus += baseShare - len;
+    else sumExcess += len - baseShare;
+  }
+  const pieces: string[] = [];
+  for (const [path, block] of blocks) {
+    const len = lengths.get(path) as number;
+    if (len <= baseShare) pieces.push(block);
+    else {
+      const budget = baseShare + (sumExcess === 0 ? 0 : Math.floor(surplus * (len - baseShare) / sumExcess));
+      pieces.push(truncateDiffBlockFairly(block, budget));
+    }
+  }
+  return { fullExcerpt: truncatePoints(pieces.join(""), max), perFileDiffs, changedLines, fileLineCounts };
+}
+
+/** PS-3 */
+export type JevVolumeTier = "SMALL" | "MEDIUM" | "LARGE";
+
+/** PS-4 */
+export interface JevVolumeProfile {
+  readonly tier: JevVolumeTier;
+  readonly fileCount: number;
+  readonly changedLines: number;
+  readonly dodCount: number;
+  readonly normativeChars: number;
+  readonly baseReview: number;
+  readonly baseAction: number;
+  readonly probeWatermark: number;
+  readonly effectiveReview: number;
+  readonly effectiveAction: number;
+}
+
+/** PS-5 */
+export interface JevVolumeInput {
+  readonly suffix: "3j-jev" | "6j-jev";
+  readonly mdText: string;
+  readonly contract: PyValue;
+  readonly scopeFileCount: number;
+  readonly patchFileCount: number;
+  readonly changedLines: number;
+  readonly thresholds: PyValue;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function nonNegInt(value: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/** PS-6：仅按规范正文、有效文件数、真实改动行与 DoD 数分档。 */
+export function computeJevVolumeProfile(input: JevVolumeInput): JevVolumeProfile {
+  const rawMd = typeof input.mdText === "string" ? input.mdText : "";
+  const normativeChars = codePoints(extractNormativeContract(rawMd)).length;
+  const dodRaw = readObjOrMapField(input.contract, "definition_of_done");
+  const dodCount = Array.isArray(dodRaw) ? dodRaw.length : 0;
+  const scope = readObjOrMapField(input.contract, "scope");
+  const scopeCount = nonNegInt(input.scopeFileCount);
+  const patchCount = nonNegInt(input.patchFileCount);
+  let fileCount = input.suffix === "6j-jev" ? scopeCount : 0;
+  if (input.suffix === "3j-jev") {
+    const seen = new Set<string>();
+    for (const key of ["allowed_modified_files", "allowed_new_files", "allowed_deleted_files"]) {
+      const list = readObjOrMapField(scope, key);
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (typeof item !== "string") continue;
+        const path = pyStrip(item);
+        if (!path || path === "无" || path.includes("*") || path.includes("?")) continue;
+        seen.add(path);
+      }
+    }
+    fileCount = seen.size;
+  } else if (!(fileCount > 0)) fileCount = patchCount;
+  const changedLines = input.suffix === "6j-jev" ? nonNegInt(input.changedLines) : 0;
+  const baseReview = finiteNumber(readObjOrMapField(input.thresholds, "review")) ?? 0.35;
+  const baseAction = finiteNumber(readObjOrMapField(input.thresholds, "action")) ?? 0.70;
+  const common = { fileCount, changedLines, dodCount, normativeChars, baseReview, baseAction };
+  if ((input.suffix === "6j-jev" && changedLines >= 250) || fileCount >= 5 || dodCount >= 6 || normativeChars >= 6000) {
+    return { ...common, tier: "LARGE", probeWatermark: 0.50, effectiveReview: baseReview,
+      effectiveAction: Math.min(0.78, Number((baseAction + 0.06).toFixed(2))) };
+  }
+  if (fileCount === 1 && dodCount >= 1 && dodCount <= 2 && normativeChars > 0 && normativeChars <= 2500
+    && (input.suffix === "3j-jev" || (changedLines > 0 && changedLines <= 40))) {
+    return { ...common, tier: "SMALL", probeWatermark: 0.50,
+      effectiveReview: Math.max(0.28, Number((baseReview - 0.03).toFixed(2))),
+      effectiveAction: Math.max(0.60, Number((baseAction - 0.06).toFixed(2))) };
+  }
+  return { ...common, tier: "MEDIUM", probeWatermark: 0.52, effectiveReview: baseReview, effectiveAction: baseAction };
+}
+
+/** PS-7 */
+export interface JevCalibrationInput {
+  readonly profile: JevVolumeProfile;
+  readonly answers: PyValue;
+  readonly heatmaps: PyValue;
+  readonly localizationStatus: string;
+  readonly thresholds: PyValue;
+}
+
+/** PS-8 */
+export interface JevCalibrationResult {
+  readonly flaggedActionQuestions: string[];
+  readonly calibrationDowngraded: boolean;
+  readonly calibrationDowngradedDims: string[];
+  readonly requiredRebuttalIds: string[];
+}
+
+interface SuccessfulSlice { readonly id: string; readonly prob: number }
+
+function successfulSlices(heatmaps: PyValue, name: string): SuccessfulSlice[] {
+  const entries = readObjOrMapField(heatmaps, name);
+  if (!Array.isArray(entries)) return [];
+  const slices: SuccessfulSlice[] = [];
+  for (const entry of entries) {
+    if (!(entry instanceof Map)) continue;
+    const id = pyGet(entry, "slice_id");
+    const prob = finiteNumber(pyGet(entry, "prob"));
+    if (typeof id === "string" && prob !== undefined) slices.push({ id, prob });
+  }
+  return slices;
+}
+
+/** PS-9：集中决定 action 题、双切片低分降级与确定性 rebuttal 清单。 */
+export function evaluateCalibratedGating(input: JevCalibrationInput): JevCalibrationResult {
+  const flaggedActionQuestions: string[] = [];
+  const calibrationDowngradedDims: string[] = [];
+  const required = new Set<string>();
+  if (!(input.answers instanceof Map)) return { flaggedActionQuestions, calibrationDowngraded: false, calibrationDowngradedDims, requiredRebuttalIds: [] };
+  const names = [...input.answers.keys()].filter((key): key is string => typeof key === "string").sort(cmpCodePoints);
+  const severity = finiteNumber(readObjOrMapField(input.thresholds, "severity_action")) ?? 99;
+  for (const name of names) {
+    const answer = input.answers.get(name);
+    if (!(answer instanceof Map)) continue;
+    const type = pyGet(answer, "type");
+    if (type === "noul") {
+      const p1 = finiteNumber(pyGet(answer, "noul"));
+      if (p1 === undefined) continue;
+      const slices = successfulSlices(input.heatmaps, name);
+      const maxSliceProb = slices.reduce((max, slice) => Math.max(max, slice.prob), -Infinity);
+      const actionCandidate = p1 >= input.profile.effectiveAction;
+      const downgraded = actionCandidate && input.profile.tier === "LARGE" && input.localizationStatus === "PROBED"
+        && slices.length >= 2 && maxSliceProb < 0.55;
+      if (downgraded) calibrationDowngradedDims.push(name);
+      else if (actionCandidate) flaggedActionQuestions.push(name);
+      if (slices.length >= 2) {
+        slices.sort((a, b) => b.prob - a.prob || cmpCodePoints(a.id, b.id));
+        for (const slice of slices.filter((slice) => slice.prob >= 0.62).slice(0, 3)) required.add(`${name}.${slice.id}`);
+        if (downgraded) required.add(`${name}.${(slices[0] as SuccessfulSlice).id}`);
+      } else if (p1 >= 0.64) {
+        required.add(slices.length === 1 ? `${name}.${(slices[0] as SuccessfulSlice).id}` : name);
+      }
+    } else if (type === "score") {
+      const score = finiteNumber(pyGet(answer, "score"));
+      const confidence = finiteNumber(pyGet(answer, "confidence")) ?? 0;
+      if (score === undefined) continue;
+      if (score >= severity) flaggedActionQuestions.push(name);
+      if (score >= 1.8 && confidence >= 0.50) required.add(name);
+    }
+  }
+  return { flaggedActionQuestions, calibrationDowngraded: calibrationDowngradedDims.length > 0,
+    calibrationDowngradedDims, requiredRebuttalIds: [...required] };
+}
+
 /** 深克隆 PyValue（Map/数组/普通对象逐层新建，保持各自原有容器形态）。 */
 function deepClone(value: PyValue): PyValue {
   if (value instanceof Map) {
@@ -168,10 +482,18 @@ function measureSerializedCodePoints(value: PyValue): number {
 /** PS-3：先脱敏再按固定顺序缩减/删除字段，保证序列化码点数 <= maxChars（默认 19200）。 */
 export function packJevStateWithinCap(state: PyDict, maxChars: number = 19200): PyDict {
   const cloned = deepClone(state) as PyDict;
-  const [redacted] = redactState(cloned);
+  let [redacted, redactionCount] = redactState(cloned);
+  if (redactionCount > 0) [redacted] = redactState(redacted);
   const result = redacted as PyDict;
   let measured = measureSerializedCodePoints(result);
   if (measured <= maxChars) return result;
+
+  // 逐文件明细先整体回收，避免缩减/删除主摘要 diff_summary。
+  if (result.has("diff_by_file")) {
+    result.delete("diff_by_file");
+    measured = measureSerializedCodePoints(result);
+    if (measured <= maxChars) return result;
+  }
 
   const shrinkOrder = ["contract_middle_excerpt", "exec_summary", "diff_summary", "planned_goal", "contract_markdown"];
   for (const key of shrinkOrder) {
@@ -182,13 +504,15 @@ export function packJevStateWithinCap(state: PyDict, maxChars: number = 19200): 
       const pts = codePoints(val);
       const n = pts.length;
       const excess = measured - maxChars;
-      const keep = Math.max(0, n - excess);
+      let keep = Math.max(0, n - excess);
+      if (keep > 6000) keep = 6000;
       if (keep === 0) {
         result.delete(key);
         measured = measureSerializedCodePoints(result);
         break;
       }
-      result.set(key, pts.slice(0, keep).join(""));
+      const [slicedRedacted] = redactState(pts.slice(0, keep).join(""));
+      result.set(key, slicedRedacted);
       measured = measureSerializedCodePoints(result);
     }
   }
@@ -352,6 +676,7 @@ function buildDodSliceState(
   patchByFile: Map<string, string>,
 ): PyDict {
   const sliceState = deepClone(baseState) as PyDict;
+  sliceState.delete("diff_by_file");
   sliceState.set("definition_of_done", sliceEntries.map((e) => deepClone(e.entry)));
   if (suffix === "6j-jev") {
     const baseEr = sliceState.get("executor_report");
@@ -499,6 +824,7 @@ function buildFileSlice(
 ): SliceCandidate {
   const { suffix, state } = input;
   const sliceState = deepClone(state) as PyDict;
+  sliceState.delete("diff_by_file");
   if (suffix === "3j-jev") {
     const rawScope = state.get("contract_scope");
     if (rawScope instanceof Map) {
