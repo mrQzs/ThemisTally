@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { pyGet } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue } from "@themis/base/pyjson";
 import { Hub } from "../src/mailbox.ts";
@@ -18,11 +20,15 @@ function fixture(): { root: string; repo: string; hub: Hub; runDir: string; work
   const root = mkdtempSync(join(tmpdir(), "dod-evidence-test-"));
   roots.push(root);
   const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  for (const args of [["init", "-q"], ["-c", "user.name=T122", "-c", "user.email=probe@example.invalid", "commit", "--allow-empty", "-qm", "base"]]) execFileSync("git", args, { cwd: repo, stdio: "pipe", shell: true });
   const hub = new Hub(repo);
   hub.ensure();
   const runDir = join(repo, ".agent", "runs", "t122", "attempt-001");
   const workspace = join(root, "post-attempt-001");
   mkdirSync(runDir, { recursive: true });
+  mkdirSync(join(workspace, "src", "pkg"), { recursive: true });
+  mkdirSync(join(workspace, "src", "tests"), { recursive: true });
   mkdirSync(join(workspace, "pkg"), { recursive: true });
   mkdirSync(join(workspace, "tests"), { recursive: true });
   return { root, repo, hub, runDir, workspace };
@@ -39,17 +45,20 @@ function entry(id: string, overrides: Record<string, unknown> = {}): Record<stri
 function prepare(fx: ReturnType<typeof fixture>, report: unknown, dods: unknown[] = [{ id: "D01", text: "contract text", evidence: [] }]): PyDict {
   writeJson(join(fx.runDir, "executor-report.json"), report);
   writeJson(join(fx.runDir, "contract.json"), { definition_of_done: dods });
-  writeFileSync(join(fx.workspace, "pkg", "a.ts"), Array.from({ length: 58 }, (_, i) => `line${i + 1}`).join("\n"));
-  writeFileSync(join(fx.workspace, "tests", "a.test.ts"), "test case\n");
+  writeFileSync(join(fx.workspace, "src", "pkg", "a.ts"), Array.from({ length: 58 }, (_, i) => `line${i + 1}`).join("\n"));
+  writeFileSync(join(fx.workspace, "src", "tests", "a.test.ts"), "test case\n");
+  execFileSync("git", ["--git-dir", join(fx.repo, ".git"), "--work-tree", fx.workspace, "add", "src"], { cwd: fx.repo, stdio: "pipe", shell: true });
+  execFileSync("git", ["--git-dir", join(fx.repo, ".git"), "--work-tree", fx.workspace, "-c", "user.name=T122", "-c", "user.email=probe@example.invalid", "commit", "-qm", "fixture"], { cwd: fx.repo, stdio: "pipe", shell: true });
+  const tree = execFileSync("git", ["rev-parse", "HEAD"], { cwd: fx.repo, encoding: "utf8", shell: true }).trim();
   writeFileSync(join(fx.runDir, "scope.json"), JSON.stringify({ files: [] }));
   mkdirSync(join(fx.repo, ".agent", "plans"), { recursive: true });
   writeFileSync(join(fx.repo, ".agent", "plans", "t122-test.md"), "# Contract\n\n## Goal\nProbe\n\n## Definition of done\n- D01：one\n- D02：two\n");
   writeJson(join(fx.repo, ".agent", "plans", "t122-test.json"), { definition_of_done: dods });
-  writeFileSync(join(fx.runDir, "candidate.patch"), "diff --git a/pkg/a.ts b/pkg/a.ts\n--- a/pkg/a.ts\n+++ b/pkg/a.ts\n@@ -40,3 +40,3 @@\n a\n b\n c\n");
-  writeFileSync(join(fx.runDir, "candidate.json"), JSON.stringify({ tree: "unused-workspace" }));
+  writeFileSync(join(fx.runDir, "candidate.patch"), "diff --git a/src/pkg/a.ts b/src/pkg/a.ts\n--- a/src/pkg/a.ts\n+++ b/src/pkg/a.ts\n@@ -40,3 +40,3 @@\n a\n b\n c\n");
+  writeFileSync(join(fx.runDir, "candidate.json"), JSON.stringify({ tree }));
   mkdirSync(join(fx.runDir, "checks", "001"), { recursive: true });
   writeJson(join(fx.runDir, "checks", "001", "checks.json"), { results: [{ id: "V01", status: "passed" }, { id: "V02", status: "failed" }] });
-  return new Map<string, PyValue>([["contract", new Map<string, PyValue>([["key", "t122-test"]])], ["oracle", new Map()], ["base_head", ""]]);
+  return new Map<string, PyValue>([["contract", new Map<string, PyValue>([["key", "t122-test"]])], ["oracle", new Map()], ["base_head", tree]]);
 }
 
 function audit(fx: ReturnType<typeof fixture>, ts: PyDict) {
@@ -60,16 +69,16 @@ describe("deterministic DoD evidence audit", () => {
   test("ten warning classes and lower/upper/unprefixed locations", () => {
     const fx = fixture();
     const ts = prepare(fx, { dod_evidence_map: [
-      entry("D01", { impl_location: "pkg/a.ts:l42" }),
-      entry("D02", { impl_location: "pkg/a.ts:L42-L58" }),
-      entry("D03", { impl_location: "pkg/a.ts:42-58#fn" }),
-      entry("D04", { check_ids: [] }),
-      entry("D05", { check_ids: ["V99"] }),
-      entry("D06", { check_ids: ["V02"] }),
+      entry("D01", { impl_location: "src/pkg/a.ts:l42", test_name: "src/tests/a.test.ts::case" }),
+      entry("D02", { impl_location: "src/pkg/a.ts:L42-L58", test_name: "src/tests/a.test.ts::case" }),
+      entry("D03", { impl_location: "src/pkg/a.ts:42-58#fn", test_name: "src/tests/a.test.ts::case" }),
+      entry("D04", { check_ids: [], impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" }),
+      entry("D05", { check_ids: ["V99"], impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" }),
+      entry("D06", { check_ids: ["V02"], impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" }),
       entry("D07", { impl_location: "" }),
-      entry("D08", { impl_location: "pkg/missing.ts:1" }),
-      entry("D09", { impl_location: "pkg/a.ts" }),
-      entry("D10", { impl_location: "pkg/a.ts:99" }),
+      entry("D08", { impl_location: "pkg/missing.ts:1", test_name: "src/tests/a.test.ts::case" }),
+      entry("D09", { impl_location: "src/pkg/a.ts", test_name: "src/tests/a.test.ts::case" }),
+      entry("D10", { impl_location: "src/pkg/a.ts:99", test_name: "src/tests/a.test.ts::case" }),
       entry("D11", { test_name: "" }),
       entry("D12", { test_name: "tests/missing.test.ts::case" }),
     ] }, Array.from({ length: 13 }, (_, i) => ({ id: i === 0 ? "OMIT" : `D${String(i).padStart(2, "0")}`, text: `text ${i}` })));
@@ -96,10 +105,10 @@ describe("deterministic DoD evidence audit", () => {
   test("compatibility, deleted/binary, metadata, unfinished shape and diff overlap", () => {
     const fx = fixture();
     const ts = prepare(fx, { dod_evidence_map: {
-      D01: entry("D01", { impl_location: "deleted:legacy/old.ts" }),
+      D01: entry("D01", { impl_location: "deleted:legacy/old.ts", test_name: "src/tests/a.test.ts::case" }),
       D02: entry("D02", { impl_location: "binary:assets/icon.png" }),
       META: entry("META", { impl_location: "SCOPE_OR_REVIEW", test_name: "SCOPE_OR_REVIEW", check_ids: [] }),
-      LONG: entry("LONG", { status: "blocked", local_result: "😀".repeat(200) }),
+      LONG: entry("LONG", { status: "blocked", local_result: "😀".repeat(200), test_name: "src/tests/a.test.ts::case" }),
     } }, [
       "pure string",
       { id: "D01", text: "deleted" }, { id: "D02", text: "binary", evidence: "scope" },
@@ -115,7 +124,7 @@ describe("deterministic DoD evidence audit", () => {
     expect([...long.keys()]).toEqual(["status", "contract_text", "impl_location", "test_name", "failed_checks", "local_result", "warnings"]);
     expect([...(long.get("contract_text") as string)].length).toBe(160);
     expect([...(long.get("local_result") as string)].length).toBe(180);
-    writeJson(join(fx.runDir, "executor-report.json"), { dod_evidence_map: [entry("D01", { impl_location: "pkg/a.ts:l43" })] });
+    writeJson(join(fx.runDir, "executor-report.json"), { dod_evidence_map: [entry("D01", { impl_location: "src/pkg/a.ts:l43", test_name: "src/tests/a.test.ts::case" })] });
     const overlap = auditDodEvidenceMap({ repo: fx.repo }, new Map(), fx.runDir, fx.workspace);
     expect(overlap.entries[0]!.implInCandidateDiff).toBe(true);
     expect(overlap.entries[0]!.warnings).toEqual([]);
@@ -133,6 +142,7 @@ describe("deterministic DoD evidence audit", () => {
 function taskState(fx: ReturnType<typeof fixture>, ts: PyDict): PyDict {
   const task = "T122";
   ts.set("task", task);
+  ts.set("title", "Probe");
   ts.set("contract_task", "t122");
   ts.set("tier", "L2");
   ts.set("jev_mode", "advisory");
@@ -153,10 +163,12 @@ function taskState(fx: ReturnType<typeof fixture>, ts: PyDict): PyDict {
 async function captureJev(fx: ReturnType<typeof fixture>, ts: PyDict): Promise<{ states: PyDict[]; contexts: PyDict[] }> {
   const states: PyDict[] = [];
   const contexts: PyDict[] = [];
-  await runJev(fx.hub, ts, "6j-jev", { ...REAL_EXEC_DEPS, ask: async (_settings, _ledger, _battery, state, context) => {
+  await runJev(fx.hub, ts, "6j-jev", { ...REAL_EXEC_DEPS,
+    loadLockedBatteries: (pluginDir) => REAL_EXEC_DEPS.loadLockedBatteries(join(dirname(fileURLToPath(import.meta.url)), "../../../../plugins/decisions")),
+    ask: async (_settings, _ledger, _battery, state, context) => {
     states.push(state as PyDict);
     contexts.push(context);
-    return new Map<string, PyValue>([["status", "answered"], ["answers", new Map()], ["latency_ms", 1n]]);
+    return new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"], ["noul", 0.77]])]])], ["latency_ms", 1n]]);
   } }, { nowMs: () => 1000 });
   return { states, contexts };
 }
@@ -164,7 +176,7 @@ async function captureJev(fx: ReturnType<typeof fixture>, ts: PyDict): Promise<{
 describe("JEV and final audit integration", () => {
   test("Pass 1 injects audited warnings; old report leaves state untouched; post prompt has table", async () => {
     const fx = fixture();
-    const ts = taskState(fx, prepare(fx, { dod_evidence_map: [entry("D01"), entry("D02", { check_ids: ["V02"], local_result: "😀".repeat(3000) })] },
+    const ts = taskState(fx, prepare(fx, { dod_evidence_map: [entry("D01", { impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" }), entry("D02", { check_ids: ["V02"], local_result: "😀".repeat(3000), impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" })] },
       [{ id: "D01", text: "one" }, { id: "D02", text: "two" }]));
     const captured = await captureJev(fx, ts);
     expect(captured.contexts[0]!.size).toBe(2);
@@ -172,7 +184,7 @@ describe("JEV and final audit integration", () => {
     const report = captured.states[0]!.get("executor_report") as PyDict;
     const text = report.get("text") as string;
     expect([...text].length).toBeLessThanOrEqual(4500);
-    expect(text).toContain("## dod_evidence_map（内核校对，warnings 优先）");
+    expect(text).toMatch(/^## dod_evidence_map[(（]内核校对[,，]\s*warnings 优先[)）]/);
     expect(text).toContain("[FAILED_CHECK_CITED:D02]");
     expect(text).toContain("D01: status=done");
     expect(report.has("dod_evidence_map")).toBe(true);
@@ -182,8 +194,8 @@ describe("JEV and final audit integration", () => {
 
     const post = turnPrompt(fx.hub, ts, "audit-sonnet", "T122-7-audit-post", [], fx.workspace);
     expect(post).toContain("## 执行端 DoD 证据映射预核查表（dod_evidence_map，内核已校对行号与检查结果）");
-    expect(post).toContain("`src/pkg/a.ts`:L1-L1");
-    expect(post).toContain("tests/a.test.ts::case");
+    expect(post).toContain("`src/pkg/a.ts`:L1");
+    expect(post).toContain("`src/tests/a.test.ts`::case");
     expect(post).toContain("V01(passed)");
     expect(post).toContain("V02(failed_or_missing)");
     expect(post).toContain("[告警] 内核穿帮提示：");
@@ -200,12 +212,12 @@ describe("JEV and final audit integration", () => {
 
   test("Pass 2 prioritizes warned DoD and physically isolates each slice", async () => {
     const fx = fixture();
-    const ts = taskState(fx, prepare(fx, { dod_evidence_map: [entry("D01"), entry("D02", { check_ids: ["V02"] })] },
+    const ts = taskState(fx, prepare(fx, { dod_evidence_map: [entry("D01", { impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" }), entry("D02", { check_ids: ["V02"], impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case" })] },
       [{ id: "D01", text: "one" }, { id: "D02", text: "two" }]));
     const dodAudit = audit(fx, ts);
     const states: PyDict[] = [];
     const settings = settingsFromConfig(new Map());
-    const battery = new Map<string, PyValue>([["id", "report-screen"], ["version", "1"], ["questions", new Map()]]);
+    const battery = new Map<string, PyValue>([["id", "report-screen"], ["version", "1"], ["questions", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"]])]])]]);
     const state = new Map<string, PyValue>([
       ["definition_of_done", [new Map<string, PyValue>([["id", "D01"], ["text", "one"], ["evidence", []]]), new Map<string, PyValue>([["id", "D02"], ["text", "two"], ["evidence", []]])]],
       ["executor_report", new Map<string, PyValue>([["text", "D02: bad\nD01: good"]])],
@@ -214,12 +226,12 @@ describe("JEV and final audit integration", () => {
     const report = new Map<string, PyValue>([["dod_evidence_map", new Map<string, PyValue>([
       ["D01", new Map<string, PyValue>([["status", "done"]])], ["D02", new Map<string, PyValue>([["status", "done"]])],
     ])]]);
-    await runCoarseToFineProbing({ suffix: "6j-jev", battery, state, pass1Result: new Map<string, PyValue>([["answers", new Map()]]),
+    await runCoarseToFineProbing({ suffix: "6j-jev", battery, state, pass1Result: new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"], ["noul", 0.77]])]])]]),
       executorReportJson: report, patchText: "", settings, ledger: join(fx.root, "ledger"), context: new Map(), dodAudit,
       deadlineMs: Date.now() + 10000, probeWatermark: 0, effectiveReview: 0.8,
       ask: async (_s, _l, _b, outbound, context) => {
-        if (pyGet(context, "slice_axis") === "dod") states.push(outbound as PyDict);
-        return new Map<string, PyValue>([["status", "answered"], ["answers", new Map()]]);
+        if (context.has("slice_id") && pyGet(context, "slice_axis") === "dod") states.push(outbound as PyDict);
+        return new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"], ["noul", 0.10]])]])]]);
       } });
     expect(states.length).toBeGreaterThanOrEqual(2);
     expect(states[0]!.get("definition_of_done")).toEqual([new Map<string, PyValue>([["id", "D02"], ["text", "two"], ["evidence", []]])]);

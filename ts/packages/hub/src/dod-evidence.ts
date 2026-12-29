@@ -279,8 +279,9 @@ export function auditDodEvidenceMap(
   }
   let patch = "";
   try { patch = readFileSync(join(runDir, "candidate.patch"), "utf8"); } catch { /* no patch */ }
-  const allPaths = [...patch.matchAll(/^diff --git a\/(.*?) b\/(.*)$/gmu)].map((m) => m[2] ?? m[1] ?? "").filter((p) => safeNorm(p) !== null);
+  const allPaths = [...patch.matchAll(/^diff --git a\/(.*?) b\/(.*)$/gmu)].flatMap((m) => [m[1] ?? "", m[2] ?? ""]).filter((p) => safeNorm(p) !== null);
   const ranges = parseCandidatePatchForQuota(patch, allPaths).modifiedRanges;
+  const rangesForPath = (path: string): Array<[number, number]> => ranges.get(path) ?? ranges.get(path.replace(/^src\//u, "")) ?? ranges.get(`src/${path}`) ?? [];
   let checksRaw: PyValue = [];
   try { checksRaw = latestChecks(runDir); } catch { /* unavailable */ }
   const checkMap = new Map<string, boolean>();
@@ -292,7 +293,7 @@ export function auditDodEvidenceMap(
     }
   }
   const tree = treeSource(hub, ts, runDir, postWorkspacePath);
-  const reportById = new Map(reportIndex.entries.map((e) => [e.id, e.value]));
+  const reportById = new Map(reportIndex.entries.map((e) => [e.id, e]));
   const byContract = new Map(dods.map((d) => [d.id, d]));
   const entries: AuditedDodEntry[] = [];
   const seen = new Set<string>();
@@ -332,10 +333,10 @@ export function auditDodEvidenceMap(
       implEndLine = parsed.end;
       implSymbol = parsed.symbol;
       const paths = candidates(parsedPath);
-      implFile = paths.at(-1) ?? null;
-      if (tree.available && reportedStatus === "done" && !isMetadata) {
+      implFile = paths.length > 0 ? paths.at(-1)! : null;
+      if (tree.available && reportedStatus === "done" && !isMetadata && paths.length > 0) {
         const file = readCandidate(tree, paths);
-        implFile = file.path;
+        implFile = file.refused || file.exists ? file.path : paths.at(-1) ?? file.path;
         const removed = deletedPaths.has(implFile) || paths.some((p) => deletedPaths.has(p));
         const deletedExempt = removed || (deletedPrefix && !file.exists);
         if (!file.refused && !deletedExempt) {
@@ -350,7 +351,8 @@ export function auditDodEvidenceMap(
               if (implStartLine < 1 || implStartLine > lines || (implEndLine !== null && (implEndLine < implStartLine || implEndLine > lines)))
                 fileWarnings.push(`[IMPL_LINE_OUT_OF_RANGE:${dodId}] impl_location 行号超出 ${implFile} 实际总行数 ${lines}`);
               const end = implEndLine ?? implStartLine;
-              implInCandidateDiff = (ranges.get(implFile) ?? []).some(([a, b]) => a <= end + 3 && b >= implStartLine! - 3);
+              const matchingRanges = rangesForPath(parsedPath);
+              implInCandidateDiff = matchingRanges.some(([a, b]) => a <= end + 3 && b >= implStartLine! - 3);
             }
           }
         }
@@ -371,7 +373,7 @@ export function auditDodEvidenceMap(
         testFile = paths.at(-1) ?? null;
         if (tree.available && paths.length > 0) {
           const file = readCandidate(tree, paths);
-          testFile = file.path;
+          testFile = file.refused || file.exists ? file.path : paths.at(-1) ?? file.path;
           let found = file.exists;
           if (!found && !file.refused) {
             const oracle = ts.get("oracle");
@@ -381,6 +383,9 @@ export function auditDodEvidenceMap(
           if (!found && !file.refused) warnings.push(`[NONEXISTENT_TEST_FILE:${dodId}] test_name 指向不存在的测试文件 ${testFile}`);
         }
       }
+    } else if (testName && testName !== "SCOPE_OR_REVIEW" && testName.includes("::")) {
+      const testPaths = candidates(testName.slice(0, testName.indexOf("::")).trim());
+      testFile = testPaths.length > 0 ? testPaths[0]! : null;
     }
     entries.push({ dodId, contractText: dod?.text ?? "", contractEvidence: dod?.evidence ?? "", isMetadataDod: isMetadata,
       reportedStatus, implLocation, implFile, implStartLine, implEndLine, implSymbol, implInCandidateDiff,
