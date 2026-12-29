@@ -564,23 +564,89 @@ function jsonBlocks(text: string): string[] {
   return blocks;
 }
 
+/** 只抢救围栏截断、JSON 对象本身完整的尾块；原文子串，绝不补字符。 */
+export function salvageUnclosedJsonFenceBlock(text: string): string | null {
+  const start = text.lastIndexOf("```json");
+  if (start === -1) return null;
+  const nlIndex = text.indexOf("\n", start + 7);
+  if (nlIndex === -1) return null;
+  for (let index = start + 7; index < nlIndex; index += 1) {
+    if (text[index] !== " " && text[index] !== "\t") return null;
+  }
+  const tail = text.slice(nlIndex + 1);
+  let startBraceIdx = 0;
+  while (startBraceIdx < tail.length && " \t\r\n".includes(tail[startBraceIdx] as string)) startBraceIdx += 1;
+  if (tail[startBraceIdx] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let endIdx = -1;
+  for (let index = startBraceIdx; index < tail.length; index += 1) {
+    const char = tail[index] as string;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = index;
+        break;
+      }
+    }
+  }
+  if (endIdx === -1) return null;
+  const suffix = tail.slice(endIdx + 1).replace(/[ \t\r\n]/gu, "");
+  if (suffix !== "" && suffix !== "`" && suffix !== "``") return null;
+  return tail.slice(startBraceIdx, endIdx + 1);
+}
+
 /** extract_report：最终消息存成 executor-report.md；最后一个 ```json 块解析成 executor-report.json，交回报告状态。 */
 export function extractReport(finalText: string, runDir: string): PyDict {
   if (!pyStrip(finalText)) return record([["status", "missing"]]);
   writeText(path.join(runDir, "executor-report.md"), finalText.endsWith(NL) ? finalText : finalText + NL, false);
   const blocks = jsonBlocks(finalText);
-  if (!blocks.length) return record([["status", "no_json"], ["path", "executor-report.md"]]);
+  let salvaged = false;
   let data: PyValue;
-  try {
-    data = loads(blocks[blocks.length - 1] as string);
-  } catch (error) {
-    if (error instanceof PyJsonError && error.kind !== "RecursionError") {
-      return record([["status", "json_invalid"], ["error", error.message], ["path", "executor-report.md"]]);
+  if (blocks.length) {
+    try {
+      data = loads(blocks[blocks.length - 1] as string);
+    } catch (error) {
+      if (error instanceof PyJsonError && error.kind !== "RecursionError") {
+        return record([["status", "json_invalid"], ["error", error.message], ["path", "executor-report.md"]]);
+      }
+      throw error;
     }
-    throw error;
+  } else {
+    const salvagedText = salvageUnclosedJsonFenceBlock(finalText);
+    if (salvagedText === null) return record([["status", "no_json"], ["path", "executor-report.md"]]);
+    try {
+      data = loads(salvagedText);
+    } catch (error) {
+      if (error instanceof PyJsonError && error.kind !== "RecursionError") {
+        return record([["status", "no_json"], ["path", "executor-report.md"]]);
+      }
+      throw error;
+    }
+    const candidate = dictOr(data);
+    const map = candidate.get("dod_evidence_map");
+    if (!(data instanceof Map) || typeof candidate.get("executor_status") !== "string"
+      || !(map instanceof Map || Array.isArray(map) || Array.isArray(candidate.get("dod")))) {
+      return record([["status", "no_json"], ["path", "executor-report.md"]]);
+    }
+    salvaged = true;
+  }
+  const fields = dictOr(data);
+  const evidence = fields.get("dod_evidence_map");
+  if ((evidence instanceof Map || Array.isArray(evidence)) && !fields.has("interpretations")) {
+    if (data instanceof Map) data.set("interpretations", []);
+    fields.set("interpretations", []);
   }
   writeJson(path.join(runDir, "executor-report.json"), data);
-  const fields = dictOr(data);
   const counted = ["contract_conflicts", "unresolved_questions", "interpretations"].map((key): [string, PyValue] => {
     const value = get(fields, key);
     return [key, Array.isArray(value) ? BigInt(value.length) : 0n];
@@ -588,6 +654,7 @@ export function extractReport(finalText: string, runDir: string): PyDict {
   const result = record([["status", "json_ok"], ["executor_status", get(fields, "executor_status")], ["path", "executor-report.json"], ...counted]);
   // 2.10.0 起报告格式里有自定解读的列表；缺失或不是列表（旧执行器、格式偏差）时摘要写一句备注
   if (!Array.isArray(get(fields, "interpretations"))) result.set("interpretations_missing", true);
+  if (salvaged) result.set("fence_salvaged", true);
   return result;
 }
 

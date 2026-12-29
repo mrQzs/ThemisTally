@@ -55,16 +55,16 @@ export const QUIZS_INSTRUCTION_EDITS: ReadonlyMap<string, readonly (string | nul
   ],
   ["8. ", ["8. 验收端会在固定候选上做变异检查，你不需要自己做突变反测；确要临时验证时请在工作区内完成并清理临时文件。"]],
   ["## 最后一条消息必须是执行报告", ["## 交差（写入 draft 产物并调用 mail_send）"]],
-  ["只输出一份报告：", ["本回合完成时：1) 使用 `fs_write` 将执行报告写入 `draft/report.md`，进度断点写入 `draft/state.md`；2) 调用 `mail_send`（`disposition=\"DELIVERED\"` 或 `BLOCKED`/`QUESTION`，填写 `summary`、`verification`、`deviation`、`decision_needed`、`evidence_ids`）终结本回合。不要在正文中输出孤立 JSON 代码块。"]],
+  ["只输出一份报告：", ["本回合完成时：1) 使用 `fs_write` 按 `dod_evidence_map` 结构把结构化报告直接写入 `draft/executor-report.json`；2) `draft/report.md` 写不超过 5 行中文要点或在末尾附 JSON 代码块；3) 写 `draft/state.md`；4) 调用 `mail_send` 交差。不要在正文中输出孤立 JSON 代码块。"]],
   [
     "然后给出一个 JSON 代码块",
-    ["DoD（{dod_ids}）的完成情况、运行过的自检命令与结果、合同矛盾与处理、`contract_conflicts` 与 `interpretations` 都写入 `draft/report.md`，并在 `mail_send` 参数中汇总。"],
+    ["按合同 DoD（{dod_ids}）填写 `dod_evidence_map`，优先直接写 `draft/executor-report.json`（直接文件是最后一个 JSON 块、优先于 `draft/report.md` 内旧块）。"],
   ],
   [
     "`interpretations` 列出",
     ['`interpretations` 在 `draft/report.md` 中列出合同没有写死、由你自己定下的做法（`{"quote": "...", "adopted": "...", "reason": "..."}`）。'],
   ],
-  ['  "executor_status": ', [null, '  "summary": "中文叙述：DoD 的完成情况、自检与结果、矛盾的处理、遗留问题",']],
+  ['  "executor_status": ', [null]],
 ]);
 
 /** _quizs_instruction_template：pi 的执行说明模板换掉 QUIZS_INSTRUCTION_EDITS 里的那几行（导入时就核对，缘由见 Python 的同名函数）。 */

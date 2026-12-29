@@ -4160,6 +4160,25 @@ export class BrokerAdjudicator {
       if (ctx.manifest.role === 'executor' && args.candidate_manifest_sha256 === null) {
         return 'executor DELIVERED mail_send requires candidate_manifest_sha256';
       }
+      if (ctx.manifest.role === 'executor' && args.disposition === 'DELIVERED') {
+        const executorReportRaw = readDraft('executor-report.json');
+        if (executorReportRaw !== null) {
+          let validReport = executorReportRaw.trim().length > 0;
+          if (validReport) {
+            try {
+              const parsedReport: unknown = parseJson(executorReportRaw);
+              validReport = parsedReport !== null && typeof parsedReport === 'object' && !Array.isArray(parsedReport);
+              if (validReport && Object.prototype.hasOwnProperty.call(parsedReport, 'dod_evidence_map')) {
+                const evidenceMap = (parsedReport as Record<string, unknown>)['dod_evidence_map'];
+                validReport = evidenceMap !== null && typeof evidenceMap === 'object' && !Array.isArray(evidenceMap);
+              }
+            } catch {
+              validReport = false;
+            }
+          }
+          if (!validReport) return 'draft/executor-report.json must be a valid JSON object';
+        }
+      }
       const AUDITOR_REVIEW_ARRAY_KEYS = ['defect_rulings', 'stub_penetration_matrix', 'fanout_review_checks', 'structured_blockers', 'equivalence_rulings', 'jev_advisory_rebuttals'] as const;
       const ALLOWED_AUDITOR_REVIEW_KEYS = new Set<string>([
         'conclusion',

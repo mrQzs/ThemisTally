@@ -52,6 +52,18 @@ import type { SummaryContext } from "./summary.ts";
 
 const LF = String.fromCharCode(10);
 
+/** 直接写的合法对象报告拼成最后一个完整 JSON 块；坏输入不覆盖执行端正文。 */
+export function appendDirectExecutorReportBlock(reportText: string, rawJson: string | null): string {
+  if (rawJson === null || rawJson.trim() === "") return reportText;
+  try {
+    if (!(loads(rawJson) instanceof Map)) return reportText;
+  } catch {
+    return reportText;
+  }
+  const block = "```json\n" + rawJson.trim() + "\n```\n";
+  return reportText.trim() === "" ? block : reportText + "\n\n" + block;
+}
+
 /** Quizs 工作区模式的七个工具（worktree-tools.ts）：执行器的 tools 只能从这里挑（pi 的 powershell 没有对应）。 */
 export const QUIZS_WORKTREE_TOOLS: readonly string[] = ["bash", "read", "grep", "find", "ls", "edit", "write"];
 /** Quizs 认的思考档位（worker turn 的 --thinking）；还要在提供方档案的 thinking 里，不认的 Quizs 当场拒绝（不给 --on-unsupported）。 */
@@ -363,6 +375,13 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     }
     const draftReportPath = path.join(launchPrep.draftDir, "report.md");
     const draftReportText = existsSync(draftReportPath) ? readFileSync(draftReportPath, "utf8") : "";
+    const directReportPath = path.join(launchPrep.draftDir, "executor-report.json");
+    let directRaw: string | null = null;
+    try {
+      directRaw = existsSync(directReportPath) ? readFileSync(directReportPath, "utf8") : null;
+    } catch {
+      directRaw = null;
+    }
     const outboxRow = kernel.controlDb.getTerminalOutboxMessage(brokerOutcome.attemptId);
     const adjudication = kernel.controlDb.summarizeAttemptAdjudication(brokerOutcome.attemptId);
 
@@ -556,7 +575,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
       ["quizs", quizsBlock],
     ]);
     runInfo.set("broker_summary", brokerSummary);
-    runInfo.set("broker_final_text", draftReportText);
+    runInfo.set("broker_final_text", appendDirectExecutorReportBlock(draftReportText, directRaw));
   } catch (error) {
     brokerError = `${run.exceptionName(error)}: ${(error as Error).message}`;
     runInfo.set("spawn_error", brokerError);

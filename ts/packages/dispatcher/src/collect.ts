@@ -260,6 +260,122 @@ function differsFromHead(repoRoot: string, headSha: string, tree: string): Set<s
 
 const lenOf = (value: PyValue): bigint => BigInt(pyLenValue(value));
 
+/** 报告回填只认合法类型的空值；错误类型保留，不静默覆盖。 */
+function emptyStringField(report: PyDict, key: string): boolean {
+  const value = report.get(key);
+  if (value === undefined || value === null) return true;
+  return typeof value === "string" && value.trim() === "";
+}
+
+function emptyArrayField(report: PyDict, key: string): boolean {
+  const value = report.get(key);
+  return value === undefined || value === null || (Array.isArray(value) && value.length === 0);
+}
+
+function stringFieldEmpty(value: PyValue | undefined): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
+
+/** 规范 map 条目，保留全部额外键；只为缺失/空值补缺省。 */
+function normalizeDodEvidence(entry: Map<PyValue, PyValue>): void {
+  const status = entry.get("status");
+  if (status === undefined || status === null || (typeof status === "string" && status.trim() === "")
+    || (typeof status !== "string")) entry.set("status", "not_done");
+  for (const key of ["impl_location", "test_name", "local_result"]) {
+    const value = entry.get(key);
+    if (value === undefined || value === null) entry.set(key, "");
+  }
+  const checks = entry.get("check_ids");
+  if (checks === undefined || checks === null) entry.set("check_ids", []);
+  else if (Array.isArray(checks)) entry.set("check_ids", checks.filter((item): item is string => typeof item === "string"));
+}
+
+function singleLine(value: PyValue | undefined): string {
+  return typeof value === "string" ? value.replace(/\r/gu, " ").replace(/\n/gu, " ") : "";
+}
+
+/** 从 meta、scope、events 回填客观字段，并同步 map 与旧 dod[]。 */
+export function hydrateExecutorReportWithScope(runDir: string, meta: PyValue, scope: PyValue, events: PyDict): void {
+  const reportPath = path.join(runDir, "executor-report.json");
+  const read = readJsonOr(reportPath, null);
+  if (!(read instanceof Map)) return;
+  const report = read as PyDict;
+  if (emptyStringField(report, "task_id") && pyGet(meta, "task_id") !== null) report.set("task_id", pyGet(meta, "task_id"));
+  if (emptyStringField(report, "plan_version") && pyGet(meta, "plan_version") !== null) report.set("plan_version", pyGet(meta, "plan_version"));
+  if (emptyStringField(report, "attempt_id")) report.set("attempt_id", pyGet(meta, "attempt_id") ?? path.basename(runDir));
+  if (emptyArrayField(report, "changed_files")) {
+    const files = pyGet(scope, "files", []);
+    report.set("changed_files", Array.isArray(files)
+      ? (files as PyValue[]).filter((item): item is PyDict => item instanceof Map).map((item) => item.get("path")).filter((item): item is string => typeof item === "string")
+      : []);
+  }
+  if (emptyArrayField(report, "self_checks")) {
+    const commands = events.get("shell_commands");
+    report.set("self_checks", Array.isArray(commands) ? (commands as PyValue[]).slice(-10).filter((item): item is string => typeof item === "string") : []);
+  }
+  for (const key of ["contract_conflicts", "interpretations", "unresolved_questions", "limitations"]) {
+    if (!report.has(key) || report.get(key) === null) report.set(key, []);
+  }
+
+  const rawMap = report.get("dod_evidence_map");
+  let map: PyDict | null = null;
+  if (rawMap instanceof Map) map = rawMap as PyDict;
+  else if (Array.isArray(rawMap)) {
+    const converted: PyDict = new Map<string, PyValue>();
+    for (const item of rawMap as PyValue[]) {
+      if (!(item instanceof Map)) continue;
+      const id = item.get("dod_id");
+      if (typeof id !== "string" || id.trim() === "" || converted.has(id.trim())) continue;
+      converted.set(id.trim(), new Map<string, PyValue>([...(item as PyDict).entries()] as [string, PyValue][]));
+    }
+    if (converted.size > 0) {
+      report.set("dod_evidence_map", converted);
+      map = converted;
+    }
+  } else if ((!report.has("dod_evidence_map") || rawMap === null) && Array.isArray(report.get("dod"))) {
+    const derived: PyDict = new Map<string, PyValue>();
+    for (const item of report.get("dod") as PyValue[]) {
+      if (!(item instanceof Map)) continue;
+      const id = item.get("id");
+      if (typeof id !== "string" || id.trim() === "" || derived.has(id.trim())) continue;
+      const evidenceKeys = ["impl_location", "test_name", "check_ids", "local_result"];
+      if (!evidenceKeys.some((key) => item.has(key) && item.get(key) !== null)) continue;
+      derived.set(id.trim(), new Map<string, PyValue>([...(item as PyDict).entries()] as [string, PyValue][]));
+    }
+    if (derived.size > 0) {
+      report.set("dod_evidence_map", derived);
+      map = derived;
+    }
+  }
+  if (map !== null) {
+    for (const entry of map.values()) if (entry instanceof Map) normalizeDodEvidence(entry as PyDict);
+    if (emptyArrayField(report, "dod")) {
+      const derivedDodList: PyValue[] = [];
+      for (const [id, value] of [...map.entries()] as [string, PyValue][]) {
+        if (!(value instanceof Map)) continue;
+        const entry = value as PyDict;
+        const impl = entry.get("impl_location");
+        const test = entry.get("test_name");
+        const result = entry.get("local_result");
+        const rawChecks = entry.get("check_ids");
+        const checkIds = Array.isArray(rawChecks) ? (rawChecks as PyValue[]).filter((item): item is string => typeof item === "string") : [];
+        const checks = checkIds.length ? checkIds.join(",") : "-";
+        const implText = singleLine(impl) || "-";
+        const testText = singleLine(test) || "-";
+        const resultText = singleLine(result) || "-";
+        const note = `[checks:${checks}] impl=${implText} | test=${testText} | ${resultText}`;
+        derivedDodList.push(new Map<string, PyValue>([
+          ["id", id], ["status", entry.get("status") ?? "not_done"],
+          ["impl_location", typeof impl === "string" ? impl : ""], ["test_name", typeof test === "string" ? test : ""],
+          ["check_ids", checkIds], ["local_result", typeof result === "string" ? result : ""], ["note", note],
+        ]));
+      }
+      report.set("dod", derivedDodList);
+    }
+  }
+  writeJson(reportPath, report);
+}
+
 /** decide_report_screen：把执行报告、合同要点与调度器自己的观察交给决策模型筛查。只记录，summary 再读记录。 */
 async function decideReportScreen(
   repo: Repo, runDir: string, contract: PyDict, events: PyDict, finalText: string, scope: PyValue, observations: PyDict, sessions: SessionFactory,
@@ -278,17 +394,20 @@ async function decideReportScreen(
   const scopeKeys = ["allowed_modified_files", "allowed_new_files", "allowed_deleted_files", "forbidden_paths"];
   const changedFile = (file: PyValue): PyDict => dict([["status", pyGet(file, "status")], ["path", pyGet(file, "path")], ["scope", pyGet(file, "scope")]]);
   const interpretations = report.get("interpretations");
+  const executorReport = dict([
+    ["text", firstChars(finalText, DECISIONS_REPORT_CHARS)],
+    ["executor_status", report.get("executor_status") ?? null],
+    ["contract_conflicts", lenOf(or(report.get("contract_conflicts") ?? null, []))],
+    ["unresolved_questions", lenOf(or(report.get("unresolved_questions") ?? null, []))],
+    ["interpretations", Array.isArray(interpretations) ? BigInt(interpretations.length) : 0n],
+  ]);
+  const evidenceMap = report.get("dod_evidence_map");
+  if (evidenceMap instanceof Map) executorReport.set("dod_evidence_map", evidenceMap);
   const state = dict([
     ["contract_goal", firstChars(pyStrip(mdSection(planMd, "Goal") || ""), 2000)],
     ["contract_scope", dict(scopeKeys.map((key) => [key, scopeSpec.get(key) ?? null]))],
     ["definition_of_done", dod],
-    ["executor_report", dict([
-      ["text", firstChars(finalText, DECISIONS_REPORT_CHARS)],
-      ["executor_status", report.get("executor_status") ?? null],
-      ["contract_conflicts", lenOf(or(report.get("contract_conflicts") ?? null, []))],
-      ["unresolved_questions", lenOf(or(report.get("unresolved_questions") ?? null, []))],
-      ["interpretations", Array.isArray(interpretations) ? BigInt(interpretations.length) : 0n],
-    ])],
+    ["executor_report", executorReport],
     ["observations", dict([
       ["changed_files", head((pyGet(scope, "files", []) as PyValue[]).map(changedFile), 100)],
       ["scope_violations", lenOf(pyGet(scope, "violations", []))],
@@ -335,6 +454,7 @@ export async function collect(
     const scope = evaluateScope(changes, contract, headAfter, base as string, attemptProtectedPaths(repoConfig(repo), meta));
     scope.set("head_after", headAfter);
     writeJson(path.join(runDir, "scope.json"), scope, true);
+    hydrateExecutorReportWithScope(runDir, meta, scope, events);
   } catch (error) {
     // worktree 不在时 git 抛的 NotADirectoryError 在 Python 里也算 OSError，但紧接着 ignored_inventory 照样崩：这里不接
     if (!(error instanceof DispatchError || error instanceof PyOSError || error instanceof PyWinError)) throw error;
