@@ -1,0 +1,325 @@
+{
+  "schema_version": 1,
+  "task_id": "t121-exec-report-dod-evidence-e1",
+  "plan_version": 9,
+  "title": "E1：执行端 executor-report.json 按 DoD 索引取证化瘦身、缺闭合围栏零幻觉抢救与 collect 客观字段回填",
+  "repository": "ThemisTally",
+  "base_sha": "376d592fd9fafc5e6a2b69d39cdc646975501324",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/dispatcher/src/instruction.ts",
+      "ts/packages/dispatcher/src/instruction-quizs.ts",
+      "ts/packages/dispatcher/src/events.ts",
+      "ts/packages/dispatcher/src/run-quizs.ts",
+      "ts/packages/dispatcher/src/collect.ts",
+      "ts/packages/broker/src/adjudicator.ts",
+      "ts/packages/dispatcher/test/dod-evidence-report-salvage.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/dispatcher/test/dod-evidence-report-salvage.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t121_*.py",
+      "ts/packages/hub/**",
+      "scripts/hub/**",
+      "ts/mutations/**",
+      "desktop/**",
+      "ts/packages/contracts/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t121_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "packages/dispatcher/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "bun",
+        "test",
+        "packages/dispatcher/test/dod-evidence-report-salvage.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`instruction.ts` 的 `TEMPLATE` 五个报告行首前缀各恰好 1 行、第 11 条 Rework 前缀 1 行；报告指引压缩为不超过 5 行中文要点并改为按 DoD 填 `dod_evidence_map`（含 `status`/`impl_location`/`test_name`/`check_ids`/`local_result` 与 `deleted:`/`binary:`/`SCOPE_OR_REVIEW`），旧 JSON 示例六行已移除并说明客观字段自动回填；`instruction-quizs.ts` 导入期自检零异常、`executor_status` 替换值改为 `[null]`（无 `\\\"summary\\\"` 行）、两处替换文案包含 `draft/executor-report.json` 与 `dod_evidence_map` 直接写文件指引；两套渲染输出符合第 1 节",
+      "evidence": [
+        "V01",
+        "V02",
+        "V06",
+        "G01"
+      ],
+      "intent": "消除执行端在回合末尾手写长叙述与重复字段诱发 `stopReason=length` 截断的根因，并让报告结构以合同 DoD 为索引"
+    },
+    {
+      "id": "D02",
+      "text": "PS-1 `salvageUnclosedJsonFenceBlock` 严格字符串/转义感知、只在顶层对象已平衡且尾部仅空白/1~2 反引号时返回原文子串，缺 `}` 或杂文返回 `null` 且不补任何字符；`extractReport` 仅在 `!blocks.length` 时尝试抢救，成功时验证对象含字符串 `executor_status` 与 map/dod 并写 `json_ok` + `fence_salvaged: true`，失败照旧 `no_json` 且不写盘；正常闭合块路径不出现 `fence_salvaged`；有 map 且缺 `interpretations` 时在写盘前补 `[]`，旧无 map 报告保持 `interpretations_missing` 原行为；R01/R02/R03 原文不变",
+      "evidence": [
+        "V02",
+        "V06",
+        "G01"
+      ],
+      "intent": "只救“真截断的围栏”而不幻觉补全残缺 JSON，并让抢救成功自动满足 hub `cutOff(runDir) === false`"
+    },
+    {
+      "id": "D03",
+      "text": "PS-3 `appendDirectExecutorReportBlock` 对合法对象直接报告（空 `reportText` 与非空 `reportText`）追加为最后一个 `json` 块，对空值/坏 JSON/非对象原样返回且不抛错；`runQuizs` 读取 `draft/executor-report.json` 并在 `broker_final_text` 使用它，直接文件优先于 `draft/report.md` 旧块、坏文件不触发 `spawn_error`",
+      "evidence": [
+        "V02",
+        "V06",
+        "G01"
+      ],
+      "intent": "只写结构化直接文件的 Quizs 执行端不再丢报告"
+    },
+    {
+      "id": "D04",
+      "text": "`adjudicator.ts` 仅在 executor `DELIVERED` 时校验可选的 `draft/executor-report.json` 为非空合法 JSON 对象且（若含）`dod_evidence_map` 为非 `null` 非数组对象；非法返回逐字 `draft/executor-report.json must be a valid JSON object` 的 `VALIDATION_REJECTED`（`retryable: true`）、attempt 保持 `RUNNING`、无 terminal outbox；未写文件、合法对象、非 `DELIVERED` 与其它角色不被拦截；既有门禁锚点与校验顺序不变",
+      "evidence": [
+        "V02",
+        "V05",
+        "V06",
+        "G01"
+      ],
+      "intent": "把语法错误挡在同一回合内当场修复，绝不白烧 attempt"
+    },
+    {
+      "id": "D05",
+      "text": "PS-2 `hydrateExecutorReportWithScope` 只回填省略或为空的客观字段（`task_id`、`plan_version` 保持 `bigint`、`attempt_id` 缺失回退 `basename(runDir)`、`changed_files` 取 `scope.files[].path`、`self_checks` 取 `shell_commands` 末 10 条字符串或 `[]`、四个缺省数组字段补 `[]`），显式合法值不覆盖、错误类型不静默替换、非对象报告不被创建或改写，全部 PyDict/bigint 纪律成立；`collect()` 在 `scope.json` 写盘后、`decideReportScreen` 前调用一次",
+      "evidence": [
+        "V02",
+        "V06",
+        "G01"
+      ],
+      "intent": "减负执行端手抄客观证据，且不损坏显式数据与旧报告"
+    },
+    {
+      "id": "D06",
+      "text": "`dod_evidence_map ↔ dod[]` 归一化按第 7 节全部规则实现：数组 map 仅接受唯一非空字符串 `dod_id`（首次保留、非法丢弃、全非法保留原数组）；map 条目规范化与额外键保留；`dod` 仅缺键/`null`/空数组时按 map 键序派生 7 键条目与逐字单行 `note`；map 与非空旧 `dod` 冲突时保留 map 且不改写 `dod`；旧结构化 `dod` 仅合格元素反向生成 map（重复 `id` 首次保留），旧三字段 `dod` 不生成 `dod_evidence_map`；`decideReportScreen` 仅在 map 为 `Map` 时透传 `dod_evidence_map`",
+      "evidence": [
+        "V02",
+        "V06",
+        "G01"
+      ],
+      "intent": "既让 hub 的 `reportLeftovers`/`runexec` 旧 `dod[]` 消费端零改动工作，也让 E2 的 `jev-two-pass` 读到不丢键的 map"
+    },
+    {
+      "id": "D07",
+      "text": "真实 `collect()` 集成覆盖：缺闭合围栏 slim 报告经 `broker_final_text` 触发抢救落 `json_ok`/`fence_salvaged` 并在决策筛查前完成 hydrate（捕获的 `state.executor_report.dod_evidence_map` 为含 `D01` 的 `Map`，`changed_files` 与 `scope.json` 一致，`plan_version` 读回为 `bigint`）；旧三字段 `dod` 报告经真实 `collect()` 保持 `dod` 原样、不生成 map、客观字段仍被回填；测试不 mock 被测实现",
+      "evidence": [
+        "V02",
+        "V06",
+        "G01"
+      ],
+      "intent": "证明三段链路（抢救 → 回填/同步 → 决策筛查）在真实时序中协同成立"
+    },
+    {
+      "id": "D08",
+      "text": "兼容性与边界保持：`tests/test_gate_t112_baseline.py` 存在且不改；`tests/test_gate_t113/115/117/120_baseline.py` 对 `adjudicator.ts` 的静态断言保持；前端两处（过渡）用例、`test_gate_t012_baseline.py` 过渡断言与桌面端零改动；`ts/packages/hub/**`、`scripts/hub/**`、`ts/mutations/**` 零改动，活跃变异锚点逐字保留；未新增 PS-1..PS-3 之外导出；既有测试文件未改、未删、未跳过、未弱化",
+      "evidence": [
+        "V03",
+        "V04",
+        "V05",
+        "G01",
+        "scope"
+      ],
+      "intent": "本片只加 E1 能力，不破坏既有门禁、变异基准与下游包"
+    },
+    {
+      "id": "D09",
+      "text": "类型检查与五条回归命令及新测试单跑全部退出 0 且通过计数匹配：V01 typecheck、V02 dispatcher 全量（含新测试文件）、V03 hub 全量、V04 contracts 三份（含 mutation-specs）、V05 broker 全量、V06 新测试单跑；G01 门禁基准在实现后通过",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "V06",
+        "G01"
+      ],
+      "intent": "验证闭环与回归保护成立"
+    },
+    {
+      "id": "D10",
+      "text": "所有修改与新增严格落在 Scope 允许集合内，无未跟踪临时文件或不可见字符残留；执行报告按 D01–D10 给出真实实现位置与测试映射，如实记录历史变异清单引用的不存在的测试文件（不修改清单或测试掩盖），没有内容的字段写空数组或“无”",
+      "evidence": [
+        "scope",
+        "review"
+      ],
+      "intent": "候选可安全集成且验收可追溯"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 10,
+    "max_wall_seconds_per_attempt": 1800,
+    "max_wall_seconds_total": 14400,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
