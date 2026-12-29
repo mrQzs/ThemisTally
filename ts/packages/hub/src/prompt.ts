@@ -30,6 +30,7 @@ import { executorLine, hubBindings } from "./bindings.ts";
 import { effectiveSpec } from "./quizs.ts";
 import { allowSelfModifyOf, gateFile, gatePattern, gatePostModeOf, stageStatusTable, tierOf, upstreamNotes } from "./taskstate.ts";
 import { analyzeExecConvergence } from "./tombstone.ts";
+import { auditDodEvidenceMap } from "./dod-evidence.ts";
 
 const BS = String.fromCharCode(92);
 const TAB = String.fromCharCode(9);
@@ -820,6 +821,44 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
       "- 判 `返工` 时必须在 `draft/review.json` 填写 1..20 条唯一 `blocker_id` 的 `structured_blockers`（九字段：`blocker_id`、`return_target`、`blocker_kind`（`UNMET_CONTRACT_CLAUSE`/`COUNTEREXAMPLE_TRACE`/`EQUIVALENT_MUTANT_FALLACY`）、`clause_or_mutant_id`、`normative_quote`、`target_file`、`target_quote`、`counterexample_input`、`corrupted_state`；`return_target` 去重集合须与 `退回` 栏一致，一审只能退规划端/合同端/门禁端；`MISSING_FILE` 配 `MISSING_TARGET`，空心门禁退回门禁端成对填 `HOLLOW_OR_MISSING_ASSERTION` 并与矩阵空心 `dod_id` 一一对应；`counterexample_input`/`corrupted_state` 禁空泛套话、禁以 - 或 + 开头、禁代码围栏；退回执行端禁止纯命名/函数拆分/风格/类型已非空的防御性判空阻塞项，终审伪等价变异可填 `MUTATION_EQUIVALENCE_CHALLENGE`）。");
   }
   if (stage === "7-audit-post") {
+    const execObj = ts instanceof Map ? ts.get("exec") : undefined;
+    const runDirRaw = execObj instanceof Map ? execObj.get("run_dir") : undefined;
+    if (typeof runDirRaw === "string" && runDirRaw.trim() !== "") {
+      try {
+        const dirName = purePathName(runDirRaw);
+        const workspaces = ts.get("workspaces");
+        const workspace = workspaces instanceof Map ? (workspaces.get(`post-${dirName}`) ?? workspaces.get(dirName)) : null;
+        const rawWorkspace = workspace instanceof Map ? workspace.get("path") : null;
+        const postWorkspacePath = typeof rawWorkspace === "string" && rawWorkspace.trim() !== "" ? rawWorkspace : null;
+        const dodAudit = auditDodEvidenceMap(hub, ts, runDirRaw, postWorkspacePath);
+        if (dodAudit.entries.length > 0 && (dodAudit.hasStructuredEvidence || dodAudit.unfinishedDodMap.size > 0)) {
+          const displayPath = (path: string): string => path.startsWith("src/") ? path : `src/${path}`;
+          const lines = dodAudit.entries.map((entry) => {
+            let impl = entry.implLocation || "（未填）";
+            if (entry.implFile !== null && entry.implStartLine !== null) {
+              const span = entry.implEndLine === null ? `L${entry.implStartLine}` : `L${entry.implStartLine}-L${entry.implEndLine}`;
+              const notes: string[] = [];
+              if (entry.implSymbol !== null) notes.push(`#${entry.implSymbol}`);
+              if (entry.implInCandidateDiff) notes.push("命中候选 diff");
+              impl = `${BT}${displayPath(entry.implFile)}${BT}:${span}${notes.length > 0 ? `（${notes.join("，")}）` : ""}`;
+            }
+            let test = entry.testName || "（未填）";
+            if (entry.testName && entry.testFile !== null) {
+              const split = entry.testName.indexOf("::");
+              test = split < 0 ? `${BT}${displayPath(entry.testFile)}${BT}` : `${BT}${displayPath(entry.testFile)}${BT}::${entry.testName.slice(split + 2)}`;
+            }
+            const checks = entry.checkIds.length === 0 ? "（无）" : entry.checkIds
+              .map((id) => `${id}(${entry.passedCheckIds.includes(id) ? "passed" : "failed_or_missing"})`).join("、");
+            const warning = entry.warnings.length > 0 ? ` [告警] 内核穿帮提示：${entry.warnings.join("；")}` : "";
+            const local = entry.localResult ? codePoints(entry.localResult).slice(0, 180).join("") : "（空）";
+            return `- ${entry.dodId} [${entry.reportedStatus}]${warning} | 实现位置：${impl} | 覆盖测试：${test} | 检查：${checks} | 自述：${local}`;
+          });
+          parts.push("", "## 执行端 DoD 证据映射预核查表（dod_evidence_map，内核已校对行号与检查结果）", "", ...lines);
+        }
+      } catch {
+        // 审计不可用时保持原终审提示词。
+      }
+    }
     parts.push("", "## 结构化退单三要素与反品味挑刺核验（终审返工必交，内核硬反查）", "",
       "- 判 `返工` 时必须在 `draft/review.json` 填写 1..20 条唯一 `blocker_id` 的 `structured_blockers`（九字段：`blocker_id`、`return_target`、`blocker_kind`（`UNMET_CONTRACT_CLAUSE`/`COUNTEREXAMPLE_TRACE`/`EQUIVALENT_MUTANT_FALLACY`）、`clause_or_mutant_id`、`normative_quote`、`target_file`（漏建文件填 `MISSING_FILE` 并配 `target_quote: \"MISSING_TARGET\"`，一审空心专用 `HOLLOW_OR_MISSING_ASSERTION`）、`target_quote`、`counterexample_input`、`corrupted_state`）；若确认 `CONFIRMED_CONTRACT_BUG` 并判 `返工` 退回执行端，须同步填写 `structured_blockers`。",
       "- `return_target` 去重集合须与信件 `退回` 栏完全一致；`normative_quote` 必须取自规范合同正文（禁引用 `## Repo navigation`/`## Rework`/`## Retry`/`## Tombstone`），仅 `EQUIVALENT_MUTANT_FALLACY` 退 `战后门禁` 时可填 `MUTATION_EQUIVALENCE_CHALLENGE`（退 `执行端` 仍必须命中规范合同正文）。",

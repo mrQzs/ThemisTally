@@ -49,6 +49,19 @@ import { prepareContractForJev } from "./navigation.ts";
 import { gateClaimFingerprint } from "./triage.ts";
 import { verifyFreshCheckTestCounts } from "./check-guards.ts";
 import { buildBalancedDiffExcerpt, computeJevVolumeProfile, evaluateCalibratedGating, extractContractMiddleExcerpt, formatJevGatingReworkBlockers, packJevStateWithinCap, runCoarseToFineProbing, type JevProbeOptions } from "./jev-two-pass.ts";
+import { auditDodEvidenceMap, type AuditedDodEntry, type DodEvidenceAuditResult } from "./dod-evidence.ts";
+
+function dodEvidenceLine(entry: AuditedDodEntry): string {
+  return `${entry.dodId}: status=${entry.reportedStatus} | impl=${entry.implLocation || "->"} | test=${entry.testName || "->"} | checks_passed=[${entry.passedCheckIds.join(",")}] | local_result=${headForDod(entry.localResult, 180) || "->"} | kernel_warnings=[${entry.warnings.join("；") || "->"}]`;
+}
+
+function headForDod(text: string, count: number): string {
+  return codePoints(text).slice(0, count).join("");
+}
+
+function strForDod(value: PyValue | undefined): string {
+  return typeof value === "string" ? value : "";
+}
 
 const BS = String.fromCharCode(92);
 const LF = String.fromCharCode(10);
@@ -1438,6 +1451,7 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
   let scopeFileCount = 0;
   let patchFileCount = 0;
   let changedLines = 0;
+  let dodAudit: DodEvidenceAuditResult | undefined;
   if (suffix === "3j-jev") {
     battery = loadContractScreen();
     const planReport = codePoints(readText(purePathStr(hub.taskDir(`${pyStrValue(pyItem(ts, "task"))}-1-plan`), "report.md"))).slice(0, JEV_CONTEXT_CHARS).join("");
@@ -1477,6 +1491,28 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
         ["mutation_counts", pyGet(pyItem(ts, "gate_post"), "mutation_counts")]])],
     ]);
     if (bundle.perFileDiffs.size > 0) state.set("diff_by_file", new Map(bundle.perFileDiffs));
+    try {
+      dodAudit = auditDodEvidenceMap(hub, ts, runDir);
+    } catch {
+      dodAudit = undefined;
+    }
+    if (dodAudit !== undefined && (dodAudit.hasStructuredEvidence || dodAudit.warnings.length > 0)) {
+      const executorReport = state.get("executor_report");
+      if (executorReport instanceof Map) {
+        const originalText = strForDod(executorReport.get("text"));
+        const ordered = [...dodAudit.entries.filter((entry) => entry.warnings.length > 0),
+          ...dodAudit.entries.filter((entry) => entry.warnings.length === 0)];
+        let text = `## dod_evidence_map（内核校对，warnings 优先）${String.fromCharCode(10)}${headForDod(ordered.map(dodEvidenceLine).join(String.fromCharCode(10)), 4500)}`;
+        if (originalText && codePoints(text).length < 4500) text += `${String.fromCharCode(10)}${String.fromCharCode(10)}## 原执行报告摘要${String.fromCharCode(10)}${originalText}`;
+        executorReport.set("text", headForDod(text, 4500));
+        executorReport.set("dod_evidence_map", pyGet(report, "dod_evidence_map", null));
+      }
+      const observations = state.get("observations");
+      if (observations instanceof Map) {
+        observations.set("dod_evidence_warnings", dodAudit.warnings);
+        observations.set("unfinished_dod_ids", [...dodAudit.unfinishedDodMap.keys()].filter((key): key is string => typeof key === "string"));
+      }
+    }
   }
   const excerpt = extractContractMiddleExcerpt(contractMd);
   if (excerpt !== null) state.set("contract_middle_excerpt", excerpt);
@@ -1512,6 +1548,7 @@ export async function runJev(hub: Hub, ts: PyDict, suffix: string, deps: ExecDep
     probeWatermark: probeOptions?.probeWatermark ?? profile.probeWatermark,
     effectiveReview: probeOptions?.effectiveReview ?? profile.effectiveReview,
     nowMs: probeOptions?.nowMs,
+    dodAudit,
   });
   const lines: string[] = [];
   const flaggedAction: string[] = [];

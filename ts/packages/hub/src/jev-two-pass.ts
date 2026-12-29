@@ -5,6 +5,7 @@ import { pyFixed, pyGet, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyKey, type PyValue, dumps } from "@themis/base/pyjson";
 import { cmpCodePoints, codePoints, pyLen, pyStrip } from "@themis/base/pyre";
 import type { Settings } from "@themis/config/decisions";
+import type { DodEvidenceAuditResult } from "./dod-evidence.ts";
 import { extractNormativeContract } from "./normative.ts";
 
 const LF = String.fromCharCode(10);
@@ -30,6 +31,7 @@ export interface CoarseToFineProbeInput {
   probeWatermark?: number | undefined;
   effectiveReview?: number | undefined;
   nowMs?: (() => number) | undefined;
+  dodAudit?: DodEvidenceAuditResult | undefined;
 }
 
 /** PS-6 */
@@ -668,12 +670,20 @@ function collectFilesForDodEntries(entries: readonly DodCandidateEntry[], execut
   return paths;
 }
 
+type DodAuditEntry = DodEvidenceAuditResult["entries"][number];
+
+function sliceDodEvidenceLine(entry: DodAuditEntry): string {
+  const head = (text: string): string => codePoints(text).slice(0, 180).join("");
+  return `${entry.dodId}: status=${entry.reportedStatus} | impl=${entry.implLocation || "->"} | test=${entry.testName || "->"} | checks_passed=[${entry.passedCheckIds.join(",")}] | local_result=${head(entry.localResult) || "->"} | kernel_warnings=[${entry.warnings.join("；") || "->"}]`;
+}
+
 function buildDodSliceState(
   suffix: "3j-jev" | "6j-jev",
   baseState: PyDict,
   sliceEntries: readonly DodCandidateEntry[],
   executorReportJson: PyValue,
   patchByFile: Map<string, string>,
+  dodAudit?: DodEvidenceAuditResult | undefined,
 ): PyDict {
   const sliceState = deepClone(baseState) as PyDict;
   sliceState.delete("diff_by_file");
@@ -704,6 +714,16 @@ function buildDodSliceState(
       erClone.set("dod_evidence_map", demNew);
     } else {
       erClone.delete("dod_evidence_map");
+    }
+    if (dodAudit !== undefined && (dodAudit.hasStructuredEvidence || dodAudit.warnings.length > 0)) {
+      const ids = new Set(sliceEntries.map((entry) => entry.id));
+      const audited = dodAudit.entries.filter((entry) => ids.has(entry.dodId));
+      erClone.set("text", codePoints(audited.map(sliceDodEvidenceLine).join("\n")).slice(0, 4500).join(""));
+      const observations = sliceState.get("observations");
+      if (observations instanceof Map) {
+        observations.set("dod_evidence_warnings", audited.flatMap((entry) => entry.warnings));
+        observations.set("unfinished_dod_ids", sliceEntries.map((entry) => entry.id).filter((id) => dodAudit.unfinishedDodMap.has(id)));
+      }
     }
     sliceState.set("executor_report", erClone);
 
@@ -781,6 +801,13 @@ function buildDodSlices(input: CoarseToFineProbeInput, triggeredDod: readonly st
       if (intersection.length > 0) candidates = intersection;
     }
   }
+  if (input.dodAudit !== undefined && (input.dodAudit.hasStructuredEvidence || input.dodAudit.warnings.length > 0)) {
+    const warned = new Set(input.dodAudit.entries.filter((entry) => entry.warnings.length > 0).map((entry) => entry.dodId));
+    const candidateIds = new Set(candidates.map((entry) => entry.id));
+    const additions = filtered.filter((entry) => warned.has(entry.id) && !candidateIds.has(entry.id));
+    candidates = [...candidates, ...additions];
+    candidates = [...candidates.filter((entry) => warned.has(entry.id)), ...candidates.filter((entry) => !warned.has(entry.id))];
+  }
   if (candidates.length === 0) return [];
 
   const patchByFile = splitPatchByFile(patchText);
@@ -790,12 +817,12 @@ function buildDodSlices(input: CoarseToFineProbeInput, triggeredDod: readonly st
   const rest = candidates.length <= maxSlices ? [] : candidates.slice(maxSlices - 1);
 
   for (const entry of independent) {
-    const sliceState = buildDodSliceState(suffix, state, [entry], executorReportJson, patchByFile);
+    const sliceState = buildDodSliceState(suffix, state, [entry], executorReportJson, patchByFile, input.dodAudit);
     const sliceBattery = buildSliceBattery(battery, triggeredDod);
     slices.push({ sliceId: entry.id, label: entry.id, sliceState, sliceBattery });
   }
   if (rest.length > 0) {
-    const sliceState = buildDodSliceState(suffix, state, rest, executorReportJson, patchByFile);
+    const sliceState = buildDodSliceState(suffix, state, rest, executorReportJson, patchByFile, input.dodAudit);
     const sliceBattery = buildSliceBattery(battery, triggeredDod);
     const restLabel = `D_REST(${rest.map((e) => e.id).join(",")})`;
     slices.push({ sliceId: "D_REST", label: restLabel, sliceState, sliceBattery });
