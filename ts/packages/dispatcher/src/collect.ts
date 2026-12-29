@@ -359,7 +359,7 @@ export function hydrateExecutorReportWithScope(runDir: string, meta: PyValue, sc
         const result = entry.get("local_result");
         const rawChecks = entry.get("check_ids");
         const checkIds = Array.isArray(rawChecks) ? (rawChecks as PyValue[]).filter((item): item is string => typeof item === "string") : [];
-        const checks = checkIds.length ? checkIds.join(",") : "-";
+        const checks = checkIds.length ? checkIds.join(",").replace(/\r/gu, " ").replace(/\n/gu, " ") : "-";
         const implText = singleLine(impl) || "-";
         const testText = singleLine(test) || "-";
         const resultText = singleLine(result) || "-";

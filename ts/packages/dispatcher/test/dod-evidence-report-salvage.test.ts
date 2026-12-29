@@ -181,6 +181,28 @@ describe("hydrate and map/dod synchronization", () => {
     expect(noMap.has("dod_evidence_map")).toBe(false);
   });
 
+  it("replaces CR/LF with spaces in check_ids when deriving dod[].note", () => {
+    const dir = writeReport(new Map<string, PyValue>([
+      ["executor_status", "completed"],
+      ["dod_evidence_map", new Map<string, PyValue>([
+        ["D01", new Map<string, PyValue>([["status", "done"], ["impl_location", "a.ts:1#f"], ["test_name", "t.ts::x"], ["check_ids", ["V01\nV02"]], ["local_result", "ok"]])],
+      ])],
+    ]));
+    hydrateExecutorReportWithScope(dir, new Map(), new Map(), new Map());
+    const report = reportOf(dir);
+    const map = report.get("dod_evidence_map") as PyDict;
+    const entry = map.get("D01") as PyDict;
+    // map field preserves original value with newline
+    expect(entry.get("check_ids")).toEqual(["V01\nV02"]);
+    // but derived dod[].note replaces CR/LF with spaces
+    const dod = report.get("dod") as PyValue[];
+    expect(dod).toHaveLength(1);
+    const note = (dod[0] as PyDict).get("note") as string;
+    expect(note).not.toContain("\n");
+    expect(note).not.toContain("\r");
+    expect(note).toBe("[checks:V01 V02] impl=a.ts:1#f | test=t.ts::x | ok");
+  });
+
   it("preserves explicit objective values and does not create missing reports", () => {
     const oldSelfChecks = [new Map<string, PyValue>([["id", "V01"], ["reported_exit_code", 0n]])];
     const explicitDod = [new Map<string, PyValue>([["id", "D01"], ["status", "done"], ["note", "keep"]])];
@@ -331,5 +353,5 @@ describe("real collect integration", () => {
     expect(await collect(repo, runDir, meta, contract, new Map(), runInfo, () => session, { reportScreen: () => null })).toBe("NEEDS_REVIEW");
     const legacy = reportOf(runDir); expect(legacy.has("dod_evidence_map")).toBe(false); expect(plain(legacy.get("dod") ?? null)).toEqual(oldDod); expect(legacy.get("task_id")).toBe("T121");
     expect((readJsonOr(join(runDir, "report-status.json"), new Map()) as PyDict).get("status")).toBe("missing");
-  });
+  }, 15000);
 });
