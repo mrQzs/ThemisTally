@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "task_id": "t122-dod-evidence-audit-jev-e2",
+  "plan_version": 4,
+  "title": "E2：内核 dod_evidence_map 交叉穿帮审计器（dod-evidence.ts）及 6j-jev 特征提纯与 7-audit-post 终审行号预核查表双下游减负",
+  "repository": "ThemisTally",
+  "base_sha": "e5cea0ae9933eeef760bda3fa16d2cefec261207",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/hub/package.json",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/src/jev-two-pass.ts",
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/dod-evidence.ts",
+      "ts/packages/hub/test/dod-evidence-audit-and-jev.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/src/dod-evidence.ts",
+      "ts/packages/hub/test/dod-evidence-audit-and-jev.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t122_*.py",
+      "tests/**",
+      "ts/packages/hub/src/tombstone.ts",
+      "ts/packages/hub/src/engine.ts",
+      "scripts/hub/**",
+      "plugins/decisions/**",
+      "ts/mutations/**",
+      "desktop/**",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/packages/contracts/**",
+      "ts/packages/dispatcher/**",
+      "ts/packages/broker/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t122_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "\\d+ passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/hub/test/dod-evidence-audit-and-jev.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t106_baseline.py",
+        "tests/test_gate_t111_baseline.py",
+        "tests/test_gate_t112_baseline.py",
+        "tests/test_gate_t115_baseline.py",
+        "tests/test_gate_t116_baseline.py",
+        "tests/test_gate_t117_baseline.py",
+        "tests/test_gate_t118_baseline.py",
+        "tests/test_gate_t119_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "新建 `ts/packages/hub/src/dod-evidence.ts`，恰好导出 `AuditedDodEntry`、`DodEvidenceAuditResult`、`auditDodEvidenceMap`（首参 `Pick<Hub, \"repo\">`、第 4 参数可省略、`unfinishedDodMap: PyDict`），不导出其它符号；不调用 `contractPaths(hub, ts)`，合同来源按安全 `key` → `.agent/plans/<key>.json` → `runDir/contract.json` → `[]` 回退；仅传 `{ repo }` 且 `ts.contract` 无 `key`、缺 `candidate.json`/`scope.json`/`executor-report.json` 时不抛错；`ts/packages/hub/package.json` 只追加 `\"./dod-evidence\": \"./src/dod-evidence.ts\"` 且保留全部既有 exports",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "G01"
+      ],
+      "intent": "给 E2 与后续 E3 一个不依赖完整 `Hub`、可在缺夹具环境安全降级的内核审计入口"
+    },
+    {
+      "id": "D02",
+      "text": "模式识别与旧报告兼容按第 2、4、6 节实现：Map / 对象数组 / 普通对象 `dod_evidence_map` 与 `dod[]` 内嵌证据均视为结构化（空 Map/空数组也算），三字段 `dod` 旧报告 `hasStructuredEvidence === false`、`warnings === []`、`entries === []` 且仍从 `dod[]` 生成 `unfinishedDodMap`；纯字符串/非 Map DoD 元素、`string | string[]` 两种 `evidence`、`dod_id`/`id` 双键、非字符串字段安全降级；`SCOPE_OR_REVIEW` 元数据 DoD（含 `evidence` 为 `[\"scope\",\"review\"]` 或 `\"scope\"`）零误报",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "E1 历史与手写夹具都不因形态差异误报或崩溃"
+    },
+    {
+      "id": "D03",
+      "text": "十类告警与文案按第 5 节逐字实现，条目顺序为合同 DoD 顺序后接报告孤儿顺序，`warnings` 顶层按条目顺序拼接；`PHANTOM_CHECK` 只在 `checkMap` 非空时对未知 `cid` 触发、`FAILED_CHECK_CITED` 只对已知但未通过者触发、`EVIDENCE_GAP` 只在 `done && !isMetadataDod && checkIds.length === 0` 触发；`deleted:`/`deletedPaths`、`binary:`/含 `\\0`、`src/` 前缀、`42`/`42-58#fn`/`L42-L58` 行号形态、空文件 0 行、`IMPL_LINE_OUT_OF_RANGE`、`implInCandidateDiff` ±3 行交叠均按合同判定",
+      "evidence": [
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "把机械穿帮变成稳定、可断言、无自由裁量的告警"
+    },
+    {
+      "id": "D04",
+      "text": "`unfinishedDodMap` 与 `entries` 字段按第 4、7 节实现：`PyDict` 键顺序固定为 `status, contract_text, impl_location, test_name, failed_checks, local_result, warnings`，仅收录 `reportedStatus !== \"done\"` 或有告警的条目（旧模式仅 `status !== \"done\"` 的 `dod[]`），`contract_text` 截 160 码点、`local_result` 截 180 码点，不修改输入 `ts`/report/scope/patch 对象",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03"
+      ],
+      "intent": "E3 与下游 ② 可直接复用同一份未完成/穿帮清单而无需重算"
+    },
+    {
+      "id": "D05",
+      "text": "`runJev(\"6j-jev\")` 按第 8 节接通：审计结果仅在 `hasStructuredEvidence || warnings.length > 0` 时注入 `executor_report.text`（整串严格 `<= 4500` 码点，告警条目排在前面并含 `[FAILED_CHECK_CITED:D02]` 等告警原文）、`executor_report.dod_evidence_map`（原样透传）、`observations.dod_evidence_warnings` 与 `unfinished_dod_ids`；旧报告或审计失败时 `state` 一字不改；Pass 1 `context` 仍恰为 `[\"task\",\"stage\"]`，`record` 17 键键序不变，`3j-jev` 分支无变化",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V05",
+        "G01"
+      ],
+      "intent": "让受锁 `report-screen.json` 的 `claims_unsupported` 直接读到经内核校对的证据与告警，同时不破坏既有 JEV 记录契约"
+    },
+    {
+      "id": "D06",
+      "text": "`jev-two-pass.ts` 按第 9 节接通：`CoarseToFineProbeInput` 只增可选 `dodAudit?: DodEvidenceAuditResult | undefined`；审计生效时 `buildDodSliceState` 把单片 `executor_report.text` 重写为只含本片 DoD 的证据/告警并把 `observations.dod_evidence_warnings`/`unfinished_dod_ids` 过滤到本片，`buildDodSlices` 先并入告警条目再稳定分区把命中告警的 DoD 置顶且不被 `maxSlices` 截掉；无审计或旧报告时切片数量、顺序、内容与热力逐字不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V05",
+        "G01"
+      ],
+      "intent": "让 Pass 2 单 DoD 微切片物理隔离证据、把有限探测预算优先花在穿帮项上"
+    },
+    {
+      "id": "D07",
+      "text": "`prompt.ts` 的 `auditParts` 按第 10 节在 `if (stage === \"7-audit-post\")` 分支内注入预核查表：标题逐字为 `## 执行端 DoD 证据映射预核查表（dod_evidence_map，内核已校对行号与检查结果）`，每行含 `- <dodId> [<reportedStatus>]`、告警时含 ` [告警] 内核穿帮提示：`、`实现位置：` 的 `` `src/<repo-relative>`:L<start>-L<end> ``（含 `#symbol`/`命中候选 diff` 备注）、`覆盖测试：`、`检查：` 的 `V01(passed)`/`V02(failed_or_missing)`、`自述：`；只读终审工作树解析沿用 `workspaces[post-<dirName>]` 回退 `<dirName>`；`4-audit-pre`、无 `run_dir`、无结构化证据或旧报告不注入，异常不抛出；`4-audit-pre` 段与 `const listed` 之后既有卡片顺序和全部旧令牌不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V05",
+        "G01"
+      ],
+      "intent": "终审直接按图索骥读源码，减少盲搜回合"
+    },
+    {
+      "id": "D08",
+      "text": "兼容性与不可破坏锚点：T112 的 `contractMd = prepareContractForJev(mdText, JEV_CONTEXT_CHARS)`、`DYNAMIC_SECTION_RE`（Rework|Retry|Tombstone）与 `./navigation` 导出逐字保留；T115–T119 的静态/动态断言全部保持；`ts/mutations/*.ts.json` 零改动且既有锚点原文出现次数不变（V04 `mutation-specs.test.ts` 全绿）；`ts/packages/**` 无不可见字符（V04 `source-hygiene.test.ts` 全绿）；不改 `tombstone.ts`/`engine.ts`/`coordinatorParts`/`startTombstoneReset`/`startRework`、`plugins/decisions/**`、`scripts/hub/**`、`desktop/**`、`tests/**`、`ts/package.json`、`ts/bun.lock`",
+      "evidence": [
+        "V04",
+        "V05",
+        "V01",
+        "scope"
+      ],
+      "intent": "本片只加 E2 能力，不破坏内核自测、变异基准与受锁插件"
+    },
+    {
+      "id": "D09",
+      "text": "新增 `ts/packages/hub/test/dod-evidence-audit-and-jev.test.ts`（`bun:test`，无 `.skip`/`.only`/`.todo`）真实覆盖第 6 步列出的五组场景：十类告警逐项、deleted/binary/元数据/旧报告/`{repo}` 缺 key 边界、`runJev(\"6j-jev\")` Pass 1 出站 state 与 `<= 4500` 码点及 `[FAILED_CHECK_CITED:D02]`、Pass 2 单 DoD 隔离与告警置顶、真实 `turnPrompt` 终审提示词含 `src/<file>:L<start>-L<end>` 与告警且一审不含该表；测试不 mock 被测审计/切片/提示词实现（仅决策 `ask` 用最小替身捕获出站状态）",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "G01"
+      ],
+      "intent": "用可执行规格锁定十条机械规则与两下游联动，而非只测格式化"
+    },
+    {
+      "id": "D10",
+      "text": "V01–V05 全部退出码 0 且通过计数匹配（V02/V03/V04 的 `bun test` 输出为 `[1-9]\\d* pass` 且无 fail/skip/todo，V05 为 `[1-9]\\d* passed`），G01 在实现后通过；所有修改与新增严格落在 Scope 允许集合内、无未跟踪临时文件、无不可见字符；执行报告按 D01–D10 给出真实实现位置（`file:line`）与测试名、各检查实际退出码与关键断言、`contract_conflicts`/`interpretations` 等没有内容的字段写空数组或“无”",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "G01",
+        "scope",
+        "review"
+      ],
+      "intent": "候选可安全集成、验收可追溯"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 6,
+    "max_wall_seconds_per_attempt": 1800,
+    "max_wall_seconds_total": 7200,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
