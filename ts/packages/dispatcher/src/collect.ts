@@ -272,8 +272,8 @@ function emptyArrayField(report: PyDict, key: string): boolean {
   return value === undefined || value === null || (Array.isArray(value) && value.length === 0);
 }
 
-function stringFieldEmpty(value: PyValue | undefined): boolean {
-  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+function mapField(source: PyValue | undefined, key: string): PyValue {
+  return source instanceof Map ? (source.get(key) ?? null) : null;
 }
 
 /** 规范 map 条目，保留全部额外键；只为缺失/空值补缺省。 */
@@ -300,17 +300,24 @@ export function hydrateExecutorReportWithScope(runDir: string, meta: PyValue, sc
   const read = readJsonOr(reportPath, null);
   if (!(read instanceof Map)) return;
   const report = read as PyDict;
-  if (emptyStringField(report, "task_id") && pyGet(meta, "task_id") !== null) report.set("task_id", pyGet(meta, "task_id"));
-  if (emptyStringField(report, "plan_version") && pyGet(meta, "plan_version") !== null) report.set("plan_version", pyGet(meta, "plan_version"));
-  if (emptyStringField(report, "attempt_id")) report.set("attempt_id", pyGet(meta, "attempt_id") ?? path.basename(runDir));
+  const metaTaskId = mapField(meta, "task_id");
+  if (emptyStringField(report, "task_id") && metaTaskId !== null) report.set("task_id", metaTaskId);
+  const metaPlanVersion = mapField(meta, "plan_version");
+  if (emptyStringField(report, "plan_version") && metaPlanVersion !== null) {
+    report.set(
+      "plan_version",
+      typeof metaPlanVersion === "number" && Number.isSafeInteger(metaPlanVersion) ? BigInt(metaPlanVersion) : metaPlanVersion,
+    );
+  }
+  if (emptyStringField(report, "attempt_id")) report.set("attempt_id", mapField(meta, "attempt_id") ?? path.basename(runDir));
   if (emptyArrayField(report, "changed_files")) {
-    const files = pyGet(scope, "files", []);
+    const files = scope instanceof Map ? (scope.get("files") ?? []) : [];
     report.set("changed_files", Array.isArray(files)
       ? (files as PyValue[]).filter((item): item is PyDict => item instanceof Map).map((item) => item.get("path")).filter((item): item is string => typeof item === "string")
       : []);
   }
   if (emptyArrayField(report, "self_checks")) {
-    const commands = events.get("shell_commands");
+    const commands = events instanceof Map ? events.get("shell_commands") : undefined;
     report.set("self_checks", Array.isArray(commands) ? (commands as PyValue[]).slice(-10).filter((item): item is string => typeof item === "string") : []);
   }
   for (const key of ["contract_conflicts", "interpretations", "unresolved_questions", "limitations"]) {
@@ -359,7 +366,7 @@ export function hydrateExecutorReportWithScope(runDir: string, meta: PyValue, sc
         const result = entry.get("local_result");
         const rawChecks = entry.get("check_ids");
         const checkIds = Array.isArray(rawChecks) ? (rawChecks as PyValue[]).filter((item): item is string => typeof item === "string") : [];
-        const checks = checkIds.length ? checkIds.join(",").replace(/\r/gu, " ").replace(/\n/gu, " ") : "-";
+        const checks = singleLine(checkIds.join(",")) || "-";
         const implText = singleLine(impl) || "-";
         const testText = singleLine(test) || "-";
         const resultText = singleLine(result) || "-";

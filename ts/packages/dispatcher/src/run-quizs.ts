@@ -378,7 +378,9 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
     const directReportPath = path.join(launchPrep.draftDir, "executor-report.json");
     let directRaw: string | null = null;
     try {
-      directRaw = existsSync(directReportPath) ? readFileSync(directReportPath, "utf8") : null;
+      directRaw = existsSync(directReportPath)
+        ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(directReportPath))
+        : null;
     } catch {
       directRaw = null;
     }

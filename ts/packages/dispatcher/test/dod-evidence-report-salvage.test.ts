@@ -201,6 +201,23 @@ describe("hydrate and map/dod synchronization", () => {
     expect(note).not.toContain("\n");
     expect(note).not.toContain("\r");
     expect(note).toBe("[checks:V01 V02] impl=a.ts:1#f | test=t.ts::x | ok");
+
+    // null meta/scope, safe integer plan_version normalization, and empty-string check_ids fallback to "-"
+    const edgeDir = writeReport(new Map<string, PyValue>([
+      ["executor_status", "completed"],
+      ["dod_evidence_map", new Map<string, PyValue>([
+        ["D01", new Map<string, PyValue>([["status", "done"], ["check_ids", [""]]])],
+      ])],
+    ]));
+    hydrateExecutorReportWithScope(edgeDir, null, null, new Map());
+    const edgeNull = reportOf(edgeDir);
+    expect(edgeNull.get("attempt_id")).toBe(basename(edgeDir));
+    expect(edgeNull.get("changed_files")).toEqual([]);
+    expect(((edgeNull.get("dod") as PyValue[])[0] as PyDict).get("note")).toBe("[checks:-] impl=- | test=- | -");
+
+    const numVerDir = writeReport(new Map<string, PyValue>([["executor_status", "completed"]]));
+    hydrateExecutorReportWithScope(numVerDir, new Map<string, PyValue>([["plan_version", 9 as unknown as PyValue]]), null, new Map());
+    expect(reportOf(numVerDir).get("plan_version")).toBe(9n);
   });
 
   it("preserves explicit objective values and does not create missing reports", () => {
