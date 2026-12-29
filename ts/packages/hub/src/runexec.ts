@@ -51,8 +51,12 @@ import { verifyFreshCheckTestCounts } from "./check-guards.ts";
 import { buildBalancedDiffExcerpt, computeJevVolumeProfile, evaluateCalibratedGating, extractContractMiddleExcerpt, formatJevGatingReworkBlockers, packJevStateWithinCap, runCoarseToFineProbing, type JevProbeOptions } from "./jev-two-pass.ts";
 import { auditDodEvidenceMap, type AuditedDodEntry, type DodEvidenceAuditResult } from "./dod-evidence.ts";
 
+function oneLineForDod(text: string): string {
+  return text.replace(/[\r\n]+/gu, " ");
+}
+
 function dodEvidenceLine(entry: AuditedDodEntry): string {
-  return `${entry.dodId}: status=${entry.reportedStatus} | impl=${entry.implLocation || "->"} | test=${entry.testName || "->"} | checks_passed=[${entry.passedCheckIds.join(",")}] | local_result=${headForDod(entry.localResult, 180) || "->"} | kernel_warnings=[${entry.warnings.join("；") || "->"}]`;
+  return `${entry.dodId}: status=${entry.reportedStatus} | impl=${oneLineForDod(entry.implLocation) || "->"} | test=${oneLineForDod(entry.testName) || "->"} | checks_passed=[${entry.passedCheckIds.join(",")}] | local_result=${headForDod(oneLineForDod(entry.localResult), 180) || "->"} | kernel_warnings=[${entry.warnings.join("；") || "->"}]`;
 }
 
 function headForDod(text: string, count: number): string {

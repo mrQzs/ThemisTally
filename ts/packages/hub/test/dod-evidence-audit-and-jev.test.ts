@@ -137,6 +137,37 @@ describe("deterministic DoD evidence audit", () => {
     expect([...old.unfinishedDodMap.keys()]).toEqual(["OLD"]);
     expect(() => auditDodEvidenceMap({ repo: fx.repo }, new Map(), join(fx.root, "missing"))).not.toThrow();
   });
+
+  test("map outer-key fallback, zero/negative line specs, normalized diff paths, and non-done path resolution", () => {
+    const fx = fixture();
+    writeFileSync(join(fx.workspace, "pkg", "only.test.ts"), "test('only', () => {});\n");
+    const ts = prepare(fx, {
+      dod_evidence_map: {
+        D01: { dod_id: "", id: "  ", status: "done", impl_location: "./src\\pkg\\a.ts:L41-L42#run", test_name: "src/tests/a.test.ts::case", check_ids: ["V01"], local_result: "line1\r\nline2" },
+        D02: { dod_id: "", id: "D02", status: "done", impl_location: "src/pkg/a.ts:10-0", test_name: "src/tests/a.test.ts::case", check_ids: ["V01"], local_result: "ok" },
+        D03: { status: "done", impl_location: "src/pkg/a.ts:-5", test_name: "src/tests/a.test.ts::case", check_ids: ["V01"], local_result: "ok" },
+        D04: { status: "done", impl_location: "src/pkg/a.ts:20-10", test_name: "src/tests/a.test.ts::case", check_ids: ["V01"], local_result: "ok" },
+        D05: { status: "blocked", impl_location: "src/pkg/a.ts:12", test_name: "src/pkg/only.test.ts::only", check_ids: ["V01"], local_result: "pending" },
+      },
+    }, [
+      { id: "D01", text: "outer key fallback and normalized diff overlap" },
+      { id: "D02", text: "zero end line rejected" },
+      { id: "D03", text: "negative start line rejected" },
+      { id: "D04", text: "reversed range out of range" },
+      { id: "D05", text: "blocked entry stripped test path" },
+    ]);
+    const result = audit(fx, ts);
+    const byId = new Map(result.entries.map((e) => [e.dodId, e]));
+    expect(byId.get("D01")!.warnings).toEqual([]);
+    expect(byId.get("D01")!.implInCandidateDiff).toBe(true);
+    expect(byId.get("D01")!.localResult).toBe("line1\r\nline2");
+    expect(byId.get("D02")!.warnings).toEqual(["[MISSING_IMPL_LINE:D02] impl_location（src/pkg/a.ts:10-0）缺少具体行号 file:line"]);
+    expect(byId.get("D03")!.warnings).toEqual(["[MISSING_IMPL_LINE:D03] impl_location（src/pkg/a.ts:-5）缺少具体行号 file:line"]);
+    expect(byId.get("D04")!.warnings).toEqual(["[IMPL_LINE_OUT_OF_RANGE:D04] impl_location 行号超出 src/pkg/a.ts 实际总行数 58"]);
+    expect(byId.get("D05")!.warnings).toEqual([]);
+    expect(byId.get("D05")!.implFile).toBe("src/pkg/a.ts");
+    expect(byId.get("D05")!.testFile).toBe("pkg/only.test.ts");
+  });
 });
 
 function taskState(fx: ReturnType<typeof fixture>, ts: PyDict): PyDict {
@@ -240,5 +271,63 @@ describe("JEV and final audit integration", () => {
     expect(((states[0]!.get("observations") as PyDict).get("dod_evidence_warnings") as string[]).every((w) => w.includes("D02"))).toBe(true);
     expect((states[1]!.get("executor_report") as PyDict).get("text")).toContain("D01:");
     expect((states[1]!.get("executor_report") as PyDict).get("text")).not.toContain("D02:");
+  });
+
+  test("Pass 2 supports array-shaped dod_evidence_map, ignores dodAudit on 3j-jev, and sanitizes multiline local_result", async () => {
+    const fx = fixture();
+    const ts = taskState(fx, prepare(fx, {
+      dod_evidence_map: [
+        entry("D01", { impl_location: "src/pkg/a.ts:1", test_name: "src/tests/a.test.ts::case", local_result: "ok\r\nline2" }),
+        entry("D02", { status: "not_done", check_ids: [], impl_location: "", test_name: "", local_result: "blocked\nreason" }),
+      ],
+    }, [{ id: "D01", text: "one" }, { id: "D02", text: "two" }]));
+    const dodAudit = audit(fx, ts);
+    const captured6j: PyDict[] = [];
+    const settings = settingsFromConfig(new Map());
+    const battery = new Map<string, PyValue>([["id", "report-screen"], ["version", "1"], ["questions", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"]])]])]]);
+    const state = new Map<string, PyValue>([
+      ["definition_of_done", [new Map<string, PyValue>([["id", "D01"], ["text", "one"], ["evidence", []]]), new Map<string, PyValue>([["id", "D02"], ["text", "two"], ["evidence", []]])]],
+      ["executor_report", new Map<string, PyValue>([["text", "summary"]])],
+      ["observations", new Map<string, PyValue>([["changed_files", ["pkg/a.ts"]]])],
+    ]);
+    const arrayReport = new Map<string, PyValue>([["dod_evidence_map", [
+      new Map<string, PyValue>([["dod_id", "D01"], ["status", "done"], ["local_result", "ok\r\nline2"]]),
+      new Map<string, PyValue>([["dod_id", "D02"], ["status", "not_done"], ["local_result", "blocked\nreason"]]),
+    ]]]);
+    await runCoarseToFineProbing({
+      suffix: "6j-jev", battery, state,
+      pass1Result: new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"], ["noul", 0.77]])]])]]),
+      executorReportJson: arrayReport, patchText: "", settings, ledger: join(fx.root, "ledger"), context: new Map(), dodAudit,
+      deadlineMs: Date.now() + 10000, probeWatermark: 0, effectiveReview: 0.8,
+      ask: async (_s, _l, _b, outbound, context) => {
+        if (context.has("slice_id")) captured6j.push(outbound as PyDict);
+        return new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["claims_unsupported", new Map<string, PyValue>([["type", "noul"], ["noul", 0.10]])]])]]);
+      },
+    });
+    // D01 is the only done DoD without warnings, so single-slice < 2 does not probe unless >= 2 candidates; let's verify Pass 1 & prompt newline sanitization:
+    expect(captured6j.length).toBe(0);
+
+    const pass1Captured = await captureJev(fx, ts);
+    const pass1Text = (pass1Captured.states[0]!.get("executor_report") as PyDict).get("text") as string;
+    expect(pass1Text).toContain("local_result=ok line2");
+    expect(pass1Text).toContain("local_result=blocked reason");
+    const postPrompt = turnPrompt(fx.hub, ts, "audit-sonnet", "T122-7-audit-post", [], fx.workspace);
+    expect(postPrompt).toContain("自述：ok line2");
+    expect(postPrompt).toContain("自述：blocked reason");
+
+    const captured3jIds: string[] = [];
+    const battery3j = new Map<string, PyValue>([["id", "contract-screen"], ["version", "1"], ["questions", new Map<string, PyValue>([["direction_mismatch", new Map<string, PyValue>([["type", "noul"]])]])]]);
+    await runCoarseToFineProbing({
+      suffix: "3j-jev", battery: battery3j, state,
+      pass1Result: new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["direction_mismatch", new Map<string, PyValue>([["type", "noul"], ["noul", 0.77]])]])]]),
+      executorReportJson: arrayReport, patchText: "", settings, ledger: join(fx.root, "ledger"), context: new Map(),
+      dodAudit: { ...dodAudit, entries: dodAudit.entries.map((e, idx) => idx === 1 ? { ...e, warnings: ["[WARN:D02] synthetic"] } : e), warnings: ["[WARN:D02] synthetic"] },
+      deadlineMs: Date.now() + 10000, probeWatermark: 0, effectiveReview: 0.8,
+      ask: async (_s, _l, _b, _outbound, context) => {
+        if (context.has("slice_id")) captured3jIds.push(String(context.get("slice_id")));
+        return new Map<string, PyValue>([["status", "answered"], ["answers", new Map<string, PyValue>([["direction_mismatch", new Map<string, PyValue>([["type", "noul"], ["noul", 0.10]])]])]]);
+      },
+    });
+    expect(captured3jIds).toEqual(["D01", "D02"]);
   });
 });

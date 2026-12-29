@@ -665,6 +665,13 @@ function collectFilesForDodEntries(entries: readonly DodCandidateEntry[], execut
     if (dem instanceof Map) {
       const ev = dem.get(item.id);
       if (ev instanceof Map) pushFiles(pyGet(ev, "files"));
+    } else if (Array.isArray(dem)) {
+      for (const d of dem) {
+        if (d instanceof Map && (pyStrip(pyStrValue(pyGet(d, "dod_id", ""))) || pyStrip(pyStrValue(pyGet(d, "id", "")))) === item.id) {
+          pushFiles(pyGet(d, "files"));
+          break;
+        }
+      }
     }
   }
   return paths;
@@ -673,8 +680,9 @@ function collectFilesForDodEntries(entries: readonly DodCandidateEntry[], execut
 type DodAuditEntry = DodEvidenceAuditResult["entries"][number];
 
 function sliceDodEvidenceLine(entry: DodAuditEntry): string {
-  const head = (text: string): string => codePoints(text).slice(0, 180).join("");
-  return `${entry.dodId}: status=${entry.reportedStatus} | impl=${entry.implLocation || "->"} | test=${entry.testName || "->"} | checks_passed=[${entry.passedCheckIds.join(",")}] | local_result=${head(entry.localResult) || "->"} | kernel_warnings=[${entry.warnings.join("；") || "->"}]`;
+  const oneLine = (text: string): string => text.replace(/[\r\n]+/gu, " ");
+  const head = (text: string): string => codePoints(oneLine(text)).slice(0, 180).join("");
+  return `${entry.dodId}: status=${entry.reportedStatus} | impl=${oneLine(entry.implLocation) || "->"} | test=${oneLine(entry.testName) || "->"} | checks_passed=[${entry.passedCheckIds.join(",")}] | local_result=${head(entry.localResult) || "->"} | kernel_warnings=[${entry.warnings.join("；") || "->"}]`;
 }
 
 function buildDodSliceState(
@@ -699,6 +707,13 @@ function buildDodSliceState(
         let matchedVal: PyValue | undefined;
         if (demOrig instanceof Map && demOrig.has(entry.id)) {
           matchedVal = demOrig.get(entry.id);
+        } else if (Array.isArray(demOrig)) {
+          for (const d of demOrig) {
+            if (d instanceof Map && (pyStrip(pyStrValue(pyGet(d, "dod_id", ""))) || pyStrip(pyStrValue(pyGet(d, "id", "")))) === entry.id) {
+              matchedVal = d;
+              break;
+            }
+          }
         } else if (Array.isArray(dodArr)) {
           for (const d of dodArr) {
             if (d instanceof Map && pyStrip(pyStrValue(pyGet(d, "id", ""))) === entry.id) {
@@ -716,8 +731,10 @@ function buildDodSliceState(
       erClone.delete("dod_evidence_map");
     }
     if (dodAudit !== undefined && (dodAudit.hasStructuredEvidence || dodAudit.warnings.length > 0)) {
-      const ids = new Set(sliceEntries.map((entry) => entry.id));
-      const audited = dodAudit.entries.filter((entry) => ids.has(entry.dodId));
+      const auditById = new Map(dodAudit.entries.map((entry) => [entry.dodId, entry]));
+      const audited = sliceEntries
+        .map((entry) => auditById.get(entry.id))
+        .filter((entry): entry is DodAuditEntry => entry !== undefined);
       erClone.set("text", codePoints(audited.map(sliceDodEvidenceLine).join("\n")).slice(0, 4500).join(""));
       const observations = sliceState.get("observations");
       if (observations instanceof Map) {
@@ -792,7 +809,15 @@ function buildDodSlices(input: CoarseToFineProbeInput, triggeredDod: readonly st
       for (const [k, v] of dem) {
         if (typeof k !== "string") continue;
         if (v instanceof Map && (pyGet(v, "status") === "done" || pyTruthy(pyGet(v, "done")))) {
-          doneIds.add(pyStrip(k));
+          const explicit = pyStrip(pyStrValue(pyGet(v, "dod_id", ""))) || pyStrip(pyStrValue(pyGet(v, "id", "")));
+          doneIds.add(explicit || pyStrip(k));
+        }
+      }
+    } else if (Array.isArray(dem)) {
+      for (const v of dem) {
+        if (v instanceof Map && (pyGet(v, "status") === "done" || pyTruthy(pyGet(v, "done")))) {
+          const id = pyStrip(pyStrValue(pyGet(v, "dod_id", ""))) || pyStrip(pyStrValue(pyGet(v, "id", "")));
+          if (id) doneIds.add(id);
         }
       }
     }
@@ -801,7 +826,7 @@ function buildDodSlices(input: CoarseToFineProbeInput, triggeredDod: readonly st
       if (intersection.length > 0) candidates = intersection;
     }
   }
-  if (input.dodAudit !== undefined && (input.dodAudit.hasStructuredEvidence || input.dodAudit.warnings.length > 0)) {
+  if (suffix === "6j-jev" && input.dodAudit !== undefined && (input.dodAudit.hasStructuredEvidence || input.dodAudit.warnings.length > 0)) {
     const warned = new Set(input.dodAudit.entries.filter((entry) => entry.warnings.length > 0).map((entry) => entry.dodId));
     const candidateIds = new Set(candidates.map((entry) => entry.id));
     const additions = filtered.filter((entry) => warned.has(entry.id) && !candidateIds.has(entry.id));

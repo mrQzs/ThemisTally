@@ -833,24 +833,25 @@ function auditParts(hub: Hub, ts: PyDict, taskId: string, parts: PyValue[], show
         const dodAudit = auditDodEvidenceMap(hub, ts, runDirRaw, postWorkspacePath);
         if (dodAudit.entries.length > 0 && (dodAudit.hasStructuredEvidence || dodAudit.unfinishedDodMap.size > 0)) {
           const displayPath = (path: string): string => path.startsWith("src/") ? path : `src/${path}`;
+          const oneLine = (text: string): string => text.replace(/[\r\n]+/gu, " ");
           const lines = dodAudit.entries.map((entry) => {
-            let impl = entry.implLocation || "（未填）";
+            let impl = oneLine(entry.implLocation) || "（未填）";
             if (entry.implFile !== null && entry.implStartLine !== null) {
               const span = entry.implEndLine === null ? `L${entry.implStartLine}` : `L${entry.implStartLine}-L${entry.implEndLine}`;
               const notes: string[] = [];
-              if (entry.implSymbol !== null) notes.push(`#${entry.implSymbol}`);
+              if (entry.implSymbol !== null) notes.push(`#${oneLine(entry.implSymbol)}`);
               if (entry.implInCandidateDiff) notes.push("命中候选 diff");
               impl = `${BT}${displayPath(entry.implFile)}${BT}:${span}${notes.length > 0 ? `（${notes.join("，")}）` : ""}`;
             }
-            let test = entry.testName || "（未填）";
+            let test = oneLine(entry.testName) || "（未填）";
             if (entry.testName && entry.testFile !== null) {
               const split = entry.testName.indexOf("::");
-              test = split < 0 ? `${BT}${displayPath(entry.testFile)}${BT}` : `${BT}${displayPath(entry.testFile)}${BT}::${entry.testName.slice(split + 2)}`;
+              if (split >= 0) test = `${BT}${displayPath(entry.testFile)}${BT}::${oneLine(entry.testName.slice(split + 2))}`;
             }
             const checks = entry.checkIds.length === 0 ? "（无）" : entry.checkIds
               .map((id) => `${id}(${entry.passedCheckIds.includes(id) ? "passed" : "failed_or_missing"})`).join("、");
             const warning = entry.warnings.length > 0 ? ` [告警] 内核穿帮提示：${entry.warnings.join("；")}` : "";
-            const local = entry.localResult ? codePoints(entry.localResult).slice(0, 180).join("") : "（空）";
+            const local = entry.localResult ? codePoints(oneLine(entry.localResult)).slice(0, 180).join("") : "（空）";
             return `- ${entry.dodId} [${entry.reportedStatus}]${warning} | 实现位置：${impl} | 覆盖测试：${test} | 检查：${checks} | 自述：${local}`;
           });
           parts.push("", "## 执行端 DoD 证据映射预核查表（dod_evidence_map，内核已校对行号与检查结果）", "", ...lines);

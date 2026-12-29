@@ -112,14 +112,14 @@ function contractDods(hub: Pick<Hub, "repo">, ts: PyDict, runDir: string): Contr
   const seen = new Set<string>();
   const out: ContractDod[] = [];
   for (const item of list) {
-    if (!(item instanceof Map)) continue;
-    const id = str(item.get("id")).trim();
+    if (!isObject(item)) continue;
+    const id = str(get(item, "id")).trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const evidence = item.get("evidence");
+    const evidence = get(item, "evidence");
     const tokens = typeof evidence === "string" ? [evidence.trim()].filter(Boolean)
       : Array.isArray(evidence) ? evidence.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean) : [];
-    out.push({ id, text: str(item.get("text")), evidence: tokens.join(", "),
+    out.push({ id, text: str(get(item, "text")), evidence: tokens.join(", "),
       metadata: tokens.length > 0 && tokens.every((x) => x.toLowerCase() === "scope" || x.toLowerCase() === "review") });
   }
   return out;
@@ -140,7 +140,7 @@ function reportEntries(report: Obj): { structured: boolean; entries: ReportEntry
     values = Object.entries(dem);
   }
   const dod = get(report, "dod");
-  if (values === null && Array.isArray(dod) && dod.some((item) => item instanceof Map && ["impl_location", "test_name", "check_ids"].some((key) => item.has(key)))) {
+  if (values === null && Array.isArray(dod) && dod.some((item) => isObject(item) && ["impl_location", "test_name", "check_ids"].some((key) => has(item, key)))) {
     structured = true;
     values = dod;
   }
@@ -151,11 +151,11 @@ function reportEntries(report: Obj): { structured: boolean; entries: ReportEntry
     let value: Obj;
     if (Array.isArray(item) && item.length === 2 && typeof item[0] === "string") {
       value = isObject(item[1]) ? item[1] as Obj : new Map();
-      const inner = get(value, "dod_id") ?? get(value, "id");
-      id = str(has(value, "dod_id") ? inner : item[0]).trim() || str(has(value, "id") ? inner : item[0]).trim();
+      const explicitId = str(get(value, "dod_id")).trim() || str(get(value, "id")).trim();
+      id = explicitId || item[0].trim();
     } else if (isObject(item)) {
       value = item;
-      id = str(get(value, "dod_id") ?? get(value, "id")).trim();
+      id = str(get(value, "dod_id")).trim() || str(get(value, "id")).trim();
     } else {
       continue;
     }
@@ -174,13 +174,18 @@ function parseImpl(location: string): { path: string; start: number | null; end:
     symbol = rest.slice(hash + 1).trim() || null;
     rest = rest.slice(0, hash);
   }
-  const match = /^(.*):([Ll]?\d+)(?:-([Ll]?\d+))?$/u.exec(rest);
+  const match = /^(.*):([Ll]?-?\d+)(?:-([Ll]?-?\d+))?$/u.exec(rest);
   if (!match) return { path: rest, start: null, end: null, symbol };
   const number = (value: string): number | null => {
     const n = Number.parseInt(value.replace(/^[Ll]/u, ""), 10);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
   };
-  return { path: match[1] ?? "", start: number(match[2] ?? ""), end: match[3] === undefined ? null : number(match[3]), symbol };
+  const start = number(match[2] ?? "");
+  const end = match[3] === undefined ? null : number(match[3]);
+  if (start === null || (match[3] !== undefined && end === null)) {
+    return { path: match[1] ?? "", start: null, end: null, symbol };
+  }
+  return { path: match[1] ?? "", start, end, symbol };
 }
 
 function checkIdsOf(value: unknown): string[] {
@@ -258,11 +263,11 @@ export function auditDodEvidenceMap(
     const oldDod = get(report, "dod");
     if (Array.isArray(oldDod)) {
       for (const item of oldDod) {
-        if (!(item instanceof Map)) continue;
-        const id = str(item.get("id")).trim();
-        const status = statusOf(item.get("status"));
+        if (!isObject(item)) continue;
+        const id = str(get(item, "id")).trim();
+        const status = statusOf(get(item, "status"));
         if (id && status !== "done") unfinishedDodMap.set(id, unfinishedEntry(byId.get(id), status,
-          str(item.get("impl_location")), str(item.get("test_name")), [], str(item.get("local_result")), []));
+          str(get(item, "impl_location")), str(get(item, "test_name")), [], str(get(item, "local_result")), []));
       }
     }
     return { hasStructuredEvidence: false, entries: [], warnings: [], unfinishedDodMap };
@@ -273,23 +278,34 @@ export function auditDodEvidenceMap(
   const deletedPaths = new Set<string>();
   if (Array.isArray(scopeFiles)) {
     for (const file of scopeFiles) {
-      if (!(file instanceof Map) || file.get("status") !== "D") continue;
-      for (const path of candidates(str(file.get("path")))) deletedPaths.add(path);
+      if (!isObject(file) || get(file, "status") !== "D") continue;
+      for (const path of candidates(str(get(file, "path")))) deletedPaths.add(path);
     }
   }
   let patch = "";
   try { patch = readFileSync(join(runDir, "candidate.patch"), "utf8"); } catch { /* no patch */ }
-  const allPaths = [...patch.matchAll(/^diff --git a\/(.*?) b\/(.*)$/gmu)].flatMap((m) => [m[1] ?? "", m[2] ?? ""]).filter((p) => safeNorm(p) !== null);
+  const allPaths = [...patch.matchAll(/^diff --git a\/(.*?) b\/(.*)$/gmu)]
+    .flatMap((m) => [m[1] ?? "", m[2] ?? ""])
+    .map((p) => p.trim().replace(/^"|"$/gu, ""))
+    .filter((p) => safeNorm(p) !== null);
   const ranges = parseCandidatePatchForQuota(patch, allPaths).modifiedRanges;
-  const rangesForPath = (path: string): Array<[number, number]> => ranges.get(path) ?? ranges.get(path.replace(/^src\//u, "")) ?? ranges.get(`src/${path}`) ?? [];
+  const rangesForPath = (...rawPaths: Array<string | null>): Array<[number, number]> => {
+    for (const raw of rawPaths) {
+      if (!raw) continue;
+      const norm = safeNorm(raw) ?? raw;
+      const hit = ranges.get(norm) ?? ranges.get(norm.replace(/^src\//u, "")) ?? ranges.get(`src/${norm}`);
+      if (hit !== undefined && hit.length > 0) return hit;
+    }
+    return [];
+  };
   let checksRaw: PyValue = [];
   try { checksRaw = latestChecks(runDir); } catch { /* unavailable */ }
   const checkMap = new Map<string, boolean>();
   if (Array.isArray(checksRaw)) {
     for (const item of checksRaw) {
-      if (!(item instanceof Map)) continue;
-      const id = str(item.get("id")).trim();
-      if (id) checkMap.set(id, item.get("passed") === true || item.get("status") === "passed");
+      if (!isObject(item)) continue;
+      const id = str(get(item, "id")).trim();
+      if (id) checkMap.set(id, get(item, "passed") === true || get(item, "status") === "passed");
     }
   }
   const tree = treeSource(hub, ts, runDir, postWorkspacePath);
@@ -334,25 +350,27 @@ export function auditDodEvidenceMap(
       implSymbol = parsed.symbol;
       const paths = candidates(parsedPath);
       implFile = paths.length > 0 ? paths.at(-1)! : null;
-      if (tree.available && reportedStatus === "done" && !isMetadata && paths.length > 0) {
+      if (tree.available && paths.length > 0) {
         const file = readCandidate(tree, paths);
         implFile = file.refused || file.exists ? file.path : paths.at(-1) ?? file.path;
-        const removed = deletedPaths.has(implFile) || paths.some((p) => deletedPaths.has(p));
-        const deletedExempt = removed || (deletedPrefix && !file.exists);
-        if (!file.refused && !deletedExempt) {
-          if (binaryPrefix || file.text.includes("\0")) {
-            if (!file.exists) fileWarnings.push(`[NONEXISTENT_IMPL_FILE:${dodId}] impl_location 指向不存在的文件 ${implFile}`);
-          } else if (!file.exists) {
-            fileWarnings.push(`[NONEXISTENT_IMPL_FILE:${dodId}] impl_location 指向不存在的文件 ${implFile}`);
-          } else {
-            if (implStartLine === null) fileWarnings.push(`[MISSING_IMPL_LINE:${dodId}] impl_location（${implLocation}）缺少具体行号 file:line`);
-            else {
-              const lines = totalLines(file.text);
-              if (implStartLine < 1 || implStartLine > lines || (implEndLine !== null && (implEndLine < implStartLine || implEndLine > lines)))
-                fileWarnings.push(`[IMPL_LINE_OUT_OF_RANGE:${dodId}] impl_location 行号超出 ${implFile} 实际总行数 ${lines}`);
-              const end = implEndLine ?? implStartLine;
-              const matchingRanges = rangesForPath(parsedPath);
-              implInCandidateDiff = matchingRanges.some(([a, b]) => a <= end + 3 && b >= implStartLine! - 3);
+        if (reportedStatus === "done" && !isMetadata) {
+          const removed = deletedPaths.has(implFile) || paths.some((p) => deletedPaths.has(p));
+          const deletedExempt = removed || (deletedPrefix && !file.exists);
+          if (!file.refused && !deletedExempt) {
+            if (binaryPrefix || file.text.includes("\0")) {
+              if (!file.exists) fileWarnings.push(`[NONEXISTENT_IMPL_FILE:${dodId}] impl_location 指向不存在的文件 ${implFile}`);
+            } else if (!file.exists) {
+              fileWarnings.push(`[NONEXISTENT_IMPL_FILE:${dodId}] impl_location 指向不存在的文件 ${implFile}`);
+            } else {
+              if (implStartLine === null) fileWarnings.push(`[MISSING_IMPL_LINE:${dodId}] impl_location（${implLocation}）缺少具体行号 file:line`);
+              else {
+                const lines = totalLines(file.text);
+                if (implStartLine < 1 || implStartLine > lines || (implEndLine !== null && (implEndLine < implStartLine || implEndLine > lines)))
+                  fileWarnings.push(`[IMPL_LINE_OUT_OF_RANGE:${dodId}] impl_location 行号超出 ${implFile} 实际总行数 ${lines}`);
+                const end = implEndLine ?? implStartLine;
+                const matchingRanges = rangesForPath(implFile, parsedPath);
+                implInCandidateDiff = matchingRanges.some(([a, b]) => a <= end + 3 && b >= implStartLine! - 3);
+              }
             }
           }
         }
@@ -385,7 +403,11 @@ export function auditDodEvidenceMap(
       }
     } else if (testName && testName !== "SCOPE_OR_REVIEW" && testName.includes("::")) {
       const testPaths = candidates(testName.slice(0, testName.indexOf("::")).trim());
-      testFile = testPaths.length > 0 ? testPaths[0]! : null;
+      testFile = testPaths.at(-1) ?? null;
+      if (tree.available && testPaths.length > 0) {
+        const file = readCandidate(tree, testPaths);
+        testFile = file.refused || file.exists ? file.path : testPaths.at(-1) ?? file.path;
+      }
     }
     entries.push({ dodId, contractText: dod?.text ?? "", contractEvidence: dod?.evidence ?? "", isMetadataDod: isMetadata,
       reportedStatus, implLocation, implFile, implStartLine, implEndLine, implSymbol, implInCandidateDiff,
