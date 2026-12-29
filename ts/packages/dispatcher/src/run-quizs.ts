@@ -216,10 +216,10 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   try {
     const late = quizsTimeProblem(timeout, deadline, pyItem(turn, "final_response_reserve_ms") as bigint);
     if (late !== null) throw new DispatchError(late);
-    writeJson(path.join(runDir, "executor.json"), executor, true);
+    writeJson(path.join(runDir, "executor.json"), executor);
     launchPrep = await prepareQuizsBrokerLaunch(run, mailbox, live as Map<string, string>, turn, deadline, out);
-    writeJson(path.join(runDir, "ignored-before.json"), ignoredBefore, true);
-    writeJson(path.join(runDir, "run-started.json"), runInfo, true);
+    writeJson(path.join(runDir, "ignored-before.json"), ignoredBefore);
+    writeJson(path.join(runDir, "run-started.json"), runInfo);
     setState(runDir, "RUNNING");
   } catch (error) {
     const spawnError = `领取后、启动前失败：${run.exceptionName(error)}: ${(error as Error).message}`;
@@ -232,7 +232,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   const attemptId = pyItem(meta, "attempt_id") as string;
   const taskId = pyItem(meta, "task_id") as string;
   out.print(`RUNNING ${attemptId}（时限 ${timeout}s）`, { flush: true });
-  for (const name of ["events.jsonl", "stderr.log"]) writeText(path.join(runDir, name), "");
+  for (const name of ["events.jsonl", "stderr.log"]) writeText(path.join(runDir, name), "", false);
 
   const protectedDeny = attemptProtectedPaths(run.config, meta);
   const scopeRaw = pyGet(contract, "scope");
@@ -593,7 +593,7 @@ export async function runQuizs(run: QuizsRun, out: PyOut, context: RunContext, s
   );
   runInfo.set("wall_seconds", wallSeconds);
   runInfo.set("ended_at", utcNow());
-  writeJson(path.join(runDir, "run.json"), runInfo, true);
+  writeJson(path.join(runDir, "run.json"), runInfo);
   setState(runDir, "COLLECTING");
   const finalState = await collect(repo, runDir, meta, contract, executor, runInfo, sessions, summary);
   out.print(`${finalState} ${attemptId}`);
@@ -1014,7 +1014,7 @@ async function prepareQuizsBrokerLaunch(
     checks,
     previous,
   );
-  writeText(path.join(runDir, "instruction.md"), instruction);
+  writeText(path.join(runDir, "instruction.md"), instruction, false);
   const inputs = purePathStr(folder, "inputs");
   pathMkdir(inputs, true, false);
   for (const name of ["plan.md", "instruction.md"]) copyfile(path.join(runDir, name), purePathStr(inputs, name));
@@ -1036,10 +1036,10 @@ async function prepareQuizsBrokerLaunch(
   const promptBuf = Buffer.concat([pyReadBytes(path.join(runDir, "plan.md")), Buffer.from(LF), pyReadBytes(path.join(runDir, "instruction.md"))]);
   writeNewBytes(purePathStr(folder, "prompt.md"), () => promptBuf);
   const systemText = quizsSystemMd(workDir, pyItem(executor, "context_files") as string);
-  writeText(purePathStr(folder, "system.md"), systemText);
+  writeText(purePathStr(folder, "system.md"), systemText, false);
   const planId = quizsPlanId(pyItem(plan, "plan_id") as string, pyItem(meta, "attempt_id") as string);
   const turnPlanMap = new Map([...plan, ["plan_id", planId]]);
-  writeJson(purePathStr(folder, QUIZS_TURN_PLAN), turnPlanMap, true);
+  writeJson(purePathStr(folder, QUIZS_TURN_PLAN), turnPlanMap);
   const [cacheRoot, cacheProblem] = await quizsCacheRoot(mailbox, "exec");
   if (cacheProblem !== null) out.print(`NOTE  ${cacheProblem}`);
   const runnerProfiles = await buildQuizsRunnerProfiles(workDir, cacheRoot, Object.fromEntries(run.env), "exec");

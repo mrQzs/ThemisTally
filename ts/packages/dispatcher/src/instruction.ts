@@ -60,7 +60,7 @@ export const TEMPLATE = [
   "只输出一份报告：先用不超过 5 行中文要点简述关键取舍、阻塞原因或遗留问题（无需重抄改动文件清单与大段命令输出，调度器会自动从客观证据回填 task_id、plan_version、attempt_id、changed_files、self_checks）；",
   "然后给出一个 JSON 代码块，按合同每条 DoD（{dod_ids}）填写 dod_evidence_map 证据映射表（最终验收由验收端独立完成）。",
   '`contract_conflicts` 的每一项写成 `{"quotes": ["合同原文 1", "合同原文 2"], "adopted": "暂时采用的做法", "reason": "理由"}`；没有矛盾时保留空列表。',
-  "`interpretations` 列出" + " " + "合同没有写死、由你自己定下的做法，每一项写成 `{\"quote\": \"合同原文或条目号\", \"adopted\": \"你采用的做法\", \"reason\": \"理由\"}`；命名、函数拆分这类实现细节不算，没有就保留空列表。验收端会把它和你在推理里说过的取舍逐条对照：",
+  "`interpretations` 列出合同没有写死、由你自己定下的做法，每一项写成 `{\"quote\": \"合同原文或条目号\", \"adopted\": \"你采用的做法\", \"reason\": \"理由\"}`；命名、函数拆分这类实现细节不算，没有就保留空列表。验收端会把它和你在推理里说过的取舍逐条对照：",
   "",
   "```json",
   "{",
@@ -230,15 +230,15 @@ export function machineSummary(
   measured: ReadonlyMap<string, bigint> | null = null,
   selfCheckLine: SelfCheckLine | null = null,
 ): string {
-  const scope = pyItem(contract, "scope");
+  const scope = pyGet(contract, "scope", new Map());
   const listing = (values: PyValue): string => (pyTruthy(values) ? pyIter(values).map((value) => code(pyStrValue(value))).join("、") : "无");
   const lines = [
-    `- 允许修改：${listing(pyItem(scope, "allowed_modified_files"))}`,
-    `- 允许新增：${listing(pyItem(scope, "allowed_new_files"))}`,
-    `- 允许删除：${listing(pyItem(scope, "allowed_deleted_files"))}`,
-    `- 额外禁止：${listing(pyItem(scope, "forbidden_paths"))}；另外始终禁止合同、代理规则、.agent/、.agents/、.claude/、.codex/、.pi/ 与调度脚本`,
+    `- 允许修改：${listing(pyGet(scope, "allowed_modified_files", []))}`,
+    `- 允许新增：${listing(pyGet(scope, "allowed_new_files", []))}`,
+    `- 允许删除：${listing(pyGet(scope, "allowed_deleted_files", []))}`,
+    `- 额外禁止：${listing(pyGet(scope, "forbidden_paths", []))}；另外始终禁止合同、代理规则、.agent/、.agents/、.claude/、.codex/、.pi/ 与调度脚本`,
     `- 本仓库只读的路径：${listing([...extraProtected])}`,
-    `- 依赖变更：${pyStrValue(pyItem(scope, "dependency_changes"))}`,
+    `- 依赖变更：${pyStrValue(pyGet(scope, "dependency_changes", "forbidden"))}`,
     `- 执行器授权：${pyJoinStrings(", ", pyIter(pyItem(pyItem(contract, "authorization"), "executor")))}`,
     "- 验收检查（由验收端在固定候选上独立运行）：",
   ];

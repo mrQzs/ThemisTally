@@ -152,6 +152,51 @@ describe("hydrate and map/dod synchronization", () => {
     expect(plain(reportOf(dir))).toEqual(plain(second));
   });
 
+  it("normalizes missing map fields and single-line notes without changing conflicting dod", () => {
+    const dir = writeReport(new Map<string, PyValue>([
+      ["executor_status", "completed"],
+      ["dod_evidence_map", new Map<string, PyValue>([
+        ["D01", new Map<string, PyValue>([["status", "  "], ["impl_location", "a\r\nb"], ["test_name", 4], ["local_result", null], ["check_ids", null], ["files", ["a.ts"]]])],
+        ["D02", "not-an-object"],
+      ])],
+    ]));
+    hydrateExecutorReportWithScope(dir, new Map(), new Map(), new Map());
+    const report = reportOf(dir);
+    const map = report.get("dod_evidence_map") as PyDict;
+    const entry = map.get("D01") as PyDict;
+    expect(entry.get("status")).toBe("not_done");
+    expect(entry.get("impl_location")).toBe("a\r\nb");
+    expect(entry.get("test_name")).toBe(4n);
+    expect(entry.get("local_result")).toBe("");
+    expect(entry.get("check_ids")).toEqual([]);
+    expect(entry.get("files")).toEqual(["a.ts"]);
+    expect(map.get("D02")).toBe("not-an-object");
+    const dod = report.get("dod") as PyValue[];
+    expect(dod).toHaveLength(1);
+    expect((dod[0] as PyDict).get("note")).toBe("[checks:-] impl=a  b | test=- | -");
+    const nullDodDir = writeReport(new Map<string, PyValue>([["dod_evidence_map", new Map()], ["dod", null]]));
+    hydrateExecutorReportWithScope(nullDodDir, new Map(), new Map(), new Map());
+    expect(reportOf(nullDodDir).get("dod")).toEqual([]);
+    const noMap = hydrate(new Map<string, PyValue>([["executor_status", "completed"], ["dod", [new Map([["id", " "], ["impl_location", "x"]]), new Map([["id", "D01"], ["note", "legacy"]])]]]));
+    expect(noMap.has("dod_evidence_map")).toBe(false);
+  });
+
+  it("preserves explicit objective values and does not create missing reports", () => {
+    const oldSelfChecks = [new Map<string, PyValue>([["id", "V01"], ["reported_exit_code", 0n]])];
+    const explicitDod = [new Map<string, PyValue>([["id", "D01"], ["status", "done"], ["note", "keep"]])];
+    const report = hydrate(new Map<string, PyValue>([
+      ["executor_status", "completed"], ["task_id", "TASK"], ["plan_version", 3n], ["attempt_id", "attempt-x"],
+      ["changed_files", ["keep.ts"]], ["self_checks", oldSelfChecks], ["interpretations", [new Map([["quote", "x"]])]], ["dod", explicitDod],
+    ]));
+    expect(report.get("task_id")).toBe("TASK"); expect(report.get("plan_version")).toBe(3n);
+    expect(report.get("attempt_id")).toBe("attempt-x"); expect(report.get("changed_files")).toEqual(["keep.ts"]);
+    expect(report.get("self_checks")).toEqual(oldSelfChecks); expect(report.get("interpretations")).toHaveLength(1);
+    expect(report.get("dod")).toEqual(explicitDod); expect(report.has("dod_evidence_map")).toBe(false);
+    const dir = join(root, "never-created"); mkdirSync(dir);
+    hydrateExecutorReportWithScope(dir, new Map(), new Map(), new Map());
+    expect(() => readFileSync(join(dir, "executor-report.json"))).toThrow();
+  });
+
   it("preserves explicit valid and invalid types and absent reports", () => {
     const report = hydrate(new Map<string, PyValue>([
       ["executor_status", "completed"], ["task_id", 42], ["plan_version", "bad"], ["attempt_id", 1], ["changed_files", "bad"], ["self_checks", "bad"],
