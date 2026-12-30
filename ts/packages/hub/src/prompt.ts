@@ -698,16 +698,19 @@ function coordinatorParts(
 
   const auditPostRaw = pyGet(ts, "audit_post");
   const auditPostVerdict = auditPostRaw instanceof Map ? pyGet(auditPostRaw, "verdict") : null;
-  if (exec instanceof Map && pyTruthy(pyGet(exec, "run_dir"))
+  const execRunDir = exec instanceof Map ? pyGet(exec, "run_dir") : null;
+  if (exec instanceof Map && typeof execRunDir === "string" && execRunDir.trim() !== ""
     && (!pyTruthy(pyGet(exec, "check_ok")) || auditPostVerdict === "返工")) {
     try {
-      const dodAudit = auditDodEvidenceMap(hub, ts, pyStrValue(pyGet(exec, "run_dir")));
-      if (dodAudit.unfinishedDodMap.size > 0) {
-        parts.push("",
-          "## 最新 attempt 未完成与证据失配 DoD 映射（供蒸馏 tombstone 或返工聚焦，内核）",
-          "",
-          "- 蒸馏 `draft/tombstone.json` 时，若失败源于未完成条款或报告证据失配，`falsified_approaches[].failed_check_id` 可填 `\"DOD_EVIDENCE\"` 并引用下方或 `executor-report.json` 中的原文子串：",
-          ...formatUnfinishedDodMapLines(dodAudit.unfinishedDodMap));
+      if (statSync(execRunDir).isDirectory()) {
+        const dodAudit = auditDodEvidenceMap(hub, ts, execRunDir);
+        if (dodAudit.unfinishedDodMap.size > 0) {
+          parts.push("",
+            "## 最新 attempt 未完成与证据失配 DoD 映射（供蒸馏 tombstone 或返工聚焦，内核）",
+            "",
+            "- 蒸馏 `draft/tombstone.json` 时，若失败源于未完成条款或报告证据失配，`falsified_approaches[].failed_check_id` 可填 `\"DOD_EVIDENCE\"` 并引用下方或 `executor-report.json` 中的原文子串：",
+            ...formatUnfinishedDodMapLines(dodAudit.unfinishedDodMap));
+        }
       }
     } catch { /* 保持旧行为 */ }
   }

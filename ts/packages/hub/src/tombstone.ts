@@ -295,17 +295,18 @@ export function analyzeExecConvergence(hub: Pick<Hub, "repo">, ts: PyDict): Exec
   return { failedCheckAttempts, identicalToPrevious, hasRegression, regressedCheckIds, strictlyDecreasingFailures, lastFailureOrigin };
 }
 
-/** 未完成 DoD 审计映射的单行安全摘要。 */
+/** 未完成 DoD 审计映射的单行安全摘要（无换行、无代码块围栏泄漏）。 */
 export function formatUnfinishedDodMapLines(unfinishedDodMap: PyDict): string[] {
   if (!(unfinishedDodMap instanceof Map) || unfinishedDodMap.size === 0) return [];
   const fold = (value: unknown): string => typeof value === "string"
-    ? value.replace(/\r\n/gu, " ").replace(/\r/gu, " ").replace(/\n/gu, " ").trim().replace(/\t/gu, " ").replace(/ {2,}/gu, " ")
+    ? value.replace(/\r\n/gu, " ").replace(/[\r\n\t]/gu, " ").replace(/`{3,}/gu, "''").replace(/ {2,}/gu, " ").trim()
     : "";
   const strings = (value: PyValue | undefined): string[] => Array.isArray(value)
     ? value.map(fold).filter((item) => item.length > 0)
     : [];
   const lines: string[] = [];
   for (const [rawId, rawInfo] of unfinishedDodMap) {
+    const dodId = fold(String(rawId)) || "UNKNOWN";
     const info = rawInfo instanceof Map ? rawInfo : null;
     const status = (info === null ? "" : fold(pyGet(info, "status"))) || "not_done";
     const impl = (info === null ? "" : fold(pyGet(info, "impl_location"))) || "未填";
@@ -317,7 +318,7 @@ export function formatUnfinishedDodMapLines(unfinishedDodMap: PyDict): string[] 
     const warnings = strings(info === null ? undefined : pyGet(info, "warnings"));
     if (warnings.length > 0) detailParts.push(`告警：${warnings.join("；")}`);
     const detail = detailParts.join("；") || "无";
-    lines.push(`- ${String(rawId)} [${status}] impl=${impl} | test=${test} | 失败/缺失检查=${failed} | 详情=${detail}`);
+    lines.push(`- ${dodId} [${status}] impl=${impl} | test=${test} | 失败/缺失检查=${failed} | 详情=${detail}`);
   }
   return lines;
 }
@@ -607,21 +608,27 @@ export function validateTombstone(
   record.set("overlooked_repo_anchors", normalizedAnchors);
 
   if (suffix === "5-exec") {
-    let latestAttemptDir: string | null = null;
-    const exec = pyGet(ts, "exec");
-    const runDir = exec instanceof Map ? pyGet(exec, "run_dir") : null;
-    if (typeof runDir === "string" && runDir.length > 0 && existsSync(runDir) && statSync(runDir).isDirectory()) {
-      latestAttemptDir = runDir;
-    } else {
-      const contractTask = pyStrValue(pyGet(ts, "contract_task", ""));
-      if (contractTask.length > 0) {
-        const runsDir = join(hub.repo, ".agent", "runs", contractTask);
-        if (existsSync(runsDir)) latestAttemptDir = attemptsOf(runsDir).at(-1) ?? null;
+    try {
+      let latestAttemptDir: string | null = null;
+      const exec = pyGet(ts, "exec");
+      const runDir = exec instanceof Map ? pyGet(exec, "run_dir") : null;
+      if (typeof runDir === "string" && runDir.trim().length > 0 && existsSync(runDir) && statSync(runDir).isDirectory()) {
+        latestAttemptDir = runDir;
+      } else {
+        const contractTask = pyStrValue(pyGet(ts, "contract_task", "")).trim();
+        if (contractTask.length > 0 && !/[\\/]|^\.\.?$/u.test(contractTask)) {
+          const runsDir = join(hub.repo, ".agent", "runs", contractTask);
+          if (existsSync(runsDir) && statSync(runsDir).isDirectory()) {
+            latestAttemptDir = attemptsOf(runsDir).at(-1) ?? null;
+          }
+        }
       }
-    }
-    if (latestAttemptDir !== null) {
-      const latestDodAudit = auditDodEvidenceMap(hub, ts, latestAttemptDir);
-      if (latestDodAudit.unfinishedDodMap.size > 0) record.set("unfinished_dod_map", latestDodAudit.unfinishedDodMap);
+      if (latestAttemptDir !== null) {
+        const latestDodAudit = auditDodEvidenceMap(hub, ts, latestAttemptDir);
+        if (latestDodAudit.unfinishedDodMap.size > 0) record.set("unfinished_dod_map", latestDodAudit.unfinishedDodMap);
+      }
+    } catch {
+      /* 文件系统异常时保持不挂键降级，不抛异常 */
     }
   }
 

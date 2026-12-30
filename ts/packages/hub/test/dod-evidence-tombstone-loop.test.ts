@@ -163,6 +163,14 @@ describe("coordinator DoD prompt and shared formatter", () => {
       "- D04 [not_done] impl=未填 | test=未填 | 失败/缺失检查=无 | 详情=无",
     ]);
     expect(map).toEqual(before);
+    const fenced = new Map<string, PyValue>([
+      [" D05\r\ninjected ", new Map<string, PyValue>([["status", "blocked"], ["local_result", "bad ```ts\nconst x = 1;\n``` fence"]])],
+    ]);
+    const fencedLine = formatUnfinishedDodMapLines(fenced)[0]!;
+    expect(fencedLine).toBe("- D05 injected [blocked] impl=未填 | test=未填 | 失败/缺失检查=无 | 详情=bad ''ts const x = 1; '' fence");
+    expect(fencedLine).not.toContain("```");
+    expect(fencedLine).not.toContain("\n");
+    expect(fencedLine).not.toContain("\r");
   });
 });
 
@@ -222,6 +230,26 @@ describe("DOD_EVIDENCE validation, derivation and archive", () => {
     const [fallbackRecord, fallbackWhy] = validateTombstone({ repo: noExec.root }, noExec.ts, "5-exec", rawTombstone());
     expect(fallbackWhy).toBeNull();
     expect((fallbackRecord!.get("unfinished_dod_map") as PyDict).size).toBeGreaterThan(0);
+  });
+
+  test("non-directory run_dir and contract_task path traversal guards degrade safely", () => {
+    const f = fixture();
+    putReport(f, unfinishedReport());
+    const regularFile = join(f.root, "not-a-dir.txt");
+    write(regularFile, "plain file");
+    (f.ts.get("exec") as PyDict).set("run_dir", regularFile);
+    expect(() => turnPrompt(f.hub, f.ts, "womovie-c8", "T123", [], f.root)).not.toThrow();
+    expect(turnPrompt(f.hub, f.ts, "womovie-c8", "T123", [], f.root)).not.toContain(TITLE);
+
+    f.ts.set("exec", new Map([["run_dir", "   "]]));
+    f.ts.set("contract_task", "../t123");
+    f.ts.set("audit_history", [new Map([["blockers", "AUDIT_TRAVERSAL_GUARD_SENTINEL"]])]);
+    writeJson(join(f.root, ".agent", "t123", "attempt-001", "executor-report.json"), unfinishedReport());
+    const auditRaw = rawTombstone("AUDIT_TRAVERSAL_GUARD_SENTINEL");
+    (auditRaw.get("falsified_approaches") as PyDict[])[0]!.set("failed_check_id", "AUDIT");
+    const [travRecord, travWhy] = validateTombstone({ repo: f.root }, f.ts, "5-exec", auditRaw);
+    expect(travWhy).toBeNull();
+    expect(travRecord!.has("unfinished_dod_map")).toBe(false);
   });
 });
 

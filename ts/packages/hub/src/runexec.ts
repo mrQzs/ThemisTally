@@ -53,11 +53,15 @@ import { auditDodEvidenceMap, type AuditedDodEntry, type DodEvidenceAuditResult 
 import { formatUnfinishedDodMapLines } from "./tombstone.ts";
 
 function resolveTombstoneUnfinishedLines(hub: Hub, ts: PyDict, tombstone: PyDict, previousAttemptDir: string | null): string[] {
-  const attached = pyGet(tombstone, "unfinished_dod_map");
-  if (attached instanceof Map && attached.size > 0) return formatUnfinishedDodMapLines(attached);
-  if (previousAttemptDir !== null && existsSync(previousAttemptDir)) {
-    const fallbackMap = auditDodEvidenceMap(hub, ts, previousAttemptDir).unfinishedDodMap;
-    if (fallbackMap.size > 0) return formatUnfinishedDodMapLines(fallbackMap);
+  try {
+    const attached = pyGet(tombstone, "unfinished_dod_map");
+    if (attached instanceof Map && attached.size > 0) return formatUnfinishedDodMapLines(attached);
+    if (typeof previousAttemptDir === "string" && previousAttemptDir.trim() !== "" && existsSync(previousAttemptDir) && statSync(previousAttemptDir).isDirectory()) {
+      const fallbackMap = auditDodEvidenceMap(hub, ts, previousAttemptDir).unfinishedDodMap;
+      if (fallbackMap.size > 0) return formatUnfinishedDodMapLines(fallbackMap);
+    }
+  } catch {
+    /* 降级返回空清单 */
   }
   return [];
 }
