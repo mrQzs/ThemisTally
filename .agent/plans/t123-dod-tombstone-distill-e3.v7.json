@@ -1,0 +1,345 @@
+{
+  "schema_version": 1,
+  "task_id": "t123-dod-tombstone-distill-e3",
+  "plan_version": 7,
+  "title": "E3：协调端 unfinished_dod_map 负空间墓志铭蒸馏（DOD_EVIDENCE 反查）与断链重置/返工遗留条款直通",
+  "repository": "ThemisTally",
+  "base_sha": "5afa6ee21b6c46dd79acc27dd3d5e65becd6eb1f",
+  "risk_level": "medium",
+  "authorization": {
+    "executor": [
+      "local_edit",
+      "local_test"
+    ],
+    "integration": [
+      "local_branch",
+      "merge"
+    ]
+  },
+  "executor": {
+    "role": "execution",
+    "tools": [
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "edit",
+      "write",
+      "bash"
+    ],
+    "context_files": "project"
+  },
+  "scope": {
+    "allowed_modified_files": [
+      "ts/packages/hub/src/prompt.ts",
+      "ts/packages/hub/src/tombstone.ts",
+      "ts/packages/hub/src/runexec.ts",
+      "ts/packages/hub/test/dod-evidence-tombstone-loop.test.ts"
+    ],
+    "allowed_new_files": [
+      "ts/packages/hub/test/dod-evidence-tombstone-loop.test.ts"
+    ],
+    "allowed_deleted_files": [],
+    "forbidden_paths": [
+      "tests/test_gate_t123_*.py",
+      "tests/**",
+      "ts/packages/hub/src/dod-evidence.ts",
+      "ts/packages/hub/src/engine.ts",
+      "ts/packages/hub/src/constants.ts",
+      "ts/packages/hub/package.json",
+      "scripts/hub/**",
+      "ts/mutations/**",
+      "plugins/decisions/**",
+      "desktop/**",
+      "ts/package.json",
+      "ts/bun.lock",
+      "ts/packages/contracts/**",
+      "ts/packages/dispatcher/**",
+      "ts/packages/broker/**"
+    ],
+    "dependency_changes": "forbidden"
+  },
+  "setup": [
+    {
+      "id": "S01",
+      "argv": [
+        "bun",
+        "install",
+        "--frozen-lockfile"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "expected_exit_code": 0
+    }
+  ],
+  "checks": [
+    {
+      "id": "G01",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t123_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "fail"
+    },
+    {
+      "id": "V01",
+      "argv": [
+        "bun",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0
+    },
+    {
+      "id": "V02",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "--timeout",
+        "30000",
+        "packages/hub/test"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 1200,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V03",
+      "argv": [
+        "bun",
+        "test",
+        "packages/hub/test/dod-evidence-tombstone-loop.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 300,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V04",
+      "argv": [
+        "bun",
+        "test",
+        "packages/contracts/test/schemas.test.ts",
+        "packages/contracts/test/source-hygiene.test.ts",
+        "packages/contracts/test/mutation-specs.test.ts"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 600,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V05",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "4",
+        "tests/broker"
+      ],
+      "cwd": "ts",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* pass"
+      ],
+      "output_must_not_match": [
+        "[1-9]\\d* fail",
+        "[1-9]\\d* skip",
+        "[1-9]\\d* todo"
+      ]
+    },
+    {
+      "id": "V06",
+      "argv": [
+        "python",
+        "-m",
+        "pytest",
+        "tests/test_gate_t106_baseline.py",
+        "tests/test_gate_t108_baseline.py",
+        "tests/test_gate_t112_baseline.py",
+        "tests/test_gate_t122_baseline.py",
+        "-q"
+      ],
+      "cwd": ".",
+      "timeout_seconds": 900,
+      "required": true,
+      "expected_exit_code": 0,
+      "output_must_match": [
+        "[1-9]\\d* passed"
+      ],
+      "expect_on_base": "pass"
+    }
+  ],
+  "definition_of_done": [
+    {
+      "id": "D01",
+      "text": "`ts/packages/hub/src/tombstone.ts` 新增并导出 `formatUnfinishedDodMapLines(unfinishedDodMap: PyDict): string[]`（PS-1 精确签名）：空/非 Map 返回 `[]`；按第 2 节逐条输出单行 `- <dodId> [<status>] impl=<impl> | test=<test> | 失败/缺失检查=<failed> | 详情=<detail>`，`\\r\\n`/`\\r`/`\\n` 折叠为空格，空字段显示 `未填`/`无`，非字符串字段安全降级，不修改输入、不抛错",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "让提示词、墓志铭校验语料、双轨合同注入三处共用同一份无代码块泄漏的安全摘要"
+    },
+    {
+      "id": "D02",
+      "text": "`ts/packages/hub/src/prompt.ts` 的 `coordinatorParts` 按第 5 节在原有 `## 执行端收敛分析（内核）` 块之后追加独立小节：标题逐字为 `## 最新 attempt 未完成与证据失配 DoD 映射（供蒸馏 tombstone 或返工聚焦，内核）`，指引行含 `DOD_EVIDENCE` 原文；`check_ok === false` 时新旧标题并存；`check_ok === true` 且 `audit_post.verdict === \"返工\"` 时只出现新标题、整串绝不包含 `执行端收敛分析`；`check_ok === true` 且未返工、空映射、缺 `run_dir` 时不出现；原收敛块与 T106/T122 相关既有文本逐字不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V06",
+        "G01"
+      ],
+      "intent": "让协调端在失败或返工两种唤醒路径上都拿到结构化未完成/穿帮 DoD 映射，同时 100% 守住 T106 标题隔离契约"
+    },
+    {
+      "id": "D03",
+      "text": "`tombstone.ts` 的 `validateTombstone` 按第 3 节在 `AUDIT` 之后、末尾 `else` 之前新增 `else if (failedCheckId === \"DOD_EVIDENCE\")` 分支：语料为 `executor-report.json` 原文与 `formatUnfinishedDodMapLines(auditDodEvidenceMap(hub, ts, attemptDir).unfinishedDodMap)` 以 `\\n` 拼接后 `trim()`；空语料报 `falsified_approaches[${i}] DOD_EVIDENCE 语料为空`，反查（`locateNormalizedSubstring(corpus, evidenceQuote, 6)`）未命中报 `falsified_approaches[${i}].evidence_quote 在 DOD_EVIDENCE 语料中未找到`；`SCOPE`/`AUDIT`/具体检查 ID/`UNKNOWN` 的行为与报错原文逐字不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V06",
+        "G01"
+      ],
+      "intent": "让墓志铭证据锚定到真实报告/审计摘要，同时不破坏未知 ID 的既有拒收"
+    },
+    {
+      "id": "D04",
+      "text": "`tombstone.ts` 的 `validateTombstone` 按第 4 节在 `return [record, null]` 前条件派生 `unfinished_dod_map`（PS-2）：仅 `suffix === \"5-exec\"` 且最新 attempt（`exec.run_dir` 为存在目录优先；否则仅当 `contract_task` 非空时回退 `attemptsOf(join(hub.repo, \".agent\", \"runs\", contract_task)).at(-1)`）的 `auditDodEvidenceMap(...).unfinishedDodMap.size > 0` 时 `record.set(\"unfinished_dod_map\", ...)`；空映射不挂键；轨道 A 不挂键；`topAllowed` 仍为六键且输入携带 `unfinished_dod_map` 仍被拒收；不改 `engine.ts`、不污染 `preserveCleanTombstone` 的 raw pending；`archiveTombstoneEvidence` 落盘 JSON 中 `unfinished_dod_map` 为普通对象嵌套结构",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V06",
+        "G01"
+      ],
+      "intent": "让普通返工/断链路径可归档结构化未完成清单，同时保持 T106 历史夹具键集合与 T108 raw pending 复验零变化"
+    },
+    {
+      "id": "D05",
+      "text": "`ts/packages/hub/src/runexec.ts` 按第 6 节新增私有 `resolveTombstoneUnfinishedLines(hub, ts, tombstone, previousAttemptDir)` 并在 `startTombstoneReset` 的 `tombstoneLines` 末尾与 `startRework` 的 `keepLines` 末尾按条件追加 `### 上一轮遗留未完成与证据失配 DoD 清单（内核自动提取，本轮须逐项闭合）` 与格式化行：pending 上的非空 Map 优先且不重复读盘；pending 缺失/为空/非 Map 时从 `previous` attempt 回退 `auditDodEvidenceMap`；无遗留项不加标题；两路输出均保留原有 `## Repo navigation` 节并通过真实 `revalidateContract`；校验失败时保持不消费 `pending_tombstone`、不迁移 `rework_chain` 的既有原子性；`DYNAMIC_SECTION_RE` 与既有锚点行逐字不变",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V06",
+        "G01"
+      ],
+      "intent": "把上一轮未完成/穿帮条款直接送进断链重置与沿用链两份合同，覆盖站主选票 `preserveCleanTombstone` 的 raw pending 路径"
+    },
+    {
+      "id": "D06",
+      "text": "新增 `ts/packages/hub/test/dod-evidence-tombstone-loop.test.ts`（`bun:test`，无 `.skip`/`.only`/`.todo`）的第一组场景：真实 `turnPrompt` 在 `check_ok === false` 时新旧标题并存、`check_ok === true + audit_post.verdict === \"返工\"` 时只出现新标题且不含 `执行端收敛分析`、`check_ok === true` 未返工/空映射/缺 `run_dir` 不出现新标题；含 `DOD_EVIDENCE` 指引与第 2 节精确行格式断言、CRLF 折叠单行断言、空 Map 与非 Map 输入安全",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "把提示词隔离与格式规则锁成可执行规格"
+    },
+    {
+      "id": "D07",
+      "text": "新增测试的第二组场景：`DOD_EVIDENCE` 引用报告原文与引用格式化摘要均通过并返回非空 `unfinished_dod_map`（键序 `status, contract_text, impl_location, test_name, failed_checks, local_result, warnings`）；伪造 quote 与空语料按第 3 节错误文案拒收；`UNKNOWN` 仍报 `在 attempt 的检查中未找到失败项`；无报告/无未完成夹具不挂 `unfinished_dod_map`；输入 raw 自带 `unfinished_dod_map` 被 `tombstone 含多余字段 unfinished_dod_map` 拒收；真实 `archiveTombstoneEvidence` 落盘 JSON 的 `unfinished_dod_map` 为普通对象且含嵌套字段",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "G01"
+      ],
+      "intent": "锁住反查拒收面、派生挂载边界与归档序列化"
+    },
+    {
+      "id": "D08",
+      "text": "新增测试的第三组场景：在临时 git 仓库中经真实 `revalidateContract`（`REAL_EXEC_DEPS` 仅截 `verdict`/`branch` 的 `runPd`，`derive-json`/`validate` 走真实 `runPd`）验证 `startTombstoneReset`（ORACLE raw pending + previous attempt 回退）与 `startRework`（`KEEP_REWORK_CHAIN` 的 attached 优先与 raw/非 Map 回退）均把遗留清单追加到合同末尾、保留原 `## Repo navigation`、`revalidateContract` 零问题并消费 `pending_tombstone`；无遗留项时不加小节标题；另验证重校验失败的原子性替身用例不消费 pending",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V06",
+        "G01"
+      ],
+      "intent": "证明断链重置与返工沿用链两条路由在真实合同校验下都能把遗留条款直通给下一轮 `5-exec`"
+    },
+    {
+      "id": "D09",
+      "text": "兼容与冻结面：`ts/packages/hub/src/dod-evidence.ts`、`engine.ts`、`constants.ts`、`scripts/hub/**`、`ts/mutations/**`、`plugins/decisions/**`、`ts/package.json`、`ts/bun.lock`、`ts/packages/hub/package.json` 与全部既有测试零改动；`validateTombstone` 的 `topAllowed` 与未知 ID/SCOPE/AUDIT/轨 A 行为不变；`prompt.ts` 原收敛块、`runexec.ts` 的 `DYNAMIC_SECTION_RE` 与 `contractMd = prepareContractForJev(mdText, JEV_CONTEXT_CHARS)` 逐字保留；活跃变异锚点原文出现次数不变（V04 `mutation-specs.test.ts` 全绿）、`source-hygiene.test.ts` 与 `schemas.test.ts` 全绿；四套旧门禁（T106/T108/T112/T122）保持全绿（V06）",
+      "evidence": [
+        "V01",
+        "V04",
+        "V06",
+        "scope"
+      ],
+      "intent": "本片只加 E3 能力，不破坏内核自测、变异基准、受锁插件与历史门禁"
+    },
+    {
+      "id": "D10",
+      "text": "V01–V06 与 G01 全部满足期望（V01 退出码 0；V02/V03/V04/V05 退出码 0 且输出 `[1-9]\\d* pass` 且无 fail/skip/todo；V06 退出码 0 且 `[1-9]\\d* passed`；G01 在实现后通过），所有修改与新增严格落在 Scope 允许集合内、无未跟踪临时文件、无不可见字符；执行报告按 D01–D10 给出真实实现位置（`file:line`）与测试名、各检查实际退出码与关键断言证据，`contract_conflicts`/`interpretations` 等没有内容的字段写空数组、没有偏离写“无”",
+      "evidence": [
+        "V01",
+        "V02",
+        "V03",
+        "V04",
+        "V05",
+        "V06",
+        "G01",
+        "scope",
+        "review"
+      ],
+      "intent": "候选可安全集成，验收与取证可追溯"
+    }
+  ],
+  "budget": {
+    "max_attempts_total": 9,
+    "max_wall_seconds_per_attempt": 5400,
+    "max_wall_seconds_total": 21600,
+    "cost_budget": null
+  },
+  "allow_kernel_self_modify": true
+}
