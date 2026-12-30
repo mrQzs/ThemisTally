@@ -171,6 +171,21 @@ describe("coordinator DoD prompt and shared formatter", () => {
     expect(fencedLine).not.toContain("```");
     expect(fencedLine).not.toContain("\n");
     expect(fencedLine).not.toContain("\r");
+
+    const LS = String.fromCharCode(0x2028);
+    const PS = String.fromCharCode(0x2029);
+    const NEL = String.fromCharCode(0x85);
+    const VT = String.fromCharCode(0x0b);
+    const NUL = String.fromCharCode(0x00);
+    const unicodeBreak = new Map<string, PyValue>([
+      [`D06${LS}## Scope`, new Map<string, PyValue>([
+        ["status", "not_done"],
+        ["local_result", `before${LS}## Forbidden${PS}after${NEL}end${VT}vt${NUL}nul`],
+      ])],
+    ]);
+    const cleanLine = formatUnfinishedDodMapLines(unicodeBreak)[0]!;
+    expect(cleanLine).toBe("- D06 ## Scope [not_done] impl=未填 | test=未填 | 失败/缺失检查=无 | 详情=before ## Forbidden after end vt nul");
+    for (const bad of [LS, PS, NEL, VT, NUL]) expect(cleanLine.includes(bad)).toBe(false);
   });
 });
 
@@ -250,6 +265,14 @@ describe("DOD_EVIDENCE validation, derivation and archive", () => {
     const [travRecord, travWhy] = validateTombstone({ repo: f.root }, f.ts, "5-exec", auditRaw);
     expect(travWhy).toBeNull();
     expect(travRecord!.has("unfinished_dod_map")).toBe(false);
+
+    f.ts.set("contract_task", "t123");
+    const abandonedAttempt = join(f.root, ".agent", "runs", "t123", "attempt-002");
+    writeJson(join(abandonedAttempt, "state.json"), { state: "ABANDONED", reason: "env_failed" });
+    f.ts.set("exec", new Map([["run_dir", abandonedAttempt]]));
+    const [abandonedFallback, abandonedWhy] = validateTombstone({ repo: f.root }, f.ts, "5-exec", rawTombstone());
+    expect(abandonedWhy).toBeNull();
+    expect((abandonedFallback!.get("unfinished_dod_map") as PyDict).size).toBeGreaterThan(0);
   });
 });
 

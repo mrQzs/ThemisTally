@@ -295,11 +295,11 @@ export function analyzeExecConvergence(hub: Pick<Hub, "repo">, ts: PyDict): Exec
   return { failedCheckAttempts, identicalToPrevious, hasRegression, regressedCheckIds, strictlyDecreasingFailures, lastFailureOrigin };
 }
 
-/** 未完成 DoD 审计映射的单行安全摘要（无换行、无代码块围栏泄漏）。 */
+/** 未完成 DoD 审计映射的单行安全摘要（无换行、无控制字符、无代码块围栏泄漏）。 */
 export function formatUnfinishedDodMapLines(unfinishedDodMap: PyDict): string[] {
   if (!(unfinishedDodMap instanceof Map) || unfinishedDodMap.size === 0) return [];
   const fold = (value: unknown): string => typeof value === "string"
-    ? value.replace(/\r\n/gu, " ").replace(/[\r\n\t]/gu, " ").replace(/`{3,}/gu, "''").replace(/ {2,}/gu, " ").trim()
+    ? value.replace(/\r\n/gu, " ").replace(/[\x00-\x1f\x7f\x85\u2028\u2029]/gu, " ").replace(/`{3,}/gu, "''").replace(/ {2,}/gu, " ").trim()
     : "";
   const strings = (value: PyValue | undefined): string[] => Array.isArray(value)
     ? value.map(fold).filter((item) => item.length > 0)
@@ -612,15 +612,22 @@ export function validateTombstone(
       let latestAttemptDir: string | null = null;
       const exec = pyGet(ts, "exec");
       const runDir = exec instanceof Map ? pyGet(exec, "run_dir") : null;
-      if (typeof runDir === "string" && runDir.trim().length > 0 && existsSync(runDir) && statSync(runDir).isDirectory()) {
+      if (typeof runDir === "string" && runDir.trim().length > 0 && existsSync(runDir) && statSync(runDir).isDirectory()
+        && !["ABANDONED", "PREPARE_FAILED", "PREPARING"].includes(getState(runDir))) {
         latestAttemptDir = runDir;
       } else {
         const contractTask = pyStrValue(pyGet(ts, "contract_task", "")).trim();
         if (contractTask.length > 0 && !/[\\/]|^\.\.?$/u.test(contractTask)) {
           const runsDir = join(hub.repo, ".agent", "runs", contractTask);
           if (existsSync(runsDir) && statSync(runsDir).isDirectory()) {
-            latestAttemptDir = attemptsOf(runsDir).at(-1) ?? null;
+            const attempts = attemptsOf(runsDir);
+            latestAttemptDir = [...attempts].reverse().find((dir) => !["ABANDONED", "PREPARE_FAILED", "PREPARING"].includes(getState(dir)))
+              ?? attempts.at(-1)
+              ?? null;
           }
+        }
+        if (latestAttemptDir === null && typeof runDir === "string" && runDir.trim().length > 0 && existsSync(runDir) && statSync(runDir).isDirectory()) {
+          latestAttemptDir = runDir;
         }
       }
       if (latestAttemptDir !== null) {
