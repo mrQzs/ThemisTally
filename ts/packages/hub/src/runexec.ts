@@ -50,6 +50,17 @@ import { gateClaimFingerprint } from "./triage.ts";
 import { verifyFreshCheckTestCounts } from "./check-guards.ts";
 import { buildBalancedDiffExcerpt, computeJevVolumeProfile, evaluateCalibratedGating, extractContractMiddleExcerpt, formatJevGatingReworkBlockers, packJevStateWithinCap, runCoarseToFineProbing, type JevProbeOptions } from "./jev-two-pass.ts";
 import { auditDodEvidenceMap, type AuditedDodEntry, type DodEvidenceAuditResult } from "./dod-evidence.ts";
+import { formatUnfinishedDodMapLines } from "./tombstone.ts";
+
+function resolveTombstoneUnfinishedLines(hub: Hub, ts: PyDict, tombstone: PyDict, previousAttemptDir: string | null): string[] {
+  const attached = pyGet(tombstone, "unfinished_dod_map");
+  if (attached instanceof Map && attached.size > 0) return formatUnfinishedDodMapLines(attached);
+  if (previousAttemptDir !== null && existsSync(previousAttemptDir)) {
+    const fallbackMap = auditDodEvidenceMap(hub, ts, previousAttemptDir).unfinishedDodMap;
+    if (fallbackMap.size > 0) return formatUnfinishedDodMapLines(fallbackMap);
+  }
+  return [];
+}
 
 function oneLineForDod(text: string): string {
   return text.replace(/[\r\n]+/gu, " ");
@@ -473,6 +484,10 @@ export async function startRework(hub: Hub, ts: PyDict, previous: string, why: P
           }
         }
       }
+      const unfinishedLines = resolveTombstoneUnfinishedLines(hub, ts, keepTombstone, previous);
+      if (unfinishedLines.length > 0) {
+        keepLines.push("", "### 上一轮遗留未完成与证据失配 DoD 清单（内核自动提取，本轮须逐项闭合）", "", ...unfinishedLines);
+      }
       reworkText += `${keepLines.join(LF)}${LF}`;
     }
     // C3: 用例计数核验失败节（注入下一轮 rework 合同）
@@ -750,6 +765,10 @@ export async function startTombstoneReset(hub: Hub, ts: PyDict, deps: ExecDeps =
     );
   }
 
+  const unfinishedLines = resolveTombstoneUnfinishedLines(hub, ts, pendingTombstone, previous);
+  if (unfinishedLines.length > 0) {
+    tombstoneLines.push("", "### 上一轮遗留未完成与证据失配 DoD 清单（内核自动提取，本轮须逐项闭合）", "", ...unfinishedLines);
+  }
   newText = `${rstripLf(newText)}${LF}${LF}${tombstoneLines.join(LF)}${LF}`;
 
   // 8. 写盘并重新校验（校验失败时不迁移链、不消费 pending_tombstone / pending_gate_adjudication）

@@ -1,7 +1,7 @@
 // T106 P2：墓志铭（tombstone）——历史 attempt 快照、归一化补丁哈希、收敛/回归/零进展分析、
 // draft/tombstone.json 校验（含历史失败原文反查与干净基线锚点定位）。
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pyGet, pyItem, pyStrValue, pyTruthy } from "@themis/base/pyfmt";
 import { type PyDict, type PyValue } from "@themis/base/pyjson";
@@ -10,6 +10,7 @@ import { globPaths } from "@themis/dispatcher/instruction";
 import { getState } from "@themis/dispatcher/status";
 import { locateNormalizedSubstring, assertNoCodeLeak, readGitBlobText } from "./normative.ts";
 import { ATTEMPT_IN_FLIGHT, attemptsOf, latestChecks } from "./exec.ts";
+import { auditDodEvidenceMap } from "./dod-evidence.ts";
 import { returnStages } from "./taskstate.ts";
 import type { Hub } from "./mailbox.ts";
 
@@ -294,6 +295,33 @@ export function analyzeExecConvergence(hub: Pick<Hub, "repo">, ts: PyDict): Exec
   return { failedCheckAttempts, identicalToPrevious, hasRegression, regressedCheckIds, strictlyDecreasingFailures, lastFailureOrigin };
 }
 
+/** 未完成 DoD 审计映射的单行安全摘要。 */
+export function formatUnfinishedDodMapLines(unfinishedDodMap: PyDict): string[] {
+  if (!(unfinishedDodMap instanceof Map) || unfinishedDodMap.size === 0) return [];
+  const fold = (value: unknown): string => typeof value === "string"
+    ? value.replace(/\r\n/gu, " ").replace(/\r/gu, " ").replace(/\n/gu, " ").trim().replace(/\t/gu, " ").replace(/ {2,}/gu, " ")
+    : "";
+  const strings = (value: PyValue | undefined): string[] => Array.isArray(value)
+    ? value.map(fold).filter((item) => item.length > 0)
+    : [];
+  const lines: string[] = [];
+  for (const [rawId, rawInfo] of unfinishedDodMap) {
+    const info = rawInfo instanceof Map ? rawInfo : null;
+    const status = (info === null ? "" : fold(pyGet(info, "status"))) || "not_done";
+    const impl = (info === null ? "" : fold(pyGet(info, "impl_location"))) || "未填";
+    const test = (info === null ? "" : fold(pyGet(info, "test_name"))) || "未填";
+    const failed = strings(info === null ? undefined : pyGet(info, "failed_checks")).join(", ") || "无";
+    const detailParts: string[] = [];
+    const local = info === null ? "" : fold(pyGet(info, "local_result"));
+    if (local) detailParts.push(local);
+    const warnings = strings(info === null ? undefined : pyGet(info, "warnings"));
+    if (warnings.length > 0) detailParts.push(`告警：${warnings.join("；")}`);
+    const detail = detailParts.join("；") || "无";
+    lines.push(`- ${String(rawId)} [${status}] impl=${impl} | test=${test} | 失败/缺失检查=${failed} | 详情=${detail}`);
+  }
+  return lines;
+}
+
 /** 校验 draft/tombstone.json：[规范化记录|null, 原因|null]。 */
 export function validateTombstone(
   hub: Pick<Hub, "repo">,
@@ -454,6 +482,14 @@ export function validateTombstone(
         if (!corpus.trim()) return [null, `falsified_approaches[${i}] AUDIT 语料为空`];
         const loc = locateNormalizedSubstring(corpus, evidenceQuote, 8);
         if (!loc.matched) return [null, `falsified_approaches[${i}].evidence_quote 在 AUDIT 语料中未找到`];
+      } else if (failedCheckId === "DOD_EVIDENCE") {
+        const summaryLines = formatUnfinishedDodMapLines(auditDodEvidenceMap(hub, ts, attemptDir).unfinishedDodMap).join("\n");
+        let rawRepText = "";
+        try { rawRepText = readFileSync(join(attemptDir, "executor-report.json"), "utf8"); } catch { /* 缺报告按空串 */ }
+        const corpus = `${rawRepText}\n${summaryLines}`.trim();
+        if (!corpus) return [null, `falsified_approaches[${i}] DOD_EVIDENCE 语料为空`];
+        const loc = locateNormalizedSubstring(corpus, evidenceQuote, 6);
+        if (!loc.matched) return [null, `falsified_approaches[${i}].evidence_quote 在 DOD_EVIDENCE 语料中未找到`];
       } else {
         const checks = latestChecks(attemptDir);
         const latestFile = latestChecksFileOf(attemptDir);
@@ -569,6 +605,25 @@ export function validateTombstone(
   }
   record.set("falsified_approaches", falsified);
   record.set("overlooked_repo_anchors", normalizedAnchors);
+
+  if (suffix === "5-exec") {
+    let latestAttemptDir: string | null = null;
+    const exec = pyGet(ts, "exec");
+    const runDir = exec instanceof Map ? pyGet(exec, "run_dir") : null;
+    if (typeof runDir === "string" && runDir.length > 0 && existsSync(runDir) && statSync(runDir).isDirectory()) {
+      latestAttemptDir = runDir;
+    } else {
+      const contractTask = pyStrValue(pyGet(ts, "contract_task", ""));
+      if (contractTask.length > 0) {
+        const runsDir = join(hub.repo, ".agent", "runs", contractTask);
+        if (existsSync(runsDir)) latestAttemptDir = attemptsOf(runsDir).at(-1) ?? null;
+      }
+    }
+    if (latestAttemptDir !== null) {
+      const latestDodAudit = auditDodEvidenceMap(hub, ts, latestAttemptDir);
+      if (latestDodAudit.unfinishedDodMap.size > 0) record.set("unfinished_dod_map", latestDodAudit.unfinishedDodMap);
+    }
+  }
 
   return [record, null];
 }

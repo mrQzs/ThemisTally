@@ -29,7 +29,7 @@ import type { Hub } from "./mailbox.ts";
 import { executorLine, hubBindings } from "./bindings.ts";
 import { effectiveSpec } from "./quizs.ts";
 import { allowSelfModifyOf, gateFile, gatePattern, gatePostModeOf, stageStatusTable, tierOf, upstreamNotes } from "./taskstate.ts";
-import { analyzeExecConvergence } from "./tombstone.ts";
+import { analyzeExecConvergence, formatUnfinishedDodMapLines } from "./tombstone.ts";
 import { auditDodEvidenceMap } from "./dod-evidence.ts";
 
 const BS = String.fromCharCode(92);
@@ -694,6 +694,22 @@ function coordinatorParts(
         : `- 当前不强制 draft/tombstone.json。`,
       "",
       "KEEP_REWORK_CHAIN 的严格收敛门槛：strictlyDecreasingFailures === true 且 hasRegression === false。轨道 A 只许 ORACLE_RESET_WITH_TOMBSTONE。");
+  }
+
+  const auditPostRaw = pyGet(ts, "audit_post");
+  const auditPostVerdict = auditPostRaw instanceof Map ? pyGet(auditPostRaw, "verdict") : null;
+  if (exec instanceof Map && pyTruthy(pyGet(exec, "run_dir"))
+    && (!pyTruthy(pyGet(exec, "check_ok")) || auditPostVerdict === "返工")) {
+    try {
+      const dodAudit = auditDodEvidenceMap(hub, ts, pyStrValue(pyGet(exec, "run_dir")));
+      if (dodAudit.unfinishedDodMap.size > 0) {
+        parts.push("",
+          "## 最新 attempt 未完成与证据失配 DoD 映射（供蒸馏 tombstone 或返工聚焦，内核）",
+          "",
+          "- 蒸馏 `draft/tombstone.json` 时，若失败源于未完成条款或报告证据失配，`falsified_approaches[].failed_check_id` 可填 `\"DOD_EVIDENCE\"` 并引用下方或 `executor-report.json` 中的原文子串：",
+          ...formatUnfinishedDodMapLines(dodAudit.unfinishedDodMap));
+      }
+    } catch { /* 保持旧行为 */ }
   }
 
   // T108 P3: 待处理选票状态与仓库自证/闭卷选票旁路提示
